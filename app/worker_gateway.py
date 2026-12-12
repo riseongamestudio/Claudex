@@ -105,8 +105,13 @@ def verify_executor_evidence(codex_home, started_path, rollout_path, *, with_met
     This is a local supervisor trust boundary, not cryptographic attestation of
     another process. Same-user software can alter the Codex session store.
     """
-    home = Path(codex_home).resolve()
     started = read_json_file(started_path, 16384)
+    return verify_executor_rollout(codex_home, started, rollout_path, with_metadata=with_metadata)
+
+
+def verify_executor_rollout(codex_home, started, rollout_path, *, with_metadata=False):
+    """Apply the same provenance gates before capture publishes output files."""
+    home = Path(codex_home).resolve()
     if not isinstance(started, dict) or started.get('type') != 'thread.started':
         raise GatewayError('executor_started_event_required')
     worker_id = identifier(started.get('thread_id'))

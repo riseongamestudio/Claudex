@@ -1,5 +1,9 @@
 # CLI worker-event gateway
 
+For streaming capture of completed workers' original JSONL, including the
+8 MiB event boundary and native web-search compatibility, use the
+[capture025 recovery runbook](worker-capture-025.md).
+
 For installed invocation, lifecycle and measured results, start with
 [worker-runbook.md](worker-runbook.md). Active delivery, idle wake and the
 packaged gateway's same-WAL restart have separate live evidence on2026-12-12;

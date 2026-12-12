@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import secrets
+import stat
 import sys
 import threading
 import time
@@ -15,7 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from app_paths import integration_data
 from worker_gateway import (GatewayError, GatewayHTTP, WorkerGateway, WorkerRelayTransport,
                             call_gateway, identifier, parse_json, private_json, read_json_file,
-                            verify_executor_evidence, PROTOCOL)
+                            verify_executor_evidence, verify_executor_rollout, PROTOCOL)
+
+MAX_EXECUTOR_EVENT_BYTES = 8 * 1024 * 1024
 
 
 def output(value):
@@ -102,33 +107,112 @@ def codex_home(args):
     return Path(args.codex_home).absolute() if args.codex_home else Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')).absolute()
 
 
-def capture(args):
-    """Extract evidence from actual saved exec stdout; never invent an identity."""
-    source = Path(args.exec_jsonl).absolute()
-    if source.is_symlink() or not source.is_file() or source.stat().st_size > 64 * 1024 * 1024:
+def executor_stdout_identity(source):
+    """Check the named file itself, including replacement and in-place changes."""
+    value = source.lstat()
+    if not stat.S_ISREG(value.st_mode):
         raise GatewayError('invalid_executor_stdout')
-    started = None
+    return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
+
+
+class ExecutorObject(list):
+    """Keep JSON object members ordered until every duplicate is checked."""
+
+
+def executor_event(raw):
+    """Strict capture JSON plus one observed opaque native web-search shape."""
+    def finite(number):
+        value = float(number)
+        if not math.isfinite(value):
+            raise GatewayError('invalid_executor_jsonl')
+        return value
+    try:
+        value = json.loads(raw.decode('utf-8'), object_pairs_hook=ExecutorObject, parse_float=finite,
+                           parse_constant=lambda _: (_ for _ in ()).throw(GatewayError('invalid_executor_jsonl')))
+        def field(obj, name):
+            values = [child for key, child in obj if key == name] if isinstance(obj, ExecutorObject) else []
+            return values[0] if len(values) == 1 else None
+        event_type, native_item = field(value, 'type'), field(value, 'item')
+        web_search = (event_type in ('item.started', 'item.completed')
+                      and field(native_item, 'type') == 'web_search')
+        opaque = False
+        def validate(obj, path=()):
+            nonlocal opaque
+            if isinstance(obj, ExecutorObject):
+                members = {}
+                for key, child in obj:
+                    members.setdefault(key, []).append(child)
+                for key, children in members.items():
+                    if len(children) > 1:
+                        if (web_search and path == ('item',) and key == 'id' and len(children) == 2
+                                and all(isinstance(child, str) and child for child in children)):
+                            opaque = True
+                        else:
+                            raise GatewayError('duplicate_json_key')
+                for key, child in obj:
+                    validate(child, (*path, key))
+            elif isinstance(obj, list):
+                for child in obj:
+                    validate(child, (*path, '[]'))
+        validate(value)
+        # Never choose either duplicated tool-item ID. This event is irrelevant
+        # to executor identity; its exact original bytes remain in the hash.
+        if opaque:
+            return None
+        return dict(value) if isinstance(value, ExecutorObject) else value
+    except (ValueError, UnicodeError, RecursionError):
+        raise GatewayError('invalid_executor_jsonl') from None
+
+
+def scan_executor_stdout(source):
+    """Read every original byte with bounded per-event memory, never truncate."""
+    before = executor_stdout_identity(source)
+    started, digest, total, first = None, hashlib.sha256(), 0, True
     with source.open('rb') as stream:
-        for index, raw in enumerate(stream):
-            if index >= 100000 or len(raw) > 96 * 1024:
-                raise GatewayError('executor_stdout_limit')
-            if index == 0:
+        opened = os.fstat(stream.fileno())
+        if before != (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns, opened.st_ctime_ns):
+            raise GatewayError('executor_stdout_changed', 409)
+        while True:
+            raw = stream.readline(MAX_EXECUTOR_EVENT_BYTES + 1)
+            if not raw:
+                break
+            if len(raw) > MAX_EXECUTOR_EVENT_BYTES:
+                raise GatewayError('executor_stdout_event_too_large', 413)
+            digest.update(raw)
+            total += len(raw)
+            if first:
                 raw = raw.removeprefix(b'\xef\xbb\xbf')
+                first = False
             if not raw.strip():
                 continue
-            item = parse_json(raw)
+            item = executor_event(raw)
             if isinstance(item, dict) and item.get('type') == 'thread.started':
                 if started is not None:
                     raise GatewayError('ambiguous_executor_started_event')
                 started = {'type': 'thread.started', 'thread_id': identifier(item.get('thread_id'))}
+        ended = os.fstat(stream.fileno())
+        if before != (ended.st_dev, ended.st_ino, ended.st_size, ended.st_mtime_ns, ended.st_ctime_ns):
+            raise GatewayError('executor_stdout_changed', 409)
+    if total != before[2] or executor_stdout_identity(source) != before:
+        raise GatewayError('executor_stdout_changed', 409)
     if started is None:
         raise GatewayError('executor_started_event_required')
+    return started, {'path': str(source), 'bytes': total, 'sha256': digest.hexdigest()}, before
+
+
+def capture(args):
+    """Extract evidence from actual saved exec stdout; never invent an identity."""
+    source = Path(args.exec_jsonl).absolute()
+    started, stdout_evidence, source_identity = scan_executor_stdout(source)
     started_path = Path(args.thread_started_file).absolute()
+    evidence_path = Path(args.evidence_file).absolute()
+    if (os.path.normcase(str(started_path.resolve())) == os.path.normcase(str(evidence_path.resolve()))
+            or any(path.is_symlink() or not path.parent.is_dir() or (path.exists() and not path.is_file())
+                   for path in (started_path, evidence_path))):
+        raise GatewayError('invalid_output_path')
     if started_path.exists():
         if read_json_file(started_path) != started:
             raise GatewayError('executor_evidence_conflict', 409)
-    else:
-        private_json(started_path, started)
     matches, rejected_candidates = [], []
     home = codex_home(args)
     for subfolder in ('sessions', 'archived_sessions'):
@@ -139,7 +223,7 @@ def capture(args):
             if len(matches) >= 16:
                 raise GatewayError('ambiguous_worker_rollout')
             try:
-                metadata = verify_executor_evidence(home, started_path, candidate.absolute(), with_metadata=True)
+                metadata = verify_executor_rollout(home, started, candidate.absolute(), with_metadata=True)
                 matches.append((candidate.absolute(), metadata))
             except GatewayError as error:
                 rejected_candidates.append(error)
@@ -150,18 +234,41 @@ def capture(args):
                            'worker_rollout_verification_failed' if rejected_candidates else 'worker_rollout_not_found', 409)
     evidence = {'worker_thread_id': started['thread_id'], 'thread_started_file': str(started_path),
                 'worker_rollout_file': str(matches[0][0]), 'codex_home': str(home),
-                'executor_launch_metadata': matches[0][1]['executor_launch_metadata']}
-    evidence_path = Path(args.evidence_file).absolute()
-    if evidence_path.exists():
+                'executor_launch_metadata': matches[0][1]['executor_launch_metadata'],
+                'executor_stdout': stdout_evidence}
+    evidence_exists = evidence_path.exists()
+    if evidence_exists:
         previous = read_json_file(evidence_path)
-        if previous != evidence and previous != {key: value for key, value in evidence.items() if key != 'executor_launch_metadata'}:
+        compatible = [{key: value for key, value in evidence.items() if key not in omitted}
+                      for omitted in ((), ('executor_stdout',), ('executor_stdout', 'executor_launch_metadata'))]
+        if previous not in compatible:
             raise GatewayError('executor_evidence_conflict', 409)
-        if previous != evidence:
-            # Upgrade only identical immutable evidence bindings. Preserve the
-            # actual observed launch label; never rewrite executor source data.
-            private_json(evidence_path, evidence, replace=True)
-    else:
-        private_json(evidence_path, evidence)
+    # All parsing, provenance, conflicts and source stability checks precede
+    # publication. A failed capture never leaves a newly minted started record.
+    if executor_stdout_identity(source) != source_identity:
+        raise GatewayError('executor_stdout_changed', 409)
+    started_created = False
+    try:
+        if not started_path.exists():
+            private_json(started_path, started)
+            started_created = True
+        if evidence_exists:
+            if previous != evidence:
+                # Upgrade only identical immutable evidence bindings. Preserve
+                # the observed launch label; never rewrite executor source.
+                private_json(evidence_path, evidence, replace=True)
+        else:
+            private_json(evidence_path, evidence)
+    except Exception:
+        if started_created:
+            # Undo only this invocation's newly published exact record if the
+            # evidence publication failed. Existing caller files stay intact.
+            try:
+                if read_json_file(started_path) == started:
+                    started_path.unlink()
+            except (GatewayError, OSError):
+                pass
+        raise
     output(evidence)
 
 

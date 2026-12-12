@@ -1,5 +1,10 @@
 # Worker gateway runbook
 
+For complete saved-JSONL capture recovery, see
+[worker-capture-025.md](worker-capture-025.md). The side-by-side capture025 CLI
+can recover existing completed workers without replacing the023 gateway,
+rerunning their jobs, or restarting Desktop; verify its exact manifest/hash.
+
 Current installed Windows0.1.23 worker executable SHA-256 is
 `1bec00fe6e007fc5b8b16403f261e56ec39fd54c6320f97a3fd0b7fc22f80949`.
 Two actual frozen hidden-process runs passed authenticated status, graceful

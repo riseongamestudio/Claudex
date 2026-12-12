@@ -47,5 +47,25 @@ const base={id:'original-question-id',header:'Deployment',question:'Choose an en
   try{assert(!client.form.querySelector('.control-question-other'));assert(!client.form.querySelector('textarea').hidden,'No offered options means a direct text question');}
   finally{client.dom.window.close();}
  }
+ const spaced=await fixture('desktop-async-relay',{...base,options:null});
+ try{
+  const input=spaced.form.querySelector('textarea');input.value='  Exact free text\n第二行\t ';
+  spaced.form.querySelector('.control-primary').click();await tick();
+  assert.equal(spaced.posts[0].response.answers[base.id].answers[0],input.value,'Native free text was trimmed');
+ }finally{spaced.dom.window.close();}
+ for(const value of ['', '   ']){
+  const empty=await fixture('desktop-async-relay',{...base,options:[{label:value},{label:'Another choice'}]});
+  try{
+   const radio=empty.form.querySelector('input[type=radio]');assert(radio.getAttribute('aria-label'));
+   radio.click();empty.form.querySelector('.control-primary').click();await tick();
+   assert.equal(empty.posts[0].response.answers[base.id].answers[0],value,'Explicit selected native value was rejected or normalized');
+  }finally{empty.dom.window.close();}
+ }
+ const opaque=await fixture('desktop-relay',{...base,id:'__proto__'});
+ try{
+  opaque.form.querySelector('input[type=radio]').click();opaque.form.querySelector('.control-primary').click();await tick();
+  assert(Object.hasOwn(opaque.posts[0].response.answers,'__proto__'),'Opaque native question ID was lost through object prototype semantics');
+  assert.deepEqual(opaque.posts[0].response.answers.__proto__,{answers:[base.options[0].label]});
+ }finally{opaque.dom.window.close();}
  console.log('PASS native question fidelity: native false/default Other gate, exact labels/descriptions/header/IDs, true Other, secret input and independent async/free-text routes');
 })().catch(error=>{console.error(error);process.exitCode=1;});

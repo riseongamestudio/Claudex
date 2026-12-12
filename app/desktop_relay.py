@@ -500,13 +500,19 @@ class Relay:
             raise
 
     def respond_question(self, body):
-        from desktop_async import reply_envelope, validate_native_question
+        from desktop_async import question_json, reply_envelope, validate_native_question
+        try:
+            question_json(body)
+        except ControlError as error:
+            raise RelayError(str(error), error.status) from None
         if not isinstance(body, dict) or body.get('epoch') != self.epoch:
             raise RelayError('Native owner has changed')
         request = body.get('request')
         try:
             envelope = reply_envelope(request, body.get('response'))
-        except (ControlError, AttributeError, KeyError, TypeError) as error:
+        except ControlError as error:
+            raise RelayError(str(error), error.status) from None
+        except (AttributeError, KeyError, TypeError) as error:
             raise RelayError(str(error), 400) from None
         thread_id, turn_id = request['thread_id'], request.get('turn_id')
         answer_ids = set(body['response']['answers'])
@@ -681,6 +687,7 @@ class Relay:
     def snapshot(self, thread_id=None):
         with self.lock:
             return {'epoch': self.epoch, 'alive': self.alive, 'async_questions': True,
+                    'supports_lossless_async_questions': True,
                     'human_messages': True, 'image_input': True,
                     'native_interrupt': True,
                     'elicitation_persistence': True, 'extended_approvals': True,
@@ -839,6 +846,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                          'thread_ids': list({v['thread_id'] for v in snapshot['pending']}),
                          'transport': 'desktop-relay'}
                 value['async_questions'] = True
+                value['supports_lossless_async_questions'] = snapshot.get('supports_lossless_async_questions') is True
                 value['human_messages'] = True
                 value['image_input'] = True
                 value['native_interrupt'] = True
@@ -908,6 +916,13 @@ class RelayAdapter:
 
     def _call(self, path, body=None):
         from urllib.parse import urlsplit
+        question_body = None
+        if path == '/v1/question/respond' and body is not None:
+            from desktop_async import question_json
+            try:
+                question_body = question_json(body)
+            except ControlError as error:
+                raise RelayError(str(error), error.status) from None
         submitted = False
         try:
             registry = self.registry
@@ -929,7 +944,7 @@ class RelayAdapter:
             try:
                 submitted = body is not None
                 connection.request('POST' if body is not None else 'GET', path,
-                                   _json(body) if body is not None else None, headers)
+                                   question_body if question_body is not None else _json(body) if body is not None else None, headers)
                 response = connection.getresponse()
                 data = response.read(2 * 1024 * 1024 + 1)
                 if len(data) > 2 * 1024 * 1024:
@@ -1009,9 +1024,17 @@ class RelayAdapter:
                 'reason': 'Relay đã cấu hình nhưng chưa kết nối với Codex đang chạy. Cần khởi động lại Codex để nhận bản Relay đã cài.'}
 
     def respond_question(self, request, response):
+        from desktop_async import legacy_question_compatible, reply_envelope
+        try:
+            reply_envelope(request, response)
+        except ControlError as error:
+            raise RelayError(str(error), error.status) from None
         features = self.features()
         if not features.get('async_questions'):
             raise RelayError('Desktop must reopen to load native question support')
+        if (features.get('supports_lossless_async_questions') is not True
+                and not legacy_question_compatible(request, response)):
+            raise RelayError('Relay đang chạy chưa hỗ trợ đầy đủ câu hỏi này; cần nạp bản Relay mới', 409)
         return self._call('/v1/question/respond', {'epoch': features['epoch'], 'request': request, 'response': response})
 
     def send_message(self, thread_id, value, operation_id, images=None):

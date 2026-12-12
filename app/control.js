@@ -445,6 +445,7 @@
      for(const option of options){
       const label=el('label',undefined,'control-option'),radio=el('input'),copy=el('span',option.label);
       radio.type='radio';radio.name=request.key+'-'+q.id;radio.value=option.label;
+      if(typeof option.label==='string'&&!option.label.trim())radio.setAttribute('aria-label','Lựa chọn không có nội dung hiển thị');
       if(option.description)copy.append(el('small',option.description));
       radio.onchange=()=>{free.value='';setHidden(free,true);if(other)setHidden(other,false);};
       label.append(radio,copy);list.append(label);
@@ -456,10 +457,11 @@
    }
    actions.append(button('Bỏ qua',()=>respond({answers:{}}),'control-skip'));
    actions.append(button('Gửi câu trả lời',()=>{
-    const answers={};
+    const answers=Object.create(null);
     for(const {q,field,free}of questions){
-     const value=free.value.trim()||field.querySelector('input:checked')?.value;
-      if(!value){if(request.transport==='desktop-async-relay')continue;setText(error,'Cần trả lời đầy đủ các câu hỏi.');return;}
+     const selected=field.querySelector('input:checked');
+     const value=!free.hidden&&free.value.trim()?free.value:selected?.value;
+      if(value===undefined){if(request.transport==='desktop-async-relay')continue;setText(error,'Cần trả lời đầy đủ các câu hỏi.');return;}
      answers[q.id]={answers:[value]};
     }
      if(!Object.keys(answers).length){setText(error,'Chọn hoặc nhập câu trả lời.');return;}respond({answers});

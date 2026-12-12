@@ -432,6 +432,82 @@ def validate_oversized_tool_output(stream, begin, end, header):
         stream.seek(position)
 
 
+def desktop_question_replay_header(prefix):
+    """Classify canonical native metadata without parsing tool/message bodies.
+
+    'question' requires a questions array before parsing the complete record.
+    None means the bounded header cannot establish a safe classification.
+    The caller then rejects the replay instead of retaining possibly stale UI.
+    """
+    try:
+        source = codecs.getincrementaldecoder('utf-8')('strict').decode(prefix[:16384], final=False)
+        decoder, position = json.JSONDecoder(), 0
+        def token(expected):
+            nonlocal position
+            while position < len(source) and source[position] in ' \t\r\n':
+                position += 1
+            if not source.startswith(expected, position):
+                raise ValueError('Incomplete question replay header')
+            position += len(expected)
+        def scalar():
+            nonlocal position
+            token('')
+            if position >= len(source) or source[position] in '{[':
+                raise ValueError('Not scalar header metadata')
+            value, position = decoder.raw_decode(source, position)
+            return value
+        def fields():
+            token('{')
+            while True:
+                key = scalar()
+                if not isinstance(key, str):
+                    raise ValueError('Invalid metadata key')
+                token(':')
+                yield key
+                token(',')
+        kind = None
+        for key in fields():
+            if key == 'payload':
+                break
+            if key not in {'timestamp', 'ordinal', 'type'}:
+                return None
+            value = scalar()
+            if key == 'type':
+                kind = value
+                if kind not in {'event_msg', 'response_item'}:
+                    return False
+        if kind is None:
+            return None
+        subtype = None
+        for key in fields():
+            if key == 'type':
+                subtype = scalar()
+                if kind == 'event_msg':
+                    if subtype in {'task_started', 'turn_aborted', 'task_aborted', 'shutdown_complete', 'user_message'}:
+                        return True
+                    if subtype != 'item_completed':
+                        return False
+                elif subtype != 'message':
+                    return False
+            elif kind == 'response_item' and key == 'role':
+                return scalar() == 'user' if subtype == 'message' else None
+            elif kind == 'event_msg' and key == 'item':
+                if subtype != 'item_completed':
+                    return None
+                for child in fields():
+                    if child == 'type':
+                        return 'question' if scalar() == 'AgentMessage' else False
+                    if child not in {'id', 'phase'}:
+                        return None
+                    scalar()
+            elif key in {'id', 'thread_id', 'turn_id', 'timestamp', 'phase'}:
+                scalar()
+            else:
+                return None
+    except (ValueError, TypeError, UnicodeError, RecursionError):
+        return None
+
+
 class Session:
     def __init__(self, path, stat, text_limit=MAX_TEXT):
         self.text_limit = text_limit
@@ -721,27 +797,62 @@ class Session:
               and payload.get('role') == 'user' and real_user(content_text(payload.get('content')))):
             self.async_questions.clear()
 
-    def recover_desktop_questions(self, start, end, discard_first=False):
-        """Replay only question events from a bounded source suffix."""
+    def recover_desktop_questions(self, start, end, discard_first=False, *, expected_stat=None, reset=False):
+        """Stream question/lifecycle metadata transactionally, preserving indexes."""
+        if type(start) is not int or type(end) is not int or not 0 <= start <= end:
+            return False
+        recovered = copy.copy(self)
+        recovered.async_questions = {} if reset else dict(self.async_questions)
+        def fingerprint(stat):
+            return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
         with self.path.open('rb') as stream:
             stat = os.fstat(stream.fileno())
-            if (stat.st_dev, stat.st_ino) != self.identity or end > stat.st_size:
+            original = fingerprint(stat)
+            if ((stat.st_dev, stat.st_ino) != self.identity or end > stat.st_size
+                    or expected_stat is not None and original != fingerprint(expected_stat)):
                 return False
+            if end:
+                stream.seek(end - 1)
+                if stream.read(1) != b'\n':
+                    return False
+            if start and not discard_first:
+                stream.seek(start - 1)
+                if stream.read(1) != b'\n':
+                    return False
             stream.seek(start)
-            data = stream.read(end - start)
-            if data and not data.endswith(b'\n'):
+            while stream.tell() < end:
+                prefix = stream.readline(min(16384, end - stream.tell()))
+                if not prefix:
+                    return False
+                candidate = False if discard_first else desktop_question_replay_header(prefix)
+                if candidate is None:
+                    return False
+                parts, size = [prefix] if candidate else [], len(prefix)
+                tail = prefix
+                while not tail.endswith(b'\n') and stream.tell() < end:
+                    tail = stream.readline(min(65536, end - stream.tell()))
+                    if not tail:
+                        return False
+                    size += len(tail)
+                    if candidate and size <= MAX_LINE:
+                        parts.append(tail)
+                if not tail.endswith(b'\n') or candidate and size > MAX_LINE:
+                    return False
+                discard_first = False
+                if not candidate:
+                    continue
+                line = b''.join(parts)
+                if candidate == 'question' and not re.search(rb'(?<!\\)"questions"\s*:\s*\[', line):
+                    continue
+                try:
+                    record = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if isinstance(record, dict):
+                    recovered.observe_desktop_questions(record.get('type'), record.get('payload'))
+            if fingerprint(os.fstat(stream.fileno())) != original or fingerprint(self.path.stat()) != original:
                 return False
-        if discard_first:
-            data = data.partition(b'\n')[2]
-        for line in data.splitlines():
-            if not (b'"event_msg"' in line or b'"response_item"' in line):
-                continue
-            try:
-                record = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(record, dict):
-                self.observe_desktop_questions(record.get('type'), record.get('payload'))
+        self.async_questions = recovered.async_questions
         return True
 
     def read_record(self, item, position):
@@ -1085,12 +1196,13 @@ class SessionCache:
                     first = next((entry for entry in early.timeline if entry['kind'] == 'user'), None)
                     if first and first.get('automation'):
                         session.title = safe_text(' '.join(first['text'].split()), 4096)
-            if ('async_questions' not in state and is_desktop_session(session)
-                    and not is_subagent_session(session)):
-                # Older checkpoints have no question state. Recover recent prompts
-                # without invalidating the complete transcript index.
-                begin = max(0, offset - 512 * 1024)
-                session.recover_desktop_questions(begin, offset, discard_first=begin > 0)
+            async_upgrade = (data.get('async_question_schema_metadata') is not True
+                             and is_desktop_session(session) and not is_subagent_session(session))
+            if async_upgrade:
+                # Old parsers silently omitted valid native question shapes.
+                # Replay metadata to the exact checkpoint, keeping its full index.
+                if not session.recover_desktop_questions(0, offset, expected_stat=stat, reset=True):
+                    return None
             session.active_turns = set(data["active_turns"])
             if session.completed:
                 # Old checkpoints accumulated unmatched historical turn IDs
@@ -1099,6 +1211,7 @@ class SessionCache:
                 session.unkeyed_active = False
             session.duplicates = {k: (bytes.fromhex(v[0]), v[1]) for k, v in data["duplicates"].items()}
             session.caught_up = offset == stat.st_size
+            session.cache_async_question_upgrade_pending = async_upgrade
             session.cache_display_upgrade_pending = (data.get('question_reply_metadata') is not True
                                                      or data.get('bridge_provenance_bindings') is not True
                                                      or data.get('lazy_message_metadata') is not True)
@@ -1125,12 +1238,14 @@ class SessionCache:
             return
         previous = getattr(session, "cache_saved_offset", 0)
         elapsed = time.monotonic() - getattr(session, "cache_saved_at", 0)
+        upgrade_pending = (getattr(session, 'cache_display_upgrade_pending', False)
+                           or getattr(session, 'cache_async_question_upgrade_pending', False))
         checkpoint = (not previous or session.offset - previous >= 8 * 1024 * 1024
                       or elapsed >= 10
-                      or getattr(session, 'cache_display_upgrade_pending', False)
+                      or upgrade_pending
                       or (session.caught_up and not getattr(session, "cache_saved_caught_up", False))
                       or session.completed != getattr(session, "cache_saved_completed", None))
-        if (session.offset == previous and not getattr(session, 'cache_display_upgrade_pending', False)) or not checkpoint:
+        if (session.offset == previous and not upgrade_pending) or not checkpoint:
             return
         temporary = None
         try:
@@ -1150,6 +1265,7 @@ class SessionCache:
                     entry.update(text="", lazy=True)
                 timeline.append(entry)
             data = {"version": self.VERSION, "question_reply_metadata": True, "lazy_message_metadata": True,
+                    "async_question_schema_metadata": True,
                     "bridge_provenance_bindings": True,
                     "oversized_tool_output_metadata": True,
                     "incoming_messages_metadata": True, "worker_event_metadata": True, "automation_message_metadata": True, "path": str(session.path.resolve()),
@@ -1177,6 +1293,7 @@ class SessionCache:
             session.cache_saved_caught_up = session.caught_up
             session.cache_saved_completed = session.completed
             session.cache_display_upgrade_pending = False
+            session.cache_async_question_upgrade_pending = False
         except (OSError, ValueError, TypeError, OverflowError):
             pass  # A cache failure must never prevent reading authoritative history.
         finally:

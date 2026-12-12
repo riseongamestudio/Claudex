@@ -2,6 +2,84 @@
 
 ## Current continuation checkpoint
 
+### 025 candidate in progress — 13 December
+
+Installed PC is025; public release remains024 and Android023/code24. Overall goal
+is ACTIVE. No025 public release or new Relay activation has occurred. Live Relay
+is9fd/epoch43a9; installed worker023 SHA1bec00fe remains unchanged and Main's
+gateway39296/private WAL must be preserved. Do not wake native_approval_audit.
+
+There is NO reload HOLD. All earlier READY signals were explicitly released.
+Latest Main status is NOT_READY: LocalizationV15 native acceptance is running
+under retained exec39008. Publisher is building isolated officialTester AAB,
+Unity98328. FishSort/ABook were released to continue. Obtain entirely fresh
+checkpoints only after candidate/guard readiness; never interrupt their actors.
+
+025 lossless native async questions preserve original option order, duplicates,
+opaque IDs and whitespace without old artificial8/12/1500/500/16000 limits.
+The complete serialized UTF-8 Relay body is still bounded256KiB before POST/RPC.
+34 boundary tests and independent review passed; historical66question/55reply
+audit is fidelity evidence, not a new live approval proof. Cache migration adds
+one bounded streaming metadata replay to the exact old cached offset;11tests
+and independent review passed, preserving timeline/index and transactional
+identity checks. Main025 must be rebuilt after this migration.
+
+Frozen helper candidate927ab314acfb4b9622a34802d19d22910b7e58677035b05a3a38b88e2258996e
+is staged side by side under desktop-relay/native-question-fidelity-025, NOT
+active. Actual extracted frozen tests/isolated engine2770 pass-through passed;
+work/helper-lossless-025-validation.json. Candidate plan
+work/private/codex-reload-025-plan.json SHA
+c95f71d42c81f827dd48a08a5ded8071ad42b679f73085018dc996969e6b1acc
+is not the live plan. Environment/active registry remain unchanged. Old watchdog
+binding has stale PIDs/expired permits and MUST NOT be executed.
+
+Urgent worker capture repair is complete as a side-by-side artifact. Old023 limits each event96KiB,
+wholefile64MiB and100000lines. Exact completed Main UI original (SHA73b91c...,
+maxevent1134331bytes) now captures read-only with genuine identity. IAP original
+(SHAbf2399..., maxevent1096404bytes) also has22 native web_search rows with
+conflicting nested item.id keys; narrow lossless opaque compatibility passed
+independent source/artifact review and actual frozen capture of BOTH originals.
+Top-level identity/discriminator and rollout provenance
+stay strict. Output preflight/alias/rollback edge fixes passed independent
+review. No Main original/WAL/credentials/wrapper is changed; no worker rerun,
+registration/event/send. Installed versioned capture-only artifact is
+Programs/Cockdex/worker-tools/0.1.25-capture/CockdexWorker.exe SHA
+e9cff2452ffcfe3ddc9d90edfdaa4a4883fe432b9110b8e19317abc09df5b868.
+Main received exact supported recovery command; capture needs no restart.
+See docs/worker-capture-025.md and work/worker-capture025-install.json.
+Original installed023 remains1bec. Full025 source checks:98Python/33JS PASS;
+rebuilt main backend/discovery/native WebView2 smokes also PASS.
+
+Installed PC is now025 SHAea0927b6cb6ddb6f461fad12f9059c8cdaf8b5cecb7e522f1a2c5d4590d20d73,
+public release remains024 and Android023/code24. Cockdex-only authenticated quit
+and reopen succeeded; original Relay/registry/pairing/worker023 files were
+hash-preserved. Native original-root can_send is true; installed025 update API,
+complete354,995,248-byte root cache/schema marker and75ms detail readback passed.
+See work/windows-025-install.json and installed025-readback.json. No Codex restart.
+
+Main independently recovered BOTH completed production workers with the025
+capture-only CLI, then unchanged023 register/prepare/send/receipt. It observed
+and processed actual typed events631b78f5-ea1c-41db-82e2-8e5d59a3da09 and
+e436d3cf-8d9f-43b6-bf81-32dc22246ea2 in its active turn. No worker or gateway
+restart. Main proof: manager/WORKER_CAPTURE_025_MAIN_RECOVERY_PROCESSED.json.
+Main remains NOT_READY while UI leaf controller finishes. Publisher AAB/upload
+has now finished and its task is terminal; that does not imply other chats READY.
+
+Android gray WebView is reproduced with complete DOM and matching ADB/UiAutomation
+pixels. invalidate, layout, visual callback and visibility interventions failed
+to heal it. No production workaround was applied. A bounded test-only ancestor/
+fresh-WebView/native-control causal probe continues on owned emulator5558 only.
+See docs/android-startup-025.md. Installed tray behavior was not changed: isolated
+native menu feedback measured paint12.50ms/icon absent1.56ms before cleanup;
+this is not a physical Explorer-click/compositor timing claim.
+
+Before any reload, freeze source/artifact hashes and update this checkpoint,
+then fresh peer safety coordination, reviewed watchdog nonce/permit and actual
+new-owner/helper/epoch checks. Resume all held peers through supported Desktop
+followups. Remaining goal gaps stay explicit in completion-audit-024.md.
+
+### 024 deployed baseline
+
 PC0.1.24 is built, installed and publicly released (no Codex restart), source
 b4b09ed/tagv0.1.24. Android remains023/code24,
 unchanged signed APK. Exact installed PC SHA91d098c239b3918e927cc96fc505f6b5d16d7f66122076f24ba6fa1fd07fd05e;
