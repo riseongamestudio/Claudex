@@ -30,7 +30,12 @@ active. Actual extracted frozen tests/isolated engine2770 pass-through passed;
 work/helper-lossless-025-validation.json. Candidate plan
 work/private/codex-reload-025-plan.json SHA
 c95f71d42c81f827dd48a08a5ded8071ad42b679f73085018dc996969e6b1acc
-is not the live plan. Environment/active registry remain unchanged. Old watchdog
+has now been atomically selected for NEXT launch in the live plan/Userenv,
+after independent staging+rollback review. The live9fd/epoch43a9 registry and
+old helper remain hash-identical. Current process still inherits9fd; new launch
+must verify actual927/features. Source checkpointc534574. Exact e1e8before-plan
+backup and rollback script are work/private/codex-reload-025-before-plan.json
+and stage_helper_025.py --rollback. No close/reopen/peerHOLD occurred. Old watchdog
 binding has stale PIDs/expired permits and MUST NOT be executed.
 
 Urgent worker capture repair is complete as a side-by-side artifact. Old023 limits each event96KiB,

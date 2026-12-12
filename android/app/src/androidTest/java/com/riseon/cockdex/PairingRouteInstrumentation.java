@@ -37,6 +37,14 @@ public final class PairingRouteInstrumentation extends Instrumentation {
     private static boolean same(Object left, Object right) { return left == null ? right == null : left.equals(right); }
 
     @Override public void onStart() {
+        if(arguments!=null && "true".equals(arguments.getString("startup_resume_host_qa"))) {
+            new StartupResumeFixture(this,true).run();
+            return;
+        }
+        if(arguments!=null && "true".equals(arguments.getString("startup_resume_qa"))) {
+            new StartupResumeFixture(this).run();
+            return;
+        }
         if(arguments!=null && "true".equals(arguments.getString("uiux_perf_qa"))) {
             new UiuxPerfFixture(this).run();
             return;

@@ -54,6 +54,13 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'desktop-permission-hook.ps1') -
 if (Test-Path -LiteralPath (Join-Path $repoRoot 'docs')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot 'docs') -Destination $outputFolder -Recurse -Force
 }
+$bridgeSource = Join-Path $repoRoot 'integrations\bridge-claude-codex'
+if (-not (Test-Path -LiteralPath (Join-Path $bridgeSource 'scripts\install.mjs'))) {
+    throw 'Vendored bridge installer is missing; do not ship a partial Windows package.'
+}
+$integrationFolder = Join-Path $outputFolder 'integrations'
+New-Item -ItemType Directory -Path $integrationFolder -Force | Out-Null
+Copy-Item -LiteralPath $bridgeSource -Destination $integrationFolder -Recurse -Force
 if (Test-Path -LiteralPath (Join-Path $repoRoot 'LICENSE')) {
     Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $outputFolder
 }
