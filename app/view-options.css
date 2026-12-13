@@ -20,6 +20,8 @@
 .view-options-fields>details{min-width:0}
 .view-options-display:empty{display:none}.view-options-display:not(:empty){display:grid;grid-template-columns:auto minmax(0,1fr);align-items:end;gap:12px;margin-bottom:17px;padding-bottom:17px;border-bottom:1px solid var(--border)}
 .view-options-display>.view-options-direction{width:auto;min-width:36px;min-height:36px;margin:0;padding:6px 10px;border:1px solid var(--border-strong);border-radius:var(--radius-control);font-size:17px}
+.view-options-display>.view-options-sort,.view-options-display>.view-options-density{grid-column:1/-1}
+.view-options-display:has(>.view-options-direction)>.view-options-density{grid-column:2}
 .view-options-panel .accounts-filter-fields{padding:0;grid-template-columns:minmax(0,1fr)}
 .view-options-panel .accounts-clear-filters{margin-top:2px}
 .view-options-panel .chat-filters{border:0;background:none;padding:0;margin:0}
@@ -27,9 +29,9 @@
 .view-options-panel .chat-filter-fields{display:grid;grid-template-columns:minmax(0,1fr);padding:0}
 .view-options-panel .chat-filter-fields>label{grid-template-columns:minmax(0,1fr)!important;gap:6px!important;font-size:11px}
 @media(max-width:760px){
- .view-options.view-options{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) auto;gap:7px;margin:0 0 12px;height:36px;min-height:36px}
+ .view-options.view-options{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;margin:0 0 12px;height:36px;min-height:36px}
  .view-options.view-options>label{display:block;min-width:0}
- .view-options.view-options>.view-options-direction,.view-options.view-options>.view-options-density{display:none}
+ .view-options.view-options>.view-options-sort,.view-options.view-options>.view-options-direction,.view-options.view-options>.view-options-density{display:none}
  .view-options.view-options select{width:100%;max-width:none;height:36px;min-height:36px;padding:7px 21px 7px 9px;font-size:12px}
  .view-options.view-options>.view-options-filter{height:36px;min-height:36px;padding:7px 9px}
  .view-options-count{display:none!important}

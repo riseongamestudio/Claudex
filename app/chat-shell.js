@@ -576,17 +576,21 @@
  try{overviewView=localStorage.getItem('monitor-overview-view')||overviewView;overviewDensity=localStorage.getItem('monitor-overview-density')||overviewDensity;}catch{}
  if(!['wall','rows','split'].includes(overviewView))overviewView='wall';
  if(!['compact','medium','full'].includes(overviewDensity))overviewDensity='medium';
- function overviewIsSplit(){return activePage==='overview'&&settings.view==='split';}
+ function overviewIsSplit(){return activePage==='overview'&&settings.view==='split'&&!mobile();}
+ function overviewViewValue(){return mobile()&&settings.view==='split'?'rows':settings.view;}
  function layoutOverview(){
   const shown=activePage==='overview',workspace=by('workspace'),split=overviewIsSplit();
   if(shown){
+   // Display the effective phone mode without overwriting the desktop preference.
+   setHidden(by('view').querySelector('option[value="split"]'),mobile());
+   by('view').value=overviewViewValue();
    if(searchLabel.parentElement!==overviewOptions.filterBody){
     overviewOptions.filterBody.prepend(searchLabel,...['status','group','window','source'].map(id=>by(id).closest('label')));
-    overviewOptions.root.prepend(by('view').closest('label'),by('sort').closest('label'));
+    overviewOptions.root.prepend(by('view').closest('label'));
     const identity=document.getElementById('chat-identity-filters');identityPanelOpen=!!identity?.open;
    }
-   const density=by('density').closest('label'),densityHost=mobile()?overviewOptions.displayBody:overviewOptions.root;
-   if(density.parentElement!==densityHost){if(mobile())densityHost.append(density);else densityHost.insertBefore(density,overviewOptions.button);}
+   const displayHost=mobile()?overviewOptions.displayBody:overviewOptions.root;
+   for(const name of ['sort','density']){const field=by(name).closest('label');if(field.parentElement!==displayHost){if(mobile())displayHost.append(field);else displayHost.insertBefore(field,overviewOptions.button);}}
    setAttribute(by('search'),'placeholder','Tìm phiên, dự án, tài khoản…');
   }else if(searchLabel.parentElement===overviewOptions.filterBody){
    overviewOptions.close();
@@ -717,7 +721,7 @@
   if(keyboard){const target=document.activeElement;if(target?.closest('.control-request,.control-login,.control-create'))requestAnimationFrame(()=>{if(document.activeElement===target&&target.isConnected)target.scrollIntoView?.({block:'center',behavior:'auto'});});}
  }
  function breakpoint(){app.classList.remove('sidebar-open');content.inert=false;
-  if(mobile())sidebar(false,false);else{let collapsed=false;try{collapsed=localStorage.getItem('monitor-sidebar-collapsed')==='true';}catch{}sidebar(!collapsed,false);}viewport();}
+  if(mobile())sidebar(false,false);else{let collapsed=false;try{collapsed=localStorage.getItem('monitor-sidebar-collapsed')==='true';}catch{}sidebar(!collapsed,false);}if(activePage==='overview'){if(data)renderOverview();else layoutOverview();}viewport();}
  window.visualViewport?.addEventListener('resize',viewport);window.addEventListener('resize',viewport);
  window.screen?.orientation?.addEventListener?.('change',viewport);
  const selectionReply=document.createElement('button');selectionReply.type='button';selectionReply.className='selection-reply';selectionReply.textContent='Trả lời đoạn này';selectionReply.hidden=true;document.body.append(selectionReply);let selectedExcerpt='';
@@ -819,7 +823,7 @@
    try{
     closeDialog(updatesDialog);if(state.overlay!=='agents'&&!(state.overlay==='options'&&state.parentOverlay==='agents'))closeDialog(agentDialog);for(const panel of document.querySelectorAll('.view-options-panel[open]'))panel.querySelector('.view-options-close')?.click();sidebar(mobile()?false:!snapshot.sidebarCollapsed,false);
     if(!['pair','create'].includes(state.overlay))window.monitorControl?.closeModal?.();
-    if(snapshot.settings){Object.assign(settings,snapshot.settings);for(const name of ['search','view','density','status','group','sort','window','source'])if(by(name)&&Object.hasOwn(settings,name))by(name).value=settings[name];}
+    if(snapshot.settings){Object.assign(settings,snapshot.settings);for(const name of ['search','view','density','status','group','sort','window','source'])if(by(name)&&Object.hasOwn(settings,name))by(name).value=name==='view'&&state.route.page==='overview'?overviewViewValue():settings[name];}
     overviewView=snapshot.overviewView||overviewView;overviewDensity=snapshot.overviewDensity||overviewDensity;
     for(const [name,value]of Object.entries(snapshot.filters||{})){const control=by('chat-filter-'+name);if(control&&control.value!==value){control.value=value;control.dispatchEvent(new Event('change',{bubbles:true}));}}
     const id=state.route.selection||'',changed=selection!==id;
@@ -878,7 +882,7 @@
  }
  settings.view='split';settings.density='compact';if(!Object.hasOwn(savedToolbar,'status'))settings.status='all';
  for(const key of ['view','group','status','density'])by(key).value=settings[key];
- window.chatShell={update,select,detailRendered,requestDetail,choose,selectedContext:()=>{const session=activePage==='tasks'?currentSession():null;return session?.cwd?{cwd:session.cwd,project:session.project||''}:null;}};
+ window.chatShell={update,select,detailRendered,requestDetail,choose,overviewIsSplit,selectedContext:()=>{const session=activePage==='tasks'?currentSession():null;return session?.cwd?{cwd:session.cwd,project:session.project||''}:null;}};
  initializeBrand();
  searchBox(!!settings.search,false);
  if(window.monitorControl)control=window.monitorControl.getState();rebuildKnown();breakpoint();

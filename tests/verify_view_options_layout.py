@@ -55,7 +55,7 @@ def run():
                 if value['mobile']:
                     assert value['height'] <= 52 and value['rootHeight'] <= 40, value
                     assert not value['wrapped'], value
-                    assert len(value['inline']) == 3, value
+                    assert len(value['inline']) == 2, value
                 results.append(value)
         window.evaluate_js("""OptionsTest.setPage('overview');document.querySelector('.overview-toolbar .view-options-filter').click();""")
         time.sleep(.2)

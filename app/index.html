@@ -862,7 +862,7 @@ function place(parent,child,index){
 function renderCollection(data,targetCollection=null){
  if(window.chatShell&&!targetCollection){window.chatShell.update(data);return;}
  const collection=targetCollection||$('collection'),overviewScroll=targetCollection?.closest('.overview-content');
- const scrollport=overviewScroll?(settings.view==='split'?collection.parentElement:overviewScroll):(settings.view==='split'?collection:$('workspace'));
+ const scrollport=overviewScroll?(window.chatShell?.overviewIsSplit?.()?collection.parentElement:overviewScroll):(settings.view==='split'?collection:$('workspace'));
  const oldTop=scrollport.scrollTop,scrollY=window.scrollY;
  const {sessions,groups,hidden}=visibleGroups(data,settings),liveGroups=new Set(),liveCards=new Set();
  // Read geometry for all changed feeds first. Mutating one card and then
@@ -1054,7 +1054,7 @@ async function refresh(forceCatalog=false){
    renderState(data);window.CockdexStartup?.complete();
   }
   const work=[];
-  const active=overlayId?views.overlay:['tasks','overview'].includes(activePage)&&settings.view==='split'&&selected?views.panel:null;
+  const active=overlayId?views.overlay:(activePage==='tasks'||activePage==='overview'&&window.chatShell?.overviewIsSplit?.())&&settings.view==='split'&&selected?views.panel:null;
   if(active&&!window.monitorControl?.owns(active.id)){const id=active.id,s=data.sessions.find(s=>s.id===id),key=JSON.stringify([id,settings.window,active.offset,s?.entries_seen,s?.status,s?.requests,s?.tokens,s?.errors,s?.pending_calls,Math.floor(Date.now()/3000)]);
    if(active.requestKey!==key||!active.signature)work.push(requestDetail(active,key));
   }

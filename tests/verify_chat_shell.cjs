@@ -582,6 +582,37 @@ async function preservedStateRoutes(){
   assert.equal(w.location.hash,'','a settings action is never swallowed by the route ownership shortcut');
  }finally{dom.window.close();}
 }
+async function mobileOverviewSplitRegression(){
+ const {dom,w,mobile}=setup(true,'http://127.0.0.1:8765/','',{'monitor-overview-view':'split'});
+ try{
+  const d=w.document;w.fetch=()=>new Promise(()=>{});
+  w.eval(fs.readFileSync(root+'chat-filters.js','utf8'));w.chatShell.update(structuredClone(base));
+  const overview=d.getElementById('overview-workspace'),workspace=d.getElementById('workspace'),content=overview.querySelector('.overview-content');
+  const view=d.getElementById('view'),sort=d.getElementById('sort'),density=d.getElementById('density'),options=overview.querySelector('.view-options-filter'),panel=d.getElementById(options.getAttribute('aria-controls'));
+  assert.equal(view.value,'rows','phone controls describe the effective list mode');assert.equal(w.T.settings.view,'split','the raw desktop preference remains unchanged');assert(view.querySelector('option[value="split"]').hidden,'phone menu does not offer an unavailable split layout');
+  assert.equal(w.localStorage.getItem('monitor-overview-view'),'split');assert.equal(w.chatShell.overviewIsSplit(),false);
+  assert(!content.classList.contains('split'));assert(workspace.hidden);assert(!overview.contains(workspace),'mobile overview has no empty detail/welcome panel');
+  assert.equal(overview.querySelector('#shell-welcome-new'),null,'mobile overview has no redundant new-chat CTA');
+  assert(panel.contains(sort)&&panel.contains(density),'mobile sorting and density live in the shared options sheet');
+  assert(!overview.querySelector('.view-options').contains(sort));
+  options.click();const optionsPopped=new Promise(resolve=>w.addEventListener('popstate',resolve,{once:true}));panel.querySelector('.view-options-close').click();await optionsPopped;await navigationIdle(w);
+  assert.equal(view.value,'rows','unchanged-layer restore keeps the effective phone mode rather than selecting a hidden split option');assert.equal(w.T.settings.view,'split');assert(view.querySelector('option[value="split"]').hidden);
+  Object.assign(w.T.settings,{search:'Build',sort:'title'});d.getElementById('search').value='Build';sort.value='title';sort.dispatchEvent(new w.Event('change',{bubbles:true}));
+  const project=d.getElementById('chat-filter-project');project.value='value:d:/project';project.dispatchEvent(new w.Event('change',{bubbles:true}));content.scrollTop=327;
+  const row=overview.querySelector('[data-session="'+ids.a+'"]');assert(row);row.click();
+  assert(overview.hidden,'mobile overview row opens the dedicated conversation page');assert.equal(w.T.getSelected(),ids.a);assert.equal(w.location.hash,'#s='+ids.a);
+  const popped=new Promise(resolve=>w.addEventListener('popstate',resolve,{once:true}));w.history.back();await popped;await navigationIdle(w);
+  assert(!overview.hidden);assert(workspace.hidden);assert.equal(content.scrollTop,327);assert.equal(w.T.settings.search,'Build');assert.equal(sort.value,'title');assert.equal(project.value,'value:d:/project');
+  assert.equal(w.localStorage.getItem('monitor-overview-view'),'split','mobile navigation never overwrites the desktop preference');
+  mobile(false);assert.equal(w.chatShell.overviewIsSplit(),true);assert.equal(view.value,'split');assert(!view.querySelector('option[value="split"]').hidden);assert(content.classList.contains('split'));assert(content.contains(workspace));assert(!workspace.hidden);
+  assert.equal(sort.closest('.view-options'),overview.querySelector('.view-options'));assert.equal(density.closest('.view-options'),overview.querySelector('.view-options'));
+  const order=[...overview.querySelector('.view-options').children].filter(element=>element.tagName==='LABEL').map(label=>label.querySelector('select')?.id);
+  assert.deepEqual(order,['view','sort','density'],'desktop toolbar restores view/sort/density ordering');
+  const selected=overview.querySelector('[data-session="'+ids.a+'"]');selected.click();assert(!overview.hidden,'desktop split keeps row selection in the overview');
+  mobile(true);assert.equal(w.chatShell.overviewIsSplit(),false);assert(workspace.hidden);assert(!overview.contains(workspace));assert(panel.contains(sort)&&panel.contains(density));
+  assert.equal(w.localStorage.getItem('monitor-overview-view'),'split');
+ }finally{dom.window.close();}
+}
 async function unchangedOverlayRestoreRegression(){
  const move=async(w,direction)=>{const popped=new Promise(resolve=>w.addEventListener('popstate',resolve,{once:true}));w.history[direction]();await popped;await navigationIdle(w);};
  for(const mobile of [false,true]){
@@ -880,4 +911,4 @@ async function mediumCardHistory(){
   assert.deepEqual(requests,['tail','4','2'],'reaching the beginning stops pagination');
  }finally{dom.window.close();}
 }
-baseRegressions().then(keyboardAnswerRegression).then(dialogBackdropRegression).then(viewportLayoutRegression).then(settingsUpdates).then(nativeAndroidUpdates).then(platformUpdateRegressions).then(agentPanel).then(threadToolsRegression).then(agentViewOptionsRegression).then(requestPanelRaceRegression).then(notificationPreferences).then(navigationTransitions).then(preservedStateRoutes).then(unchangedOverlayRestoreRegression).then(fullControllerIntegration).then(mediumCardHistory).then(()=>console.log('PASS chat shell: browser/native route Back restores exact overview/filter/scroll, unchanged overlay close skips page renders while retaining draft/focus/selection, dialog padding/backdrop, rotation and IME baseline, Agent panel/child navigation, per-platform SemVer APK updates, notification preferences, stable rendering and controller integration.')).catch(error=>{console.error(error);process.exitCode=1;});
+baseRegressions().then(keyboardAnswerRegression).then(dialogBackdropRegression).then(viewportLayoutRegression).then(settingsUpdates).then(nativeAndroidUpdates).then(platformUpdateRegressions).then(agentPanel).then(threadToolsRegression).then(agentViewOptionsRegression).then(requestPanelRaceRegression).then(notificationPreferences).then(navigationTransitions).then(preservedStateRoutes).then(mobileOverviewSplitRegression).then(unchangedOverlayRestoreRegression).then(fullControllerIntegration).then(mediumCardHistory).then(()=>console.log('PASS chat shell: mobile overview list-only with preserved desktop split/filter/scroll and options fields, browser/native route Back restoration, unchanged overlay close skips page renders while retaining draft/focus/selection, dialog padding/backdrop, rotation and IME baseline, Agent panel/child navigation, per-platform SemVer APK updates, notification preferences, stable rendering and controller integration.')).catch(error=>{console.error(error);process.exitCode=1;});

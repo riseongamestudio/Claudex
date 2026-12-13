@@ -39,5 +39,10 @@ vm.createContext(context);vm.runInContext(html.slice(start,end)+'\nglobalThis.ru
  context.epoch++;const rendered=renders.length;release();await pending;gate=null;assert.equal(renders.length,rendered,'Stale epoch replaced current catalog');
  await context.runRefresh();assert.equal(requests.length,count+1,'Queued explicit refresh was lost after selection race');
  assert(/await refresh\(true\)/.test(html),'Manual refresh button does not request immediate catalog');
+ context.activePage='overview';context.settings.view='split';context.window.chatShell.overviewIsSplit=()=>false;
+ const hiddenDetailCount=details.length;now+=3000;await context.runRefresh(true);
+ assert.equal(details.length,hiddenDetailCount,'Mobile list-only overview must not fetch its hidden selected detail');
+ context.window.chatShell.overviewIsSplit=()=>true;now+=3000;await context.runRefresh(true);
+ assert.equal(details.length,hiddenDetailCount+1,'Desktop split overview still refreshes its visible selected detail');
  console.log('PASS catalog polling: selected detail3s/outside filter, catalog9s, loading does not accelerate hidden catalog, immediate manual/source/window/selection/overview, no hidden histories/render or overlapping/stale responses');
 })().catch(error=>{console.error(error);process.exitCode=1;});

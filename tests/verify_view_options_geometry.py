@@ -44,17 +44,18 @@ def run():
                 assert max(node['top'] for node in fields)-min(node['top'] for node in fields)<1,report
                 assert all(abs(node['height']-expected)<1 for node in fields),report
                 if report['mobile']:
-                    assert [node['kind'] for node in fields]==['view','sort','filter'],report
+                    assert [node['kind'] for node in fields]==['view','filter'],report
                     assert abs(row['height']-36)<1,report
-            for kind in ['view','sort','filter']:
+            for kind in (['view','filter'] if report['mobile'] else ['view','sort','filter']):
                 first=next(node for node in report['rows'][0]['controls'] if node['kind']==kind)
                 second=next(node for node in report['rows'][1]['controls'] if node['kind']==kind)
                 assert first['font']==second['font'],report
             results.append(report)
         window.evaluate_js('fixtureOptions.open()')
         window.evaluate_js('fixtureOptions.panel.getAnimations().forEach(animation=>animation.finish())')
-        modal=window.evaluate_js("""(() => {const node=fixtureOptions.panel,b=node.getBoundingClientRect();return {open:node.open,bottom:b.bottom,height:b.height,viewport:innerHeight,density:node.contains(document.querySelector('#fixture-density'))};})()""")
-        assert modal['open'] and modal['density'] and abs(modal['bottom']-modal['viewport'])<1,modal
+        modal=window.evaluate_js("""(() => {const node=fixtureOptions.panel,b=node.getBoundingClientRect(),sort=document.querySelector('#fixture-sort'),s=sort.getBoundingClientRect();return {open:node.open,bottom:b.bottom,height:b.height,viewport:innerHeight,density:node.contains(document.querySelector('#fixture-density')),sort:node.contains(sort),sortWidth:s.width,panelWidth:b.width};})()""")
+        assert modal['open'] and modal['density'] and modal['sort'] and abs(modal['bottom']-modal['viewport'])<1,modal
+        assert modal['sortWidth']>=modal['panelWidth']-45,modal
         window.evaluate_js('fixtureOptions.close()')
     except Exception as error:errors.append(str(error))
     finally:window.destroy()

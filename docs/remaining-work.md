@@ -1,5 +1,11 @@
 # Cockdex verification status, 2026-12-12
 
+Current verification is maintained in [the completion audit](completion-audit-025.md).
+Windows028 is installed and Android remains025; the older release/restart notes
+below are historical. Optional worker ingress is currently OFF for provider
+compatibility, and the Android input/gray-render investigations remain open.
+Do not infer a pending restart or current worker compatibility from this history.
+
 The complete phone-message audit is now in [request audit](request-audit-2026-12-12.md):
 29 original relayed phone messages,22 requirement groups, exact quotes and source
 lines, individual status/evidence/limits. This is the pending-requirements index;
