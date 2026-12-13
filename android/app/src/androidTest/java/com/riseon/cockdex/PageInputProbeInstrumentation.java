@@ -3,6 +3,8 @@ package com.riseon.cockdex;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -31,6 +33,11 @@ public final class PageInputProbeInstrumentation extends Instrumentation {
     private boolean installAttempted;
     private boolean installed;
     private int pollIntervalMs = 200;
+    private boolean sampleWindowPixels;
+    private PageWindowPixelSampler windowSampler;
+    private JSONObject windowBaselineGeometry;
+    private Rect windowSampleRect;
+    private boolean windowSampled;
     private volatile boolean closed;
 
     private static final class ProbeFailure extends RuntimeException {
@@ -101,10 +108,22 @@ public final class PageInputProbeInstrumentation extends Instrumentation {
             if(dialog?.open){const r=dialog.getBoundingClientRect();
               for(const [x,y] of [[8,8],[innerWidth-8,8],[8,innerHeight-8],[innerWidth-8,innerHeight-8]])
                 if(x>=0&&y>=0&&(x<r.left||x>r.right||y<r.top||y>r.bottom)){outside={x,y};break;}}
+            let windowProbe=null;
+            if(WINDOW_SAMPLE_ENABLED){
+              const width=Math.min(430,innerWidth-32),left=(innerWidth-width)/2;
+              const css=getComputedStyle(dialog),rawColor=css.backgroundColor;
+              const channels=rawColor.startsWith('rgb(')||rawColor.startsWith('rgba(')?rawColor.slice(rawColor.indexOf('(')+1,-1).split(',').map(Number):[];
+              const color=(channels.length===3||channels.length===4&&channels[3]===1)&&channels.every(Number.isFinite)?channels.slice(0,3):null;
+              const r=dialog.open?dialog.getBoundingClientRect():null;
+              windowProbe={sampleLeftCss:left+4,sampleCenterYCss:innerHeight/2,
+                viewportOffsetLeft:visualViewport?.offsetLeft||0,viewportOffsetTop:visualViewport?.offsetTop||0,
+                viewportScale:visualViewport?.scale||1,expectedRgb:color,
+                modal:r?{left:r.left,top:r.top,right:r.right,bottom:r.bottom,paddingLeft:parseFloat(css.paddingLeft),opacity:parseFloat(css.opacity),animating:dialog.getAnimations().some(a=>a.playState==='running'||a.pending)}:null};
+            }
             return {...state(),performanceTimeOriginMs:finite(performance.timeOrigin),
               performanceNowMs:finite(performance.now()),wallEpochMs:finite(Date.now()),
               viewportWidth:finite(innerWidth),viewportHeight:finite(innerHeight),devicePixelRatio:finite(devicePixelRatio),
-              targets:{settingsButton:point(document.getElementById('shell-settings')),
+              ...(WINDOW_SAMPLE_ENABLED?{windowProbe}:{}),targets:{settingsButton:point(document.getElementById('shell-settings')),
                 sidebarOpen:point(document.getElementById('sidebar-open')),settingsBackdrop:outside,
                 settingsClose:point(document.querySelector('#shell-settings-dialog .settings-heading button'))},
               ...(full?{events:p.events.slice(0,64),longTasks:p.longTasks.slice(0,64),
@@ -138,8 +157,12 @@ public final class PageInputProbeInstrumentation extends Instrumentation {
     }
 
     private JSONObject state(boolean full) throws Exception {
+        final long dispatchedAt = SystemClock.uptimeMillis();
         JSONObject value = eval("(()=>{const p=window['" + KEY + "'];return p&&p.owner===" + ownerStamp
             + "?p.read(" + full + "):{probeMissing:true};})()", false);
+        final long returnedAt = SystemClock.uptimeMillis();
+        if (sampleWindowPixels) value.put("javaEvalInterval", new JSONObject()
+            .put("dispatchUptimeMs", dispatchedAt).put("callbackObservedUptimeMs", returnedAt));
         if (value.optBoolean("probeMissing")) throw new ProbeFailure("probeMissing");
         if (value.optBoolean("routeMismatch")) throw new ProbeFailure("routeMismatch");
         long geometryBudget = Math.min(3000, Math.min(deadline, evaluationDeadline) - SystemClock.uptimeMillis());
@@ -160,12 +183,54 @@ public final class PageInputProbeInstrumentation extends Instrumentation {
                 value.put("nativeWebScreenLeft", xy[0]).put("nativeWebScreenTop", xy[1])
                     .put("nativeWebWidth", web.getWidth()).put("nativeWebHeight", web.getHeight())
                     .put("cssToNativeScale", scale).put("javaClock", clock());
+                if (sampleWindowPixels) {
+                    int[] inside = new int[2];web.getLocationInWindow(inside);
+                    value.put("nativeWebWindowLeft", inside[0]).put("nativeWebWindowTop", inside[1]);
+                }
             } catch (Exception error) { value.remove("targets"); }
             finally { done.countDown(); }
         });
         if (!done.await(geometryBudget, TimeUnit.MILLISECONDS))
             throw new ProbeFailure("nativeGeometryTimeout");
         return value;
+    }
+
+    private void prepareWindowSampler(Activity activity, JSONObject initial) throws Exception {
+        JSONObject p = initial.getJSONObject("windowProbe");
+        if (p.getDouble("viewportScale") != 1 || p.getDouble("viewportOffsetLeft") != 0
+                || p.getDouble("viewportOffsetTop") != 0) throw new ProbeFailure("unsupportedVisualViewport");
+        double scale = initial.getDouble("cssToNativeScale");
+        int x = (int) Math.round(p.getDouble("sampleLeftCss") * scale);
+        int y = (int) Math.round(p.getDouble("sampleCenterYCss") * scale) - 16;
+        if (x < 0 || y < 0 || x + 32 > initial.getInt("nativeWebWidth")
+                || y + 32 > initial.getInt("nativeWebHeight")) throw new ProbeFailure("invalidWindowTile");
+        windowSampleRect = new Rect(x, y, x + 32, y + 32);
+        Rect inWindow = new Rect(windowSampleRect), onScreen = new Rect(windowSampleRect);
+        inWindow.offset(initial.getInt("nativeWebWindowLeft"), initial.getInt("nativeWebWindowTop"));
+        onScreen.offset(initial.getInt("nativeWebScreenLeft"), initial.getInt("nativeWebScreenTop"));
+        windowBaselineGeometry = initial;
+        windowSampler = new PageWindowPixelSampler(this, activity, web, inWindow, onScreen,
+            Math.min(deadline, SystemClock.uptimeMillis() + 30000));
+        report.put("windowPixelBaseline", windowSampler.captureBaseline());
+    }
+
+    private int validateWindowTile(JSONObject current) throws Exception {
+        for (String field : new String[]{"nativeWebScreenLeft", "nativeWebScreenTop", "nativeWebWindowLeft",
+                "nativeWebWindowTop", "nativeWebWidth", "nativeWebHeight", "viewportWidth", "viewportHeight", "cssToNativeScale"})
+            if (current.getDouble(field) != windowBaselineGeometry.getDouble(field)) throw new ProbeFailure("windowGeometryChanged");
+        JSONObject p = current.getJSONObject("windowProbe"), m = p.getJSONObject("modal");
+        if (m.optBoolean("animating") || m.getDouble("opacity") != 1) throw new ProbeFailure("windowModalNotSettled");
+        if (p.getDouble("viewportScale") != 1 || p.getDouble("viewportOffsetLeft") != 0
+                || p.getDouble("viewportOffsetTop") != 0) throw new ProbeFailure("visualViewportChanged");
+        double scale = current.getDouble("cssToNativeScale");
+        double left = windowSampleRect.left / scale, right = windowSampleRect.right / scale;
+        double top = windowSampleRect.top / scale, bottom = windowSampleRect.bottom / scale;
+        if (!(left >= m.getDouble("left") + 2 && right <= m.getDouble("left") + m.getDouble("paddingLeft") - 1
+                && top >= m.getDouble("top") + 24 && bottom <= m.getDouble("bottom") - 24))
+            throw new ProbeFailure("windowTileNotBlankModalPadding");
+        JSONArray rgb = p.getJSONArray("expectedRgb");
+        if (rgb.length() != 3) throw new ProbeFailure("invalidExpectedWindowColor");
+        return Color.rgb(rgb.getInt(0), rgb.getInt(1), rgb.getInt(2));
     }
 
     private void status(String stage, JSONObject value) throws Exception {
@@ -179,6 +244,7 @@ public final class PageInputProbeInstrumentation extends Instrumentation {
         // A second fixed cadence tests whether frequent geometry reads perturb
         // presentation. Arbitrary timings are not accepted by this fixture.
         if (arguments != null && "6000".equals(arguments.getString("probe_poll_ms"))) pollIntervalMs = 6000;
+        sampleWindowPixels = arguments != null && "1".equals(arguments.getString("probe_window_pixels"));
         start();
     }
 
@@ -188,7 +254,7 @@ public final class PageInputProbeInstrumentation extends Instrumentation {
         evaluationDeadline = deadline;
         ownerStamp = SystemClock.uptimeMillis();
         try {
-            report.put("startedClock", clock()).put("pollIntervalMs", pollIntervalMs).put("messagesSent", 0).put("answersSent", 0)
+            report.put("startedClock", clock()).put("pollIntervalMs", pollIntervalMs).put("windowPixelsRequested", sampleWindowPixels).put("messagesSent", 0).put("answersSent", 0)
                 .put("appHandlersPatched", false).put("domStyleChanged", false).put("pixelCommitMeasured", false);
             getTargetContext().startActivity(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             Activity activity = monitor.waitForActivityWithTimeout(15000);
@@ -221,12 +287,14 @@ public final class PageInputProbeInstrumentation extends Instrumentation {
             if (!loaded) throw new ProbeFailure("pageNotReady");
             evaluationDeadline = deadline;
             installAttempted = true;
-            JSONObject installation = eval(INSTALL.replace("OWNER_STAMP", Long.toString(ownerStamp)), false);
+            JSONObject installation = eval(INSTALL.replace("OWNER_STAMP", Long.toString(ownerStamp))
+                .replace("WINDOW_SAMPLE_ENABLED", Boolean.toString(sampleWindowPixels)), false);
             installed = installation.optBoolean("installed");
             if (installation.optBoolean("routeMismatch")) throw new ProbeFailure("routeMismatch");
             if (!installed) throw new ProbeFailure("namespaceCollision");
             JSONObject initial = state(false);
             if (initial.optBoolean("settingsOpen")) throw new ProbeFailure("settingsInitiallyOpen");
+            if (sampleWindowPixels) prepareWindowSampler(activity, initial);
             report.put("readyClock", clock());status("READY", initial);
             boolean sawOpen = false, completed = false;
             String previous = "";
@@ -235,6 +303,20 @@ public final class PageInputProbeInstrumentation extends Instrumentation {
             while (SystemClock.uptimeMillis() < pollDeadline) {
                 JSONObject current = state(false);
                 boolean open = current.optBoolean("settingsOpen");
+                JSONObject modalSample = current.optJSONObject("windowProbe");
+                JSONObject modalGeometry = modalSample == null ? null : modalSample.optJSONObject("modal");
+                if (open && sampleWindowPixels && !windowSampled && modalGeometry != null
+                        && !modalGeometry.optBoolean("animating") && modalGeometry.optDouble("opacity") == 1) {
+                    if (pollDeadline - SystemClock.uptimeMillis() < 4500) throw new ProbeFailure("insufficientWindowSamplingPhaseBudget");
+                    windowSampled = true;
+                    report.put("windowOpenRead", current);
+                    report.put("windowPixelObservation", windowSampler.observeOpen(validateWindowTile(current)));
+                    JSONObject after = state(false); // Revalidate route/document and geometry before accepting the tile result.
+                    validateWindowTile(after);
+                    report.put("windowPixelPostValidated", true);
+                    status("WINDOW_SAMPLE_DONE", after);
+                    current = after;
+                }
                 // State can change before a sliding drawer's target is visible.
                 // Publish settled target changes even when open flags stay equal.
                 String signature = open + ":" + current.optBoolean("sidebarOpen")
@@ -257,6 +339,7 @@ public final class PageInputProbeInstrumentation extends Instrumentation {
             }
             catch (Exception ignored) {}
         } finally {
+            if (windowSampler != null) try { report.put("windowPixelRetirement", windowSampler.retire()); } catch (Exception ignored) {}
             evaluationDeadline = deadline;
             if (installed) try { report.put("finalState", state(true)); } catch (Exception ignored) {}
             closed = true;

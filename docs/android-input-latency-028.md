@@ -153,3 +153,58 @@ capture under a source-equivalent page/load. Repeating the same tap trials or
 shipping a speculative redraw/layer workaround would not identify that cause.
 This remains separate from API36.1/provider159 gray-WebView investigation and
 current worker-provider compatibility.
+
+## Bounded Window/composed-pixel follow-up (029)
+
+A later test-only opt-in adds a fixed32×32 physical-pixel tile in verified blank
+Settings padding. The baseline is captured before input; the tile is accepted
+only after the real dialog is opaque and its entrance animation has finished.
+CSS/viewport-to-native Window/screen offsets are validated before and after the
+observation, along with the existing exact route/document/owner fences. No app
+style, handler, layer or renderer setting is changed.
+
+The finite schedule permits at most eight Window PixelCopy requests, one
+UiAutomation composed screenshot and one conditional visual-state request. It
+first samples the Window, then brackets one composed screenshot with two Window
+copies. Only unchanged baseline pixels on both paths permit the explicitly
+labelled visual-state intervention. All bitmaps stay in RAM and are recycled;
+only numeric aggregates for the blank tile leave the sampler. No full-screen
+bitmap, text, OCR or PNG is saved. RGB tolerance3 and flat-tile range6 were
+declared before runtime, with non-overlapping baseline/expected classes.
+
+One trial on the existing owned API34 device completed:
+
+- Baseline tile was uniformly32/33/36; the opaque modal target was39/41/45.
+  All five post-open Window samples and the one composed sample matched the
+  latter class. Six Window requests include the original baseline.
+- The first post-open PixelCopy request/callback took12ms. The later composed
+  screenshot call took271ms and its before/after Window samples also matched.
+  These durations measure API intervals, not when pixels first appeared.
+- Settings capture-to-bubble was94.2ms. The JS/native evaluation handshake
+  bounded the performance-clock mapping by184ms; the first changed Window
+  sample's request/return fell1030.2–1226.2ms after click capture under that
+  conservative mapping. It was already changed there; earlier frames were not
+  sampled. This is not a lower bound on latency or a physical-input timestamp.
+- The sampler exited through `windowAndScreenOpen`, without issuing the
+  visual-state intervention. Post-route/geometry validation and hook cleanup
+  passed. Pending PixelCopy/screenshot/VSC counts were zero. Callback-thread
+  quit was requested, but the immediate retirement snapshot still reported it
+  alive; no joined-thread claim is made. The screenshot worker was no longer
+  alive. The unique test package was removed, both production/older-test APK
+  hashes were preserved, and the ordinary Activity reopened.
+
+Android's [PixelCopy API](https://developer.android.com/reference/android/view/PixelCopy)
+observes a Window's queued surface buffer. The
+[visual-state callback](https://developer.android.com/reference/android/webkit/WebView#postVisualStateCallback(long,%20android.webkit.WebView.VisualStateCallback))
+indicates readiness for a subsequent draw. Neither is proof of physical display
+presentation. This single blank tile cannot establish complete dialog rendering,
+screen readability, a general latency bound or the older3–4s failure's cause.
+Observation starts after a settled DOM read and still perturbs scheduling; the
+native evaluation upper endpoint also includes the instrumentation thread's
+wake-up time. There was no screenshot-train load in this trial, but it was not
+a matched load comparison or a reproduced bad-frame case. Repeating healthy
+Window samples is not the next useful gate.
+
+Evidence: `work/window-probe029/{result,summary}.json`, the untouched original
+instrument log and `work/window-probe029-artifact.json`. No production release
+contains the diagnostic runner/helper.

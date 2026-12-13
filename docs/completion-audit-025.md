@@ -212,3 +212,34 @@ from unresolved latency, gray-provider and worker compatibility boundaries.
 Public downloads/hash verification, installed native-send capability and eight
 protected helper/identity hashes passed without restarting Codex. Details:
 [navigation and options verification](navigation-options-029.md).
+
+### Agent polling, metadata and empty states (030)
+
+[Windows030](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.30)
+is public and installed. An independently reproduced source defect polled the
+Agent endpoint every five seconds while Status was closed. Requests now run
+only while its Agent tab is visible; close, another tab, hidden document and
+selection changes abort and generation-fence the request and timer. Lifecycle
+fixtures cover zero closed requests, visible refresh/reopen, expired ticks and
+stale replies unable to contaminate the current view/cache. This is a concrete
+request-count/behavior improvement, not a measured battery or latency claim.
+
+Review found that removing the hidden fetch exposed an indexed child whose
+missing parent metadata masked newly loaded detail. The corrected parent
+projection accepts valid same-ID metadata/detail/catalog candidates and rejects
+self/foreign/stale selection parents. Existing parent navigation is retained
+without inventing a controller field that its schema does not provide.
+Filtered-empty sidebar text now distinguishes loading, genuinely empty data
+and no filter matches, preserving its stable DOM node.
+
+All22 npm suites, focused lifecycle/parent regressions, updater, frozen backend
+and isolated GUI passed. Public unauthenticated downloads matched SHA256 and
+the installed updater keeps Android025 independent from Windows030. Eight
+helper/identity hashes and native human-send capability were preserved; Codex
+was not restarted. This release does not close gray rendering, genuine worker
+provider compatibility or physical/OEM/network verification boundaries.
+
+The separate Window/composed-tile diagnostic completed one healthy sample
+without its conditional visual-state intervention; it did not reproduce the
+earlier3–4s delay or identify a fix. Its numeric-only evidence, clock intervals,
+pending/thread retirement limits and source are in the input investigation.
