@@ -110,12 +110,68 @@ owner.wrong = False
 owner.goal = None
 owner.missing_rights = True
 before = sum(method == 'thread/resume' and 'model' in params for method, params in owner.calls)
-rejects(lambda: service.mutate(command('configure', model='model-a', effort='high')))
+malformed_baseline = command('configure', model='model-a', effort='high')
+assert service.mutate(malformed_baseline)['state'] == 'uncertain'
 assert sum(method == 'thread/resume' and 'model' in params for method, params in owner.calls) == before
+before = len(owner.calls)
+assert service.mutate(malformed_baseline)['state'] == 'uncertain' and len(owner.calls) == before
 owner.missing_rights = False
 owner.mutate_rights = True
 assert service.mutate(command('configure', model='model-a', effort='high'))['state'] == 'uncertain'
 owner.mutate_rights = False
+
+# Permission-profile provenance is independent of the legacy sandbox summary.
+# Exact presence and null/value equality are all part of preservation.
+class ProfileOwner(Owner):
+    def __init__(self, before, after):
+        super().__init__();self.before, self.after = before, after
+    def call_owner(self, method, params):
+        value = super().call_owner(method, params)
+        if method == 'thread/resume':
+            profile = self.after if 'model' in params else self.before
+            if profile != 'absent':
+                value['activePermissionProfile'] = copy.deepcopy(profile)
+        return value
+
+for old, new, outcome in [
+        ('absent','absent','accepted'),(None,None,'accepted'),
+        ({'id':'original','source':'fixture'},{'id':'original','source':'fixture'},'accepted'),
+        ('absent',None,'uncertain'),(None,'absent','uncertain'),
+        ({'id':'original'},{'id':'different'},'uncertain'),
+        ({'id':'original'},None,'uncertain'),(None,{'id':'added'},'uncertain')]:
+    candidate_owner = ProfileOwner(old,new);candidate = NativeThreadControls(candidate_owner,Error)
+    body = command('configure',model='model-a',effort='low')
+    assert candidate.mutate(body)['state'] == outcome
+    count = len(candidate_owner.calls)
+    assert candidate.mutate(body)['state'] == outcome and len(candidate_owner.calls) == count
+
+class BaselineFailureOwner(Owner):
+    def __init__(self, kind):
+        super().__init__();self.kind = kind
+    def call_owner(self, method, params):
+        if method == 'thread/resume' and 'model' not in params:
+            self.calls.append((method,copy.deepcopy(params)))
+            if self.kind == 'malformed':
+                return {'thread':'wrong shape'}
+            if self.kind == 'local':
+                raise OSError('Local response failed')
+            failure = Error('Native baseline rejected' if self.kind == 'rejected' else 'Native baseline uncertain',
+                            409 if self.kind == 'rejected' else 504)
+            if self.kind == 'rejected':
+                failure.native_rejected = True
+            raise failure
+        return super().call_owner(method,params)
+
+for kind in ['timeout','rejected','malformed','local']:
+    candidate_owner = BaselineFailureOwner(kind);candidate = NativeThreadControls(candidate_owner,Error)
+    body = command('configure',model='model-a',effort='low')
+    result = candidate.mutate(body)
+    assert result['state'] == ('rejected' if kind == 'rejected' else 'uncertain')
+    assert result['retry_safe'] == (kind == 'rejected')
+    count = len(candidate_owner.calls)
+    assert candidate.mutate(body) == result and len(candidate_owner.calls) == count
+    assert sum(method=='thread/resume' for method,_ in candidate_owner.calls) == 1
+    assert len(candidate.operations) == 1
 service.observe('thread/tokenUsage/updated', {'threadId': TARGET, 'turnId': 'fixture-turn',
                 'tokenUsage': {'last': {'inputTokens': 400}, 'total': {'totalTokens': 9000000}, 'modelContextWindow': 32000}})
 usage = service.read({'epoch': EPOCH, 'thread_id': TARGET})['observed']['token_usage']

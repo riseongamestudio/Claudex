@@ -174,11 +174,6 @@ class NativeThreadControls:
                 model_row = next((row for row in self.models(body)['models'] if row['model'] == model), None)
                 if not model_row or effort not in {e['value'] for e in model_row['efforts']}:
                     raise self.error('Model hoặc effort không nằm trong danh sách Codex hỗ trợ.', 400)
-                baseline = self.owner.call_owner('thread/resume', {'threadId': target, 'excludeTurns': True})
-                if (not isinstance(baseline, dict) or baseline.get('thread', {}).get('id') != target
-                        or any(key not in baseline or baseline[key] is None for key in self.PRESERVED[:5])
-                        or baseline.get('modelProvider') != thread.get('modelProvider')):
-                    raise self.error('Chưa xác minh cấu hình gốc của chat.', 409)
                 params = {'threadId': target, 'excludeTurns': True, 'model': model,
                           'config': {'model_reasoning_effort': effort}}
             methods = {'compact': 'thread/compact/start', 'goal_set': 'thread/goal/set',
@@ -188,11 +183,22 @@ class NativeThreadControls:
             with self.lock:
                 self.operations[operation] = {'fingerprint': fingerprint, 'result': copy.deepcopy(result)}
             try:
+                if action == 'configure':
+                    # Resume can load native state. Reserve the operation before
+                    # this baseline request too, not only before the override.
+                    baseline = self.owner.call_owner('thread/resume', {'threadId': target, 'excludeTurns': True})
+                    if (not isinstance(baseline, dict) or not isinstance(baseline.get('thread'), dict)
+                            or baseline['thread'].get('id') != target
+                            or any(key not in baseline or baseline[key] is None for key in self.PRESERVED[:5])
+                            or baseline.get('modelProvider') != thread.get('modelProvider')):
+                        raise self.error('Chưa xác minh cấu hình gốc của chat.', 409)
                 native = self.owner.call_owner(methods[action], params)
                 if action == 'configure':
                     if (not isinstance(native, dict) or native.get('model') != model or native.get('reasoningEffort') != effort
-                            or native.get('thread', {}).get('id') != target
-                            or any(native.get(key) != baseline.get(key) for key in self.PRESERVED)):
+                            or not isinstance(native.get('thread'), dict) or native['thread'].get('id') != target
+                            or any(native.get(key) != baseline.get(key) for key in self.PRESERVED)
+                            or ('activePermissionProfile' in native) != ('activePermissionProfile' in baseline)
+                            or native.get('activePermissionProfile') != baseline.get('activePermissionProfile')):
                         raise self.error('Codex chưa xác nhận cấu hình đã chọn và các quyền được giữ nguyên.', 504)
                 if action == 'goal_set':
                     goal = native.get('goal') if isinstance(native, dict) else None
@@ -207,6 +213,10 @@ class NativeThreadControls:
                     result.update(state='rejected', error=str(error), retry_safe=True)
                 else:
                     result['error'] = str(error)
+            except Exception as error:
+                # A malformed/local failure after baseline dispatch has the same
+                # replay boundary as a lost native response. Keep the receipt.
+                result['error'] = 'Native control response unavailable: ' + type(error).__name__
             with self.lock:
                 self.operations[operation]['result'] = copy.deepcopy(result)
             return result
