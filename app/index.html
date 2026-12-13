@@ -304,11 +304,41 @@ function appendInline(parent,value){
  }
  if(last<text.length)parent.append(document.createTextNode(text.slice(last)));
 }
+function markdownTableCells(value){
+ const text=String(value).trim();let cell='',cells=[],code=0;
+ for(let i=0;i<text.length;i++){
+  const char=text[i];
+  if(char==='\\'&&text[i+1]==='|'){cell+='|';i++;continue;}
+  if(char==='`'){let end=i;while(text[end]==='`')end++;const length=end-i;code=code===length?0:code||length;cell+=text.slice(i,end);i=end-1;continue;}
+  if(char==='|'&&!code){cells.push(cell.trim());cell='';}else cell+=char;
+ }
+ cells.push(cell.trim());if(text.startsWith('|'))cells.shift();
+ if(text.endsWith('|')&&cells.at(-1)==='')cells.pop();
+ return cells;
+}
+function markdownTableHeader(line,delimiter){
+ if(!String(line).includes('|')&&!String(delimiter).includes('|'))return null;
+ const headers=markdownTableCells(line),rules=markdownTableCells(delimiter);
+ if(!headers.length||headers.length!==rules.length||!rules.every(rule=>/^:?-{3,}:?$/.test(rule)))return null;
+ return {headers,align:rules.map(rule=>rule.startsWith(':')&&rule.endsWith(':')?'center':rule.endsWith(':')?'right':'left')};
+}
 function renderMarkdown(value){
- const root=node('div',undefined,'chat-markdown');let pre=null,list=null;
- for(const line of String(value||'').split(/\r?\n/)){
+ const root=node('div',undefined,'chat-markdown'),lines=String(value||'').split(/\r?\n/);let pre=null,list=null;
+ for(let index=0;index<lines.length;index++){
+  const line=lines[index];
   if(/^\s*```/.test(line)){if(pre){root.append(pre);pre=null;}else pre=node('pre');list=null;continue;}
   if(pre){pre.append(document.createTextNode(line+'\n'));continue;}
+  const header=index+1<lines.length?markdownTableHeader(line,lines[index+1]):null;
+  if(header){
+   list=null;const frame=node('div',undefined,'markdown-table-wrap'),table=node('table',undefined,'markdown-table'),head=node('thead'),body=node('tbody');
+   const addRow=(target,cells,tag)=>{const row=node('tr');for(let column=0;column<header.headers.length;column++){const cell=node(tag);cell.style.textAlign=header.align[column];if(tag==='th')cell.scope='col';appendInline(cell,cells[column]||'');row.append(cell);}target.append(row);};
+   addRow(head,header.headers,'th');table.append(head,body);index++;
+   while(index+1<lines.length&&lines[index+1].trim()&&lines[index+1].includes('|')){
+    const cells=markdownTableCells(lines[index+1]);if(cells.length>header.headers.length)break;
+    addRow(body,cells,'td');index++;
+   }
+   frame.setAttribute('role','region');frame.setAttribute('aria-label','Bảng trong tin nhắn');frame.tabIndex=0;frame.append(table);root.append(frame);continue;
+  }
   if(/^\s*[-*]\s+/.test(line)){if(!list){list=node('ul');root.append(list);}const li=node('li');appendInline(li,line.replace(/^\s*[-*]\s+/,''));list.append(li);continue;}
   list=null;const p=node('p');appendInline(p,line);if(!line)p.append(node('br'));root.append(p);
  }

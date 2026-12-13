@@ -33,3 +33,10 @@
 .cockdex-chat-controls .cc-catalog-list{display:flex;flex-direction:column;gap:6px;margin:10px 0;min-width:0}.cockdex-chat-controls .cc-catalog-list>button{text-align:left;white-space:normal;overflow-wrap:anywhere}.cockdex-chat-controls .cc-catalog-list>small{color:var(--muted,#94a3b8);padding:0 8px 7px;line-height:1.5}.cockdex-chat-controls .cc-catalog-item{border-bottom:1px solid var(--border,#39465b);padding:10px 0;min-width:0;overflow-wrap:anywhere}.cockdex-chat-controls .cc-catalog-item p{font-size:11px;margin:5px 0;color:var(--muted,#94a3b8)}
 .cockdex-chat-controls [hidden]{display:none!important}
 @media(max-width:600px){.cockdex-chat-controls .cc-toolbar{gap:4px}.cockdex-chat-controls .cc-toolbar>.cc-field{flex:1 1 100px;max-width:140px}.cockdex-chat-controls .cc-toolbar>.cc-field:nth-child(2){flex:1 1 80px;max-width:110px}.cockdex-chat-controls select{width:100%;max-width:none}.cockdex-chat-controls .cc-icon-button{width:30px;min-height:32px}.cockdex-chat-controls .cc-dialog{padding:14px}.cockdex-chat-controls .cc-goal-form input,.cockdex-chat-controls .cc-goal-form textarea{font-size:16px}}
+
+/* Compact toolbar labels; full catalog and descriptions remain in the existing dialog. */
+.cockdex-chat-controls .cc-picker-button{width:100%;min-width:0;max-width:100%;min-height:30px;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 7px;text-align:left}
+.cockdex-chat-controls .cc-picker-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cockdex-chat-controls .cc-picker-button>svg{flex:none;width:12px;height:12px}
+.cockdex-chat-controls .cc-picker-description{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
+@media(max-width:600px){.cockdex-chat-controls .cc-picker-button{min-height:32px}}
