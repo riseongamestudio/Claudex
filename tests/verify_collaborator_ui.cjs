@@ -46,6 +46,8 @@ const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
   const withdrawn=mount({...provenanceLazy,author_app:undefined,author_id:undefined,author_provenance:undefined});assert(!withdrawn.querySelector('.chat-collaborator-author'),'Cached full message retained a withdrawn/conflicting author');
   assert(withdrawn.textContent.includes('Exact full message body'),'Author refresh must retain exact original body');
   assert(css.includes('-webkit-line-clamp:3')&&css.includes('.chat-collaborator-body.collaborator-clamped'));
+ const native=mount({kind:'collaborator',text:'Exact native report',message_source:'native_agent',agent_author:'/root/reviewer <script>',agent_recipient:'/root',sequence:900});
+ assert(native.querySelector('.chat-collaborator-source').textContent.includes('/root/reviewer <script>'));assert(!native.querySelector('script'));assert(!native.querySelector('a'),'native agent paths never become invented chat UUID links');
  }finally{dom.window.close();}
  console.log('PASS collaborator UI: safe exact transport-title links, short/long/worker folds, stable versioned expansion and single lazy full-message toggle/cache');
 })().catch(error=>{console.error(error);process.exitCode=1;});

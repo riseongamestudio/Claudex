@@ -9,7 +9,7 @@ import sys
 
 SOURCES = ('CockdexWorker.spec', 'scripts/cockdex-worker.py', 'app/worker_events.py',
            'app/worker_gateway.py', 'app/worker_relay.py', 'app/desktop_relay.py', 'app/control.py',
-           'app/desktop_async.py', 'app/desktop_questions.py',
+           'app/desktop_async.py', 'app/desktop_questions.py', 'app/turn_outcome.py',
            'app/app_paths.py', 'app/engine_compatibility.py', 'app/form_schema.py', 'app/external_urls.py',
            'app/relay-protocol-contract.json', 'app/worker-relay-protocol-contract.json')
 

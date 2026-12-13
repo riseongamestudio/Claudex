@@ -73,6 +73,28 @@ def native_question(item, turn_id):
     return desktop_question('validation', turn_id, {**item, 'type': 'AgentMessage'})
 
 
+def native_question_item_id(request):
+    """Resolve the exact native item from canonical opaque question identities."""
+    questions = request.get('params', {}).get('questions')
+    item_id = None
+    if not isinstance(questions, list) or not questions:
+        raise ControlError('Original native question identity is invalid', 400)
+    for question in questions:
+        qid = question.get('id') if isinstance(question, dict) else None
+        try:
+            identity = json.loads(qid) if isinstance(qid, str) else None
+        except (ValueError, RecursionError):
+            identity = None
+        if (not isinstance(identity, list) or len(identity) != 3 or identity[0] != 'request_user_input_async'
+                or not isinstance(identity[1], str) or not identity[1] or '\0' in identity[1]
+                or type(identity[2]) is not int or identity[2] < 0
+                or qid != json.dumps(identity, separators=(',', ':'))
+                or item_id is not None and identity[1] != item_id):
+            raise ControlError('Original native question identity is invalid', 400)
+        item_id = identity[1]
+    return item_id
+
+
 def reply_envelope(request, response):
     """Use the same stable identity and original question as Desktop's composer."""
     question_json({'request': request, 'response': response})

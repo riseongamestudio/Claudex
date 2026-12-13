@@ -51,9 +51,9 @@ with tempfile.TemporaryDirectory() as folder:
     rows=[]; notifier=CompletionNotifier()
     gateway=ExternalControl(folder,folder,'unused.exe',metadata.get,notifier=notifier,
                             relay=EmptyRelay(),completion_reader=lambda:rows)
-    rows.append({'thread_id':DESKTOP,'turn_id':'finished-turn','at':time.time()-60,'title':'Old task','body':'Old result'})
+    rows.append({'thread_id':DESKTOP,'turn_id':'finished-turn','at':time.time()-60,'title':'Old task','body':'Old result','status':'completed'})
     gateway.notify_completed(); assert not notifier.calls, 'Startup must not alert old completed chats'
-    rows.append({'thread_id':DESKTOP,'turn_id':'new-finished-turn','at':time.time(),'title':'New task','body':'Final result'})
+    rows.append({'thread_id':DESKTOP,'turn_id':'new-finished-turn','at':time.time(),'title':'New task','body':'Final result','status':'completed'})
     gateway.notify_completed(); gateway.notify_completed()
     assert len(notifier.calls)==1 and notifier.calls[0][3]=='Final result'
 

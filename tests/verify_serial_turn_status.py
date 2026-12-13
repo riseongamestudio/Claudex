@@ -33,7 +33,8 @@ with tempfile.TemporaryDirectory(prefix='cockdex-serial-status-') as temporary, 
     assert s.unkeyed_active and not s.active_turns
     event('turn_aborted')
     assert not s.unkeyed_active and not s.active_turns and not s.completed
-    assert s.summary(s.last_event, set())['status'] == 'stopped'
+    assert s.summary(s.last_event, set())['status'] == 'cancelled'
+    assert s.turn_status == 'cancelled' and s.completion is None, 'An explicit native abort is visible cancellation, never successful completion'
 
     # Real Fish Sort failure shape: latest completed=true, one unmatched old ID
     # persisted separately in an otherwise valid old cache.

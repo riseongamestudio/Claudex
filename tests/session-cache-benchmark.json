@@ -1,9 +1,9 @@
 {
   "source_bytes": 21152373,
-  "cache_bytes": 732864,
+  "cache_bytes": 733315,
   "entries": 12241,
-  "cold_parse_ms": 580.42,
-  "warm_restore_ms": 5.4,
-  "first_state_ms": 0.92,
-  "first_detail_ms": 0.42
+  "cold_parse_ms": 481.72,
+  "warm_restore_ms": 3.18,
+  "first_state_ms": 1.27,
+  "first_detail_ms": 49.44
 }

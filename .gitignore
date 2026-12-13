@@ -34,3 +34,4 @@ node_modules/
 signing.properties
 local.properties
 work/
+outputs/

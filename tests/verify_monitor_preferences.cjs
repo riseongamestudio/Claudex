@@ -30,7 +30,7 @@ function setup(storage={}){
    assert.equal(label.hidden,false);assert.notEqual(w.getComputedStyle(label).display,'none');
   }
   const cards=()=>[...d.querySelectorAll('#overview-collection .card')];
-  change('sort','tokens');assert.deepEqual(cards().map(c=>c.dataset.session),[ids[1],ids[0]],'actual card order changes');
+  change('sort','tokens');assert.deepEqual(cards().map(c=>c.dataset.session),[ids[2],ids[1],ids[0]],'actual card order changes across Desktop and CLI');
   change('group','project');assert.equal(d.querySelectorAll('#overview-collection details.group').length,2);
   change('group','none');change('status','idle');assert.deepEqual(cards().map(c=>c.dataset.session),[ids[1]]);
   change('status','all');change('source','all');assert.equal(cards().length,3);

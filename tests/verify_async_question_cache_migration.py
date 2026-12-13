@@ -103,8 +103,11 @@ class AsyncQuestionCacheMigration(unittest.TestCase):
         self.assertEqual(restored.entry_offsets.tobytes(), index)
 
     def test_replied_and_cancelled_questions_remain_resolved(self):
-        for tail in (message('<send_user_message_question_reply>\n[]\n</send_user_message_question_reply>'),
-                     record('event_msg', {'type': 'user_message', 'message': 'Answered on Desktop'}),
+        reply = '<send_user_message_question_reply>\n' + json.dumps([{
+            'questionItemId': json.dumps(['request_user_input_async', 'call_migration', 0], separators=(',', ':')),
+            'question': 'Q' * 1501, 'answer': 'Accepted'}]) + '\n</send_user_message_question_reply>'
+        for tail in (message(reply),
+                     record('event_msg', {'type': 'user_message', 'message': reply}),
                      record('event_msg', {'type': 'turn_aborted'}),
                      record('event_msg', {'type': 'task_aborted'}),
                      record('event_msg', {'type': 'shutdown_complete'}),
@@ -115,6 +118,69 @@ class AsyncQuestionCacheMigration(unittest.TestCase):
                 self.assertIsNotNone(restored)
                 self.assertFalse(restored.async_questions)
                 self.assertEqual(restored.entry_offsets.tobytes(), index)
+
+    def test_unrelated_steering_and_empty_reply_keep_pending(self):
+        for tail in (message('<send_user_message_question_reply>\n[]\n</send_user_message_question_reply>'),
+                     message('tim cach danh thuc Main day ngay\n'),
+                     record('event_msg', {'type': 'user_message', 'message': 'Answered on Desktop'}),
+                     message('<codex_delegation>Unrelated peer report</codex_delegation>')):
+            with self.subTest(tail=tail[:100]):
+                original, _, index = self.fixture([{'title': 'Q' * 1501}], after=tail)
+                self.assertTrue(original.async_questions)
+                restored = self.cache.load(self.path, self.path.stat())
+                self.assertEqual(restored.async_questions, original.async_questions)
+                self.assertEqual(restored.entry_offsets.tobytes(), index)
+
+    def test_partial_exact_reply_preserves_other_questions_and_requests(self):
+        original, _, _ = self.fixture([{'title': 'Q0'}, {'title': 'Q1'}])
+        original.observe_desktop_questions('event_msg', {'type': 'item_completed', 'thread_id': self.identifier,
+            'turn_id': 'question-turn', 'item': {'type': 'AgentMessage', 'id': 'call_other', 'questions': [{'title': 'Other'}]}})
+        keys = list(original.async_questions)
+        question = original.async_questions[keys[0]]['params']['questions'][0]
+        reply = '<send_user_message_question_reply>\n' + json.dumps([{
+            'questionItemId': question['id'], 'question': question['question'], 'answer': 'Selected'}]) + '\n</send_user_message_question_reply>'
+        original.observe_desktop_questions('response_item', {'type': 'message', 'role': 'user',
+            'content': [{'type': 'input_text', 'text': reply}]})
+        self.assertEqual(list(original.async_questions), keys)
+        self.assertEqual([q['question'] for q in original.async_questions[keys[0]]['params']['questions']], ['Q1'])
+        self.assertEqual(original.async_questions[keys[1]]['params']['questions'][0]['question'], 'Other')
+
+    def test_native_message_status_before_role_does_not_hide_valid_questions(self):
+        for payload in (
+                {'type': 'message', 'status': 'completed', 'id': 'native', 'role': 'assistant', 'content': []},
+                {'status': 'completed', 'id': 'native', 'type': 'message', 'role': 'assistant', 'content': []},
+                {'id': 'native', 'type': 'message', 'status': 'completed', 'role': 'user',
+                 'content': [{'type': 'input_text', 'text': 'Unrelated same-turn human steer'}]}):
+            with self.subTest(keys=list(payload)):
+                original, _, _ = self.fixture([{'title': 'Q'}], after=record('response_item', payload))
+                restored = self.cache.load(self.path, self.path.stat())
+                self.assertIsNotNone(restored)
+                self.assertEqual(restored.async_questions, original.async_questions)
+                self.assertTrue(restored.async_questions)
+
+    def test_duplicate_nul_and_partial_native_metadata_remain_transactional(self):
+        for tail in (
+                b'{"timestamp":"' + TS.encode() + b'","type":"response_item","payload":{"type":"message","status":"completed","status":"in_progress","role":"user","content":[]}}\n',
+                b'{"timestamp":"' + TS.encode() + b'","type":"response_item","payload":{"type":"message","type":"message","role":"user","content":[]}}\n',
+                record('response_item', {'type': 'message', 'status': 'completed\0', 'role': 'user', 'content': []}),
+                b'{"timestamp":"' + TS.encode() + b'","type":"response_item","payload":{"type":"message","status":"completed"'):
+            with self.subTest(tail=tail[:100]):
+                original, _, _ = self.fixture([{'title': 'Q'}])
+                before = copy.deepcopy(original.async_questions)
+                start = original.offset
+                with self.path.open('ab') as stream:
+                    stream.write(tail)
+                self.assertFalse(original.recover_desktop_questions(start, self.path.stat().st_size))
+                self.assertEqual(original.async_questions, before)
+
+    def test_tool_body_quoted_native_headers_never_become_questions(self):
+        fake = record('response_item', {'type': 'function_call_output', 'output': json.dumps({
+            'type': 'message', 'status': 'completed', 'role': 'user', 'questions': [{'title': 'Fake'}]})})
+        original, _, _ = self.fixture([{'title': 'Real'}], after=fake)
+        restored = self.cache.load(self.path, self.path.stat())
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.async_questions, original.async_questions)
+        self.assertEqual(next(iter(restored.async_questions.values()))['params']['questions'][0]['question'], 'Real')
 
     def test_no_append_save_writes_marker_and_next_load_does_not_replay(self):
         _, _, index = self.fixture([{'title': 'Q' * 1501}])
@@ -219,5 +285,65 @@ class AsyncQuestionCacheMigration(unittest.TestCase):
         self.assertEqual(original.async_questions, before)
 
 
+def replay_actual_async_steering(path):
+    """Optional read-only regression against the original accepted QA batch."""
+    from desktop_async import validate_native_question
+    owner = path.stem[-36:]
+    original, steering, question_offset = None, None, None
+    with path.open('rb') as stream:
+        for raw in stream:
+            if original is None and b'call_0e6367f6225742cbbd70fae200f7d131' not in raw:
+                continue
+            if original is not None and b'"role":"user"' not in raw:
+                continue
+            row = json.loads(raw)
+            payload = row.get('payload', {})
+            if (original is None and row.get('type') == 'event_msg' and payload.get('type') == 'item_completed'
+                    and payload.get('item', {}).get('id') == 'call_0e6367f6225742cbbd70fae200f7d131'):
+                original = row
+                question_offset = stream.tell() - len(raw)
+            elif (original is not None and row.get('type') == 'response_item'
+                  and payload.get('type') == 'message' and payload.get('role') == 'user'):
+                steering = row
+                break
+    assert original and steering
+    assert original['payload']['item']['delivery'] == 'async'
+    assert steering['payload']['internal_chat_message_metadata_passthrough']['turn_id'] == original['payload']['turn_id']
+    parser = m.Session(path, path.stat())
+    parser.consume({'type': 'session_meta', 'payload': {'id': owner, 'originator': 'Codex Desktop', 'source': 'vscode'}})
+    parser.consume(original)
+    pending = copy.deepcopy(parser.async_questions)
+    assert len(pending) == 1 and len(next(iter(pending.values()))['params']['questions']) == 9
+    parser.consume(steering)
+    assert parser.async_questions == pending
+    request = next(iter(pending.values()))
+    validate_native_question(request, [
+        {'turnId': request['turn_id'], 'item': original['payload']['item']},
+        {'turnId': request['turn_id'], 'item': {'type': 'userMessage', 'content': steering['payload']['content']}}])
+    # Replay the original suffix, including the actual status-before-role
+    # assistant headers. A private temporary snapshot avoids append races while
+    # preserving the exact source bytes and is deleted on completion.
+    with tempfile.TemporaryDirectory(prefix='cockdex-actual-question-suffix-') as folder:
+        snapshot = Path(folder) / ('rollout-' + owner + '.jsonl')
+        remaining = path.stat().st_size - question_offset
+        with path.open('rb') as source, snapshot.open('wb') as target:
+            source.seek(question_offset)
+            while remaining:
+                chunk = source.read(min(65536, remaining))
+                assert chunk
+                target.write(chunk)
+                remaining -= len(chunk)
+        replay = m.Session(snapshot, snapshot.stat())
+        assert replay.recover_desktop_questions(0, snapshot.stat().st_size)
+        assert replay.async_questions == pending
+    print(json.dumps({'actual_async_steering_replay': 'PASS', 'question_count_before': 9,
+                      'question_count_after': 9, 'original_suffix_replay': 'PASS',
+                      'request_key': request['key'], 'native_validator': 'accepted_readonly'}))
+
+
 if __name__ == '__main__':
+    if '--root-rollout' in sys.argv:
+        index = sys.argv.index('--root-rollout')
+        replay_actual_async_steering(Path(sys.argv[index + 1]))
+        del sys.argv[index:index + 2]
     unittest.main(verbosity=2)

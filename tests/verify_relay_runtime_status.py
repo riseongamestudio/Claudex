@@ -53,7 +53,9 @@ with tempfile.TemporaryDirectory(prefix='cockdex-status-passthrough-') as folder
     before=status.read_bytes()
     raw=b'{"id":1,"method":"fixture/passthrough"}\n';out=io.BytesIO()
     command=[sys.executable,'-c','import sys;sys.stdout.buffer.write(sys.stdin.buffer.read())']
-    with patch.object(sys,'frozen',True,create=True):
+    # This fixture represents an active native owner. A fabricated dead engine
+    # PID now correctly allows stale-owner recovery, so state liveness explicitly.
+    with patch.object(sys,'frozen',True,create=True), patch.object(relay,'process_alive',return_value=True):
         assert relay.run_relay(command,registry,stdin=io.BytesIO(raw),stdout=out)==0
     assert out.getvalue()==raw,'Owner collision must retain exact native child passthrough'
     assert status.read_bytes()==before,'Frozen owner-collision fallback replaced working owner status'

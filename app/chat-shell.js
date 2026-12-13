@@ -3,6 +3,8 @@
  const by=id=>document.getElementById(id),app=document.querySelector('.app-shell');
  const rail=by('app-sidebar'),content=document.querySelector('.app-content');
  const searchRegion=document.querySelector('.sidebar-filter');
+ const turnNotice=document.createElement('section');turnNotice.className='shell-turn-notice';turnNotice.hidden=true;turnNotice.setAttribute('role','status');
+ const turnNoticeTitle=document.createElement('strong'),turnNoticeReason=document.createElement('p'),turnNoticeCode=document.createElement('code');turnNotice.append(turnNoticeTitle,turnNoticeReason,turnNoticeCode);document.querySelector('.app-header').after(turnNotice);
  const rows=new Map(),headings=new Map(),firstSeen=new Map();
  const numberFormat=new Intl.NumberFormat('vi-VN',{maximumFractionDigits:1});
  const mobileQuery=matchMedia('(max-width:760px)');
@@ -430,6 +432,8 @@
    // The rail projects metadata only; it does not duplicate controller messages.
    map.set(thread.id,{...(previous||{}),id:thread.id,cwd:thread.cwd,title:previous?.desktop?previous.title:thread.title||previous?.title,
     status:thread.status,model:thread.model||previous?.model,controlled:true,local:true,request_only:false,
+    ...(Object.hasOwn(thread,'turn_status')?{turn_status:thread.turn_status}:{}),
+    ...(Object.hasOwn(thread,'turn_error')?{turn_error:thread.turn_error}:{}),
     last_activity:previous?.last_activity||thread.last_activity||firstSeen.get(thread.id)});
   }
   known=[...map.values()].filter(s=>s.title&&!/^Đang đọc nội dung/.test(s.title))
@@ -442,7 +446,7 @@
   return known.filter(session=>{
    if(window.chatFilters&&!window.chatFilters.matches(session))return false;
    if(search&&![session.title,session.cwd,session.id,session.model].join(' ').toLocaleLowerCase('vi').includes(search))return false;
-   const state=stateOf(session),recent=['done','stopped'].includes(state)&&now-session.last_activity<=1800;
+   const state=stateOf(session),recent=['done','stopped','failed','blocked','cancelled'].includes(state)&&now-session.last_activity<=1800;
    return pendingIds.has(session.id)||settings.status==='all'||
     settings.status==='active'&&(['running','idle','loading'].includes(state)||recent)||
     settings.status==='running'&&state==='running'||settings.status==='idle'&&state==='idle'||settings.status==='recent'&&recent;
@@ -481,8 +485,9 @@
     wanted.add(session.id);
     const state=stateOf(session),title=sessionTitle(session),selected=session.id===selection;
     setClass(row,'chat-list-row '+state+(selected?' active':''));setAttribute(row,'aria-current',String(selected));
-    setAttribute(row,'title',title+(session.cwd?'\n'+session.cwd:''));setText(row.children[1],title);
-    setText(row.lastChild,session.requestLabel||(state==='running'?'Đang chạy':''));
+    setText(row.children[1],title);
+    setText(row.lastChild,session.requestLabel||({running:'Đang chạy',failed:'Lỗi',blocked:'Bị chặn',cancelled:'Đã huỷ'})[state]||'');
+    setAttribute(row,'title',title+(session.cwd?'\n'+session.cwd:'')+(session.turn_error?.message?'\n'+session.turn_error.message:''));
     setClass(row.firstChild,'dot '+(state==='waiting'?'stopped':state));children.push(row);
    }
   }
@@ -506,6 +511,9 @@
   setText(by('shell-chat-model'),activePage==='tasks'&&session?(session.model||''):'');
   setHidden(by('shell-chat-info'),!session||activePage!=='tasks'&&!overviewIsSplit());
   setAttribute(by('shell-chat-title'),'title',session?.title?sessionTitle(session):title);
+  const terminal=['failed','blocked','cancelled'].includes(session?.status),showOutcome=activePage==='tasks'&&terminal;
+  setHidden(turnNotice,!showOutcome);
+  if(showOutcome){setAttribute(turnNotice,'data-state',session.status);setText(turnNoticeTitle,({failed:'Lượt chạy gặp lỗi',blocked:'Lượt chạy bị chặn',cancelled:'Lượt chạy đã huỷ'})[session.status]);setText(turnNoticeReason,session.turn_error?.message||'');setText(turnNoticeCode,session.turn_error?.code||'');setHidden(turnNoticeReason,!session.turn_error?.message);setHidden(turnNoticeCode,!session.turn_error?.code);}
   syncAgents();renderAgents();
  }
  function decorateComposer(){
@@ -585,7 +593,7 @@
   window.chatFilters?.mount(shown?overviewOptions.filterBody:displayPanel);
   const identity=document.getElementById('chat-identity-filters');
   if(identity&&identity.open!==(shown||identityPanelOpen))identity.open=shown||identityPanelOpen;
-  const filters=window.chatFilters?.getState()||{},extra=['status','group','window','source'].filter(key=>settings[key]!==({status:'all',group:'none',window:'2d',source:'cli'})[key]).length;
+  const filters=window.chatFilters?.getState()||{},extra=['status','group','window','source'].filter(key=>settings[key]!==({status:'all',group:'none',window:'2d',source:'all'})[key]).length;
   overviewOptions.setFilterCount(Object.values(filters).filter(Boolean).length+extra);
   setClass(overviewBody,'overview-content '+(settings.view==='wall'?'wall':'rows')+(split?' split':''));
   setAttribute(overview,'data-view',settings.view);setAttribute(overview,'data-density',settings.density);
@@ -727,6 +735,9 @@
   function begin(){
    if(replaying)return null;
    const externalHash=!history.state?.cockdexNav&&!!location.hash;
+   // An external replaceState may keep our key but replace its URL. Restore
+   // the prior entry's route before committing the newly requested route.
+   if(!externalHash&&current&&history.state?.cockdexNav?.key===current.key)history.replaceState(history.state,'',url(current.route));
    saveCurrent(!externalHash);
    transitioning=true;
    return {replace:!!current?.overlay||externalHash,depth:(current?.depth||0)+(current?.overlay?0:1)};
@@ -826,7 +837,17 @@
   }else write({version:1,key:key(),route:initial,snapshot,depth:0},true);
   setPage=function(name){if(activePage===name)return;if(defer(()=>setPage(name)))return;const transition=begin();applyPage(name);commit(transition);};
   window.CockdexNavigation={back,defer,openLayer,closeLayer,get pending(){return pending;},get canGoBack(){return pending||!!current?.overlay||current?.depth>0;}};
-  return {begin,commit,openLayer,closeLayer,defer,coalesceHash,get replaying(){return replaying;},ownsHash:()=>history.state?.cockdexNav?.key===current?.key};
+  function ownsHash(){
+   const state=history.state?.cockdexNav,params=new URLSearchParams(location.hash.slice(1));
+   if(state?.version!==1||!current||state.key!==current.key||!sameRoute(state.route,current.route)||!sameRoute(route(),current.route))return false;
+   // Action hashes belong to their controller, including a new opaque request
+   // for the chat already open. A retained state key cannot consume that action.
+   if(['control','request','settings','pair_request'].some(name=>params.has(name)))return false;
+   const id=params.get('s'),page=id?'tasks':params.get('page')||'overview';
+   if(!pages.has(page)||page!==current.route.page)return false;
+   return page!=='tasks'||(id||'')===(current.route.selection||'');
+  }
+  return {begin,commit,openLayer,closeLayer,defer,coalesceHash,get replaying(){return replaying;},ownsHash};
  }
  settings.view='split';settings.density='compact';if(!Object.hasOwn(savedToolbar,'status'))settings.status='all';
  for(const key of ['view','group','status','density'])by(key).value=settings[key];

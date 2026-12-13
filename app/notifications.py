@@ -196,6 +196,13 @@ class WindowsNotifier:
             self.push.remove(key)
         self.jobs.put({'action': 'remove', 'tag': hashlib.sha256(key.encode()).hexdigest()[:16]})
 
+    def withdraw_completed(self, key, thread_id):
+        """Retract an exact failed turn even after the previous sender restarted."""
+        self.seen.add(key)
+        if self.push is not None and hasattr(self.push, 'resolve'):
+            self.push.resolve(key, thread_id)
+        self.jobs.put({'action': 'remove', 'tag': hashlib.sha256(key.encode()).hexdigest()[:16]})
+
     def show_pair(self, request):
         if request['request_id'] in self.seen:
             return

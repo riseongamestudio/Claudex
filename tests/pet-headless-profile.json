@@ -3,7 +3,7 @@
   "bounded_frames": 4,
   "bounded_bgra_bytes": 262144,
   "frame_cache_budget_bytes": 8388608,
-  "fixture_decode_ms": 27.031,
+  "fixture_decode_ms": 21.876,
   "schedule_10000_calls_cpu_ms": 0.0,
   "minimum_frame_interval_ms": 42,
   "hidden_active_frame_timers": 0,

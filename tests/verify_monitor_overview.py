@@ -95,6 +95,8 @@ with tempfile.TemporaryDirectory(prefix='cockdex-image-event-index-') as temp:
 with tempfile.TemporaryDirectory(prefix='cockdex-completion-lifecycle-') as temp:
     path = Path(temp)/'rollout.jsonl';path.write_text('', encoding='utf8')
     session = m.Session(path,path.stat())
+    # consume() below models a fully published source snapshot, not catch-up.
+    session.caught_up = True
     session.originator='Codex Desktop';session.source='vscode'
     session.consume(record('event_msg',{'type':'task_started','turn_id':'first'}))
     session.consume(record('response_item',{'type':'message','role':'assistant','channel':'final',
@@ -111,7 +113,9 @@ with tempfile.TemporaryDirectory(prefix='cockdex-completion-lifecycle-') as temp
         assert len(events)==1 and events[0]['turn_id']=='first'
         assert events[0]['body']=='First actual final answer', 'A rapid next turn cannot erase or rewrite the prior completion'
         session.consume(record('event_msg',{'type':'turn_aborted','turn_id':'next'}))
-        assert len(m.completed_tasks())==1, 'Aborting a turn is not another completion'
+        terminal_events=m.completed_tasks()
+        assert len([event for event in terminal_events if event['status']=='completed'])==1, 'Aborting a turn is not another completion'
+        assert [event['turn_id'] for event in terminal_events if event['status']=='cancelled']==['next'], 'Only the cancelled turn may retract an old false alert'
         assert published.completions[0]['body']=='First actual final answer'
     finally:m.MONITOR,m.CONTROL.threads=original_monitor,original_threads
 

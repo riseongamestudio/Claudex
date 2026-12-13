@@ -30,7 +30,7 @@ class ActivityLedger:
                 key, status = item['id'], item.get('status')
                 prior = self.rows.get(key, {})
                 stage = ('needs_attention' if item.get('request_marker') else
-                         'blocked' if status in {'failed', 'error', 'blocked'} else
+                         'blocked' if status in {'failed', 'error', 'blocked', 'cancelled'} else
                          'running' if status == 'running' else
                          'ready' if status in {'idle', 'done'} and
                          (prior.get('stage') in {'running', 'ready'} or

@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+from turn_outcome import terminal_outcome
 import queue
 import re
 import secrets
@@ -942,6 +943,7 @@ class Controller:
                     self._activity_revisions[thread_id] = self._activity_revisions.get(thread_id, 0) + 1
                     self._released.discard(thread_id)
                     thread['turn_id'], thread['status'] = params.get('turn', {}).get('id'), 'running'
+                    thread['turn_status'], thread['turn_error'] = 'running', None
                 elif method in {'turn/completed', 'thread/closed'}:
                     completed = params.get('turn', {}).get('id')
                     if completed and thread['turn_id'] and completed != thread['turn_id']:
@@ -949,6 +951,11 @@ class Controller:
                     self._flush_deltas(thread_id)
                     thread.pop('runtime_notice', None)
                     thread['status'], thread['turn_id'] = 'idle', None
+                    outcome, detail = terminal_outcome(params.get('turn', {})) if method == 'turn/completed' else ('stopped', None)
+                    thread['turn_status'] = outcome
+                    thread['turn_error'] = {**detail, 'turn_id': completed, 'at': time.time()} if detail else None
+                    if outcome in {'failed', 'blocked', 'cancelled'}:
+                        thread['status'] = outcome
                     for key, request in list(self.pending.items()):
                         if request['thread_id'] == thread_id and (not completed or request['turn_id'] == completed):
                             self._resolve(key)
@@ -958,7 +965,7 @@ class Controller:
                         if not any(item.get('role') == 'error' and item.get('text') == message for item in thread['messages'][-4:]):
                             self._message(thread, 'error-' + str(time.time_ns()), 'error', message)
                     if method == 'turn/completed':
-                        if params.get('turn', {}).get('status') == 'completed':
+                        if outcome == 'completed' and params.get('turn', {}).get('status') == 'completed':
                             key = 'task-complete-' + hashlib.sha256((thread_id + ':' + str(completed)).encode()).hexdigest()[:40]
                             final = next((m['text'] for m in reversed(thread['messages']) if m['role'] == 'assistant'), '')
                             completion = (key, thread_id, thread['title'], final)
@@ -1017,7 +1024,7 @@ class Controller:
             with self.lock:
                 thread = self.threads.get(thread_id)
                 if (self._closed or connection is not self.connection or not thread
-                        or thread['status'] != 'idle' or thread.get('turn_id')
+                        or thread['status'] not in {'idle', 'failed', 'blocked', 'cancelled'} or thread.get('turn_id')
                         or self._activity_revisions.get(thread_id) != revision
                         or any(r['thread_id'] == thread_id for r in self.pending.values())):
                     return

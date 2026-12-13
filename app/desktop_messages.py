@@ -86,3 +86,25 @@ def extract_worker_event(row, target_thread_id):
             'message_source': 'cockdex_worker', 'worker_event_id': envelope['event_id'],
             'worker_event_kind': envelope['kind'], 'worker_registration_id': envelope['registration_id'],
             'worker_payload_hash': envelope_hash(envelope)}
+
+
+def extract_agent_message(row):
+    """Project an exact native agent message; agent paths are not chat UUIDs."""
+    if not isinstance(row, dict) or row.get('type') != 'response_item':
+        return None
+    payload = row.get('payload')
+    if not isinstance(payload, dict) or payload.get('type') != 'agent_message':
+        return None
+    author, recipient, content = (payload.get(key) for key in ('author', 'recipient', 'content'))
+    if (not all(isinstance(value, str) and value and len(value) <= 400 and '\0' not in value for value in (author, recipient))
+            or not isinstance(content, list) or not content
+            or any(not isinstance(part, dict) or part.get('type') not in {'input_text', 'text', 'output_text'}
+                   or not isinstance(part.get('text'), str) for part in content)):
+        return None
+    text = '\n'.join(part['text'] for part in content)
+    identity = payload.get('id')
+    if not isinstance(identity, str) or not identity or len(identity) > 256:
+        identity = 'native-agent-' + hashlib.sha256(json.dumps([author, recipient, text, row.get('ordinal')], ensure_ascii=False).encode()).hexdigest()
+    return {'text': text, 'message_id': identity, 'message_source': 'native_agent',
+            'agent_author': author, 'agent_recipient': recipient,
+            'native_text_sha256': hashlib.sha256(text.encode('utf-8')).hexdigest()}

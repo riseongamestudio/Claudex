@@ -23,6 +23,7 @@ import java.io.FileOutputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.security.MessageDigest;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
@@ -45,6 +46,11 @@ final class StartupResumeFixture {
     private TextView nativeControl;
     private int detachReattachments;
     private boolean contentVisibilityOverride;
+    private int originalLayer;
+    private boolean originalLayerCaptured;
+    private int layerChangeCount;
+    private boolean originalLayerRestored;
+    private final JSONArray layerActions=new JSONArray();
     private long lastWindowDrawUptime;
     private final ViewTreeObserver.OnDrawListener windowDrawListener=()->{windowDrawCount++;lastWindowDrawUptime=SystemClock.uptimeMillis();};
     StartupResumeFixture(Instrumentation value){this(value,false);}
@@ -65,7 +71,7 @@ final class StartupResumeFixture {
         owner.runOnMainSync(()->{try{
             row.put("resumed",field("resumed")).put("navigationGeneration",field("navigationGeneration"))
                 .put("loadingOverlay",field("loadingOverlay")!=null).put("windowFocus",activity.hasWindowFocus())
-                .put("web",geometry(web)).put("root",geometry(root)).put("progress",web.getProgress()).put("contentHeight",web.getContentHeight());
+                .put("web",geometry(web)).put("webIdentity",System.identityHashCode(web)).put("root",geometry(root)).put("progress",web.getProgress()).put("contentHeight",web.getContentHeight());
             row.put("windowTreeDrawCount",windowDrawCount).put("lastWindowTreeDrawUptimeMs",lastWindowDrawUptime);
             row.put("windowFlags",activity.getWindow().getAttributes().flags).put("flagSecure",(activity.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0);
             try{row.put("contentSensitivity",View.class.getMethod("getContentSensitivity").invoke(web));}catch(Exception e){row.put("contentSensitivityAvailable",false);}
@@ -81,7 +87,20 @@ final class StartupResumeFixture {
         }
         stages.put(row);flush();
     }
-    private void flush()throws Exception{report.put("stages",stages);Files.write(new File(owner.getTargetContext().getCacheDir(),hostDriven?"android-startup-025-host-fixture.json":"android-startup-025-fixture.json").toPath(),report.toString().getBytes(StandardCharsets.UTF_8));}
+    private void flush()throws Exception{report.put("stages",stages).put("originalLayerCaptured",originalLayerCaptured).put("originalLayer",originalLayer).put("layerChanges",layerChangeCount>0).put("layerChangeCount",layerChangeCount).put("originalLayerRestored",originalLayerRestored).put("explicitLayerActions",layerActions);Files.write(new File(owner.getTargetContext().getCacheDir(),hostDriven?"android-startup-025-host-fixture.json":"android-startup-025-fixture.json").toPath(),report.toString().getBytes(StandardCharsets.UTF_8));}
+    private void setLayerOnly(int requested,String name)throws Exception{
+        JSONObject action=new JSONObject().put("name",name).put("kind","web.setLayerType-only").put("requestedLayer",requested).put("issuedUptimeMs",SystemClock.uptimeMillis());
+        owner.runOnMainSync(()->{try{int before=web.getLayerType();web.setLayerType(requested,null);int after=web.getLayerType();if(before!=after)layerChangeCount++;originalLayerRestored=originalLayerCaptured&&after==originalLayer;action.put("beforeLayer",before).put("afterLayer",after).put("completedUptimeMs",SystemClock.uptimeMillis());}catch(Exception e){throw new RuntimeException(e);}});
+        layerActions.put(action);
+    }
+    private static String hashText(String value)throws Exception{
+        byte[] bytes=MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));StringBuilder out=new StringBuilder();for(byte b:bytes)out.append(String.format(java.util.Locale.ROOT,"%02x",b&255));return out.toString();
+    }
+    private JSONObject readonlyLayerProbe()throws Exception{
+        JSONObject value=evalJson("JSON.stringify({ready:document.readyState,visibility:document.visibilityState,hasShell:!!document.querySelector('.app-shell'),hasBoot:!!document.querySelector('#boot-feedback'),documentEpoch:performance.timeOrigin,html:document.documentElement.outerHTML,text:document.body?.innerText||'',viewport:{w:innerWidth,h:innerHeight}})");
+        if(value.optBoolean("completed")&&value.has("dom")){JSONObject dom=value.getJSONObject("dom");String html=dom.getString("html"),text=dom.getString("text");dom.remove("html");dom.remove("text");dom.put("htmlSha256",hashText(html)).put("textSha256",hashText(text)).put("htmlLength",html.length()).put("textLength",text.length());}
+        return value;
+    }
     private JSONObject evalOnce()throws Exception{
         String script="JSON.stringify({ready:document.readyState,visibility:document.visibilityState,hasBoot:!!document.querySelector('#boot-feedback'),hasShell:!!document.querySelector('.app-shell'),nodes:document.querySelectorAll('*').length,bodyTextLength:document.body?.innerText.length,viewport:{w:innerWidth,h:innerHeight},paint:performance.getEntriesByType('paint').map(e=>({name:e.name,startTime:e.startTime})),now:performance.now()})";
         return evalJson(script);
@@ -107,7 +126,8 @@ final class StartupResumeFixture {
         try{
             owner.getTargetContext().startActivity(new Intent(owner.getTargetContext(),MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             activity=monitor.waitForActivityWithTimeout(15000);if(activity==null)throw new IllegalStateException("Activity unavailable");
-            owner.runOnMainSync(()->{try{web=(WebView)field("web");root=(ViewGroup)field("root");}catch(Exception e){throw new RuntimeException(e);}});
+            owner.runOnMainSync(()->{try{web=(WebView)field("web");root=(ViewGroup)field("root");originalLayer=web.getLayerType();originalLayerCaptured=true;originalLayerRestored=true;}catch(Exception e){throw new RuntimeException(e);}});
+            report.put("provider",String.valueOf(WebView.getCurrentWebViewPackage()));
             if(hostDriven){
                 owner.runOnMainSync(()->web.getViewTreeObserver().addOnDrawListener(windowDrawListener));
                 File command=new File(owner.getTargetContext().getCacheDir(),"android-startup-025-command");
@@ -117,6 +137,9 @@ final class StartupResumeFixture {
                     if(command.isFile()){
                         String instruction=new String(Files.readAllBytes(command.toPath()),StandardCharsets.UTF_8).trim();command.delete();
                         if("finish".equals(instruction)){report.put("completed",true);return;}
+                        if("layer-software".equals(instruction)){setLayerOnly(View.LAYER_TYPE_SOFTWARE,"software");record("layer-software-issued");}
+                        if("layer-restore".equals(instruction)){if(!originalLayerCaptured)throw new IllegalStateException("Original layer unavailable");setLayerOnly(originalLayer,"restore");record("layer-restore-issued");}
+                        if(instruction.matches("layer-probe:[a-z0-9-]+")){JSONObject probes=report.optJSONObject("readonlyLayerProbes");if(probes==null){probes=new JSONObject();report.put("readonlyLayerProbes",probes);}String name=instruction.substring(12);probes.put(name,readonlyLayerProbe());record("layer-probe-"+name);}
                         if("content-visible".equals(instruction)){
                             report.put("contentVisibilityOverride",evalJson("JSON.stringify((()=>{window.__startup025Content=[...document.querySelectorAll('article')].map(e=>({e,v:e.style.getPropertyValue('content-visibility'),p:e.style.getPropertyPriority('content-visibility')}));const before=window.__startup025Content.map(x=>getComputedStyle(x.e).contentVisibility);window.__startup025Content.forEach(x=>x.e.style.setProperty('content-visibility','visible','important'));return{count:before.length,beforeAuto:before.filter(x=>x==='auto').length,afterVisible:window.__startup025Content.filter(x=>getComputedStyle(x.e).contentVisibility==='visible').length,documentEpoch:performance.timeOrigin}})())"));contentVisibilityOverride=true;record("content-visible-issued");
                         }
@@ -196,9 +219,10 @@ final class StartupResumeFixture {
         }catch(Throwable error){try{report.put("completed",false).put("errorClass",error.getClass().getSimpleName()).put("error",String.valueOf(error.getMessage()));}catch(Exception ignored){}}
         finally{
             owner.removeMonitor(monitor);
+            if(web!=null&&originalLayerCaptured)try{if(!originalLayerRestored)setLayerOnly(originalLayer,"finally-restore");}catch(Exception error){try{report.put("layerRestoreError",error.getClass().getSimpleName());}catch(Exception ignored){}}
             if(contentVisibilityOverride)try{report.put("finallyContentRevert",evalJson("JSON.stringify((()=>{const a=window.__startup025Content||[];a.forEach(x=>{if(x.v)x.e.style.setProperty('content-visibility',x.v,x.p);else x.e.style.removeProperty('content-visibility')});delete window.__startup025Content;return{restored:a.length}})())"));}catch(Exception ignored){}
             if(web!=null&&hostDriven)owner.runOnMainSync(()->{if(staticControl!=null){root.removeView(staticControl);staticControl.destroy();staticControl=null;}if(nativeControl!=null){root.removeView(nativeControl);nativeControl=null;}if(web.getViewTreeObserver().isAlive())web.getViewTreeObserver().removeOnDrawListener(windowDrawListener);if(visibilityHandoffs>0&&web.getVisibility()!=View.VISIBLE)web.setVisibility(View.VISIBLE);});
-            try{report.put("messagesSent",0).put("layerChanged",false).put("invalidated",explicitInvalidations>0).put("explicitInvalidationCount",explicitInvalidations).put("explicitLayoutRequestCount",explicitLayoutRequests).put("visibilityHandoffCount",visibilityHandoffs).put("detachReattachmentCount",detachReattachments).put("windowTreeDrawCountIsNotWebOnDrawCount",true).put("devtools",false).put("mockFetch",false);flush();}catch(Exception ignored){}
+            try{report.put("messagesSent",0).put("layerChanged",layerChangeCount>0).put("invalidated",explicitInvalidations>0).put("explicitInvalidationCount",explicitInvalidations).put("explicitLayoutRequestCount",explicitLayoutRequests).put("visibilityHandoffCount",visibilityHandoffs).put("detachReattachmentCount",detachReattachments).put("windowTreeDrawCountIsNotWebOnDrawCount",true).put("devtools",false).put("mockFetch",false);flush();}catch(Exception ignored){}
             Bundle result=new Bundle();result.putString("startupResumeReport",report.toString());owner.finish(0,result);
         }
     }

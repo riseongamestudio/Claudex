@@ -147,8 +147,8 @@ class WorkerRelay:
                 self.operations[event]['result'] = receipt
             return receipt
         except self.error_type as error:
-            if not dispatched or getattr(error, 'native_rejected', False):
-                error.no_dispatch = not dispatched
+            if not dispatched or getattr(error, 'native_rejected', False) or getattr(error, 'no_dispatch', False):
+                error.no_dispatch = not dispatched or getattr(error, 'no_dispatch', False)
                 error.delivery_rejected = True
                 with self.lock:
                     self.operations.pop(event, None)

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.SystemClock;
+import android.view.View;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import java.io.File;
@@ -12,7 +13,7 @@ import java.nio.file.Files;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Independent test-APK Activity using default WebView renderer/settings and static HTML only. */
+/** Independent static-HTML test Activity; optional software layer is test-only. */
 public final class MinimalWebActivity extends Activity {
     private WebView web;
     private final JSONObject report=new JSONObject();
@@ -28,8 +29,11 @@ public final class MinimalWebActivity extends Activity {
     }
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        try{report.put("html",html).put("independentActivity",true).put("backend",false).put("layerChanges",false).put("rendererSettingsChanges",false).put("provider",String.valueOf(WebView.getCurrentWebViewPackage()));}catch(Exception e){throw new RuntimeException(e);}
-        web=new WebView(this);setContentView(web);
+        boolean softwareLayer=getIntent().getBooleanExtra("qa_software_layer",false);
+        try{report.put("html",html).put("independentActivity",true).put("backend",false).put("layerChanges",softwareLayer).put("requestedLayer",softwareLayer?"software":"default").put("rendererSettingsChanges",false).put("provider",String.valueOf(WebView.getCurrentWebViewPackage()));}catch(Exception e){throw new RuntimeException(e);}
+        web=new WebView(this);
+        if(softwareLayer)web.setLayerType(View.LAYER_TYPE_SOFTWARE,null);
+        setContentView(web);
         web.setWebViewClient(new WebViewClient(){
             @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){record("page-started");}
             @Override public void onPageCommitVisible(WebView v,String url){

@@ -50,9 +50,12 @@ from agent_threads import AgentThreads
 from pet import PetManager
 from pet_actions import PetActions
 from pet_notifications import ActivityLedger
+from turn_outcome import terminal_outcome
+from terminal_records import terminal_header, project_terminal
+from fork_history import ForkHistory, ForkHistoryError
 from external_control import ExternalControl
 from desktop_questions import REPLY_START, desktop_question, visible_question_reply, question_replies
-from desktop_messages import extract_incoming, extract_worker_event
+from desktop_messages import extract_incoming, extract_worker_event, extract_agent_message
 from automation_messages import automation_message
 from thread_timers import ThreadTimers
 from attachments import Attachments
@@ -62,6 +65,7 @@ from app_paths import migrate_app_data
 from notification_control import NotificationControl
 DATA_FOLDER = migrate_app_data()
 SESSION_ROOT = Path.home() / ".codex" / "sessions"
+FORK_HISTORY = ForkHistory(SESSION_ROOT.parent, DATA_FOLDER / "fork-history")
 LOCK_ROOT = Path.home() / ".codex" / "thread-writer-locks"
 LOG_DB = Path.home() / ".cockpit_tools" / "codex_local_access_logs.sqlite"
 MAX_TEXT = 4000
@@ -455,13 +459,17 @@ def desktop_question_replay_header(prefix):
             if position >= len(source) or source[position] in '{[':
                 raise ValueError('Not scalar header metadata')
             value, position = decoder.raw_decode(source, position)
+            if isinstance(value, str) and '\0' in value:
+                raise ValueError('Invalid metadata string')
             return value
         def fields():
             token('{')
+            seen = set()
             while True:
                 key = scalar()
-                if not isinstance(key, str):
+                if not isinstance(key, str) or key in seen:
                     raise ValueError('Invalid metadata key')
+                seen.add(key)
                 token(':')
                 yield key
                 token(',')
@@ -500,7 +508,7 @@ def desktop_question_replay_header(prefix):
                     if child not in {'id', 'phase'}:
                         return None
                     scalar()
-            elif key in {'id', 'thread_id', 'turn_id', 'timestamp', 'phase'}:
+            elif key in {'id', 'thread_id', 'turn_id', 'timestamp', 'phase', 'status'}:
                 scalar()
             else:
                 return None
@@ -512,6 +520,7 @@ class Session:
     def __init__(self, path, stat, text_limit=MAX_TEXT):
         self.text_limit = text_limit
         self.path = path
+        self.history_sources = FORK_HISTORY.source_ranges(path)
         self.identity = (stat.st_dev, stat.st_ino)
         self.offset = 0
         self.mtime = stat.st_mtime
@@ -522,6 +531,8 @@ class Session:
         self.source = ""
         self.agent_name = ""
         self.parent_id = ""
+        self.agent_path = ""
+        self.thread_source = ""
         self.model = ""
         self.start = 0
         self.last_event = 0
@@ -532,9 +543,13 @@ class Session:
         self.async_questions = {}
         self.completion = None
         self.completions = []
+        self.revoked_completions = []
         self.active_turns = set()
         self.unkeyed_active = False
         self.completed = False
+        self.turn_status = None
+        self.turn_error = None
+        self.current_turn_id = None
         self.timeline = deque(maxlen=MAX_ENTRIES)
         self.conversation_tail = ()
         self.user_messages = []
@@ -615,7 +630,10 @@ class Session:
         ts = stamp(item.get("timestamp"), self.last_event or self.mtime)
         self.last_event = max(self.last_event, ts)
         kind = item.get("type")
-        incoming = extract_incoming(item) or extract_worker_event(item, self.id)
+        source_owner = next((owner for start, end, owner in self.history_sources
+                             if self.line_offset is not None and start <= self.line_offset < end), self.id)
+        inherited = source_owner != self.id
+        incoming = extract_incoming(item) or extract_worker_event(item, source_owner) or extract_agent_message(item)
         if incoming:
             message_id = incoming['message_id']
             if message_id and message_id in self.collaborator_seen:
@@ -625,13 +643,13 @@ class Session:
                 if len(self.collaborator_seen) > 256:
                     self.collaborator_seen.pop(next(iter(self.collaborator_seen)))
             self.entry('collaborator', incoming['text'], ts,
-                       recipient_thread_id=self.id,
+                       recipient_thread_id=source_owner,
                        **{key: incoming[key] for key in ('source_thread_id', 'message_id',
-                           'native_text_sha256',
+                           'native_text_sha256', 'agent_author', 'agent_recipient',
                            'message_source', 'worker_event_id', 'worker_event_kind',
                            'worker_registration_id', 'worker_payload_hash') if key in incoming})
             return
-        if is_desktop_session(self) and not is_subagent_session(self):
+        if not inherited and is_desktop_session(self) and not is_subagent_session(self):
             self.observe_desktop_questions(kind, p)
         if kind == "session_meta":
             # Forked/subagent rollouts also contain inherited parent session_meta.
@@ -641,13 +659,15 @@ class Session:
             self.cwd = safe_text(p.get("cwd"), 1000)
             self.originator = safe_text(p.get("originator"), 100)
             source = p.get("source")
-            self.source = source if isinstance(source, str) else "subagent" if isinstance(source, dict) else ""
+            self.source = source if isinstance(source, str) else "subagent" if isinstance(source, dict) and isinstance(source.get("subagent"), dict) else ""
             subagent = source.get('subagent') if isinstance(source, dict) else None
             spawn = subagent.get('thread_spawn', {}) if isinstance(subagent, dict) else {}
             if not isinstance(spawn, dict):
                 spawn = {}
             self.agent_name = safe_text(p.get('agent_nickname') or spawn.get('agent_nickname'), 100)
-            self.parent_id = safe_text(p.get('forked_from_id') or spawn.get('parent_thread_id'), 100)
+            self.parent_id = safe_text(spawn.get('parent_thread_id') or p.get('forked_from_id'), 100)
+            self.agent_path = safe_text(p.get('agent_path') or spawn.get('agent_path'), 400)
+            self.thread_source = safe_text(p.get('thread_source'), 100)
             self.start = stamp(p.get("timestamp"), ts)
         elif kind == "turn_context":
             self.cwd = safe_text(p.get("cwd") or self.cwd, 1000)
@@ -658,6 +678,9 @@ class Session:
             if event == "task_started":
                 self.completed = False
                 self.completion = None
+                self.turn_status = 'running'
+                self.turn_error = None
+                self.current_turn_id = turn if isinstance(turn, str) else None
                 self.turn_start = ts
                 self.has_final_message = False
                 self.duplicates.clear()
@@ -669,23 +692,41 @@ class Session:
                 else:
                     self.active_turns.clear()
                     self.unkeyed_active = True
-            elif event in {"task_complete", "turn_aborted", "task_aborted", "shutdown_complete"}:
-                if isinstance(turn, str) and self.active_turns and turn not in self.active_turns:
+            elif event in {"task_complete", "task_failed", "turn_failed", "turn_aborted", "task_aborted", "shutdown_complete"}:
+                if isinstance(turn, str) and self.current_turn_id and turn != self.current_turn_id:
                     # A delayed old completion must not end the newer turn.
                     return
                 needs_fallback = not self.has_final_message
-                self.completed = event == "task_complete"
+                outcome, error = terminal_outcome(p, event)
+                if self.turn_status in {'failed', 'blocked', 'cancelled'} and outcome == 'completed':
+                    return  # A duplicate success cannot erase this turn's failure.
+                self.turn_status = outcome
+                self.turn_error = {**error, 'turn_id': turn, 'at': ts} if error else None
+                self.completed = self.turn_status == 'completed'
+                if not self.completed:
+                    self.completion = None
+                    self.completions = [row for row in self.completions if row['turn_id'] != turn]
+                    if isinstance(turn, str) and not inherited:
+                        self.revoked_completions = [*[
+                            row for row in self.revoked_completions if row['turn_id'] != turn
+                        ][-31:], {'turn_id': turn, 'at': ts, 'status': self.turn_status}]
+                # A failed turn never inherits an earlier successful answer.
+                completion_body = self.last_assistant if self.has_final_message else ''
                 self.has_final_message = False
                 self.active_turns.clear()
                 self.unkeyed_active = False
-                if event in {"turn_aborted", "task_aborted"}:
+                if self.turn_error:
+                    self.entry('error', self.turn_error['message'], ts,
+                               code=self.turn_error['code'], turn_id=turn)
+                if self.turn_status == 'cancelled':
                     self.entry("aborted", "Đã huỷ lượt", ts)
                 message = p.get("last_agent_message")
-                if needs_fallback:
+                if needs_fallback and self.completed:
                     self.message("assistant", message, ts)
-                if self.completed:
-                    self.completion = {'turn_id': turn or str(ts), 'at': ts}
-                    event = {**self.completion, 'body': self.last_assistant}
+                    completion_body = self.last_assistant if isinstance(message, str) and message else ''
+                if self.completed and not inherited:
+                    self.completion = {'turn_id': turn or str(ts), 'at': ts, 'status': 'completed'}
+                    event = {**self.completion, 'body': completion_body}
                     self.completions = [*[
                         row for row in self.completions if row['turn_id'] != event['turn_id']
                     ][-15:], event]
@@ -791,11 +832,28 @@ class Session:
                         self.async_questions.pop(next(iter(self.async_questions)))
             elif event == 'user_message' and self.async_questions:
                 text = payload.get('message') or payload.get('text')
-                if isinstance(text, str) and real_user(text):
-                    self.async_questions.clear()
+                self.resolve_desktop_questions(text)
         elif (self.async_questions and kind == 'response_item' and payload.get('type') == 'message'
-              and payload.get('role') == 'user' and real_user(content_text(payload.get('content')))):
-            self.async_questions.clear()
+              and payload.get('role') == 'user'):
+            self.resolve_desktop_questions(content_text(payload.get('content'), MAX_LINE))
+
+    def resolve_desktop_questions(self, text):
+        """Async questions survive steering; only exact native reply IDs resolve them."""
+        if not isinstance(text, str):
+            return
+        replies = question_replies(text, include_identity=True)
+        if not replies:
+            return
+        answered = {reply['questionItemId'] for reply in replies}
+        for key, request in list(self.async_questions.items()):
+            questions = request['params']['questions']
+            remaining = [question for question in questions if question['id'] not in answered]
+            if len(remaining) == len(questions):
+                continue
+            if remaining:
+                self.async_questions[key] = {**request, 'params': {**request['params'], 'questions': remaining}}
+            else:
+                self.async_questions.pop(key)
 
     def recover_desktop_questions(self, start, end, discard_first=False, *, expected_stat=None, reset=False):
         """Stream question/lifecycle metadata transactionally, preserving indexes."""
@@ -821,6 +879,7 @@ class Session:
                     return False
             stream.seek(start)
             while stream.tell() < end:
+                record_position = stream.tell()
                 prefix = stream.readline(min(16384, end - stream.tell()))
                 if not prefix:
                     return False
@@ -841,6 +900,9 @@ class Session:
                 discard_first = False
                 if not candidate:
                     continue
+                if next((owner for start, end, owner in self.history_sources
+                         if start <= record_position < end), self.id) != self.id:
+                    continue  # Historical base questions remain owned by their original chat.
                 line = b''.join(parts)
                 if candidate == 'question' and not re.search(rb'(?<!\\)"questions"\s*:\s*\[', line):
                     continue
@@ -884,6 +946,7 @@ class Session:
             self.consume(item)
 
     def read(self, stat, deadline=None):
+        self.history_sources = FORK_HISTORY.source_ranges(self.path)
         if (self.identity != (stat.st_dev, stat.st_ino) or stat.st_size < self.offset
                 or (stat.st_size == self.offset and stat.st_mtime != self.mtime)):
             self.__init__(self.path, stat)
@@ -915,6 +978,7 @@ class Session:
                 position += len(line)
                 oversized = len(line) > MAX_LINE
                 oversized_header = oversized_tool_output_header(line) if oversized else None
+                oversized_terminal = oversized and terminal_header(line)
                 oversized_compaction = (oversized and self.pending_final
                                         and _COMPACTION_HEADER.match(line[:160]))
                 while not line.endswith(b"\n") and position < end:
@@ -932,6 +996,10 @@ class Session:
                     break
                 self.offset = position
                 if oversized:
+                    if oversized_terminal:
+                        terminal = project_terminal(stream, begin, position)
+                        if terminal:
+                            self.read_record(terminal, begin)
                     if oversized_compaction:
                         # Replacement history can contain megabytes of base64.
                         # The response ID is metadata near the end of the record.
@@ -958,6 +1026,7 @@ class Session:
         result.timeline = deque((dict(e) for e in self.timeline), maxlen=MAX_ENTRIES)
         result.user_messages = [dict(e) for e in self.user_messages]
         result.completions = [dict(e) for e in self.completions]
+        result.revoked_completions = [dict(e) for e in self.revoked_completions]
         result.active_turns = set(self.active_turns)
         result.duplicates = dict(self.duplicates)
         result.collaborator_seen = dict(self.collaborator_seen)
@@ -971,20 +1040,32 @@ class Session:
         start = max(0, end - count)
         offsets = self.entry_offsets[max(0, start - 1):end]
         stat = self.path.stat()
+        if ((stat.st_dev, stat.st_ino) != self.identity or stat.st_size < self.offset
+                or (stat.st_size == self.offset and stat.st_mtime != self.mtime)):
+            raise ControlError('Nguồn lịch sử đã thay đổi. Mở lại phiên để tải đầy đủ.', 409)
         replay = Session(self.path, stat)
+        replay.history_sources = tuple(self.history_sources)
         entries = []
         previous_position = None
         ordinal = 0
         with self.path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (opened.st_dev, opened.st_ino) != self.identity or opened.st_size < self.offset:
+                raise ControlError('Nguồn lịch sử đã thay đổi. Mở lại phiên để tải đầy đủ.', 409)
             for index, position in enumerate(offsets, max(0, start - 1)):
                 stream.seek(position)
                 line = stream.readline(MAX_LINE + 1)
                 projected = None
                 if len(line) > MAX_LINE:
+                    is_terminal = terminal_header(line)
                     projected = oversized_tool_output_header(line)
                     while line and not line.endswith(b'\n') and stream.tell() < self.offset:
                         line = stream.readline(min(65536, self.offset - stream.tell()))
-                    if not line.endswith(b'\n') or not projected or not validate_oversized_tool_output(stream, position, stream.tell(), projected):
+                    if line.endswith(b'\n') and is_terminal:
+                        projected = project_terminal(stream, position, stream.tell())
+                    elif not projected or not validate_oversized_tool_output(stream, position, stream.tell(), projected):
+                        continue
+                    if not line.endswith(b'\n') or not projected:
                         continue
                 elif not line.endswith(b"\n"):
                     continue
@@ -998,6 +1079,8 @@ class Session:
                 previous_position = position
                 parser = Session(self.path, stat)
                 parser.automation_input_id = replay.automation_input_id
+                parser.history_sources = tuple(self.history_sources)
+                parser.line_offset = position
                 parser.consume(projected if projected else json.loads(line))
                 replay.automation_input_id = parser.automation_input_id
                 emitted = list(parser.timeline)
@@ -1053,6 +1136,8 @@ class Session:
         alive = locked if lock_ids is not None else now - self.last_event < 180
         status = ("running" if active else "idle") if alive and (locked or active) else (
             "done" if self.completed and not active else "stopped")
+        if not active and self.turn_status in {'failed', 'cancelled', 'blocked', 'stopped'}:
+            status = self.turn_status
         display_ready = self.caught_up or self.waiting_for_record_end
         if not display_ready:
             status = "loading"
@@ -1066,10 +1151,11 @@ class Session:
         return {"id": self.id, "title": title or ("Đang đọc nội dung phiên…" if not display_ready else "Chưa có lời nhắn người dùng"),
                 "cwd": self.cwd, "project": workspace_label(self.cwd),
                 "originator": self.originator, "source": self.source,
-                "agent_name": self.agent_name, "parent_id": self.parent_id, "system_probe": probe,
+                "agent_name": self.agent_name, "parent_id": self.parent_id, "agent_path": self.agent_path, "thread_source": self.thread_source, "system_probe": probe,
                 "desktop": is_desktop_session(self), "model": self.model,
                 "start": self.start, "turn_start": self.turn_start, "last_activity": self.fresh(),
                 "status": status, "lock_present": locked, "rollout_activity": self.last_event,
+                "turn_status": self.turn_status, "turn_error": self.turn_error,
                 "data_ready": display_ready, "waiting_for_record_end": self.waiting_for_record_end,
                 "entries_seen": self.entries_seen, "tool_count": self.tool_count,
                 "last_assistant": self.last_assistant[:400]}
@@ -1083,12 +1169,12 @@ class SessionCache:
     """
     MAGIC = b"CCSESS01"
     # Bump when consume()/preview metadata semantics change, not just file layout.
-    VERSION = 4
+    VERSION = 5
     MAX_BYTES = 64 * 1024 * 1024
-    FIELDS = ("id", "title", "cwd", "originator", "source", "agent_name", "parent_id", "conversation_tail", "model", "start",
+    FIELDS = ("id", "title", "cwd", "originator", "source", "agent_name", "parent_id", "agent_path", "thread_source", "conversation_tail", "model", "start",
               "last_event", "last_assistant", "turn_start", "has_final_message",
-              "unkeyed_active", "completed", "tool_count", "history_version",
-              "entries_seen", "skipped", "async_questions", "completion", "user_messages", "completions", "collaborator_seen", "automation_input_id")
+              "unkeyed_active", "completed", "turn_status", "turn_error", "current_turn_id", "tool_count", "history_version",
+              "entries_seen", "skipped", "async_questions", "completion", "user_messages", "completions", "revoked_completions", "collaborator_seen", "automation_input_id")
 
     def __init__(self, root=None):
         self.root = Path(root) if root is not None else DATA_FOLDER / 'session-cache'
@@ -1126,6 +1212,17 @@ class SessionCache:
                     or self.fingerprint(path, offset) != data["fingerprint"]):
                 return None
             state = data["state"]
+            if data.get('native_agent_message_metadata') is not True:
+                # Earlier indexes omitted native agent_message records entirely.
+                return None
+            if 'agent_path' not in state or 'thread_source' not in state:
+                # Parent ancestry alone used to hide independent Desktop forks.
+                # Recover exact owner source/path once instead of trusting that projection.
+                return None
+            if 'revoked_completions' not in state:
+                # A pre-revocation v5 checkpoint cannot identify false alerts
+                # sent before the previous backend exited. Replay once.
+                return None
             if (data.get('oversized_tool_output_metadata') is not True and state.get('skipped', 0)
                     and any(entry.get('kind') == 'tool_call' and not entry.get('done') for entry in data['timeline'])):
                 # Only old checkpoints susceptible to a lost terminal tool
@@ -1268,7 +1365,7 @@ class SessionCache:
                     "async_question_schema_metadata": True,
                     "bridge_provenance_bindings": True,
                     "oversized_tool_output_metadata": True,
-                    "incoming_messages_metadata": True, "worker_event_metadata": True, "automation_message_metadata": True, "path": str(session.path.resolve()),
+                    "incoming_messages_metadata": True, "native_agent_message_metadata": True, "worker_event_metadata": True, "automation_message_metadata": True, "path": str(session.path.resolve()),
                     "identity": list(session.identity), "offset": session.offset,
                     "source_size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "mtime": session.mtime,
                     "fingerprint": self.fingerprint(session.path, session.offset),
@@ -1553,7 +1650,7 @@ def desktop_catalog(root, ids, refresh_bucket):
                         catalog[thread_id] = {
                             'name': safe_text(name or title, 400),
                             'archived': bool(archived),
-                            'main': not parent and kind in (None, '', 'user'),
+                            'main': not parent and kind in (None, '', 'user', 'agent_forked_thread'),
                         }
                 return catalog
         except (OSError, sqlite3.Error, ValueError):
@@ -1573,7 +1670,7 @@ def active_desktop_rollouts(root, since, refresh_bucket):
                     WHERE updated_at >= ? AND archived = 0
                       AND originator LIKE 'Codex Desktop%'
                       AND COALESCE(attached_thread_parent_id, '') = ''
-                      AND COALESCE(thread_source, '') IN ('', 'user')
+                      AND COALESCE(thread_source, '') IN ('', 'user', 'agent_forked_thread')
                     ORDER BY updated_at DESC
                 """, (since,)).fetchall()
             result = []
@@ -1607,7 +1704,10 @@ def desktop_launch_source(originator, source):
 
 
 def is_subagent_session(session):
-    return session.source == 'subagent' or bool(session.parent_id)
+    # A fork has ancestry but is an independent chat. Agent ownership needs an
+    # explicit native source or an agent path, not merely forked_from_id.
+    return (session.source == 'subagent' or getattr(session, 'thread_source', '') == 'subagent'
+            or bool(session.parent_id and getattr(session, 'agent_path', '')))
 
 
 @lru_cache(maxsize=128)
@@ -1648,6 +1748,10 @@ class Monitor:
         self.files = {}
         self.selected_agent_paths = OrderedDict()
         self.selected_agent_lock = threading.Lock()
+        self.parse_lock = threading.Lock()
+        self.selection_event = threading.Event()
+        self.selection_worker = None
+        self.selection_target = None
         self.source_title_cache = OrderedDict()
         self.source_title_lock = threading.Lock()
         self.session_cache = SessionCache()
@@ -1681,6 +1785,9 @@ class Monitor:
         with self.lock:
             existing = next((value for value in self.files.values() if value.id == thread_id), None)
         metadata = AGENT_THREADS.metadata(thread_id)
+        if metadata and not metadata.get('is_agent') and (desktop_launch_source(metadata.get('originator'),metadata.get('source'))
+                or existing and is_desktop_session(existing)):
+            return self._select_desktop(thread_id,metadata,existing)
         if not metadata or not metadata.get('is_agent'):
             return existing is not None
         value = metadata.get('rollout_path')
@@ -1708,7 +1815,7 @@ class Monitor:
         guard = getattr(self, 'selected_agent_lock', None)
         if guard is None:
             self.selected_agent_lock = guard = threading.Lock()
-        with guard:
+        with guard,self.parse_lock:
             with self.lock:
                 cached = self.files.get(path)
             deadline = time.perf_counter() + .1
@@ -1730,16 +1837,84 @@ class Monitor:
                 self.selected_agent_paths = retained
             return True
 
+    def _select_desktop(self, thread_id, metadata, existing):
+        """Register foreground demand; never parse a full rollout on the HTTP thread."""
+        try:
+            path=Path(metadata.get('rollout_path') or '')
+            allowed=(resolved_session_path(SESSION_ROOT),resolved_session_path(SESSION_ROOT.parent/'archived_sessions'))
+            if (path.is_symlink() or path.suffix!='.jsonl' or path.stem[-36:]!=thread_id
+                    or not any(resolved_session_path(path).is_relative_to(root) for root in allowed)):
+                return False
+            stat=path.stat()
+            with path.open('rb') as source:
+                raw=source.readline(MAX_LINE+1)
+            header=json.loads(raw) if len(raw)<=MAX_LINE and raw.endswith(b'\n') else None
+            if (not isinstance(header,dict) or header.get('type')!='session_meta'
+                    or not isinstance(header.get('payload'),dict) or header['payload'].get('id')!=thread_id):
+                return False
+            now=time.time()
+            with self.lock:
+                if existing is None:
+                    placeholder=Session(path,stat)
+                    placeholder.consume(header)
+                    self.files[path]=placeholder
+                retained=OrderedDict((p,end) for p,end in self.selected_agent_paths.items() if end>now)
+                retained.pop(path,None);retained[path]=now+300
+                while len(retained)>8:retained.popitem(last=False)
+                self.selected_agent_paths=retained
+                self.selection_target=(thread_id,path,now+300)
+            self.start()
+            self.selection_event.set()
+            return True
+        except (OSError,ValueError,TypeError,AttributeError):
+            return existing is not None
+
+    def _selection_background(self):
+        """Foreground indexing is independent of slow quota SQL and bulk discovery."""
+        while not self.stop_event.is_set():
+            self.selection_event.wait(.5);self.selection_event.clear()
+            with self.lock:target=self.selection_target
+            if not target or target[2]<time.time():continue
+            thread_id,source_path,_=target
+            try:
+                path=FORK_HISTORY.project(source_path);stat=path.stat()
+                with self.parse_lock:
+                    stat=path.stat()
+                    with self.lock:cached=self.files.get(path)
+                    session=cached.snapshot() if cached else self.session_cache.load(path,stat) or Session(path,stat)
+                    if not session.caught_up or session.offset!=stat.st_size or session.mtime!=stat.st_mtime:
+                        session.read(stat,time.perf_counter()+.25)
+                        self.session_cache.save(session,stat)
+                    published=session.snapshot()
+                    with self.lock:
+                        current=self.files.get(path)
+                        if not current or current.identity!=published.identity or current.offset<=published.offset:
+                            self.files[path]=published
+                        if path!=source_path:self.files.pop(source_path,None)
+                if not published.caught_up and not published.waiting_for_record_end:
+                    self.selection_event.set()
+            except (OSError,ValueError,TypeError,sqlite3.Error) as error:
+                with self.lock:
+                    self.warnings=['Chưa cập nhật lịch sử '+thread_id+': '+safe_text(str(error),200)]
+                # Retain the last valid display projection; a transient source
+                # race never deletes it or replaces it with delta-only history.
+
     def start(self):
         with self.lock:
             if self.worker is None:
                 self.worker = threading.Thread(target=self._background, name="rollout-loader", daemon=True)
                 self.worker.start()
+            if self.selection_worker is None:
+                self.selection_worker=threading.Thread(target=self._selection_background,name='selected-rollout-loader',daemon=True)
+                self.selection_worker.start()
 
     def stop(self):
         self.stop_event.set()
+        self.selection_event.set()
         if self.worker:
             self.worker.join(timeout=5)
+        if self.selection_worker:
+            self.selection_worker.join(timeout=5)
 
     def _background(self):
         while not self.stop_event.is_set():
@@ -1846,7 +2021,22 @@ class Monitor:
             except OSError:
                 self.warnings.append("Không đọc được thư mục " + day.isoformat())
             day += timedelta(days=1)
+        projected_paths = set()
+        projection_waiting = set()
         for path in paths:
+            try:
+                projected_paths.add(FORK_HISTORY.project(path))
+            except (OSError, ValueError, TypeError, sqlite3.Error) as error:
+                self.warnings.append('Chưa đọc đủ lịch sử ' + path.stem[-36:] + ': ' + safe_text(str(error), 200))
+                prior=FORK_HISTORY.last_valid(path)
+                if prior is not None:projected_paths.add(prior)
+                else:
+                    with self.lock:placeholder=self.files.get(path)
+                    if placeholder is not None:
+                        projected_paths.add(path);projection_waiting.add(path)
+        paths = projected_paths
+        for path in paths:
+            if path in projection_waiting:continue  # Loading placeholder, never delta-only parsing.
             try:
                 stat = path.stat()
                 with self.lock:
@@ -1881,21 +2071,25 @@ class Monitor:
                     and cached.identity == (stat.st_dev, stat.st_ino)):
                 continue
             try:
-                session = cached.snapshot()
-                old_offset = session.offset
-                session.read(stat, min(scan_deadline, time.perf_counter() + CHUNK_SECONDS))
-                self.session_cache.save(session, stat)
-                published = session.snapshot()
-                status = published.summary(time.time(), self.lock_ids)['status']
-                if old_offset != session.offset or not published.feed_cache or published.feed_status != status:
-                    published.feed_cache = None
-                    published.feed_cache = {3: self.feed(published, 3)}
-                    published.preview_cache = self.conversation_preview(published)
-                    published.feed_status = status
-                with self.lock:
-                    current = self.files.get(session.path)
-                    if not current or current.identity != published.identity or current.offset <= published.offset:
-                        self.files[session.path] = published
+                with self.parse_lock:
+                    with self.lock:
+                        latest=self.files.get(cached.path,cached)
+                    stat=latest.path.stat()
+                    session = latest.snapshot()
+                    old_offset = session.offset
+                    session.read(stat, min(scan_deadline, time.perf_counter() + CHUNK_SECONDS))
+                    self.session_cache.save(session, stat)
+                    published = session.snapshot()
+                    status = published.summary(time.time(), self.lock_ids)['status']
+                    if old_offset != session.offset or not published.feed_cache or published.feed_status != status:
+                        published.feed_cache = None
+                        published.feed_cache = {3: self.feed(published, 3)}
+                        published.preview_cache = self.conversation_preview(published)
+                        published.feed_status = status
+                    with self.lock:
+                        current = self.files.get(session.path)
+                        if not current or current.identity != published.identity or current.offset <= published.offset:
+                            self.files[session.path] = published
             except FileNotFoundError:
                 with self.lock:
                     self.files.pop(cached.path, None)
@@ -2159,11 +2353,13 @@ class Monitor:
                 activity.append(self._call_view(entry, output, running, session.turn_start, full, compact))
                 continue
             unit = {key: entry[key] for key in ("kind", "text", "timestamp", "sequence")}
+            if kind == 'error':
+                unit.update({key: entry[key] for key in ('code', 'turn_id') if key in entry})
             if entry.get('automation'):
                 unit['automation'] = entry['automation']
             if kind == 'collaborator':
                 unit.update({key: entry[key] for key in ('source_thread_id', 'message_id',
-                    'recipient_thread_id', 'native_text_sha256',
+                    'recipient_thread_id', 'native_text_sha256', 'agent_author', 'agent_recipient',
                     'message_source', 'worker_event_id', 'worker_event_kind',
                     'worker_registration_id', 'worker_payload_hash') if key in entry})
             if entry.get('text_more'):
@@ -2257,7 +2453,7 @@ class Monitor:
                 result[-1]['automation'] = entry['automation']
             if entry['kind'] == 'collaborator':
                 result[-1].update({key: entry[key] for key in ('source_thread_id', 'message_id', 'message_source',
-                    'recipient_thread_id', 'native_text_sha256',
+                    'recipient_thread_id', 'native_text_sha256', 'agent_author', 'agent_recipient',
                     'source_title', 'worker_event_id', 'worker_event_kind', 'worker_registration_id', 'worker_payload_hash') if key in entry})
                 source = entry.get('source_thread_id')
                 if entry.get('message_source') != 'cockdex_worker' and isinstance(source, str) and ID_PATTERN.fullmatch(source):
@@ -2313,6 +2509,8 @@ class Monitor:
                 or source['payload'].get('channel') == 'analysis'):
             return None
         parser = Session(session.path, stat, text_limit=MAX_LINE)
+        parser.history_sources = tuple(session.history_sources)
+        parser.line_offset = position
         parser.consume(source)
         # A single abort/task-complete source record may emit several entries.
         ordinal = 0
@@ -2325,7 +2523,7 @@ class Monitor:
             return None
         entry = entries[ordinal]
         message = {key: entry[key] for key in ('kind', 'text', 'image_count', 'question_replies',
-            'recipient_thread_id', 'native_text_sha256',
+            'recipient_thread_id', 'native_text_sha256', 'agent_author', 'agent_recipient',
             'source_thread_id', 'message_id', 'message_source', 'worker_event_id',
             'worker_event_kind', 'worker_registration_id', 'worker_payload_hash', 'automation') if key in entry}
         # A one-line expansion cannot infer preceding requests. Reuse only an
@@ -2825,7 +3023,8 @@ def _resume_rollout_metadata(thread_id, require_source=False):
                 # never inherited session_meta or moving monitor summaries.
                 result['_verified_parent_id'] = next(iter(parents)) if len(parents) == 1 else None
                 result['_verified_is_agent'] = bool(subagent is not None or source == 'subagent'
-                                                    or metadata.get('thread_source') == 'subagent' or parents)
+                                                    or metadata.get('thread_source') == 'subagent'
+                                                    or (spawn.get('agent_path') or metadata.get('agent_path')) and parents)
                 result['_verified_parent_conflict'] = len(parents) > 1 or any(
                     value is not None and (not isinstance(value, str) or not ID_PATTERN.fullmatch(value))
                     for value in parent_values)
@@ -2918,12 +3117,20 @@ HUMAN_INPUT = HumanInput(request_owner_metadata, NOTIFIER)
 def completed_tasks():
     with MONITOR.lock:
         sessions = tuple(MONITOR.files.values())
-    return [{'thread_id': s.id, 'turn_id': event['turn_id'], 'at': event['at'],
-             'title': s.title, 'body': event.get('body', s.last_assistant)}
-            for s in sessions
-            if is_desktop_session(s) and not is_subagent_session(s) and not s.summary(time.time(), set())['system_probe']
-            and s.id not in CONTROL.threads
-            for event in (s.completions or ([s.completion] if s.completion and s.completed else []))]
+    rows = []
+    for session in sessions:
+        if (not (session.caught_up or session.waiting_for_record_end)
+                or not is_desktop_session(session) or is_subagent_session(session)
+                or session.summary(time.time(), set())['system_probe']):
+            continue
+        if session.id not in CONTROL.threads:
+            rows.extend({'thread_id': session.id, 'turn_id': event['turn_id'], 'at': event['at'],
+                         'title': session.title, 'body': event.get('body', ''), 'status': 'completed'}
+                        for event in session.completions if event.get('status') == 'completed')
+        # Revocation must survive a backend restart and is independent of
+        # current ownership or the notification worker's in-memory send ledger.
+        rows.extend({'thread_id': session.id, **event} for event in session.revoked_completions)
+    return rows
 
 
 EXTERNAL = ExternalControl(CONTROL_FOLDER / 'external-control', ROOT, CONTROL.command[0],

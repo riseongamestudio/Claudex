@@ -77,6 +77,8 @@ public final class MainActivity extends Activity {
     private TextView discoveryStatus;
     private boolean resumed, discoveryAttempted, registeringPush;
     private String preparedNavigationAddress;
+    private String lastNavigationAddress;
+    private long addressGeneration;
     private String pendingAddress;
     private boolean backNavigationPending;
 
@@ -185,17 +187,62 @@ public final class MainActivity extends Activity {
     private void loadAddress(String address) {
         String pendingNavigation = preparedNavigationAddress;
         preparedNavigationAddress = null;
+        ++addressGeneration;
         String hash="";
         try { String fragment=Uri.parse(pendingNavigation!=null?pendingNavigation:(web==null?"":web.getUrl())).getEncodedFragment();if(fragment!=null)hash="#"+fragment; } catch(Exception ignored) { }
         origin=ServerAddress.parse(address);ensureWeb();showLoading();web.loadUrl(address+hash);
     }
 
+    // A retry carries only an encoded fragment from the selected origin. Never
+    // copy a pairing query or another PC's route into the saved server address.
+    static String retryNavigationTarget(String savedAddress, String... candidates) {
+        URI selected = ServerAddress.parse(savedAddress);
+        String base = ServerAddress.remembered(selected);
+        for (String candidate : candidates) {
+            try {
+                URI page = ServerAddress.parse(candidate);
+                if (ServerAddress.sameOrigin(selected, page)) {
+                    String fragment = page.getRawFragment();
+                    return base + (fragment == null ? "" : "#" + fragment);
+                }
+            } catch (IllegalArgumentException ignored) { }
+        }
+        return base;
+    }
+
+    private void rememberNavigation(WebView view, String address) {
+        if (view != web || origin == null) return;
+        try {
+            if (ServerAddress.sameOrigin(origin, ServerAddress.parse(address)))
+                lastNavigationAddress = retryNavigationTarget(origin.toASCIIString(), address);
+        } catch (IllegalArgumentException ignored) { }
+    }
+
+    private void retryNavigation() {
+        String saved = preferences.getString("server_url", "");
+        try {
+            // Snapshot before ensureWeb can replace a renderer that has died.
+            String target = retryNavigationTarget(saved, preparedNavigationAddress,
+                    web == null ? null : web.getUrl(), lastNavigationAddress);
+            origin = ServerAddress.parse(saved);
+            hideError(); ensureWeb(); showLoading();
+            prepareAddress(target);
+            connections.recover(false);
+        } catch (IllegalArgumentException invalid) { showSetup(saved); }
+    }
+
     private void prepareAddress(String address) {
+        final URI expectedOrigin = ServerAddress.parse(address);
+        final WebView ownedPage = web;
+        final long generation = ++addressGeneration;
         preparedNavigationAddress = address;
+        lastNavigationAddress = retryNavigationTarget(address, address);
         connections.prepareNavigation(address, () -> {
-            if (!resumed || !address.equals(preparedNavigationAddress)) return;
+            if (!resumed || generation != addressGeneration || ownedPage == null || ownedPage != web
+                    || origin == null || !ServerAddress.sameOrigin(origin, expectedOrigin)
+                    || !address.equals(preparedNavigationAddress)) return;
             preparedNavigationAddress = null;
-            web.loadUrl(address);
+            ownedPage.loadUrl(address);
         });
     }
 
@@ -290,6 +337,10 @@ public final class MainActivity extends Activity {
                 return route(request.getUrl().toString(), request.hasGesture());
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                if (view != web) return;
+                // A delayed start belongs to an already issued load. Only a
+                // new explicit intent may supersede prepareAddress's callback.
+                rememberNavigation(view, url);
                 cancelImagePicker();
                 if(nativeImagePaste!=null)nativeImagePaste.cancel();
                 navigationGeneration++;
@@ -297,6 +348,7 @@ public final class MainActivity extends Activity {
                 showLoading();
             }
             @Override public void doUpdateVisitedHistory(WebView view,String url,boolean isReload){
+                rememberNavigation(view, url);
                 if(imageCallback!=null&&!java.util.Objects.equals(imagePickerPageUrl,url))cancelImagePicker();
             }
             @Override public void onPageCommitVisible(WebView view, String url) { dismissLoadingWhenVisible(view,navigationGeneration); }
@@ -326,6 +378,8 @@ public final class MainActivity extends Activity {
                 showError("Chứng chỉ HTTPS không hợp lệ. Kết nối đã được chặn.");
             }
             @Override public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                rememberNavigation(view, view.getUrl());
+                ++addressGeneration;
                 cancelImagePicker();
                 if(nativeImagePaste!=null){nativeImagePaste.destroy();nativeImagePaste=null;}
                 if(imageGallery!=null){imageGallery.destroy();imageGallery=null;}
@@ -698,7 +752,7 @@ public final class MainActivity extends Activity {
         errorBanner.addView(label(message, 14, TEXT));
         LinearLayout actions = new LinearLayout(this);
         Button retry = new Button(this); retry.setText("Thử lại"); retry.setAllCaps(false);
-        retry.setOnClickListener(view -> { hideError(); showLoading(); ensureWeb(); connections.recover(false); web.loadUrl(preferences.getString("server_url", "")); });
+        retry.setOnClickListener(view -> retryNavigation());
         Button server = new Button(this); server.setText("Máy chủ"); server.setAllCaps(false);
         server.setOnClickListener(view -> showSetup(preferences.getString("server_url", "")));
         actions.addView(retry); actions.addView(server); errorBanner.addView(actions);

@@ -395,3 +395,30 @@ JSON are under `work/android-startup-025-vulkan-off/`, particularly
 `activation.json` and `restoration.json`. The production Android source is
 unchanged. No further graphics experiment or restart was performed after this
 restoration; any later host/swangle comparison requires a new bounded scope.
+
+
+## Emulator-only swangle diagnostic
+
+After the user restarted Desktop, the owned original emulator was restored with
+the same AVD/data/provider. Root approved a further bounded renderer test with
+one argument change: `-gpu software` to `-gpu swangle`, leaving Vulkan at its
+original setting. Exact old process identity was checked before graceful shutdown.
+The hidden diagnostic launch was emulator18192/qemu7320, booted in26.09s.
+Pairing digest, provider and AVD config hash matched before/after. SurfaceFlinger
+still reported SwiftShader GLES; guest Vulkan device count stayed1. These
+readbacks do not establish that every renderer path was identical.
+
+Three independent default-WebView static cycles and three unchanged Cockdex
+cycles were captured natively at2/5/15s. Minimal run1 retained text/magenta through
+15s. Minimal runs2/3 showed text/magenta at2s but lost HTML at5/15s, leaving only
+cyan or white/cyan. Original runs1/2 showed native loading at2s and blank/gray
+content at5/15s; original run3 painted the catalog at5/15s. Visual inspection
+confirmed these states; no system warning overlay was mistaken for app content.
+This bounded test does not support swangle as a reliable fix. No production
+Android source or app binary was changed.
+
+After harvesting, the test package was removed and only diagnostic18192/7320
+were gracefully stopped. Exact original software arguments were restored with
+new emulator26700/qemu29020, boot22.97s. Pairing/provider/config remained unchanged
+and5558 was left on HOME. Evidence, precise capture bounds, sanitized graphics
+logs and restoration proof are under `work/android-startup-025-swangle/`.

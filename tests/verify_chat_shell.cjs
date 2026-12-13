@@ -83,8 +83,8 @@ async function baseRegressions(){
   w.chatShell.update(afterCommand);
   assert.equal(previewFeed.querySelector('.live-chat-row'),null);
   w.chatShell.update(structuredClone(base));
-  assert.equal(d.querySelectorAll('.chat-list-row').length,2,'desktop source hidden by default');
-  assert.equal(d.querySelector('.chat-list-title').textContent,'Build release','title strips appended context');
+  assert.equal(d.querySelectorAll('.chat-list-row').length,3,'fresh all-sessions view includes CLI and Desktop chats');
+  assert.equal(d.querySelector(`[data-session="${ids.a}"] .chat-list-title`).textContent,'Build release','title strips appended context');
   assert.equal(d.getElementById('mobile-hourly').textContent,'1.135%','pool sum preserved above 100%');
   assert.equal(d.getElementById('mobile-auth').textContent,'2');
   d.querySelector('.overview-toolbar .view-options-filter').click();const search=d.getElementById('search');search.focus();
@@ -162,10 +162,10 @@ async function baseRegressions(){
   filter.click();d.getElementById('shell-chat-title').click();assert.equal(panel.hidden,true,'outside clicks dismiss filters');
   d.getElementById('page-overview').click();
   assert.equal(d.getElementById('overview-workspace').hidden,false);assert.equal(d.getElementById('workspace').hidden,true);
-  assert.equal(d.querySelectorAll('#overview-collection .card').length,2);assert.equal(d.getElementById('shell-chat-title').textContent,'Tất cả phiên');
+  assert.equal(d.querySelectorAll('#overview-collection .card').length,3);assert.equal(d.getElementById('shell-chat-title').textContent,'Tất cả phiên');
   const cards=[...d.querySelectorAll('#overview-collection .card')];w.chatShell.update(structuredClone(base));
   assert.deepEqual([...d.querySelectorAll('#overview-collection .card')],cards,'unchanged background data preserves overview cards');
-  cards[0].click();assert.equal(d.getElementById('overview-workspace').hidden,true);assert.equal(w.T.settings.view,'split');
+  cards.find(card=>card.dataset.session===ids.a).click();assert.equal(d.getElementById('overview-workspace').hidden,true);assert.equal(w.T.settings.view,'split');
   assert.equal(d.getElementById('overlay').hidden,true,'overview cards open the normal chat instead of a second overlay');
   assert.equal(w.T.getSelected(),ids.a);
   const many=structuredClone(base);many.sessions=Array.from({length:130},(_,n)=>({...base.sessions[0],id:'00000000-0000-0000-0001-'+String(n).padStart(12,'0'),title:'Fixture '+n}));
@@ -552,6 +552,34 @@ async function navigationTransitions(){
   await move(w,'back');assert(!w.document.getElementById('overview-workspace').hidden,'one browser Back after repeated same-chat notifications returns to overview');
  }finally{dom.window.close();}
 }
+async function preservedStateRoutes(){
+ const {dom,w}=setup();
+ try{
+  w.chatShell.update(structuredClone(base));w.chatShell.choose(ids.a);
+  const owned=w.history.state;
+  // replaceState does not emit hashchange. Model the explicit callback that a
+  // same-document router/native notification invokes after preserving state.
+  w.history.replaceState(owned,'','#s='+ids.b);
+  w.dispatchEvent(new w.HashChangeEvent('hashchange'));await navigationIdle(w);
+  assert.equal(w.T.getSelected(),ids.b,'a retained key does not own another chat URL');
+  assert.equal(w.history.state.cockdexNav.route.selection,ids.b);
+  const popped=new Promise(resolve=>w.addEventListener('popstate',resolve,{once:true}));w.history.back();await popped;await navigationIdle(w);
+  assert.equal(w.T.getSelected(),ids.a,'Back after a preserved-state URL change restores the previous chat');
+  assert.equal(w.location.hash,'#s='+ids.a,'Back URL agrees with the restored snapshot');
+  w.chatShell.choose(ids.b);
+  const current=w.history.state,stableLength=w.history.length;
+  w.history.replaceState(current,'','#s='+encodeURIComponent(ids.b).replace(/-/g,'%2D'));
+  w.dispatchEvent(new w.HashChangeEvent('hashchange'));await navigationIdle(w);
+  assert.equal(w.history.state.cockdexNav.key,current.cockdexNav.key,'equivalent decoded chat URL keeps its owned state');
+  assert.equal(w.history.length,stableLength,'normalized route equivalence adds no entry');
+  w.history.replaceState(w.history.state,'','#page=accounts');
+  w.dispatchEvent(new w.HashChangeEvent('hashchange'));await navigationIdle(w);
+  assert.equal(w.history.state.cockdexNav.route.page,'accounts','retained task state does not own another page URL');
+  w.history.replaceState(w.history.state,'','#settings=pair&pair_request=exact%2Frequest');
+  w.dispatchEvent(new w.HashChangeEvent('hashchange'));await navigationIdle(w);
+  assert.equal(w.location.hash,'','a settings action is never swallowed by the route ownership shortcut');
+ }finally{dom.window.close();}
+}
 async function fullControllerIntegration(){
  const dom=new JSDOM(html,{url:'http://127.0.0.1:8765/#control='+ids.c,runScripts:'dangerously',pretendToBeVisual:true}),w=dom.window;
  const style=w.document.createElement('style');style.textContent=css;w.document.head.append(style);
@@ -590,6 +618,11 @@ async function fullControllerIntegration(){
   assert.equal(w.history.state.cockdexNav.key,ownedChatKey,'same-chat notification coalesces when the real controller handles the hash first');
   current.version++;d.dispatchEvent(new w.Event('visibilitychange'));await tick();
   assert(requestFocus.includes('question'),'same-chat hash coalescing preserves the exact controller request target');
+  const retainedState=w.history.state;
+  w.history.replaceState(retainedState,'','#control='+ids.c+'&request=question');
+  w.dispatchEvent(new w.HashChangeEvent('hashchange'));await navigationIdle(w);
+  current.version++;d.dispatchEvent(new w.Event('visibilitychange'));await tick();
+  assert.equal(requestFocus.filter(key=>key==='question').length,2,'a preserved state key still lets the controller process the exact same-chat request');
   free.value='Keep typed answer';free.focus();
   const observer=new w.MutationObserver(()=>{});observer.observe(form,{attributes:true,characterData:true,childList:true,subtree:true});
   d.dispatchEvent(new w.Event('visibilitychange'));await tick();
@@ -719,4 +752,4 @@ async function mediumCardHistory(){
   assert.deepEqual(requests,['tail','4','2'],'reaching the beginning stops pagination');
  }finally{dom.window.close();}
 }
-baseRegressions().then(keyboardAnswerRegression).then(settingsUpdates).then(nativeAndroidUpdates).then(platformUpdateRegressions).then(agentPanel).then(threadToolsRegression).then(agentViewOptionsRegression).then(requestPanelRaceRegression).then(notificationPreferences).then(navigationTransitions).then(fullControllerIntegration).then(mediumCardHistory).then(()=>console.log('PASS chat shell: browser/native route Back restores exact overview/filter/scroll, Agent panel/child navigation, per-platform SemVer APK updates, notification preferences, stable rendering and controller integration.')).catch(error=>{console.error(error);process.exitCode=1;});
+baseRegressions().then(keyboardAnswerRegression).then(settingsUpdates).then(nativeAndroidUpdates).then(platformUpdateRegressions).then(agentPanel).then(threadToolsRegression).then(agentViewOptionsRegression).then(requestPanelRaceRegression).then(notificationPreferences).then(navigationTransitions).then(preservedStateRoutes).then(fullControllerIntegration).then(mediumCardHistory).then(()=>console.log('PASS chat shell: browser/native route Back restores exact overview/filter/scroll, Agent panel/child navigation, per-platform SemVer APK updates, notification preferences, stable rendering and controller integration.')).catch(error=>{console.error(error);process.exitCode=1;});

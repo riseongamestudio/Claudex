@@ -76,9 +76,9 @@ button:active:not(:disabled){transform:translateY(1px)}
 <script>
 'use strict';
 // PURE_START: deterministic helpers exercised without a browser.
-const labels={running:'đang chạy',idle:'chờ lệnh',done:'xong',stopped:'dừng',unknown:'không rõ phiên',loading:'đang đọc log'};
+const labels={running:'đang chạy',idle:'chờ lệnh',done:'xong',stopped:'dừng',failed:'Lỗi',blocked:'Bị chặn',cancelled:'Đã huỷ',unknown:'không rõ phiên',loading:'đang đọc log'};
 const roles={user:'Bạn',assistant:'Codex',reasoning:'Tóm tắt suy luận',tool_output:'Kết quả',tool_call:'Công cụ',aborted:'Đã huỷ lượt',compacted:'Codex đã nén ngữ cảnh'};
-const defaults={view:'wall',density:'full',group:'none',sort:'activity',status:'active',window:'2d',source:'cli',search:''};
+const defaults={view:'wall',density:'full',group:'none',sort:'activity',status:'active',window:'2d',source:'all',search:''};
 function normalizeSettings(value={}) {
  const result={...defaults};
  const allowed={view:['wall','rows','split'],density:['full','medium','compact'],group:['none','account','project','status','model'],sort:['activity','start','duration','tokens','requests','errors','title','speed'],status:['active','all','running','idle','recent'],window:['1h','today','24h','2d'],source:['cli','desktop','all']};
@@ -102,7 +102,7 @@ function matchesSessionSource(session,source){
 function filterSessions(sessions,settings,now) {
  if(typeof window!=='undefined'&&window.chatFilters)sessions=window.chatFilters.apply(sessions);
  const query=settings.search.trim().toLocaleLowerCase('vi');
- const recent=s=>['done','stopped'].includes(s.status)&&now-s.last_activity<=1800;
+ const recent=s=>['done','stopped','failed','blocked','cancelled'].includes(s.status)&&now-s.last_activity<=1800;
  return sessions.filter(s=>matchesSessionSource(s,settings.source)&&(!!s.requestLabel||settings.status==='all'||settings.status==='active'&&(['running','idle','loading'].includes(s.status)||recent(s))||settings.status==='running'&&(s.status==='running'||s.status==='loading'&&s.lock_present)||settings.status==='idle'&&s.status==='idle'||settings.status==='recent'&&recent(s))&&(!query||[s.title,s.cwd,s.project,s.id,s.model,s.current_account,...(s.accounts||[])].join(' ').toLocaleLowerCase('vi').includes(query)));
 }
 function groupSessions(sessions,accounts,mode,sort,now) {
@@ -200,6 +200,7 @@ function collaboratorExpansionKey(unit,sessionId){return JSON.stringify([session
 function collaboratorSource(unit){
  const header=node('div',undefined,'chat-collaborator-source'),worker=unit.message_source==='cockdex_worker';
  const id=typeof unit.source_thread_id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(unit.source_thread_id)?unit.source_thread_id.toLowerCase():'';
+ if(unit.message_source==='native_agent'){header.append(document.createTextNode('Agent · '+String(unit.agent_author||'không rõ')));header.title='Agent '+String(unit.agent_author||'')+' → '+String(unit.agent_recipient||'');return header;}
  const title=typeof unit.source_title==='string'&&unit.source_title.trim()?unit.source_title.trim().slice(0,400):id?id.slice(0,8):'không rõ';
  const kind={completed:'Hoàn tất',blocked:'Bị chặn',failed:'Thất bại',progress:'Tiến độ',question:'Câu hỏi'}[unit.worker_event_kind];
  const author=unit.author_provenance==='verified_bridge_projection_v1'&&['claude','codex'].includes(unit.author_app)&&typeof unit.author_id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(unit.author_id);
@@ -460,7 +461,7 @@ function renderLongMessage(unit,sessionId,scope){
   const rendered={...unit,...message,text_more:false};
   if(unit.kind==='collaborator'){
    for(const key of ['author_app','author_id','author_title','author_provenance','bridge_message_id','bridge_message_sha256','display_text'])delete rendered[key];
-   for(const key of ['source_thread_id','source_title','message_source','worker_event_kind','author_app','author_id','author_title','author_provenance','bridge_message_id','bridge_message_sha256'])if(Object.hasOwn(unit,key))rendered[key]=unit[key];
+   for(const key of ['source_thread_id','source_title','message_source','agent_author','agent_recipient','worker_event_kind','author_app','author_id','author_title','author_provenance','bridge_message_id','bridge_message_sha256'])if(Object.hasOwn(unit,key))rendered[key]=unit[key];
    if(Object.hasOwn(unit,'display_text'))rendered.display_text=unit.display_text;
    else if(message?.display_text&&unit.author_provenance==='verified_bridge_projection_v1'&&message.author_provenance===unit.author_provenance&&message.bridge_message_id===unit.bridge_message_id&&message.bridge_message_sha256===unit.bridge_message_sha256&&message.author_id===unit.author_id&&message.author_app===unit.author_app)rendered.display_text=message.display_text;
   }
@@ -515,8 +516,9 @@ function renderUnit(unit,sessionId,scope='detail',options={}){
    for(const [index,reply]of unit.question_replies.entries()){
     const quoted=node('div',undefined,'chat-question-context'),copy=node('div',String(reply.question||''),'chat-question-quote');
     const key=stateKey(sessionId,scope,'question-'+index,unit),expanded=expandedMessages.has(key);
-    copy.classList.toggle('quote-clamped',!expanded);quoted.append(copy);
-    if(String(reply.question||'').length>180||String(reply.question||'').split('\n').length>4){const toggle=node('button',expanded?'Thu gọn':'Xem thêm','more-button');toggle.setAttribute('aria-expanded',String(expanded));toggle.onclick=event=>{event.stopPropagation();const open=!expandedMessages.has(key);if(open)expandedMessages.add(key);else expandedMessages.delete(key);copy.classList.toggle('quote-clamped',!open);toggle.textContent=open?'Thu gọn':'Xem thêm';toggle.setAttribute('aria-expanded',String(open));};quoted.append(toggle);}
+    const foldable=String(reply.question||'').length>180||String(reply.question||'').split('\n').length>4;
+    copy.classList.toggle('quote-clamped',foldable&&!expanded);quoted.append(copy);
+    if(foldable){const toggle=node('button',expanded?'Thu gọn':'Xem thêm','more-button');toggle.setAttribute('aria-expanded',String(expanded));toggle.onclick=event=>{event.stopPropagation();const open=!expandedMessages.has(key);if(open)expandedMessages.add(key);else expandedMessages.delete(key);copy.classList.toggle('quote-clamped',!open);toggle.textContent=open?'Thu gọn':'Xem thêm';toggle.setAttribute('aria-expanded',String(open));};quoted.append(toggle);}
     article.append(quoted,renderMarkdown(reply.answer));
    }
    return article;
@@ -526,8 +528,10 @@ function renderUnit(unit,sessionId,scope='detail',options={}){
   if(text||!count)article.append(body);
   else if(scope==='wall')article.append(node('span',count+' ảnh đính kèm','note'));
   if(unit.kind==='user'||unit.automation?.kind==='heartbeat'){
-   const key=stateKey(sessionId,scope,'user',unit);body.classList.toggle('user-clamped',!expandedMessages.has(key));
-   if(String(text||'').length>200||String(text||'').split('\n').length>6){const more=node('button',expandedMessages.has(key)?'Thu gọn':'Xem thêm','more-button');body.id='chat-message-body-'+(++messageBodySerial);more.setAttribute('aria-controls',body.id);more.setAttribute('aria-expanded',String(expandedMessages.has(key)));more.onclick=event=>{event.stopPropagation();const expanded=!expandedMessages.has(key);if(expanded)expandedMessages.add(key);else expandedMessages.delete(key);body.classList.toggle('user-clamped',!expanded);more.textContent=expanded?'Thu gọn':'Xem thêm';more.setAttribute('aria-expanded',String(expanded));};article.append(more);}
+   const key=stateKey(sessionId,scope,'user',unit),foldable=String(text||'').length>200||String(text||'').split('\n').length>6;
+   // A wrapped short message must remain complete when it has no expand control.
+   body.classList.toggle('user-clamped',foldable&&!expandedMessages.has(key));
+   if(foldable){const more=node('button',expandedMessages.has(key)?'Thu gọn':'Xem thêm','more-button');body.id='chat-message-body-'+(++messageBodySerial);more.setAttribute('aria-controls',body.id);more.setAttribute('aria-expanded',String(expandedMessages.has(key)));more.onclick=event=>{event.stopPropagation();const expanded=!expandedMessages.has(key);if(expanded)expandedMessages.add(key);else expandedMessages.delete(key);body.classList.toggle('user-clamped',!expanded);more.textContent=expanded?'Thu gọn':'Xem thêm';more.setAttribute('aria-expanded',String(expanded));};article.append(more);}
   }
   if(unit.kind==='collaborator'){
    const key=collaboratorExpansionKey(unit,sessionId),long=String(text||'').length>280||String(text||'').split('\n').length>3;
@@ -537,6 +541,7 @@ function renderUnit(unit,sessionId,scope='detail',options={}){
   }
   return article;
  }
+ if(unit.kind==='error'){const notice=node('section',undefined,'chat-turn-error');notice.setAttribute('role','status');notice.append(node('strong','Lượt chạy gặp lỗi'),node('p',String(unit.text||'Codex không hoàn tất lượt này.')));if(unit.code)notice.append(node('code',String(unit.code)));return notice;}
  if(unit.kind==='reasoning'){if(!String(unit.text||'').trim())return node('div',reasoningText(unit),'reasoning-row reasoning-static');const row=node('div',undefined,'reasoning-block'),body=node('div',undefined,'reasoning-body');body.append(renderMarkdown(unit.text));row.append(body);return row;}
  return node('div',unit.kind==='compacted'?'Codex đã nén ngữ cảnh':unit.kind==='aborted'?'Lượt bị huỷ':when(unit.timestamp),'turn-divider');
 }
@@ -568,13 +573,43 @@ document.addEventListener('wheel',event=>{
 },{capture:true,passive:true});
 function wheelProtected(element){return !!(wheelTarget?.isConnected&&performance.now()<wheelUntil&&element.contains(wheelTarget));}
 function followsEnd(scroll,tolerance=24){return !scroll||!scroll._readingHistory&&scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<tolerance;}
+function questionAnchorBox(element,scroll,visible=false){
+ if(!element?.isConnected||element.closest('[hidden]')||element.closest('.control-request.collapsed')||getComputedStyle(element).visibility==='hidden')return null;
+ const box=element.getBoundingClientRect(),viewport=scroll.getBoundingClientRect();
+ if(box.bottom<=box.top||box.right<=box.left)return null;
+ if(visible&&(box.bottom<=viewport.top||box.top>=viewport.bottom||box.right<=viewport.left||box.left>=viewport.right))return null;
+ return box;
+}
+function questionScrollAnchor(scroll){
+ if(!scroll.matches('.detail-scroll'))return null;
+ for(const root of scroll.querySelectorAll('.transcript-controls .control-request[data-request]')){
+  if(!root.dataset.request)continue;
+  const focused=document.activeElement;
+  const candidates=root.contains(focused)?[focused]:[];
+  candidates.push(...root.querySelectorAll('.control-request-body fieldset,.control-request-body .control-option,.control-request-body textarea,.control-request-body select,.control-request-body button'));
+  for(const element of candidates){
+   const box=questionAnchorBox(element,scroll,true);
+   if(box)return {element,root,key:root.dataset.request,y:box.top-scroll.getBoundingClientRect().top,url:location.href};
+  }
+ }
+ return null;
+}
 function saveScroll(scroll){
  if(!scroll)return null;
  const top=scroll.getBoundingClientRect().top,anchor=[...scroll.querySelectorAll('[data-unit-key]')].find(el=>el.getBoundingClientRect().bottom>top+1);
- return {top:scroll.scrollTop,height:scroll.scrollHeight,follow:followsEnd(scroll),key:anchor?.dataset.unitKey,y:anchor?anchor.getBoundingClientRect().top-top:0};
+ return {top:scroll.scrollTop,height:scroll.scrollHeight,follow:followsEnd(scroll),key:anchor?.dataset.unitKey,y:anchor?anchor.getBoundingClientRect().top-top:0,question:questionScrollAnchor(scroll)};
 }
 function restoreScroll(scroll,saved,prepend=false){
  if(!saved)return;
+ const question=saved.question;
+ if(question){
+  // A user scroll, explicit request target or navigation after capture wins.
+  const clampedTop=Math.min(saved.top,Math.max(0,scroll.scrollHeight-scroll.clientHeight));
+  if(location.href!==question.url||Math.abs(scroll.scrollTop-clampedTop)>.5)return;
+  const {element,root,key}=question;
+  const box=root.dataset.request===key&&scroll.contains(root)&&root.closest('.transcript-controls')&&element.closest('.control-request')===root?questionAnchorBox(element,scroll):null;
+  if(box){const target=scroll.scrollTop+box.top-scroll.getBoundingClientRect().top-question.y;if(Math.abs(scroll.scrollTop-target)>.5)scroll.scrollTop=target;return;}
+ }
  const anchor=saved.key&&[...scroll.querySelectorAll('[data-unit-key]')].find(el=>el.dataset.unitKey===saved.key);
  const target=saved.follow&&!prepend?scroll.scrollHeight:anchor?scroll.scrollTop+anchor.getBoundingClientRect().top-scroll.getBoundingClientRect().top-saved.y:saved.top+(prepend?scroll.scrollHeight-saved.height:0);
  if(Math.abs(scroll.scrollTop-target)>.5)scroll.scrollTop=target;

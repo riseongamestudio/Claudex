@@ -1,8 +1,9 @@
 # Desktop Relay owner lifetime
 
-Source candidate only. No running helper, Desktop process, review plan or
-registry was changed during implementation. The installed `89f6000d...`
-candidate is immutable and does not contain this fix.
+Current lifecycle source `01432c34...` is active in frozen helper `9011a94d...`
+after the coordinated automatic Desktop reload on13December06:18+07. Actual
+owner/features and one native Android Send/answer are verified. Source-only
+and older-candidate findings below retain their original narrower scope.
 
 ## Why a restart could leave Cockdex connected to an old engine
 
@@ -28,15 +29,22 @@ reusing the numeric PID cannot become the owner. Once the handle confirms exit,
 the monitor closes stdin on the same engine created by this relay. It waits five
 seconds, then terminates only that owned `Popen` process if still running. It never
 signals the Desktop, its bootloader, another relay or another engine by PID.
-Unknown wait results preserve the running child. Ordinary native EOF cleanup is
-unchanged. Source fixtures explicitly inject an isolated owner/probe; source
+Unknown wait results preserve the running child. Own engine termination is
+determined from its retained `Popen` handle, not stdout EOF: descendants can
+inherit and retain that pipe after the engine has exited. The stdout pump is a
+daemon; transport invalidation and exact-epoch retirement precede a bounded
+one-second output drain. Final output arriving in that drain is preserved;
+an indefinitely blocked inherited reader is never joined or closed unsafely.
+Source fixtures explicitly inject an isolated owner/probe; source
 execution does not discover a real Desktop owner.
 
 Shutdown stops HTTP and releases `active.json` only if its current schema, relay
 PID, engine PID and epoch still match this instance under the registry claim lock.
-A delayed exit cannot unlink a later owner's registration. Existing live-owner
-refusal is preserved; this feature does not steal registrations or hot-attach a
-passthrough engine.
+A delayed exit cannot unlink a later owner's registration. A valid owner tuple
+may be replaced under the existing claim mutex only when the OS proves its
+wrapper or native engine dead. Live/unknown owners, malformed tuples and PIDs
+outside the valid range remain protected. This feature does not hot-attach a
+passthrough engine; a previous collision still requires a new reviewed launch.
 
 ## Diagnostics
 
@@ -46,7 +54,7 @@ registry: version, relay PID, engine PID, epoch, state and timestamp only.
 No URL, token, message payload, command arguments or environment enters that file.
 The canonical `runtime-status.json` remains owner-bound. Diagnostics are not
 evidence of a live capability; clients must query the owner-bound status endpoint.
-No backend routing or automatic owner replacement was introduced.
+No backend routing or live/unverifiable-owner takeover was introduced.
 
 ## Closed input is unavailable, not invalid JSON
 
@@ -75,6 +83,19 @@ owner-bound registry release, sanitized diagnostics, and an isolated real Python
 child receiving EOF while original fixture stdin remains blocked.
 
 Existing runtime-status, Desktop Relay and worker gateway/event/relay regression
-suites also pass. These source tests do not claim the Windows packaged lifetime
-path has been activated or measured on a real Desktop restart. That requires a
-reviewed build and a coordinated real restart after active chats checkpoint.
+suites also pass. The final source adds
+`tests/verify_relay_engine_exit_lifetime.py`: real inherited-stdout holder,
+engine-handle lifetime, final output preservation, exact registry cleanup,
+concurrent claims and conservative malformed-owner refusal.
+
+The actual reload is recorded in
+`work/private/codex-reload-lifecycle-025-report.json`: one registered-AUMID
+activation, two-sample new Desktop identity verification. Live helper/image/hash,
+native engine and canonical epoch are recorded in
+`work/lifecycle-helper-025/live-owner-verified.json`. Physical Android one-tap
+Send and original async answer resolution are recorded in
+`outputs/android-root-current-qa/actual-test.json`; temporary echo reconciled,
+one native message, unchanged pairing. This does not prove every later Codex
+version or every shutdown topology; keep the native real-engine smoke and
+lifetime regression gates for future packaged updates. The emulator's separate
+gray raster defect remains open despite successful transport/input.

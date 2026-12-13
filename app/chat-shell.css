@@ -508,3 +508,12 @@ button:disabled{cursor:default}
 @media(prefers-reduced-motion:reduce){
  *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
 }
+
+/* Terminal turn failures remain visible without a busy or success indicator. */
+.dot.failed{background:var(--red)}.dot.blocked,.dot.cancelled{background:var(--orange)}
+.status-badge.failed{color:var(--red);background:color-mix(in srgb,var(--red) 9%,var(--panel))}.status-badge.blocked,.status-badge.cancelled{color:var(--orange)}
+.chat-list-row.failed .chat-list-meta{color:var(--red)}.chat-list-row.blocked .chat-list-meta,.chat-list-row.cancelled .chat-list-meta{color:var(--orange)}
+.shell-turn-notice,.chat-turn-error{padding:10px 16px;border:1px solid color-mix(in srgb,var(--red) 32%,var(--border));background:color-mix(in srgb,var(--red) 5%,var(--panel));border-radius:8px;line-height:1.6;overflow-wrap:anywhere;min-width:0;color:var(--text)}
+.shell-turn-notice{flex:none;max-height:30dvh;overflow:auto;margin:6px 16px;font-size:13px}.shell-turn-notice strong,.chat-turn-error strong{color:var(--red);font-weight:600}.shell-turn-notice p,.chat-turn-error p{margin:4px 0;white-space:pre-wrap}.shell-turn-notice code,.chat-turn-error code{color:var(--muted);font-size:11px;white-space:pre-wrap}
+.shell-turn-notice[data-state=blocked] strong,.shell-turn-notice[data-state=cancelled] strong{color:var(--orange)}
+.chat-message.user>.chat-markdown>p,.chat-question-quote{white-space:pre-wrap}

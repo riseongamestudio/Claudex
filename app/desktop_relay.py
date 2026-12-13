@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -33,7 +34,7 @@ GATES = ('engine_identity', 'sandbox_service', 'cua', 'mcp_parent_binding', 'des
 
 def process_alive(pid):
     """Unknown/access-denied means alive. Never signal a Windows process."""
-    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+    if isinstance(pid, bool) or not isinstance(pid, int) or not 0 < pid <= 0xFFFFFFFF:
         return True
     if os.name != 'nt':
         try: os.kill(pid, 0)
@@ -98,9 +99,17 @@ def publish_registry(path, value):
                 raise RegistryConflictError('Invalid existing relay registration')
             try: old = json.loads(path.read_bytes())
             except (ValueError, OSError): raise RegistryConflictError('Cannot verify existing relay owner') from None
-            if not isinstance(old, dict) or old.get('schemaVersion') != 1 or process_alive(old.get('pid')):
+            if (not isinstance(old, dict) or old.get('schemaVersion') != 1
+                    or not _runtime_matches_owner(old, old)):
+                raise RegistryConflictError('Cannot verify existing relay owner identity')
+            # The wrapper can outlive its native engine when a descendant keeps
+            # inherited stdout open. Only an OS-proven dead wrapper OR engine
+            # permits replacement; access-denied/unknown liveness stays protected.
+            wrapper_dead = process_alive(old['pid']) is False
+            engine_dead = process_alive(old['enginePid']) is False
+            if not wrapper_dead and not engine_dead:
                 raise RegistryConflictError('Existing Desktop relay owner is still alive or unverified')
-            path.unlink()  # Only an OS-proven dead owner, under the claim lock.
+            path.unlink()  # Only a verified obsolete owner, under the claim lock.
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, 'wb') as output:
             output.write(_json(value))
@@ -123,7 +132,7 @@ def release_registry(path, owner):
 
 def publish_instance_status(registry, owner, state):
     """Credential-free diagnostics for this launch, separate from canonical owner."""
-    if state not in {'active', 'unavailable', 'incompatible', 'registration_conflict', 'desktop_exited'}:
+    if state not in {'active', 'unavailable', 'incompatible', 'registration_conflict', 'desktop_exited', 'engine_exited'}:
         return False
     path = Path(registry).parent / ('instance-' + str(owner['pid']) + '.json')
     temporary = path.with_suffix('.' + secrets.token_hex(8) + '.tmp')
@@ -143,8 +152,8 @@ def publish_instance_status(registry, owner, state):
 
 def _runtime_matches_owner(status, owner):
     return (isinstance(status, dict) and isinstance(owner, dict)
-            and isinstance(owner.get('pid'), int) and not isinstance(owner.get('pid'), bool) and owner['pid'] > 0
-            and isinstance(owner.get('enginePid'), int) and not isinstance(owner.get('enginePid'), bool) and owner['enginePid'] > 0
+            and isinstance(owner.get('pid'), int) and not isinstance(owner.get('pid'), bool) and 0 < owner['pid'] <= 0xFFFFFFFF
+            and isinstance(owner.get('enginePid'), int) and not isinstance(owner.get('enginePid'), bool) and 0 < owner['enginePid'] <= 0xFFFFFFFF
             and isinstance(owner.get('epoch'), str) and bool(owner['epoch'])
             and status.get('pid') == owner.get('pid')
             and status.get('enginePid') == owner.get('enginePid')
@@ -294,7 +303,8 @@ def validate_url_elicitation(params):
 
 class Relay:
     """One child's transport; mirrored requests live only in bounded RAM."""
-    def __init__(self, write_child, epoch=None, *, worker_events=False):
+    def __init__(self, write_child, epoch=None, *, worker_events=False, recovery_plan=None,
+                 recovery_plan_sha256=None, write_desktop=None):
         self.write_child = write_child
         self.epoch = epoch or str(uuid.uuid4())
         self.lock = threading.RLock()
@@ -304,14 +314,74 @@ class Relay:
         self.resolved_answers = set()
         self.alive = True
         self.internal_calls = {}
+        self._desktop_target_requests = {}
+        self._maintenance_tracking_unavailable = False
         self.question_answers = set()
         self.message_operations = {}
         self.interrupt_operations = {}
         self.suppressing_private_frame = False
         self.worker_event_relay = None
+        self.context_recovery = None
+        self.context_recovery_unavailable = None
+        self._maintenance_target = None
+        self._maintenance_thread = None
+        self._write_desktop = write_desktop
         if worker_events is True:
             from worker_relay import WorkerRelay
             self.worker_event_relay = WorkerRelay(self, RelayError)
+        self.configure_context_recovery(recovery_plan, recovery_plan_sha256)
+
+    def configure_context_recovery(self, recovery_plan, recovery_plan_sha256):
+        if recovery_plan is not None:
+            try:
+                from native_context_recovery import NativeContextRecovery
+                self.context_recovery = NativeContextRecovery(
+                    self, RelayError, plan_path=recovery_plan, plan_sha256=recovery_plan_sha256)
+            except (ImportError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, RelayError):
+                # Optional maintenance never prevents the original native startup.
+                self.context_recovery_unavailable = 'reviewed_recovery_plan_unavailable'
+
+    @contextmanager
+    def maintenance_lock(self, thread_id):
+        """Reserve one reviewed target; other threads keep their native transport."""
+        with self.lock:
+            if self._maintenance_target is not None:
+                raise RelayError('Another native context maintenance operation is active', 409)
+            if self._maintenance_tracking_unavailable:
+                raise RelayError('Native request tracking is incomplete for maintenance', 409)
+            if any(item.get('thread_id') == thread_id for item in self.pending.values()):
+                raise RelayError('Target has a pending native request', 409)
+            if (any(item.get('target') == thread_id and not item.get('finished')
+                    for item in self.internal_calls.values())
+                    or thread_id in self._desktop_target_requests.values()):
+                raise RelayError('Target still has an admitted native operation', 409)
+            self._maintenance_target = thread_id
+            self._maintenance_thread = threading.get_ident()
+        try:
+            yield
+        finally:
+            with self.lock:
+                self._maintenance_target = None
+                self._maintenance_thread = None
+
+    def _target_maintenance_blocks(self, method, params):
+        if (not isinstance(params, dict)
+                or method in {'thread/read', 'thread/items/list', 'thread/turns/list'}
+                or self._maintenance_thread == threading.get_ident()):
+            return False
+        target = params.get('threadId')
+        return ((self._maintenance_target is not None and target == self._maintenance_target)
+                or self.context_recovery is not None and self.context_recovery.target_is_blocked(target))
+
+    def maintenance_transport_valid(self):
+        with self.lock:
+            return not self._maintenance_tracking_unavailable
+
+    def unparsed_desktop_frame(self):
+        # Preserve native bytes, but never infer exclusive target admission from
+        # a frame whose routing metadata was not parsed completely.
+        with self.lock:
+            self._maintenance_tracking_unavailable = True
 
     def suppress_internal_chunk(self, raw, parse):
         """Suppress even oversized private replies without buffering their body."""
@@ -341,10 +411,18 @@ class Relay:
         rpc_id = 'cockdex-native-' + str(uuid.uuid4())
         waiter = {'event': threading.Event()}
         with self.lock:
+            if self._target_maintenance_blocks(method, params):
+                error = RelayError('Target is undergoing native context maintenance', 409)
+                error.no_dispatch = True
+                error.delivery_rejected = True
+                raise error
             if (not self.alive or len(self.internal_calls) >= 4096
                     or sum(not call.get('expired') for call in self.internal_calls.values()) >= 8):
                 raise RelayError('Native owner is unavailable', 503)
             self.internal_calls[rpc_id] = waiter
+            if (isinstance(params, dict) and isinstance(params.get('threadId'), str)
+                    and method not in {'thread/read', 'thread/items/list', 'thread/turns/list'}):
+                waiter['target'] = params['threadId']
         try:
             try:
                 self.write_child(_json({'jsonrpc': '2.0', 'id': rpc_id, 'method': method, 'params': params}) + b'\n')
@@ -442,7 +520,7 @@ class Relay:
                 self.message_operations[operation]['result'] = result
             return result
         except RelayError as error:
-            if getattr(error, 'native_rejected', False):
+            if getattr(error, 'native_rejected', False) or getattr(error, 'no_dispatch', False):
                 dispatched = False
             if dispatched:
                 raise RelayError('Native message delivery uncertain; inspect the original thread before sending again', 504) from error
@@ -493,11 +571,61 @@ class Relay:
                 self.interrupt_operations[operation]['result'] = result
             return result
         except RelayError as error:
-            if dispatched and not getattr(error, 'native_rejected', False):
+            if dispatched and not (getattr(error, 'native_rejected', False) or getattr(error, 'no_dispatch', False)):
                 with self.lock:
                     self.interrupt_operations[operation]['uncertain'] = True
                 raise RelayError('Native interrupt delivery uncertain; inspect the original turn before trying again', 504) from error
+            with self.lock:
+                self.interrupt_operations.pop(operation, None)
             raise
+
+    def _verify_question_history(self, request, answer_ids):
+        from desktop_async import native_question_item_id, validate_native_question
+        from desktop_questions import question_replies
+        item_id = native_question_item_id(request)
+        cursor, seen = None, set()
+        deadline = time.monotonic() + 8
+        for _ in range(100):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            query = {'threadId': request['thread_id'], 'turnId': request['turn_id'],
+                     'limit': 100, 'sortDirection': 'desc', 'deferOutput': {}}
+            if cursor is not None:
+                query['cursor'] = cursor
+            try:
+                page = self.call_owner('thread/items/list', query, timeout=min(2, remaining))
+            except RelayError:
+                raise RelayError('Native question verification incomplete; history page unavailable', 503) from None
+            if time.monotonic() >= deadline or not isinstance(page.get('data'), list):
+                break
+            for entry in page['data']:
+                if not isinstance(entry, dict):
+                    raise RelayError('Native question verification incomplete; invalid history page', 503)
+                item = entry.get('item', entry)
+                if not isinstance(item, dict):
+                    raise RelayError('Native question verification incomplete; invalid history item', 503)
+                if item.get('type') in ('userMessage', 'steeringUserMessage'):
+                    if item.get('type') == 'steeringUserMessage' and item.get('status') != 'accepted' and not item.get('steerAcknowledged'):
+                        continue
+                    parts = item.get('content', item.get('input', []))
+                    value = '\n'.join(part.get('text', '') for part in parts if isinstance(part, dict)
+                                      and part.get('type') in ('text', 'input_text') and isinstance(part.get('text'), str))
+                    answered = {reply['questionItemId'] for reply in question_replies(value, include_identity=True) or []}
+                    if answer_ids & answered:
+                        raise ControlError('Câu hỏi đã được trả lời hoặc không còn trong phiên gốc', 409)
+                if item.get('id') == item_id:
+                    if not isinstance(item.get('questions'), list):
+                        raise RelayError('Native question verification incomplete; original question metadata unavailable', 503)
+                    validate_native_question(request, [entry], answer_ids)
+                    return
+            cursor = page.get('nextCursor')
+            if not cursor:
+                raise ControlError('Câu hỏi đã được trả lời hoặc không còn trong phiên gốc', 409)
+            if not isinstance(cursor, str) or cursor in seen:
+                raise RelayError('Native question verification incomplete; invalid history cursor', 503)
+            seen.add(cursor)
+        raise RelayError('Native question verification incomplete; history budget exhausted', 503)
 
     def respond_question(self, body):
         from desktop_async import question_json, reply_envelope, validate_native_question
@@ -531,29 +659,7 @@ class Relay:
             status = metadata.get('status', {}).get('type')
             if metadata.get('id') != thread_id or status not in ('idle', 'active'):
                 raise RelayError('Original Desktop thread is not ready')
-            recent = self.call_owner('thread/items/list', {'threadId': thread_id, 'limit': 25, 'sortDirection': 'desc'})
-            entries = list(recent.get('data', []))
-            try:
-                validate_native_question(request, entries, answer_ids)
-            except ControlError:
-                cursor, deadline = None, time.monotonic() + 4
-                for _ in range(8):
-                    query = {'threadId': thread_id, 'turnId': turn_id, 'limit': 25, 'sortDirection': 'desc'}
-                    if cursor is not None:
-                        query['cursor'] = cursor
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    page = self.call_owner('thread/items/list', query, timeout=min(2, remaining))
-                    entries.extend(page.get('data', []))
-                    try:
-                        validate_native_question(request, entries, answer_ids)
-                        break
-                    except ControlError:
-                        cursor = page.get('nextCursor')
-                        if not cursor:
-                            raise
-                validate_native_question(request, entries, answer_ids)
+            self._verify_question_history(request, answer_ids)
             params = {'threadId': thread_id, 'input': [{'type': 'text', 'text': envelope, 'text_elements': []}]}
             method = 'turn/steer' if status == 'active' else 'turn/start'
             if method == 'turn/steer':
@@ -565,7 +671,7 @@ class Relay:
         except ControlError as error:
             raise RelayError(str(error), error.status) from None
         except RelayError as error:
-            if getattr(error, 'native_rejected', False):
+            if getattr(error, 'native_rejected', False) or getattr(error, 'no_dispatch', False):
                 submitted = False
             raise
         finally:
@@ -576,10 +682,17 @@ class Relay:
     def observe(self, value):
         if not isinstance(value, dict):
             return
+        if self.context_recovery is not None and 'method' in value:
+            self.context_recovery.observe_notifications(value)
         if 'id' in value and 'method' not in value:
             with self.lock:
+                try:
+                    self._desktop_target_requests.pop(_key(value['id']), None)
+                except RelayError:
+                    pass
                 waiter = self.internal_calls.get(value['id']) if isinstance(value['id'], str) else None
                 if waiter is not None:
+                    waiter['finished'] = True
                     if not waiter.get('expired'):
                         waiter['value'] = value
                         waiter['event'].set()
@@ -672,6 +785,35 @@ class Relay:
             value = json.loads(raw)
         except (ValueError, UnicodeError, RecursionError):
             value = None
+            self.unparsed_desktop_frame()
+        with self.lock:
+            blocked = (isinstance(value, dict) and isinstance(value.get('method'), str)
+                       and self._target_maintenance_blocks(value['method'], value.get('params')))
+            if (not blocked and isinstance(value, dict) and 'id' not in value
+                    and isinstance(value.get('method'), str) and isinstance(value.get('params'), dict)
+                    and isinstance(value['params'].get('threadId'), str)
+                    and value['method'] not in {'thread/read', 'thread/items/list', 'thread/turns/list'}):
+                self._maintenance_tracking_unavailable = True
+            if (not blocked and isinstance(value, dict) and 'id' in value
+                    and isinstance(value.get('method'), str) and isinstance(value.get('params'), dict)
+                    and isinstance(value['params'].get('threadId'), str)
+                    and value['method'] not in {'thread/read', 'thread/items/list', 'thread/turns/list'}):
+                try:
+                    if len(self._desktop_target_requests) >= 4096:
+                        self._maintenance_tracking_unavailable = True
+                    else:
+                        key = _key(value['id'])
+                        if key in self._desktop_target_requests:
+                            self._maintenance_tracking_unavailable = True
+                        else:
+                            self._desktop_target_requests[key] = value['params']['threadId']
+                except RelayError:
+                    self._maintenance_tracking_unavailable = True
+        if blocked:
+            if 'id' in value and self._write_desktop is not None:
+                self._write_desktop(_json({'jsonrpc': '2.0', 'id': value['id'], 'error': {
+                    'code': -32000, 'message': 'Target is undergoing native context maintenance'}}) + b'\n')
+            return False
         with self.lock:
             if isinstance(value, dict) and 'id' in value and 'method' not in value:
                 try:
@@ -855,6 +997,9 @@ class RelayHandler(BaseHTTPRequestHandler):
                 value['supports_url_elicitation'] = True
                 value['supports_extended_forms'] = extended_forms_available()
                 value['supports_strict_auto_review'] = True
+                value['native_context_recovery'] = self.server.relay.context_recovery is not None
+                if self.server.relay.context_recovery_unavailable:
+                    value['native_context_recovery_unavailable'] = self.server.relay.context_recovery_unavailable
                 if self.server.relay.worker_event_relay:
                     value.update(self.server.relay.worker_event_relay.capabilities())
             elif self.path == '/v1/pending':
@@ -867,11 +1012,14 @@ class RelayHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         worker_path = self.path in {'/v1/worker/event', '/v1/worker/target', '/v1/worker/history'}
+        recovery_path = self.path == '/v1/context-recovery'
         worker_called = False
         handler_entered = False
         try:
             self._authorize()
-            if self.path not in {'/v1/respond', '/v1/question/respond', '/v1/message', '/v1/interrupt'} and not (worker_path and self.server.relay.worker_event_relay):
+            if (self.path not in {'/v1/respond', '/v1/question/respond', '/v1/message', '/v1/interrupt'}
+                    and not (worker_path and self.server.relay.worker_event_relay)
+                    and not (recovery_path and self.server.relay.context_recovery is not None)):
                 raise RelayError('Unknown endpoint', 404)
             if self.headers.get('Transfer-Encoding') or self.headers.get('Content-Type') != 'application/json':
                 raise RelayError('JSON with explicit length required', 400)
@@ -879,7 +1027,9 @@ class RelayHandler(BaseHTTPRequestHandler):
             if not 0 < length <= (MAX_FRAME - 4096 if self.path == '/v1/message' else 256 * 1024):
                 raise RelayError('Response too large', 413)
             value = json.loads(self.rfile.read(length))
-            if worker_path:
+            if recovery_path:
+                handler = self.server.relay.context_recovery.handle
+            elif worker_path:
                 worker_called = True
                 worker = self.server.relay.worker_event_relay
                 handler = worker.submit if self.path == '/v1/worker/event' else worker.history if self.path == '/v1/worker/history' else worker.validate_target
@@ -938,7 +1088,7 @@ class RelayAdapter:
                     or not url.port or url.path or url.query or url.fragment or url.username
                     or not isinstance(token, str) or len(token) != 64):
                 raise RelayError('Invalid relay registry')
-            connection = http.client.HTTPConnection('127.0.0.1', url.port, timeout=15 if path in {'/v1/message', '/v1/interrupt', '/v1/worker/event', '/v1/worker/target', '/v1/worker/history'} else 10 if path == '/v1/question/respond' else 3)
+            connection = http.client.HTTPConnection('127.0.0.1', url.port, timeout=15 if path in {'/v1/message', '/v1/interrupt', '/v1/worker/event', '/v1/worker/target', '/v1/worker/history', '/v1/question/respond'} else 3)
             headers = {'Authorization': 'Bearer ' + token, 'X-Relay-CSRF': token,
                        'Content-Type': 'application/json'}
             try:
@@ -1080,6 +1230,22 @@ def load_plan(path):
     if not secrets.compare_digest(digest, plan.get('engineSha256', '')):
         raise RelayError('Original engine changed; review again')
     return plan
+
+
+def native_recovery_configuration(plan):
+    """An optional one-operation plan never follows an automatic engine upgrade."""
+    recovery = plan.get('nativeContextRecovery')
+    if (not isinstance(recovery, dict)
+            or set(recovery) != {'plan', 'sha256', 'engineSha256'}
+            or not isinstance(plan.get('engineSha256'), str)
+            or not re.fullmatch(r'[0-9a-f]{64}', plan['engineSha256'])
+            or recovery.get('engineSha256') != plan.get('engineSha256')
+            or not isinstance(recovery.get('plan'), str)
+            or not Path(recovery['plan']).is_absolute()
+            or not isinstance(recovery.get('sha256'), str)
+            or not re.fullmatch(r'[0-9a-f]{64}', recovery['sha256'])):
+        return None, None
+    return recovery['plan'], recovery['sha256']
 
 
 def load_current_plan(path, current):
@@ -1385,12 +1551,13 @@ def desktop_mcp_launch_args(arguments, engine, codex_home):
     return result
 
 
-def run_relay(command, registry, stdin=None, stdout=None, env=None, mirror=True, activation_reason=None, *, worker_events=False, desktop_owner=None):
+def run_relay(command, registry, stdin=None, stdout=None, env=None, mirror=True, activation_reason=None, *, worker_events=False, desktop_owner=None,
+              recovery_plan=None, recovery_plan_sha256=None):
     """Launch exactly one provided engine; caller has already checked the plan."""
     # A blocked BufferedReader daemon can abort Python finalization if the core
     # exits before Desktop closes stdin. Raw IO has no such buffered-reader lock.
     stdin = stdin or getattr(sys.stdin.buffer, 'raw', sys.stdin.buffer)
-    stdout = stdout or sys.stdout.buffer
+    stdout = stdout or getattr(sys.stdout.buffer, 'raw', sys.stdout.buffer)
     try:
         child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=None, env=env, bufsize=0,
@@ -1405,7 +1572,12 @@ def run_relay(command, registry, stdin=None, stdout=None, env=None, mirror=True,
         with write_lock:
             write_all(child.stdin, raw)
 
-    relay = Relay(write, worker_events=worker_events)
+    desktop_write_lock = threading.RLock()
+    def write_desktop(raw):
+        with desktop_write_lock:
+            write_all(stdout, raw)
+
+    relay = Relay(write, worker_events=worker_events, write_desktop=write_desktop)
     token = secrets.token_hex(32)
     server = None
     serving = None
@@ -1414,12 +1586,27 @@ def run_relay(command, registry, stdin=None, stdout=None, env=None, mirror=True,
     owner = {'schemaVersion': 1, 'epoch': relay.epoch, 'pid': os.getpid(), 'enginePid': child.pid}
     owner_stop = threading.Event()
     owner_monitor = None
+    output_done = threading.Event()
+    output_errors = []
+    output_thread = None
+    retirement_lock = threading.Lock()
+    retired = False
     def runtime_status(state):
         if not getattr(sys, 'frozen', False) or registry is None:
             return
         publish_instance_status(registry, owner, state)
         publish_runtime_status(registry, {'version': 1, 'pid': os.getpid(), 'enginePid': child.pid,
                                'engine': str(command[0]), 'epoch': relay.epoch, 'state': state, 'at': time.time()})
+    def retire(state):
+        nonlocal retired
+        with retirement_lock:
+            if retired:
+                return
+            retired = True
+            relay.transport_closed()
+            if registered:
+                runtime_status(state)
+                release_registry(registry, owner)
     # Sidecar failures degrade the SAME child's native transport, never start a
     # replacement engine and never prevent Desktop's original process launch.
     try:
@@ -1429,6 +1616,9 @@ def run_relay(command, registry, stdin=None, stdout=None, env=None, mirror=True,
         registry.parent.mkdir(parents=True, exist_ok=True)
         publish_registry(registry, {**owner, 'url': server.origin, 'token': token})
         registered = True
+        # Only the successfully registered native owner may open the recovery
+        # operation WAL; a competing/auxiliary process must not alter its state.
+        relay.configure_context_recovery(recovery_plan, recovery_plan_sha256)
         serving = threading.Thread(target=server.serve_forever, daemon=True)
         serving.start()
         runtime_status('active')
@@ -1448,7 +1638,7 @@ def run_relay(command, registry, stdin=None, stdout=None, env=None, mirror=True,
     if desktop_owner is not None:
         owner_monitor = threading.Thread(target=monitor_desktop_owner,
             args=(desktop_owner, child, owner_stop),
-            kwargs={'exited': lambda: runtime_status('desktop_exited')}, daemon=True)
+            kwargs={'exited': lambda: retire('desktop_exited')}, daemon=True)
         owner_monitor.start()
 
     def inbound():
@@ -1457,6 +1647,8 @@ def run_relay(command, registry, stdin=None, stdout=None, env=None, mirror=True,
                 if parse and mirror:
                     relay.desktop_message(raw)
                 else:
+                    if mirror and not parse:
+                        relay.unparsed_desktop_frame()
                     write(raw)
             # One native line can be streamed in bounded fragments. Keep its
             # independent writer lock until newline so remote replies cannot
@@ -1482,9 +1674,32 @@ def run_relay(command, registry, stdin=None, stdout=None, env=None, mirror=True,
                         return
                 except (ValueError, UnicodeError, TypeError, KeyError, RecursionError):
                     pass
-            write_all(stdout, raw)
-        pump(child.stdout, outgoing)
-        return child.wait(timeout=5)
+            write_desktop(raw)
+        def output_pump():
+            try:
+                pump(child.stdout, outgoing, frame_lock=desktop_write_lock)
+            except (OSError, ValueError) as error:
+                output_errors.append(error)
+            finally:
+                relay.transport_closed()
+                output_done.set()
+        output_thread = threading.Thread(target=output_pump, daemon=True,
+                                         name='relay-native-stdout')
+        output_thread.start()
+        # Popen's retained native process handle, not inherited-pipe EOF, owns
+        # this relay's lifetime. EOF before child exit keeps the old bounded wait.
+        while child.poll() is None:
+            if output_done.wait(.05):
+                child.wait(timeout=5)
+                break
+        code = child.wait(timeout=5)
+        retire('engine_exited')
+        # Preserve ordinary final output, but a descendant's inherited stdout
+        # must not keep registry/HTTP ownership alive indefinitely.
+        output_done.wait(1.0)
+        if output_errors:
+            raise output_errors[0]
+        return code
     finally:
         owner_stop.set()
         with relay.lock:
@@ -1498,7 +1713,8 @@ def run_relay(command, registry, stdin=None, stdout=None, env=None, mirror=True,
         if child.poll() is None:
             child.terminate()
             child.wait(timeout=5)
-        child.stdout.close()
+        if output_thread is None or not output_thread.is_alive():
+            child.stdout.close()
         if registered:
             release_registry(registry, owner)
         if owner_monitor:
@@ -1565,8 +1781,11 @@ def main(arguments=None):
                 and plan.get('preserveBundledMcpLaunchContext', True) is True):
             original = desktop_mcp_launch_args(
                 original, engine, os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+        recovery_plan, recovery_sha256 = native_recovery_configuration(plan)
         return run_relay([str(engine), *original], plan.get('registry', folder / 'active.json'),
                          mirror=mirror, activation_reason=activation_reason, worker_events=worker_events,
+                         recovery_plan=recovery_plan if mirror else None,
+                         recovery_plan_sha256=recovery_sha256 if mirror else None,
                          desktop_owner=capture_desktop_owner() if getattr(sys, 'frozen', False) else None)
     except (RelayError, OSError, ValueError, KeyError) as error:
         if sys.stderr:

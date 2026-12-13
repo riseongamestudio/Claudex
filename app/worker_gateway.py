@@ -15,6 +15,7 @@ import secrets
 import threading
 import uuid
 from urllib.parse import urlsplit
+from worker_provider_compat import assess as assess_provider_history, CompatibilityReceipts
 
 MAX_JSON = 96 * 1024
 MAX_TEXT = 64000
@@ -150,6 +151,7 @@ class WorkerGateway:
         self.lifecycle = threading.Condition()
         self.draining = False
         self.in_flight = 0
+        self.provider_receipts = CompatibilityReceipts(store.path)
 
     def begin_shutdown(self):
         with self.lifecycle:
@@ -203,7 +205,11 @@ class WorkerGateway:
             receipt = self.store.enqueue(registration, credential, event_id, body['kind'], body['text'])
         if receipt.get('state') == 'queued':
             self.dispatch(event_id)
-        return self.store.receipt(registration, credential, event_id)
+        return self.receipt(registration, credential, event_id)
+
+    def receipt(self, registration, credential, event_id):
+        # Authenticate through the existing immutable event-store contract first.
+        return self.provider_receipts.decorate(self.store.receipt(registration, credential, event_id))
 
     def dispatch(self, event_id):
         with self.lifecycle:
@@ -224,6 +230,22 @@ class WorkerGateway:
             # No native write has happened. A capability/offline failure leaves
             # the committed event queued and safe to claim after recovery.
             return False
+        main = self.provider_receipts.queued_target(event_id)
+        if main is None:
+            return False
+        try:
+            # This is a fresh read of this exact recipient, never the global
+            # model-provider default or a provider asserted in worker input.
+            target = self.relay.target(main)
+            compatibility = assess_provider_history(target, main, features.get('epoch'))
+        except Exception:
+            compatibility = {'allowed': False, 'reason': 'provider_history_preflight_unavailable'}
+        if not compatibility['allowed']:
+            # No claim or native write happened. Keep the original event queued
+            # and durably explain why the same UUID can be retried after recovery.
+            self.provider_receipts.hold(event_id, compatibility['reason'])
+            return False
+        self.provider_receipts.clear(event_id)
         try:
             claim = self.store.claim_event(event_id, features)
         except Exception as error:
@@ -460,7 +482,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             elif self.command == 'GET' and self.path.startswith('/v1/events/'):
                 registration, credential = self._credential()
                 event_id = identifier(self.path.removeprefix('/v1/events/'))
-                value = self.server.gateway.store.receipt(registration, credential, event_id)
+                value = self.server.gateway.receipt(registration, credential, event_id)
             else:
                 raise GatewayError('unknown_endpoint', 404)
             self._reply(200, value)

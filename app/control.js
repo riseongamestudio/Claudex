@@ -19,7 +19,7 @@
  }
  const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
  const button=(text,fn,cls)=>{const b=el('button',text,cls);b.type='button';b.onclick=fn;return b;};
- const statusLabels={running:'Đang chạy',idle:'Chờ tin nhắn',disconnected:'Mất kết nối'};
+ const statusLabels={running:'Đang chạy',idle:'Chờ tin nhắn',disconnected:'Mất kết nối',failed:'Lượt chạy gặp lỗi',blocked:'Lượt chạy bị chặn',cancelled:'Lượt chạy đã huỷ'};
  let csrf='',local=false,authenticated=false,opened=false,selected='',snapshot={threads:[],pending:[]},version=-1,timer,busy=false,queued=false,previousFocus,mode='',requestTarget='',clientError='',embeddedHost=null,presentation='modal',modalIntent='',initializing=null,pollEpoch=0,statePollController=null;
  const pendingSends=new Map(),uncertainRequests=new Set(),outboxes=new Map(),observedMessages=new Map();
  const observedThreadStates=new Map(),pendingInterrupts=new Map(),parentStopRequests=new Map();
@@ -364,11 +364,12 @@
   if(sending){state=sending.state==='uncertain'?'uncertain':'sending';label=sending.state==='uncertain'?'Chưa xác định tin nhắn đã gửi.':'Đang gửi tin nhắn…';}
   else if(pending&&!timeline.querySelector('.control-request')){state='pending';label='Cần bạn trả lời';}
   else if(pending){activity.remove();return;}
+  else if(['failed','blocked','cancelled'].includes(thread?.status)){state='error';label=statusLabels[thread.status];}
   else if(thread?.runtime_notice){const notice=thread.runtime_notice;state=notice.kind==='retry'?'retry':'error';label=state==='retry'?'Đang thử kết nối lại':'Không nhận được phản hồi';if(state==='retry'&&Number.isInteger(notice.attempt)&&Number.isInteger(notice.max_attempts))label+=' · '+notice.attempt+'/'+notice.max_attempts;}
   else if(thread?.status==='running'){const messages=thread.messages||[],lastUser=messages.findLastIndex(m=>m.role==='user'),recent=messages.slice(lastUser+1),tool=recent.findLast(m=>m.role==='tool'&&m.item?.status==='inProgress');state=tool?'tool':recent.some(m=>m.role==='assistant'&&m.text)?'streaming':'waiting';label=tool?'Đang thực hiện…':state==='streaming'?'Đang trả lời…':'Đang chờ phản hồi…';}
   if(!state){activity.remove();return;}
   if(activity.dataset.state!==state)activity.dataset.state=state;setText(activityText,label);
-  const notice=thread?.runtime_notice,showNotice=!!notice&&['retry','error'].includes(state);setHidden(activityDetails,!showNotice);if(showNotice){setText(activityReason,notice.message||'Codex gặp lỗi');setText(activityExtra,notice.details||'');setHidden(activityExtra,!notice.details);}
+  const terminal=['failed','blocked','cancelled'].includes(thread?.status),notice=terminal?{message:thread.turn_error?.message||statusLabels[thread.status],details:thread.turn_error?.code||''}:thread?.runtime_notice,showNotice=!!notice&&['retry','error'].includes(state);if(terminal)activityDetails.open=true;setHidden(activityDetails,!showNotice);if(showNotice){setText(activityReason,notice.message||'Codex gặp lỗi');setText(activityExtra,notice.details||'');setHidden(activityExtra,!notice.details);}
   if(activity.parentNode!==timeline)timeline.insertBefore(activity,timeline.querySelector('.control-request'));
   if(follow&&timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight>1)timeline.scrollTop=timeline.scrollHeight;
  }

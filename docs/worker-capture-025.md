@@ -36,7 +36,9 @@ gateway's separate96 KiB JSON request contract remains unchanged.
 
 Use the original stdout JSONL and two distinct new supervisor-owned output
 files. Use the exact Codex evidence home that contains the original rollout.
-The versioned executable is in the same directory as this document.
+The side-by-side recovery package places the executable beside this document.
+In a full Windows or worker-tools archive, run from the extracted package root;
+the executable is there and the documentation is under `docs`.
 
 ```powershell
 $workerCLI = Join-Path $PWD 'CockdexWorker.exe'

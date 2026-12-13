@@ -141,6 +141,16 @@ class PushAlerts:
                 while len(self.resolved) > 2048:
                     self.resolved.popitem(last=False)
 
+    def resolve(self, key, thread_id):
+        """Queue a tombstone for a known-invalid identity without an old RAM send."""
+        with self.pending_lock:
+            self.active.pop(key, None)
+            self.requests.pop(key, None)
+            self.resolved[key] = thread_id
+            self.resolved.move_to_end(key)
+            while len(self.resolved) > 2048:
+                self.resolved.popitem(last=False)
+
     def diagnostics(self):
         with self.pending_lock:
             return {'available': self.available, 'queued': self.jobs.qsize() + len(self.resolved),

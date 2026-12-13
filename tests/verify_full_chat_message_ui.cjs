@@ -12,6 +12,18 @@ const thread='00000000-0000-0000-0000-000000000091',tick=()=>new Promise(resolve
   const outer=element=>element.querySelector(':scope > .more-button');
   const short=mount({kind:'user',text:'Short real message',sequence:1});
   assert(!short.querySelector('.more-button'));assert.equal(requests.length,0);
+  // Real reported text: fewer than 200 chars, but wraps past six lines on a phone.
+  const phoneText="tôi nhắn đánh thức phiên Main nó cứ báo là you'va hit your usage limit?\ntrong app cockdex thì không hiện gì\ncockdex còn nhận được thông báo là task đã hoàn thành?";
+  const phone=mount({kind:'user',text:phoneText,sequence:20116});
+  assert(!phone.querySelector('.user-clamped'),'a message without a toggle cannot hide wrapped lines');
+  assert(!phone.querySelector('.more-button'));assert(phone.textContent.endsWith('task đã hoàn thành?'));
+  assert.equal(phone.querySelectorAll('.chat-markdown p').length,3,'logical newlines remain paragraphs');
+  const whitespace=mount({kind:'user',text:'  indent\n\n    second line\nlast',sequence:20119});
+  assert(!whitespace.querySelector('.user-clamped'));assert.equal(whitespace.querySelectorAll('p').length,4);
+  const shortQuestion=mount({kind:'user',text:'reply',question_replies:[{question:phoneText,answer:'Selected'}],sequence:20120});
+  assert(!shortQuestion.querySelector('.quote-clamped'),'wrapped question without toggle remains complete');
+  const attached=mount({kind:'user',text:phoneText,image_count:1,sequence:20121});
+  assert(attached.textContent.includes('task đã hoàn thành?'),'attachment rendering does not shorten text');
   const clamped=mount({kind:'user',text:'Locally clamped but complete '.repeat(20),sequence:2});
   clamped.querySelector('.more-button').click();assert.equal(requests.length,0,'unclamping complete text never fetches');
   const preview='Bounded preview '.repeat(267).slice(0,4000)+'…';

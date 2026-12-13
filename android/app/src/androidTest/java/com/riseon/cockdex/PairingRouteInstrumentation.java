@@ -57,6 +57,10 @@ public final class PairingRouteInstrumentation extends Instrumentation {
             new CameraCaptureFixture(this).run();
             return;
         }
+        if(arguments!=null && "true".equals(arguments.getString("native_question025_qa"))) {
+            new NativeQuestion025Fixture(this).run();
+            return;
+        }
         if(arguments!=null && "true".equals(arguments.getString("native_question_qa"))) {
             new NativeQuestionFixture(this).run();
             return;

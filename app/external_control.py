@@ -32,6 +32,7 @@ class ExternalControl:
         self.attachment_preparer = attachment_preparer
         self.started_at = time.time()
         self.completed_seen = set()
+        self.withdrawn_completed_seen = {}
         self.notifier = notifier
         self.relay_requests = {}
         self.relay_refresh_lock = threading.Lock()
@@ -241,9 +242,17 @@ class ExternalControl:
         if not self.completion_reader or not self.notifier:
             return
         for row in self.completion_reader():
+            key = 'task-complete-' + hashlib.sha256((row['thread_id'] + ':' + row['turn_id']).encode()).hexdigest()[:40]
+            if row.get('status') != 'completed' or row.get('error'):
+                withdrawn = self.withdrawn_completed_seen.setdefault(row['thread_id'], [])
+                if (row.get('status') in {'failed', 'blocked', 'cancelled', 'stopped'}
+                        and key not in withdrawn
+                        and hasattr(self.notifier, 'withdraw_completed')):
+                    self.notifier.withdraw_completed(key, row['thread_id'])
+                    self.withdrawn_completed_seen[row['thread_id']] = [*withdrawn[-31:], key]
+                continue
             if row['at'] < self.started_at:
                 continue
-            key = 'task-complete-' + hashlib.sha256((row['thread_id'] + ':' + row['turn_id']).encode()).hexdigest()[:40]
             if key in self.completed_seen:
                 continue
             self.completed_seen.add(key)

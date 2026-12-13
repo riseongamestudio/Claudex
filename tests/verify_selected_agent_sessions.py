@@ -51,7 +51,9 @@ with tempfile.TemporaryDirectory() as temporary:
     monitor = m.Monitor();monitor.start=lambda:None;monitor.logs=lambda now:None
     monitor.session_cache = m.SessionCache(home / 'session-cache')
     m.MONITOR = monitor
-    assert not monitor.ensure_selected_session(root), 'Unselected main threads are not imported by this agent-only route'
+    with patch.object(m.Session,'read',side_effect=AssertionError('Selected Desktop must not parse on HTTP thread')):
+        assert monitor.ensure_selected_session(root)
+    assert not monitor.files[next(path for path,value in monitor.files.items() if value.id==root)].caught_up
     assert not monitor.ensure_selected_session(foreign), 'Native DB cannot authorize a path outside sessions/archive'
     assert not monitor.ensure_selected_session(wrong), 'File UUID header must match exact selected agent'
     child = ids[0]
