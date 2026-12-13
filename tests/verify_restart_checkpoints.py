@@ -53,3 +53,28 @@ for invalid in ({a: current[a]}, {**current, other: dict(current[other], status=
         continue
     raise AssertionError('Unstable idle inventory accepted')
 print('PASS no-contact idle path, unrelated active session, missing/changed/unfinished turns')
+
+from restart_checkpoints import observed_snapshot, save_once
+import time
+with tempfile.TemporaryDirectory() as temp:
+    base = Path(temp)
+    (base / 'prepared-run.json').write_text(json.dumps(run))
+    record(base, 'begin')
+    ledger = base / ('checkpoint-' + run['run_id'])
+    save_once(ledger / 'requested.json', dict(run_id=run['run_id'], threads=[a]))
+    record(base, 'held', a, 'verified receipt from a')
+    now = time.time()
+    with patch('restart_checkpoints.time.time', return_value=now+60):
+        first = {i: dict(item, at=now+2) for i, item in initial.items()}
+        second = {i: dict(item, at=now+5) for i, item in initial.items()}
+        verified = observed_snapshot(base, first, second, owner, [a])
+        assert list(verified['explicit_holds']) == [a]
+        assert verified['peers']['b']['state'] == 'IDLE_VERIFIED'
+        record(base, 'withdraw', a, 'new job started')
+        try:
+            observed_snapshot(base, first, second, owner, [a])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Withdrawal not detected')
+print('PASS mixed inventory, only active peers contacted, explicit withdrawal rejected')

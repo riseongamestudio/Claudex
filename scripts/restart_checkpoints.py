@@ -45,6 +45,30 @@ def idle_snapshot(run, first, second, owner):
     return result
 
 
+def observed_snapshot(folder, first, second, owner, requested):
+    """Combine direct observations of all terminal turns with explicit holds for busy peers."""
+    run = json.loads((folder / 'prepared-run.json').read_text(encoding='utf-8'))
+    snapshot = idle_snapshot(run, first, second, owner)
+    if not requested:
+        return snapshot
+    ledger = folder / ('checkpoint-' + run['run_id'])
+    targets = json.loads((ledger / 'requested.json').read_text(encoding='utf-8'))
+    if (targets.get('run_id') != run['run_id'] or targets.get('threads') != sorted(set(requested))
+            or not set(requested) <= set(run['required_peers'].values())):
+        raise ValueError('Checkpoint batch does not match original dispatch')
+    status = record(folder, 'status')
+    if {run['required_peers'][name] for name in status['held']} != set(requested):
+        raise ValueError('Missing or unexpected held receipt')
+    snapshot['explicit_holds'] = {}
+    for identifier in requested:
+        receipt = json.loads((ledger / (identifier + '.held')).read_text(encoding='utf-8'))
+        if (not receipt.get('evidence') or receipt['at'] > first[identifier]['at']
+                or receipt.get('released') or receipt.get('withdrawn')):
+            raise ValueError('Recheck the original hold before taking both observations')
+        snapshot['explicit_holds'][identifier] = receipt
+    return snapshot
+
+
 def record(folder, action, thread_id=None, evidence=None):
     run = json.loads((folder / 'prepared-run.json').read_text(encoding='utf-8'))
     rid = run['run_id']
