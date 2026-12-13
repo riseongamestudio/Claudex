@@ -1,5 +1,16 @@
 # Cockdex maintainer status
 
+## Windows and Android 0.1.39
+
+The sidebar now combines the recent heading even with older sessions present.
+On a read-only API 36.1 emulator with Google WebView 159.0.8154.58 and SwiftShader,
+three of four original resume captures were blank after three seconds. A visual
+state callback alone did not fix it. With the guarded recovery in the debug
+build, three cold starts and three resumes showed content at all 15 sample
+points. The signed APK upgraded an API 34 emulator from 0.1.34 and preserved
+the paired connection and an unsent draft across a subsequent Home and resume.
+No physical phone or other WebView provider is covered by these measurements.
+
 ## Windows 0.1.38 tray recovery
 
 The tray retains its own backend process handle and observes abnormal exit.
@@ -96,7 +107,7 @@ See [026 notes](release-0.1.26.md) and the [refreshed025 requirement audit](comp
 
 ## Remaining verification and development
 
-- Intermittent gray WebView presentation remains observed on the API36.1
+- Intermittent gray WebView presentation was observed on the API36.1
   emulator. Default/static and diagnostic layer comparisons narrow the path but
   do not establish a reliable production remedy; hardware defaults are unchanged.
 - Optional worker-host ingress is disabled with the currently incompatible

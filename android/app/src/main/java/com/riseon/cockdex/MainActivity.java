@@ -801,7 +801,10 @@ public final class MainActivity extends Activity {
             if ("true".equals(visible)) {
                 view.postVisualStateCallback(navigation,new WebView.VisualStateCallback() {
                     @Override public void onComplete(long requestId) {
-                        if(view == web && navigation == navigationGeneration) hideLoading();
+                        if(view == web && navigation == navigationGeneration && loadingOverlay != null) {
+                            hideLoading();
+                            checkPresentation(view);
+                        }
                     }
                 });
             } else view.postDelayed(() -> dismissLoadingWhenVisible(view,navigation),300);
@@ -866,12 +869,67 @@ public final class MainActivity extends Activity {
         catch (IllegalArgumentException ignored) { return false; }
     }
     @Override protected void onSaveInstanceState(Bundle state) { if(web != null) web.saveState(state); super.onSaveInstanceState(state); }
-    @Override protected void onPause() { resumed=false;if(nativeImagePaste!=null)nativeImagePaste.cancel(); discovery.stop(); connections.stop(); if(web != null) { web.onPause(); web.pauseTimers(); } CookieManager.getInstance().flush(); super.onPause(); }
+    @Override protected void onPause() { ++presentationCheck; resumed=false;if(nativeImagePaste!=null)nativeImagePaste.cancel(); discovery.stop(); connections.stop(); if(web != null) { web.onPause(); web.pauseTimers(); } CookieManager.getInstance().flush(); super.onPause(); }
+    private int presentationCheck;
+
+    // Only this emulator/provider pair has reproduced the solid, empty frames.
+    // Never capture the physical phone display or change its rendering mode.
+    private void checkPresentation(WebView page) {
+        if (Build.VERSION.SDK_INT != 36 || !"ranchu".equals(Build.HARDWARE)
+                || loadingOverlay != null || page == null || !resumed || setup != null) return;
+        android.content.pm.PackageInfo provider = WebView.getCurrentWebViewPackage();
+        if (provider == null || !"com.google.android.webview".equals(provider.packageName)
+                || provider.versionName == null || !provider.versionName.startsWith("159.")) return;
+        int check = ++presentationCheck;
+        long navigation = navigationGeneration;
+        for (int delay : new int[]{450, 1800, 5500, 9000}) {
+            page.postDelayed(() -> samplePresentation(page, check, navigation, false), delay);
+        }
+    }
+
+    private boolean currentPresentation(WebView page, int check, long navigation) {
+        return resumed && page == web && check == presentationCheck && navigation == navigationGeneration
+                && setup == null && loadingOverlay == null && page.isShown() && page.hasWindowFocus()
+                && page.getWidth() >= 128 && page.getHeight() >= 128 && page.getLayerType() == View.LAYER_TYPE_NONE;
+    }
+
+    private void samplePresentation(WebView page, int check, long navigation, boolean confirming) {
+        if (!currentPresentation(page, check, navigation)) return;
+        int[] xy = new int[2];
+        page.getLocationInWindow(xy);
+        android.graphics.Rect area = new android.graphics.Rect(xy[0], xy[1],
+                xy[0] + page.getWidth(), xy[1] + page.getHeight());
+        android.graphics.Bitmap sample = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            android.view.PixelCopy.request(getWindow(), area, sample, result -> {
+                try {
+                    if (result != android.view.PixelCopy.SUCCESS || !currentPresentation(page, check, navigation)) return;
+                    // Text and icons in the persistent header have bright pixels.
+                    int[] pixels = new int[96 * 96];
+                    sample.getPixels(pixels, 0, 96, 0, 0, 96, 96);
+                    for (int pixel : pixels) {
+                        if (Color.red(pixel) > 100 || Color.green(pixel) > 100 || Color.blue(pixel) > 100) return;
+                    }
+                    if (!confirming) {
+                        page.postDelayed(() -> samplePresentation(page, check, navigation, true), 300);
+                        return;
+                    }
+                    page.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+                    page.postInvalidateOnAnimation();
+                } finally {
+                    sample.recycle();
+                }
+            }, page.getHandler());
+        } catch (IllegalArgumentException unavailableSurface) {
+            sample.recycle();
+        }
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
         connections.start();
-        if (web != null) { web.resumeTimers(); web.onResume(); }
+        if (web != null) { web.resumeTimers(); web.onResume(); checkPresentation(web); }
         if(nativeImagePaste!=null)nativeImagePaste.resume();
         if(imageGallery!=null&&imageGallery.isOpen()&&pendingCaptureUri==null&&!skipGalleryRefreshOnce)imageGallery.refresh();
         skipGalleryRefreshOnce=false;

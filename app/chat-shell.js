@@ -499,12 +499,12 @@
  function renderList(){
   const list=by('collection'),wanted=new Set(),children=[],groups=new Map();
   for(const session of filteredSessions()){const name=sectionOf(session);if(!groups.has(name))groups.set(name,[]);groups.get(name).push(session);}
-  const combinedRecent=settings.group==='none'&&groups.size===1&&groups.has('Gần đây');
+  const combinedRecent=settings.group==='none'&&groups.keys().next().value==='Gần đây';
   const caption=document.querySelector('.sidebar-caption>span');if(caption)setText(caption,combinedRecent?'Các cuộc trò chuyện · Gần đây':'Các cuộc trò chuyện');
   for(const [section,sessions]of groups){
    let heading=headings.get(section);
    if(!heading){heading=document.createElement('div');heading.className='chat-list-heading';heading.textContent=section;headings.set(section,heading);}
-   if(!combinedRecent)children.push(heading);
+   if(!combinedRecent||section!=='Gần đây')children.push(heading);
    for(const session of sessions){
     let row=rows.get(session.id);
     if(!row){

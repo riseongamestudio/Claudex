@@ -198,6 +198,10 @@ async function baseRegressions(){
   assert(w.document.querySelector('[data-session="00000000-0000-0000-0000-000000000005"]'),'same prompt without verified probe provenance remains visible');
   assert.equal(w.document.querySelector('[data-session="unknown"]'),null,'unkeyed usage aggregate is not a chat');
   assert.equal(w.document.querySelector('.sidebar-caption>span').textContent,'Các cuộc trò chuyện · Gần đây');assert(!w.document.querySelector('.chat-list-heading'));
+  fixture.sessions.push({id:'00000000-0000-0000-0000-000000000007',title:'Previous day',status:'done',last_activity:now-90000});
+  w.chatShell.update(fixture);
+  assert.equal(w.document.querySelector('.sidebar-caption>span').textContent,'Các cuộc trò chuyện · Gần đây');
+  assert.deepEqual([...w.document.querySelectorAll('.chat-list-heading')].map(row=>row.textContent),['Trước đó']);
   assert.equal(w.document.querySelector('[data-session="00000000-0000-0000-0000-000000000006"]'),null,'keyed usage aggregate is not a chat either');
   assert.equal(calls.filter(url=>String(url).includes('/api/history')||String(url).includes('/api/session')).length,0,'overview snippets do not eagerly request individual history pages');
  }finally{dom.window.close();}
