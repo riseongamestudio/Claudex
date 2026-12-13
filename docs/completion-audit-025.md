@@ -100,17 +100,29 @@ viewport. Neither establishes subsecond responsiveness. Persistence is confirmed
 only through waiting/scrolling within the same live view, not reload/relaunch.
 No production change, message send, question answer or device restart was needed.
 
-### Proactive shared-interface review (027 candidate)
+### Proactive shared-interface review (published027)
 
 Source/DOM review found two additional reproducible interaction defects beyond
 the original reported cases: clicking the inner padding of Settings/Status
 dismissed the dialog, and a remembered portrait-height maximum could mislabel
-a focused landscape viewport as an open keyboard. The027 candidate distinguishes
+a focused landscape viewport as an open keyboard. The027 release distinguishes
 backdrop coordinates from dialog padding and resets keyboard baselines for new
 layout widths/orientations. Regression cases include split resize-event ordering,
 retained focus, actual same-layout IME shrink/close and dialog focus restoration.
 These are source-level behavior checks; they do not measure every OEM's resize
-ordering or compositor timing. Publication/install status is recorded separately.
+ordering or compositor timing. [Windows027](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.27)
+is published, installed and independently downloaded/hash-verified. Its actual
+served shell matches the reviewed source. The installed native-send capability
+and eight independent helper/identity hashes were preserved without restarting
+Codex. Android stays025; old016 still receives the025 offer. Evidence:
+`work/release027-public/{installed,public-verified,validation-summary}.json`.
+
+An actual027 shared-page load in Android025 on owned API34 retained Settings
+after a tap within its inner padding. The one exterior tap still showed Settings
+about1.3seconds later; it was absent only after subsequent navigation, so that
+trial does not establish immediate exterior-close timing. Status was not tested
+natively in this bounded trial. Both dialog variants still have focused DOM
+regressions and independent source review. Evidence: `work/native-dialog027/`.
 
 Physical/OEM push, changed network topology, physical tray compositor timing,
 available original approval variants, timer execution state and automatic
