@@ -47,6 +47,40 @@ window-coordinate alignment, opt-in timing, status/save separation and late
 callback/bitmap retirement. Only `assembleDebugAndroidTest` was built; no new
 production release is implied by this test-source change.
 
+## Bounded WebView trace follow-up
+
+A second test-only opt-in uses Android's public
+[TracingController](https://developer.android.com/reference/android/webkit/TracingController)
+and [TracingConfig](https://developer.android.com/reference/android/webkit/TracingConfig)
+with only ANDROID_WEBVIEW and RENDERING categories. It refuses an existing
+trace and incompatible PixelCopy/software-layer opt-ins, stops its own trace
+after15seconds, and considers output ready only after the provider closes the
+stream. Stored bytes are capped at64MiB; errors/truncation cannot count as valid
+complete output. No production tracing setting is changed.
+
+Two startup-trace cycles retained HTML/magenta in all2/5/15/20s native images.
+Both closed JSON traces are valid and untruncated (822549/878987bytes,
+3982/4248events); recorded durations are15005ms. Neither is a failed visual
+trace. A follow-up starts tracing6000ms after static load, with no tracing API
+call beforehand, and records an explicit intended deadline plus actual start.
+Both2/5s captures really precede the first tracing call, and both late cycles
+also retain HTML through23s. These observations cannot establish a timing fix,
+an observer-effect cause, or the cause of the earlier intermittent failure.
+
+Quiescent static content may stop producing frames normally. Counts of draw/
+frame events or the absence of a fault-named event are not proof of a healthy
+or failed renderer. A future trace comparison needs an actually failed frame
+and matched clock coverage; these four healthy cycles are not that comparison.
+Do not repeat the same bounded captures merely to accumulate green runs.
+
+All test packages and their processes were removed after collection. The same
+5558 AVD, original provider and production preference digest were preserved;
+no ADB/emulator restart, other device or live chat action occurred. Raw traces,
+actual PNGs and qualified summaries are under
+`outputs/android-minimal-webview-trace-026/` and
+`outputs/android-minimal-webview-late-trace-026/`. No production renderer
+workaround or new APK release follows from this diagnostic source change.
+
 ## Earlier025 investigation
 
 This is a diagnostic continuation on Android023/code24, not an Android025 release.
