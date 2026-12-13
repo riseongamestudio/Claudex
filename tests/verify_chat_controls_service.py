@@ -126,11 +126,11 @@ with tempfile.TemporaryDirectory() as folder:
         closed = False
         process = SimpleNamespace(poll=lambda: None)
         def __init__(self):
-            self.calls, self.effort = [], 'high'
+            self.calls, self.effort, self.status = [], 'high', 'idle'
         def rpc(self, method, params):
             self.calls.append((method, copy.deepcopy(params)))
             if method == 'thread/read':
-                return {'thread': {'id': TARGET, 'status': {'type': 'idle'}, 'modelProvider': 'fixture',
+                return {'thread': {'id': TARGET, 'status': {'type': self.status}, 'modelProvider': 'fixture',
                                    'model': 'fixture', 'reasoningEffort': self.effort}}
             if method == 'thread/goal/get':
                 return {'goal': None}
@@ -154,6 +154,16 @@ with tempfile.TemporaryDirectory() as folder:
     operation = command(epoch=owned['epoch'], action='configure', model='fixture', effort='low')
     assert service.perform('action', operation)['state'] == 'accepted'
     assert controller.connection.effort == 'low'
+    # An active turn must use the native settings update without the extra
+    # thread/resume that would restore the old active-turn effort.
+    controller.connection.status = 'active'
+    controller.connection.effort = 'high'
+    controller.threads[TARGET] = {'status': 'active'}
+    calls_before_active = len(controller.connection.calls)
+    active_operation = command(epoch=owned['epoch'], action='configure', model='fixture', effort='low')
+    assert service.perform('action', active_operation)['state'] == 'accepted'
+    assert controller.connection.effort == 'low'
+    assert not any(method == 'thread/resume' for method, _ in controller.connection.calls[calls_before_active:])
     old_observer = controller.chat_controls_observer
     old_observer.observe('thread/tokenUsage/updated', {'threadId': TARGET,
                          'tokenUsage': {'last': {'inputTokens': 77}, 'total': {'totalTokens': 99999}}})

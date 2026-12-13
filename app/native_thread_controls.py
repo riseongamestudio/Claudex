@@ -406,12 +406,26 @@ class NativeThreadControls:
                         rejected.no_dispatch = True
                         raise rejected
                 if action in {'configure', 'plan', 'permissions'}:
-                    # Resume can load native state. Reserve the operation before
-                    # this baseline request too, not only before the override.
-                    baseline = self.owner.call_owner('thread/resume', {'threadId': target, 'excludeTurns': True})
+                    # Codex's native settings picker can update a chat while its
+                    # turn is active. Loading that chat with thread/resume here
+                    # re-applies the active turn's old model/effort and can undo
+                    # the setting just written. Use the already-read thread for
+                    # an active model/effort change. Full resume remains needed
+                    # for idle preservation and for the richer settings actions.
+                    active_model_configure = (action == 'configure'
+                                              and state.get('type') == 'active'
+                                              and model_selected and not tier_selected)
+                    if active_model_configure:
+                        baseline = {'thread': {'id': target},
+                                    'model': thread.get('model'),
+                                    'reasoningEffort': thread.get('reasoningEffort'),
+                                    'modelProvider': thread.get('modelProvider')}
+                    else:
+                        baseline = self.owner.call_owner('thread/resume', {'threadId': target, 'excludeTurns': True})
                     if (not isinstance(baseline, dict) or not isinstance(baseline.get('thread'), dict)
                             or baseline['thread'].get('id') != target
-                            or any(key not in baseline or baseline[key] is None for key in self.PRESERVED[:5])
+                            or (not active_model_configure
+                                and any(key not in baseline or baseline[key] is None for key in self.PRESERVED[:5]))
                             or baseline.get('modelProvider') != thread.get('modelProvider')):
                         raise self.error('Chưa xác minh cấu hình gốc của chat.', 409)
                     if (action != 'configure' or tier_selected) and not isinstance(baseline.get('model'), str):
@@ -447,11 +461,21 @@ class NativeThreadControls:
                     native = {'thread_id': target, 'requested_previous_turn_id': expected_turn,
                               'turn': {key: turn.get(key) for key in ('id', 'status')}}
                 if action in {'configure', 'plan', 'permissions'}:
-                    # Loaded-thread resume overrides are deliberately ignored
-                    # by Codex. The settings-only API changes subsequent turns;
-                    # an unchanged resume then reads back effective rights.
-                    native = self.owner.call_owner('thread/resume', {'threadId': target, 'excludeTurns': True})
+                    # Do not resume an active chat after a model/effort write.
+                    # The native Codex picker keeps the active turn alive and
+                    # applies the selected settings to the next turn. A resume
+                    # here makes the old active settings win again.
+                    if active_model_configure:
+                        active_read = self._thread(target)
+                        native = {'thread': copy.deepcopy(active_read), **active_read}
+                    else:
+                        # Loaded-thread resume overrides are deliberately ignored
+                        # by Codex. The settings-only API changes subsequent turns;
+                        # an unchanged resume then reads back effective rights.
+                        native = self.owner.call_owner('thread/resume', {'threadId': target, 'excludeTurns': True})
                     preserved = self.PRESERVED if action != 'permissions' else tuple(key for key in self.PRESERVED if key != 'sandbox')
+                    if active_model_configure:
+                        preserved = ()
                     if action == 'configure' and not tier_selected and isinstance(native, dict):
                         if ('serviceTier' in native) != ('serviceTier' in baseline):
                             raise self.error('Chưa xác nhận giữ nguyên lựa chọn service tier.', 504)
