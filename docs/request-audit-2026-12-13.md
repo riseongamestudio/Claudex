@@ -3,12 +3,29 @@
 These requests extend the existing completion audit; a release does not imply
 that every row below is complete.
 
-Current installed and public Windows033 backend comes fromf71c9fb. Public032
-included the concrete UI requests below;033 adds bounded reusable search.
-Helper032 still awaits a fresh coordinated safe reload and actual feature
-readback. The live025 helper continues ordinary phone messages. No historical
-peer READY window is reusable. Android native package remains025. Later sections
-retain their original candidate wording as historical development notes.
+## Current release and restart policy
+
+Windows 0.1.36 is installed and published. Android 0.1.34 is the current APK.
+The new relay passed the isolated native engine probe. Live activation and
+phone verification remain pending. See [current work](CURRENT-WORK.md).
+
+Finish implementation, packaging, recovery testing and independent review
+before contacting other sessions. If every other session is idle, do not wake
+anyone for a checkpoint. Confirm the same terminal turns twice and check the
+inventory again before closing. After startup, wake only the sessions whose
+latest turn was interrupted by a usage limit, once per original thread.
+For active work, send exactly one checkpoint request per session in a single batch. Each session completes its active operation safely,
+saves its checkpoint and stays paused until explicitly resumed. Checkpoints
+have no expiry. Waiting for another session never releases an earlier one.
+Do not send reminders, create recurring polling turns or request the same
+checkpoint again. A withdrawal or conflicting new work prevents closing.
+
+Use scripts/restart_checkpoints.py to reserve the batch once and record only
+verified receipts from the exact target sessions. Check the sealed records
+again before permitting the registered restart. A limit on an individual
+process operation must never invalidate a saved peer checkpoint. On recovery,
+verify the new Desktop process and relay, then resume each held session once.
+Historical acknowledgments belong to their original run only.
 
 ## New requests from the phone after031 installation
 

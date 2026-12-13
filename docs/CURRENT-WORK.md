@@ -1,14 +1,22 @@
 # Cockdex maintainer status
 
-Current published versions: [Windows0.1.33](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.33)
-and [Android0.1.25](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.25).
-Windows033 is installed and its public ZIP/tag/anonymous download and independent
-Windows/Android update selection have been verified. It includes the032 chat UI,
-diff/search/command work and a bounded reusable visible-text search index.
-The native helper032 is packaged but **not active**: model/effort/goal/command
-controls still require a newly coordinated Desktop reload and actual feature
-readback. No historical peer READY is reusable. Ordinary native phone messaging
-remains available through the existing lifecycle025 owner.
+## Windows 0.1.36 and Android 0.1.34
+
+[Windows 0.1.36](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.36)
+is installed. The public ZIP and checksum file were downloaded without credentials
+and verified against commit 0f964ad. The installed updater selected
+[Android 0.1.34](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.34)
+for a 0.1.16 client and offered no update to a 0.1.34 client.
+
+[Chat navigation and commands](release-0.1.36.md) include transcript previews,
+the latest-message button and accessible icon controls. The new relay was tested
+with an isolated engine on 11 catalog models. Changing and clearing a service
+tier on a temporary thread preserved its other settings. The installed Windows
+backend passed native send capability inspection. The Desktop owner still needs
+a coordinated activation and live readback for the new controls. Previous
+checkpoints do not authorize another restart.
+
+## Historical observations
 
 The original chat's installed033 read-only search returned two exact matches.
 A cold query took about9.2seconds, append validation about0.8seconds, and a warm
@@ -16,11 +24,10 @@ cache hit about63ms wall time; these observations were made while its roughly
 508MB source was active, not under a controlled latency benchmark. Source changes
 can return an explicit409 retry; cold parsing is not eliminated.
 
-Open source-confirmed issues under development: original-history user images
-were clipped at12 in both parser and renderer, oversized user-image records can
-be skipped, and Android thumbnail queue rejection can leave a cell loading.
-These are separate from the unresolved gray WebView presentation below. See
-[033 notes](release-0.1.33.md) and [the later request audit](request-audit-2026-12-13.md).
+[0.1.34](release-0.1.34.md) removed the 12-image display cap and repaired
+thumbnail queue rejection. [0.1.35](release-0.1.35.md) introduced Markdown
+tables and compact selectors. The gray WebView presentation issue remains
+a separate verification item.
 
 The following025/026 observations are historical acceptance evidence, not the
 current installed version or proof that every requirement is complete.
