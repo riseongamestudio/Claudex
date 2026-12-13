@@ -231,6 +231,41 @@ function collaboratorDisplayName(unit,side){
  const name=unit[side+'_display_name'],provenance=unit[side+'_display_name_provenance'];
  return ['native_ancestry_name','chat_title'].includes(provenance)&&typeof name==='string'&&name.trim()&&!/^\/root(?:\/|$)/.test(name.trim())?name.trim().slice(0,400):'';
 }
+// Observe actual wrapping, including reflow after resizing a chat or rotating a phone.
+const collaboratorSizes=typeof ResizeObserver==='function'?new ResizeObserver(entries=>{
+ const changes=[];
+ for(const {target,contentRect} of entries){
+  if(!target.isConnected||!contentRect.width)continue;
+  const line=parseFloat(getComputedStyle(target).lineHeight);
+  if(Number.isFinite(line))changes.push([target,target.scrollHeight>2*line+7]);
+ }
+ if(changes.length)requestAnimationFrame(()=>{
+  for(const [body,needed] of changes)if(body.isConnected)body._setFoldable(needed);
+ });
+}):null;
+function bindCollaboratorFold(article,body,key,expanded,text){
+ let toggle;
+ body._setFoldable=needed=>{
+  if(!needed){
+   toggle?.remove();toggle=null;
+   body.classList.remove('collaborator-clamped');
+   return;
+  }
+  if(toggle)return;
+  if(!body.id)body.id='chat-incoming-message-'+(++messageBodySerial);
+  toggle=node('button',undefined,'more-button');
+  toggle.setAttribute('aria-controls',body.id);
+  const draw=()=>{body.classList.toggle('collaborator-clamped',!expanded);collaboratorToggleState(toggle,expanded);};
+  toggle.onclick=event=>{
+   event.stopPropagation();expanded=!expanded;
+   if(expanded)expandedMessages.add(key);else expandedMessages.delete(key);
+   draw();
+  };
+  draw();article.querySelector('.chat-collaborator-source').append(toggle);
+ };
+ if(collaboratorSizes){body.classList.toggle('collaborator-clamped',!expanded);collaboratorSizes.observe(body);}
+ else body._setFoldable(text.length>280||text.split('\n').length>2);
+}
 function collaboratorToggleState(button,expanded){button.replaceChildren();const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(svg.namespaceURI,'path');for(const [key,value]of Object.entries({viewBox:'0 0 24 24',width:'16',height:'16',fill:'none',stroke:'currentColor','stroke-width':'1.6','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(key,value);path.setAttribute('d',expanded?'m6 15 6-6 6 6':'m9 6 6 6-6 6');svg.append(path);button.append(svg);button.classList.add('chat-collaborator-toggle');button.setAttribute('aria-expanded',String(expanded));const label=expanded?'Thu gọn tin nhắn':'Mở rộng tin nhắn';button.setAttribute('aria-label',label);button.title=label;}
 function collaboratorSource(unit){
  const header=node('div',undefined,'chat-collaborator-source'),identity=node('span',undefined,'chat-collaborator-identity'),worker=unit.message_source==='cockdex_worker';
@@ -664,10 +699,11 @@ function renderUnit(unit,sessionId,scope='detail',options={}){
    if(foldable){const more=node('button',expandedMessages.has(key)?'Thu gọn':'Xem thêm','more-button');body.id='chat-message-body-'+(++messageBodySerial);more.setAttribute('aria-controls',body.id);more.setAttribute('aria-expanded',String(expandedMessages.has(key)));more.onclick=event=>{event.stopPropagation();const expanded=!expandedMessages.has(key);if(expanded)expandedMessages.add(key);else expandedMessages.delete(key);body.classList.toggle('user-clamped',!expanded);more.textContent=expanded?'Thu gọn':'Xem thêm';more.setAttribute('aria-expanded',String(expanded));};article.append(more);}
   }
   if(unit.kind==='collaborator'){
-   const key=collaboratorExpansionKey(unit,sessionId),long=String(text||'').length>280||String(text||'').split('\n').length>3;
+   const key=collaboratorExpansionKey(unit,sessionId);
    const expanded=typeof options.collaboratorExpanded==='boolean'?options.collaboratorExpanded:expandedMessages.has(key);
-   body.classList.add('chat-collaborator-body');body.classList.toggle('collaborator-clamped',!expanded&&long);
-   if(long&&!options.suppressCollaboratorToggle){body.id='chat-incoming-message-'+(++messageBodySerial);const toggle=node('button',undefined,'more-button');collaboratorToggleState(toggle,expanded);toggle.setAttribute('aria-controls',body.id);toggle.onclick=event=>{event.stopPropagation();const open=!expandedMessages.has(key);if(open)expandedMessages.add(key);else expandedMessages.delete(key);body.classList.toggle('collaborator-clamped',!open);collaboratorToggleState(toggle,open);};article.querySelector('.chat-collaborator-source').append(toggle);}
+   body.classList.add('chat-collaborator-body');
+   if(options.suppressCollaboratorToggle)body.classList.toggle('collaborator-clamped',!expanded);
+   else bindCollaboratorFold(article,body,key,expanded,String(text||''));
   }
   return article;
  }

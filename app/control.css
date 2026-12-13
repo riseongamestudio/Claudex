@@ -51,7 +51,7 @@
 .chat-collaborator-identity{white-space:normal}
 .chat-collaborator-delivery::before{content:"\00a0\00b7\00a0";white-space:pre}
 .chat-collaborator-source a:focus-visible{outline:2px solid var(--focus);outline-offset:3px;border-radius:2px}
-.chat-collaborator-body.collaborator-clamped{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;max-height:3.4em;overflow:hidden}
+.chat-collaborator-body.collaborator-clamped{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;max-height:calc(2lh + 6px);overflow:hidden}
 .chat-collaborator-body:not(.collaborator-clamped){display:block;max-height:none;overflow:visible;-webkit-line-clamp:unset}
 .chat-collaborator-body pre{max-height:none;overflow:visible;white-space:pre-wrap;overflow-wrap:anywhere}
 .chat-collaborator-source>.chat-collaborator-toggle{flex:none;align-self:center;margin:0 0 0 auto;width:28px;height:28px;min-height:28px;min-width:28px;padding:0;font-size:18px;line-height:1;border:0;border-radius:6px;background:transparent;color:var(--muted)}

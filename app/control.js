@@ -60,7 +60,7 @@
  // an otherwise valid attachment tap miss its original button.
  for(const pickerButton of [attach,fileAttach,send])pickerButton.addEventListener('pointerdown',event=>{if(!pickerButton.disabled&&event.isPrimary!==false&&event.button===0)event.preventDefault();});
  // A WebView can move the entire composer between touchend and its compatibility click.
- const draftControl=target=>target.closest?.('button.control-attachment-open,button.control-attachment-remove,button.cc-context-ring,button.cc-picker-button');
+ const draftControl=target=>target.closest?.('button.control-attachment-open,button.control-attachment-remove,button.cc-context-ring,button.cc-goal-button,button.cc-picker-button');
  let draftTap=null;
  function retainDraftFocus(event){
   if(document.activeElement===input&&event.button===0&&event.isPrimary!==false&&draftControl(event.target))event.preventDefault();

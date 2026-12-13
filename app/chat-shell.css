@@ -358,7 +358,7 @@ button:disabled{cursor:default}
  .shell-readonly{flex-shrink:0;min-height:0}
  .keyboard-open .control-composer>textarea{max-height:min(112px,calc(var(--app-height)*.25))}
 }
-.control-composer .control-attachment-remove{display:block;position:absolute;width:20px;height:20px;min-height:20px;padding:0;font-size:14px;line-height:18px;grid-column:auto;grid-row:auto;background:var(--panel)}
+.control-composer .control-attachment-remove{display:grid;place-items:center;position:absolute;top:1px;right:1px;width:20px;height:20px;min-height:20px;padding:0;font-size:14px;line-height:18px;grid-column:auto;grid-row:auto;background:var(--panel)}
 /* Multi-chat overview and its anchored filter popover. */
 .sidebar-caption.display-control{position:relative;z-index:20}
 .sidebar-caption>.display-panel{left:0;right:0;top:calc(100% + 6px);width:auto;padding:16px;box-shadow:0 12px 32px var(--backdrop);transform-origin:top right}
@@ -587,9 +587,11 @@ button:disabled{cursor:default}
 .control-composer:has(.control-quote-preview:not([hidden]))>.cc-composer-tools{grid-row:4}
 .control-composer>.cc-composer-tools[hidden]{display:none}
 .control-composer .cc-composer-tools button.cc-picker-button{display:flex;align-items:center;justify-content:center;gap:4px;width:auto;min-width:0;max-width:100%;flex:0 1 auto;height:32px;min-height:32px;border:0;border-radius:18px;background:color-mix(in srgb,var(--text) 7%,transparent);font:inherit;font-size:12px;font-weight:500;color:var(--text);padding:0 10px}
+.cc-composer-tools .cc-goal-button[data-status="active"]{color:var(--accent,#168463)}
+.cc-composer-tools .cc-goal-button svg{width:19px;height:19px}
 .cc-composer-tools .cc-picker-value{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
 .control-composer .cc-picker-button svg{width:12px;height:12px;flex:none}
-.control-composer .cc-composer-tools button.cc-context-ring{width:34px;height:34px;min-height:34px;display:grid;place-items:center;border:0;padding:0}
+.control-composer .cc-composer-tools button:is(.cc-context-ring,.cc-goal-button){flex:none;width:34px;height:34px;min-height:34px;display:grid;place-items:center;border:0;padding:0}
 .cc-ring{display:block;width:15px;height:15px;border-radius:50%;background:conic-gradient(var(--text) var(--cc-fill,0deg),var(--muted) 0);-webkit-mask:radial-gradient(circle,transparent 43%,#000 48%);mask:radial-gradient(circle,transparent 43%,#000 48%)}
 .control-chat-tools:not(:has(.cc-notice:not([hidden]):not(:empty),.cc-receipt:not(:empty))){height:0;padding:0}
 .control-chat-tools .cc-toolbar[hidden],.cockdex-chat-controls .cc-receipt:empty{display:none}
@@ -606,7 +608,7 @@ button:disabled{cursor:default}
  .control-composer .cc-composer-tools button.cc-picker-button{padding:0 7px;font-size:12px;min-height:36px}
  .control-composer .cc-picker-button svg{display:none}
 }
-@media(max-width:350px){.control-composer .cc-composer-tools button.cc-picker-button{font-size:11px;padding:0 4px}.control-composer .cc-composer-tools button.cc-context-ring{width:26px}}
+@media(max-width:350px){.control-composer .cc-composer-tools button.cc-picker-button{font-size:11px;padding:0 4px}.control-composer .cc-composer-tools button:is(.cc-context-ring,.cc-goal-button){width:26px}}
 
 .sidebar-footer-head:empty{display:none}
 .sidebar-brand .shell-settings{margin-left:auto;flex:none}
@@ -618,3 +620,8 @@ button:disabled{cursor:default}
 .cockdex-chat-controls .cc-quick-picker input[type=range]{appearance:none;-webkit-appearance:none;min-height:32px;height:32px;background:transparent}
 .cc-quick-picker input[type=range]::-webkit-slider-runnable-track{height:26px;border-radius:16px;background:radial-gradient(circle,var(--muted) 1.5px,transparent 2px) 0 center / var(--cc-step) 100% repeat-x,color-mix(in srgb,var(--text) 10%,transparent)}
 .cc-quick-picker input[type=range]::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:24px;height:24px;margin-top:1px;border-radius:50%;background:var(--accent,#70b7ff);border:2px solid var(--raised)}
+
+@media(max-width:760px), (pointer:coarse){
+ body:has(.shell-chat-search-host .chat-search-bar:not([hidden])) .control-composer,
+ body:has(.shell-chat-search-host .chat-search-bar:not([hidden])) .shell-jump-bottom{display:none!important}
+}
