@@ -193,6 +193,7 @@ class DesktopWindow:
         from desktop import NativeLoadingWindow
         self.opening = NativeLoadingWindow()
         self.started_at = None
+        self.exit_visibility = None
 
     def acknowledge_open(self):
         if self.process is None or not self.process.is_alive():
@@ -256,6 +257,47 @@ class DesktopWindow:
         process.close()
         self.process = self.connection = self.closing = None
 
+    def _visibility_reply(self, token, event, timeout=2):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.process is None or not self.process.is_alive():
+                return
+            if not self.connection.poll(min(.05, max(0, deadline-time.monotonic()))):
+                continue
+            reply = self.connection.recv()
+            if reply == {'event': 'shown'}:
+                self.opening.close()
+            elif isinstance(reply, dict) and reply.get('token') == token:
+                if reply.get('event') == event:
+                    return
+                if reply.get('event') == 'visibility_error':
+                    raise RuntimeError('Không đổi được trạng thái cửa sổ Cockdex.')
+        raise RuntimeError('Cửa sổ Cockdex chưa xác nhận thay đổi hiển thị.')
+
+    def suspend_for_exit(self):
+        """Conceal, but retain, the renderer before any shutdown request."""
+        if self.exit_visibility is not None:
+            self.restore_after_exit()  # Resolve an earlier uncertain restore first.
+        token = secrets.token_hex(16)
+        self.exit_visibility = {'token': token, 'opening': self.opening.suspend(),
+                                'process': self.process}
+        if self.process is not None and self.process.is_alive():
+            self.connection.send({'command': 'suspend', 'token': token})
+            self._visibility_reply(token, 'suspended')
+
+    def restore_after_exit(self):
+        snapshot = self.exit_visibility
+        if snapshot is None:
+            return
+        # Restore on the same child, without sending a URL or recreating WebView.
+        try:
+            if self.process is snapshot['process'] and self.process is not None and self.process.is_alive():
+                self.connection.send({'command': 'resume', 'token': snapshot['token']})
+                self._visibility_reply(snapshot['token'], 'resumed')
+        finally:
+            self.opening.resume(snapshot['opening'])
+        self.exit_visibility = None
+
 
 def exit_cockpit(*, confirm_busy=True, result=None):
     try:
@@ -296,6 +338,22 @@ def run_desktop(actions, initial_url, background):
     tray = NativeTray(HERE / 'monitor.ico', request_show,
                      lambda: actions.put(('pet', None)), request_exit)
     renderer = DesktopWindow()
+    def restore_exit_visibility():
+        restored = True
+        try:
+            renderer.restore_after_exit()
+        except Exception:
+            restored = False
+            logging.exception('Could not restore the Cockdex window')
+        try:
+            if tray.restore_icon() is False:
+                restored = False
+                logging.warning('Could not restore the Cockdex tray icon')
+        except Exception:
+            restored = False
+            logging.exception('Could not restore the Cockdex tray icon')
+        return restored
+
     try:
         if not tray.start():
             # Keep a way to open the application if Explorer has no tray.
@@ -327,25 +385,28 @@ def run_desktop(actions, initial_url, background):
                 elif action == 'quit':
                     # The authenticated updater command never opens a modal or
                     # silently stops tasks; a busy caller can retry later.
-                    tray.hide_icon()
                     shutdown = {}
                     try:
+                        tray.hide_icon()
+                        renderer.suspend_for_exit()
                         accepted = exit_cockpit(confirm_busy=False, result=shutdown)
                     except Exception:
-                        value.put({'status': 'error'})
-                        tray.restore_icon()
+                        restored = restore_exit_visibility()
+                        value.put({'status': 'error', 'visibility_restored': restored})
                         logging.exception('Desktop shutdown command failed')
                         continue
-                    value.put({'status': 'accepted' if accepted else 'busy', 'pid': os.getpid(), **shutdown})
                     if accepted:
+                        value.put({'status': 'accepted', 'pid': os.getpid(), **shutdown})
                         return
-                    tray.restore_icon()
+                    restored = restore_exit_visibility()
+                    value.put({'status': 'busy', 'pid': os.getpid(), 'visibility_restored': restored, **shutdown})
                 elif action == 'exit':
+                    renderer.suspend_for_exit()
                     if exit_cockpit():
                         return
-                    tray.restore_icon()
+                    restore_exit_visibility()
             except Exception as error:
-                tray.restore_icon()
+                restore_exit_visibility()
                 tray.set_tooltip('Cockdex')
                 logging.exception('Desktop action failed')
                 ctypes.windll.user32.MessageBoxW(None, str(error), 'Cockdex', 0x10)
@@ -405,7 +466,9 @@ class WindowGate:
                                 result = Queue(maxsize=1)
                                 quit_action(result)
                                 try:
-                                    client.send(result.get(timeout=12))
+                                    # Conceal/restore acknowledgements add at most
+                                    # four seconds to the bounded backend request.
+                                    client.send(result.get(timeout=16))
                                 except Empty:
                                     client.send({'status': 'timeout'})
                             continue

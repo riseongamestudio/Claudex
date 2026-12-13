@@ -1,5 +1,19 @@
 # CLI worker-event gateway
 
+## Current compatibility gate (0.1.25)
+
+The currently installed Desktop Relay has optional worker-host ingress OFF.
+Do not run the dispatch examples below against that owner or interpret the
+historical active/idle pilot as current provider compatibility. Inspect the
+actual advertised capabilities first; a public worker executable does not
+enable the owner. Existing WAL, registrations and uncertain receipts must stay
+unchanged; do not replay, retarget or create replacement UUIDs to recover them.
+Capture-only recovery remains separate and does not require native dispatch.
+
+The commands and successful pilot below document the earlier compatible
+configuration. Re-enabling dispatch requires a supported provider-compatible
+route and fresh active/idle acceptance evidence, independently of capture.
+
 For streaming capture of completed workers' original JSONL, including the
 8 MiB event boundary and native web-search compatibility, use the
 [capture025 recovery runbook](worker-capture-025.md).

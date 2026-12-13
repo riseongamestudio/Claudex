@@ -1,5 +1,42 @@
 # 0.1.25 validation checkpoint
 
+## Published-release addendum, 13 December
+
+The sections below retain the earlier build checkpoint and its exact measured
+versions; their pending-release/activation statements are superseded here.
+Windows and Android025/code26 are now public at
+[v0.1.25](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.25),
+source `b8021b10d907aa5eb40df05b83fd519572d18e01`. Unauthenticated downloads
+matched all three published asset hashes. Actual legacy Android016/023 update
+requests offer025, and one native023 update-button tap displayed the offer.
+
+The coordinated lifecycle025 Relay reopen succeeded; original phone messages
+and genuine async replies are available. Actual API34 signed023-to025 upgrade
+retained pairing. One physical Submit returned all nine original answers; one
+physical Send with the IME visible produced exactly one original user item.
+The pending-question selected radio stayed within approximately1pixel across
+an incoming-history change. A real temporary loss of the owned emulator's
+connectivity and one native Retry recovered the same paired server. Fragment
+preservation has JVM proof only; the native Retry test used the base origin.
+
+The current installed public backend is SHA256
+`d9d1801d6c8a9cce6a5d368eb8f608fa98aca8b8cb661c45380823e9d5a0c403`.
+Eight protected Relay/worker/identity files retained their hashes through this
+Cockdex-only install; Codex itself was not restarted for that installation.
+
+Optional worker-host ingress remains OFF: the earlier successful active/idle
+pilot does not prove compatibility with the current provider's history replay.
+Gray presentation on API36.1/provider159 remains unresolved; no diagnostic
+software-layer workaround was shipped. Original approval variants, physical
+network/OEM and tray presentation limits remain explicitly open.
+
+Local evidence: `work/release025-public/public-verified.json`,
+`work/release025-final/installed.json`,
+`work/api34-ui-025/final-ui-gates-result.json`, and
+`work/lifecycle-helper-025/live-owner-verified.json`.
+
+## Earlier build checkpoint (historical)
+
 025 is installed on this PC; public release is still024. Android remains023,
 code24. The overall completion goal remains active. This checkpoint separates
 measured behavior from pending activation and environment diagnosis.

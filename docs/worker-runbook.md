@@ -1,5 +1,15 @@
 # Worker gateway runbook
 
+## Current compatibility gate (0.1.25)
+
+Optional worker-host ingress is OFF on the currently installed Desktop owner.
+The historical active/idle results below do not certify the current provider's
+replay compatibility. Do not start or retry native dispatch from these examples
+unless the actual owner advertises every required capability and the supported
+route has passed a new compatibility review. Preserve existing WAL, registrations
+and uncertain receipts without replay or retargeting. Capture-only commands
+are a separate operation and do not enable ingress or wake a Desktop chat.
+
 For complete saved-JSONL capture recovery, see
 [worker-capture-025.md](worker-capture-025.md). The side-by-side capture025 CLI
 can recover existing completed workers without replacing the023 gateway,

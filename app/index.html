@@ -197,6 +197,13 @@ let messageBodySerial=0;
 function unitKey(unit){return unit.call_id||String(unit.sequence??unit.timestamp);}
 function stateKey(sessionId,scope,type,unit){return sessionId+':'+scope+':'+type+':'+unitKey(unit);}
 function collaboratorExpansionKey(unit,sessionId){return JSON.stringify([sessionId,'collaborator',String(unit.history_version||''),String(unit.worker_event_id||unit.message_id||unit.id||unit.sequence||unit.timestamp)]);}
+function nativeAgentDisplayText(unit,text){
+ // Only exact native metadata may identify the engine's presentation envelope.
+ // Keep the raw record unchanged, and leave quoted or mismatched headers visible.
+ if(unit.kind!=='collaborator'||unit.message_source!=='native_agent')return text;
+ const envelope=/^Message Type: (MESSAGE|FINAL_ANSWER)\r?\nTask name: ([^\r\n]+)\r?\nSender: ([^\r\n]+)\r?\nPayload:\r?\n([\s\S]*)$/.exec(text);
+ return envelope&&envelope[2]===unit.agent_recipient&&envelope[3]===unit.agent_author&&envelope[4].trim()?envelope[4]:text;
+}
 function collaboratorSource(unit){
  const header=node('div',undefined,'chat-collaborator-source'),worker=unit.message_source==='cockdex_worker';
  const id=typeof unit.source_thread_id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(unit.source_thread_id)?unit.source_thread_id.toLowerCase():'';
@@ -460,7 +467,7 @@ function renderLongMessage(unit,sessionId,scope){
   const message=expanded?fullMessageCache.get(cacheKey):null;
   const rendered={...unit,...message,text_more:false};
   if(unit.kind==='collaborator'){
-   for(const key of ['author_app','author_id','author_title','author_provenance','bridge_message_id','bridge_message_sha256','display_text'])delete rendered[key];
+   for(const key of ['source_thread_id','source_title','message_source','agent_author','agent_recipient','worker_event_kind','author_app','author_id','author_title','author_provenance','bridge_message_id','bridge_message_sha256','display_text'])delete rendered[key];
    for(const key of ['source_thread_id','source_title','message_source','agent_author','agent_recipient','worker_event_kind','author_app','author_id','author_title','author_provenance','bridge_message_id','bridge_message_sha256'])if(Object.hasOwn(unit,key))rendered[key]=unit[key];
    if(Object.hasOwn(unit,'display_text'))rendered.display_text=unit.display_text;
    else if(message?.display_text&&unit.author_provenance==='verified_bridge_projection_v1'&&message.author_provenance===unit.author_provenance&&message.bridge_message_id===unit.bridge_message_id&&message.bridge_message_sha256===unit.bridge_message_sha256&&message.author_id===unit.author_id&&message.author_app===unit.author_app)rendered.display_text=message.display_text;
@@ -505,7 +512,7 @@ function renderUnit(unit,sessionId,scope='detail',options={}){
   }
   if(unit.automation&&unit.automation.kind==='heartbeat'){article.classList.add('chat-automation');article.append(node('div','Nhắc lịch','chat-automation-label'));}
   const rawText=unit.kind==='collaborator'&&unit.author_provenance==='verified_bridge_projection_v1'&&typeof unit.display_text==='string'?unit.display_text:String(unit.text||'');
-  const cleanText=unit.kind==='user'?rawText.replace(/^\s*<(codex_internal_context|external_goal_objective)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/i,'').trim():unit.kind==='assistant'?assistantDisplayText(rawText,unit.streaming===true||unit.pending===true||options.assistantPartial===true):rawText;
+  const cleanText=unit.kind==='user'?rawText.replace(/^\s*<(codex_internal_context|external_goal_objective)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/i,'').trim():unit.kind==='assistant'?assistantDisplayText(rawText,unit.streaming===true||unit.pending===true||options.assistantPartial===true):nativeAgentDisplayText(unit,rawText);
   if(rawText.trim()&&!cleanText||unit.kind==='assistant'&&/^\s*::browser-complete\{[^\r\n]*\}\s*$/.test(rawText)){
    article.style.display='none';
    return article;

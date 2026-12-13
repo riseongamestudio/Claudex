@@ -1,5 +1,9 @@
 # Đối chiếu yêu cầu Cockdex từ nhật ký gốc — 12/12/2026
 
+**Trạng thái hiện tại:** xem [đối chiếu0.1.25](completion-audit-025.md).
+Tài liệu này giữ nhật ký/bằng chứng theo phiên bản gốc; các mục “đang QA”,
+helper019 hoặc chờ restart dưới đây không phải chỉ dẫn vận hành hiện tại.
+
 **Kết luận: chưa hoàn thành toàn bộ.** Báo cáo này thay cho việc suy từ các bản tóm tắt compact.
 
 **Cập nhật sau restart mới nhất:** Relay0.1.19 đã hoạt động trong chính chat gốc.

@@ -1,0 +1,79 @@
+# Cockdex 0.1.25 completion audit
+
+This supersedes the current-status wording in the older024/020/019 audits,
+while preserving the original version and scope of each recorded measurement.
+The overall user goal is still active. Published025 is not an assertion that
+every environment, native approval type or provider is supported.
+
+## Published and installed
+
+[v0.1.25](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.25)
+contains Windows025 and signed Android025/code26, source tag
+`b8021b10d907aa5eb40df05b83fd519572d18e01`. All three assets were downloaded
+without credentials and their SHA256 digests matched. Legacy016/023 Android
+update requests offer025; an actual023 app update-button tap displayed the
+025 offer. The signed023-to025 upgrade on owned API34 retained pairing.
+
+The public backend is installed on this PC. Native phone messaging and original
+async answers work after the coordinated lifecycle025 Relay reopen. The final
+backend-only update preserved eight protected worker/Relay/identity hashes and
+did not restart Codex. Optional worker-host ingress remains OFF.
+
+Evidence: `work/release025-public/public-verified.json`,
+`work/release025-final/installed.json`,
+`work/lifecycle-helper-025/live-owner-verified.json`, and
+`work/api34-ui-025/final-ui-gates-result.json`.
+
+## Requirement reconciliation
+
+| Requests | Result and exact remaining boundary |
+|---|---|
+| G01–G04, G32: image/file attachments, paste, gallery, first-cell camera, image preview, no arbitrary count cap | Native Android and Windows original transport proofs,23-file Explorer paste, gallery/camera/viewer and image-menu stages remain valid at their recorded019/023 versions. Total-byte/body limits reject rather than silently shorten batches. Do not reopen these as unimplemented features. Large libraries and every OEM/IME retain measurement limits. |
+| G05: complete original answers/Accept, choices/defaults, full/fold question, acknowledgment | New025 API34 returned all nine original answers after one physical Submit; long content and selected-answer anchoring were observed. Only available original async requests were exercised. Command/file/network/custom consent categories cannot be manufactured under the current `never` policy/toolset; schema fixtures do not close that runtime matrix. |
+| G06, G10/G11, G13: direct phone user identity, one-tap Send above IME, Enter newline, stable delivery/outbox |025 one physical Send while IME was visible produced one original root user item. Older Enter/newline, long-composer, reconciliation and selected-chat-outside-filter proofs remain recorded. No fallback through Fish Sort is used when native send is unavailable. |
+| G07/G16: Claude identity and valid cross-chat collaboration |024 actual native UI showed verified historical Claude author separately from transport chat, preserving original text hashes. Automatic future-send publication still needs a real eligible Claude desktop session. Codex's native sender chip has no supported replacement API. Generic text alone never authenticates an author; standing user authorization and mandatory tool approvals stay intact. |
+| G08/G09: one thought/execute/write group; one-line collapsed command | Implemented, historical native/viewport proof and regression coverage retained. Native agent reports remain separate incoming collaboration, rather than user messages or model thought. |
+| G12/G23: question/completion notification preferences, PC default OFF/phone ON; failures must not report success | Preference persistence and actual Android/Windows toggles passed historically. Original successful completion-to-phone was measured at3288ms.025 projects genuine usage-limit errors and distinct failed/cancelled/blocked status; UI readback exists. Exact invalid-completion withdrawal and no-success-on-error have focused fixtures, not a newly measured Android failure-notification lifecycle. |
+| G14/G24: same paired PC after restart/new address |025 signed upgrade and actual network-loss/Retry retained pairing. Stable identity, aliases and HMAC discovery proofs remain valid. Disabling then restoring the same emulator network does not establish changed-PC-address, physical hotspot or OEM topology recovery. |
+| G15: excerpt reply | Original native Android quote-reply reached this root. Existing selection/quote display and reconciliation proof retained. |
+| G17: authorized tool cleanup, no default Explorer workaround | Exact requested obsolete Firebase/backup cleanup was completed by narrower PowerShell operations in024. Tool-review rejection is distinct from NTFS and must not be bypassed. New temporary025 install rollback copies were verified and removed after successful installation. |
+| G18/G21/G29: history auto-load, orphan results, accurate running/finished state | Older real history and byte-exact orphan-result proof retained.023 fixed a genuine oversized terminal result retaining a false running label;025 now distinguishes terminal failures. Native request/cache migrations do not reset original chat history. |
+| G19/G20: visible pairing request/action buttons; startup/tray preference and responsiveness | Actual pairing toast actions/visible pending UI and startup settings exist. Normal saved tray-only launches suppress renderer creation; explicit tray Open/deeplink remains visible. Native icon removal before cleanup was measured in an isolated harness; that run had already closed its renderer, so it does not establish open-window exit feedback. See the post025 source work below. |
+| G22: retain requirements after compact/restart | Original613-record audit, later G26–G34 entries and this refreshed matrix remain tracked. Operational continuity is private, outside release inputs. No stale READY or restart instruction is reused. |
+| G25: exact Back destination/filter/scroll and coherent navigation | Historical Android/Windows navigation and025 actual API34 Back-to-list/filters passed. Native Retry recovers authenticated base origin; same-origin fragment preservation and late callback ordering have focused JVM tests only. |
+| G26: correct update discovery and distribution | Public025 asset/hash/legacy API plus actual023 button offer passed. Root installed the real public PC backend. Physical OPPO025 installation is not asserted from emulator or API evidence. |
+| G27/G33/G34: one Status panel; agents, view/sort/operations, timers, requests | Shared view/sort/filter and parent-routed Send/Stop were implemented and actually exercised. Status header consolidation is installed. The panel capture had zero projected timers; panel/layout proof is separate from a populated live timer entry. Automation request/answer content projection has separate original-record proof. |
+| G28/G30 and ordinary long messages: named/folded incoming text; no hidden lost user content | Actual incoming history expansion and safe exact transport labels passed. Long ordinary user/assistant/quote content has lazy-full-message fixture coverage; it is not closed solely by an incoming-collaborator screenshot. Native agent header presentation is improved in the post025 candidate below. |
+| G31: genuine registered CLI callback, active delivery, idle wake, durable UUID/receipts | Earlier actual active/idle and same-WAL lifecycle pilots remain historical facts. Current provider replay is incompatible and optional ingress is OFF. Experimental semantic context APIs alone do not establish compatible active/idle admission. Preserve WAL/registrations/uncertain receipts; no replay, retarget, invented namespace or human disguise. Current compatibility gates are explicit at the top of both worker runbooks. |
+
+Earlier quota colors/factor7, account filters, renaming/cloud migration, icon,
+notification action buttons and broad design/performance work remain in
+[the older full audit](completion-audit-024.md). Their historical scope is not
+expanded by this document. Original Main recovered and its replacement fork
+was deleted by the supported operation; current working paths and20 original
+attachments were preserved. Recovery did not establish a causal history/account
+repair, so no such repair is claimed.
+
+## Confirmed issues and post025 source work
+
+- **Gray presentation:** API36.1/provider159 can lose pixels even in a separate
+  minimal static WebView. API34/provider113 success does not close this defect.
+  Diagnostic layer comparisons do not justify shipping software rendering.
+- **Worker provider compatibility:** current optional ingress stays disabled;
+  the capture-only CLI remains usable independently of native dispatch.
+- **Visible-window exit:** source review found the existing renderer can remain
+  visible while backend shutdown waits, despite immediate tray-icon removal.
+  The narrow026 source fix passed focused cancel/error/IPC tests and independent
+  review. An isolated real WebView2 run hid a loading document before simulated
+  two-second cleanup and restored the same process/draft without reloading.
+  The published025 binary does not contain that subsequent fix.
+- **Native agent report presentation:** a post025 renderer change removes only
+  an exact engine envelope matching current native author/recipient metadata.
+  It keeps raw records and actual payload unchanged. Independent review caught
+  and resolved stale provenance surviving full-message cache withdrawal. This
+  candidate change has focused UI/regression proof, not a public026/runtime claim.
+
+Physical/OEM push, changed network topology, physical tray compositor timing,
+available original approval variants, populated timer runtime and automatic
+future Claude publication remain explicit verification boundaries. They are not
+all confirmed product failures or reasons to restart working chats.

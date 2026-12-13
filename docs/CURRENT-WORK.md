@@ -1,9 +1,16 @@
 # Cockdex maintainer status
 
-Current release candidate: Windows and Android0.1.25. The overall development
+Published baseline: [Windows and Android0.1.25](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.25),
+source tag `b8021b10d907aa5eb40df05b83fd519572d18e01`. All three public assets
+were downloaded without credentials and their hashes matched the release
+manifest. Legacy Android016/023 update checks offer025. The overall development
 goal remains active; a release does not certify every historical requirement.
 
-## Verified in this candidate
+Windows026 source adds prompt open-window exit feedback and readable native
+agent report bodies, without changing Android025 or the live Desktop Relay.
+See [026 notes](release-0.1.26.md) and the [refreshed025 requirement audit](completion-audit-025.md).
+
+## Verified in this release
 
 - Native Relay ownership follows engine exit, retires only its exact epoch,
   conservatively protects unknown owners, and cannot wait forever on inherited
@@ -47,5 +54,6 @@ Release notes: [0.1.25](release-0.1.25.md). Public interface and verification
 references remain in the corresponding feature/runbook documents.
 
 Local operational continuity is recorded separately in
-`work/private/continuation-025/CURRENT-WORK.md`; that local-only file is not
+`work/private/continuation-025/RESUME.md` and the older full notebook
+`work/private/continuation-025/CURRENT-WORK.md`; those local-only files are not
 distributed. Do not infer live process state from any historical checkpoint.

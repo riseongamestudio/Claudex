@@ -12,6 +12,7 @@ import mimetypes
 import os
 from pathlib import Path
 import platform
+from queue import Queue
 import subprocess
 import sys
 import tempfile
@@ -125,6 +126,12 @@ class NativeFolderPicker:
             self._lock.release()
 
 
+def _native_window_visible(window):
+    """Read WinForms visibility on its UI thread, not the IPC reader thread."""
+    from System import Boolean, Func
+    return bool(window.native.Invoke(Func[Boolean](lambda: window.native.Visible)))
+
+
 def native_window(url, data_folder, asset_folder, connection=None, closing=None):
     """Own one renderer lifetime so closing the window releases WebView2."""
     sys.path.insert(0, str(asset_folder / 'runtime'))
@@ -143,11 +150,16 @@ def native_window(url, data_folder, asset_folder, connection=None, closing=None)
                                    min_size=(760, 540), background_color='#202020',
                                    text_select=True, zoomable=True, js_api=picker)
     picker._window = window
+    send_lock = threading.Lock()
+
+    def send_event(value):
+        with send_lock:
+            connection.send(value)
 
     def announce_shown():
         if connection is not None:
             try:
-                connection.send({'event': 'shown'})
+                send_event({'event': 'shown'})
             except (OSError, EOFError):
                 pass
 
@@ -161,26 +173,76 @@ def native_window(url, data_folder, asset_folder, connection=None, closing=None)
         except (OSError, TypeError):
             logging.exception('Could not save window size')
 
+    navigation = Queue()
+    visibility_lock = threading.RLock()
+    suspended = None
+
+    def navigate():
+        # Page readiness belongs to navigation, never to lifecycle commands.
+        # A slow load must not prevent hiding the already-created native window.
+        while not closing.is_set():
+            target = navigation.get()
+            if target is None or closing.is_set():
+                return
+            fragment = urlsplit(target).fragment
+            if fragment:
+                while not window.events.loaded.wait(.1):
+                    if closing.is_set():
+                        return
+                if closing.is_set():
+                    return
+                window.evaluate_js('location.hash = ' + json.dumps(fragment))
+            with visibility_lock:
+                if closing.is_set():
+                    return
+                if suspended is None:
+                    window.restore()
+                    window.show()
+
     def receive():
+        nonlocal suspended
+        threading.Thread(target=navigate, daemon=True, name='cockdex-window-navigation').start()
         try:
             while not closing.is_set():
                 if not connection.poll(.25):
                     continue
                 target = connection.recv()
                 if target is None:
+                    closing.set()
                     window.destroy()
                     return
-                fragment = urlsplit(target).fragment
-                if fragment:
-                    while not window.events.loaded.wait(.25):
-                        if closing.is_set():
-                            return
-                    window.evaluate_js('location.hash = ' + json.dumps(fragment))
-                window.restore()
-                window.show()
+                if isinstance(target, dict):
+                    command, token = target.get('command'), target.get('token')
+                    if command not in ('suspend', 'resume') or not isinstance(token, str):
+                        continue
+                    try:
+                        with visibility_lock:
+                            if command == 'suspend':
+                                if suspended is None:
+                                    # Hide/Show retain native window state (including
+                                    # minimized/maximized), URL and unsent draft.
+                                    was_visible = _native_window_visible(window)
+                                    suspended = (token, was_visible)
+                                    window.hide()
+                                elif suspended[0] != token:
+                                    raise RuntimeError('Window visibility request is already pending')
+                            elif suspended is not None:
+                                if suspended[0] != token:
+                                    raise RuntimeError('Window visibility request does not match')
+                                if suspended[1]:
+                                    window.show()
+                                suspended = None
+                        send_event({'event': 'suspended' if command == 'suspend' else 'resumed', 'token': token})
+                    except Exception:
+                        send_event({'event': 'visibility_error', 'token': token})
+                    continue
+                if isinstance(target, str):
+                    navigation.put(target)
         except (EOFError, OSError):
             if not closing.is_set():
                 window.destroy()
+        finally:
+            navigation.put(None)
 
     window.events.closing += save_bounds
     webview.settings['OPEN_DEVTOOLS_IN_DEBUG'] = False
@@ -394,11 +456,14 @@ class NativeLoadingWindow:
         self.thread = None
         self.ready = threading.Event()
         self.done = threading.Event()
+        self.visibility_lock = threading.RLock()
+        self.suspended = False
 
     def start(self):
         if self.thread and self.thread.is_alive():
             return
         self.done.clear()
+        self.suspended = False
         self.ready.clear()
         self.thread = threading.Thread(target=self._run, daemon=True, name='CockdexOpening')
         self.thread.start()
@@ -408,6 +473,20 @@ class NativeLoadingWindow:
         self.done.set()
         if self.hwnd:
             self.user.PostMessageW(self.hwnd, 0x10, 0, 0)
+
+    def suspend(self):
+        with self.visibility_lock:
+            was_open = bool(self.thread and self.thread.is_alive() and not self.done.is_set())
+            self.suspended = True
+            if self.hwnd:
+                self.user.ShowWindow(self.hwnd, 0)
+            return was_open
+
+    def resume(self, was_open):
+        with self.visibility_lock:
+            self.suspended = False
+            if was_open and self.hwnd and not self.done.is_set():
+                self.user.ShowWindow(self.hwnd, 5)
 
     def _run(self):
         if os.name != 'nt':
@@ -474,7 +553,9 @@ class NativeLoadingWindow:
                 label=self.user.CreateWindowExW(0,'STATIC','Đang mở Cockdex…',0x50000000|1,
                     12,42,330,35,self.hwnd,None,instance,None)
                 self.user.SetTimer(self.hwnd,1,400,None)
-                self.user.ShowWindow(self.hwnd,5)
+                with self.visibility_lock:
+                    if not self.suspended and not self.done.is_set():
+                        self.user.ShowWindow(self.hwnd,5)
                 self.ready.set()
                 message=_MSG()
                 while self.user.GetMessageW(ctypes.byref(message),None,0,0)>0:

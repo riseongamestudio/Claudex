@@ -91,6 +91,8 @@ class Renderer:
     process=None
     def poll_shown(self):return False
     def close(self):events.append('renderer closed')
+    def suspend_for_exit(self):pass
+    def restore_after_exit(self):pass
 sys.modules['desktop']=SimpleNamespace(NativeTray=Tray,native_window=lambda *a:None)
 m.DesktopWindow=Renderer
 m.exit_cockpit=lambda **kwargs:kwargs['result'].update(backend_absent=True) or events.append('backend shutdown') or True

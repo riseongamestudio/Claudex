@@ -48,6 +48,35 @@ const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
   assert(css.includes('-webkit-line-clamp:3')&&css.includes('.chat-collaborator-body.collaborator-clamped'));
  const native=mount({kind:'collaborator',text:'Exact native report',message_source:'native_agent',agent_author:'/root/reviewer <script>',agent_recipient:'/root',sequence:900});
  assert(native.querySelector('.chat-collaborator-source').textContent.includes('/root/reviewer <script>'));assert(!native.querySelector('script'));assert(!native.querySelector('a'),'native agent paths never become invented chat UUID links');
+ const nativeBody='Report **ready**\n\nKeep these body lines:\nMessage Type: MESSAGE\nPayload:\n<script>window.bad=true</script>';
+ const nativeEnvelope=(author='/root/reviewer',recipient='/root',type='MESSAGE',body=nativeBody)=>`Message Type: ${type}\nTask name: ${recipient}\nSender: ${author}\nPayload:\n${body}`;
+ const nativeUnit={kind:'collaborator',text:nativeEnvelope(),message_source:'native_agent',agent_author:'/root/reviewer',agent_recipient:'/root',sequence:901};
+ const snapshot=JSON.stringify(nativeUnit),readable=mount(nativeUnit);
+ assert.equal(JSON.stringify(nativeUnit),snapshot,'Presentation must not rewrite native text or identity');
+ assert(readable.querySelector('.chat-collaborator-source').textContent.includes('/root/reviewer'));
+ const readableBody=readable.querySelector('.chat-collaborator-body').textContent;
+ assert(readableBody.startsWith('Report ready'));assert(readableBody.includes('Message Type: MESSAGE'),'A header inside the actual payload is ordinary content');assert(!readableBody.includes('Task name: /root'));assert(!readable.querySelector('script')&&!w.bad);
+ const finalReport=mount({...nativeUnit,text:nativeEnvelope('/root/reviewer','/root','FINAL_ANSWER','Final report'),sequence:902});assert.equal(finalReport.querySelector('.chat-collaborator-body').textContent.trim(),'Final report');
+ const crlfReport=mount({...nativeUnit,text:nativeEnvelope().replaceAll('\n','\r\n'),sequence:903});assert(crlfReport.querySelector('.chat-collaborator-body').textContent.startsWith('Report ready'));
+ for(const [number,delta]of [
+  {message_source:undefined},{kind:'user'},{kind:'assistant'},
+  {agent_author:'/root/other'},{agent_recipient:'/root/other'},
+  {text:'Quoted context:\n'+nativeEnvelope()},
+  {text:nativeEnvelope('/root/reviewer','/root','UNKNOWN')},
+  {text:nativeEnvelope('/root/reviewer','/root','MESSAGE','')},
+  {text:nativeEnvelope().replace('Payload:\n','Payload: ')},
+ ].entries()){
+  const fallback=mount({...nativeUnit,...delta,sequence:910+number});
+  assert(fallback.textContent.includes('Task name: /root'),'Unproven/malformed/quoted envelope must remain visible');
+ }
+ const lazyNative={...nativeUnit,text:nativeEnvelope('/root/reviewer','/root','MESSAGE','Preview'),text_more:true,sequence:930,history_version:'native-body-v1'};
+ const nativeLazy=mount(lazyNative);assert(nativeLazy.textContent.includes('Preview')&&!nativeLazy.textContent.includes('Task name:'));
+ nativeLazy.querySelector(':scope > .more-button').click();
+ requests.at(-1).reply({message:{...lazyNative,text:nativeEnvelope('/root/reviewer','/root','MESSAGE','Full report\n'+'Long report body\n'.repeat(40)+'REPORT END'),text_more:false}});await tick();
+ assert(nativeLazy.textContent.includes('REPORT END')&&!nativeLazy.textContent.includes('Task name:'));assert.equal(nativeLazy.querySelectorAll('.more-button').length,1);
+ const withdrawnNative={...lazyNative};for(const key of ['message_source','agent_author','agent_recipient'])delete withdrawnNative[key];
+ const withdrawnNativeView=mount(withdrawnNative);assert(withdrawnNativeView.textContent.includes('Task name: /root'),'Cached full text must not retain withdrawn native presentation provenance');assert(!withdrawnNativeView.querySelector('.chat-collaborator-source').textContent.includes('/root/reviewer'));
+ const changedNativeView=mount({...lazyNative,agent_author:'/root/other'});assert(changedNativeView.textContent.includes('Task name: /root'),'Refreshed author mismatch must retain the original header');assert(changedNativeView.querySelector('.chat-collaborator-source').textContent.includes('/root/other'));
  }finally{dom.window.close();}
  console.log('PASS collaborator UI: safe exact transport-title links, short/long/worker folds, stable versioned expansion and single lazy full-message toggle/cache');
 })().catch(error=>{console.error(error);process.exitCode=1;});

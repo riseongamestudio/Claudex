@@ -1,5 +1,9 @@
 # Completion audit for the next continuation
 
+Current status is superseded by [the025 audit](completion-audit-025.md).
+This file preserves versioned measurements; do not execute its historical
+activation or restart wording as a current instruction.
+
 ## 13 December runtime addendum
 
 PC024 is now installed, with the original worker/Relay/paired identity preserved

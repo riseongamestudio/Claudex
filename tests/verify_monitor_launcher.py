@@ -64,6 +64,12 @@ def run_case(background, tray_ready=True, exit_decisions=None, open_from_tray=Fa
         def acknowledge_open(self):
             events.append('opening acknowledged')
 
+        def suspend_for_exit(self):
+            pass  # These legacy cases have no live visible renderer at exit.
+
+        def restore_after_exit(self):
+            pass
+
         def close(self):
             if self.process:
                 events.append('renderer closed')
