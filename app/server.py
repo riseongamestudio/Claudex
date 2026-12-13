@@ -40,6 +40,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from preview import activity_meta, fast_parse, output_meta, tool_presentation
 from chat_search import search_conversation
+from chat_search_index import VisibleSearchIndex, SearchIndexError
+from bridge_proof_generation import bridge_proof_generation
+from search_queries import LatestSearchRequests
+from bridge_provenance import BridgeProvenance, verified_display_text
 from quota_usage import QuotaUsage
 from control import Controller, ControlAuth, ControlError, identifier
 from notifications import WindowsNotifier
@@ -2563,14 +2567,56 @@ class Monitor:
                 "entries_seen": session.entries_seen, "tool_count": session.tool_count,
                 "history_version": session.history_version}
 
-    def chat_search(self, session_id, query, offset=0, limit=30, through=None):
+    def _search_projection_context(self):
+        """Only proof-verified display text; no title/ancestry graph work."""
+        root = getattr(self, 'search_proof_root', Path.home()/'.cockdex/bridge-provenance/v1')
+        generation = bridge_proof_generation(root)
+        reader = BridgeProvenance(root)
+        author_fields = {'author_app','author_id','author_title','author_provenance',
+                         'bridge_message_id','bridge_message_sha256','display_text'}
+        def project(entries):
+            projected = []
+            for entry in entries:
+                raw = {key:value for key,value in entry.items() if key not in author_fields}
+                claim = reader.lookup(raw) if raw.get('kind') == 'collaborator' else None
+                display = verified_display_text(raw, claim) if claim else None
+                projected.append({**raw, **(claim or {}), **({'display_text':display} if display is not None else {})})
+            return projected
+        return generation, project, lambda: bridge_proof_generation(root) == generation
+
+    def chat_search(self, session_id, query, offset=0, limit=30, through=None, cancelled=None):
         self.ensure_selected_session(session_id)
         with self.lock:
             session = next((s for s in self.files.values() if s.id == session_id), None)
+            if not hasattr(self, '_chat_search_index'):
+                self._chat_search_index = VisibleSearchIndex()
+            index = self._chat_search_index
         if session is None:
             return None
-        return {'id': session_id, **search_conversation(session, query, offset, limit, MAX_LINE, through,
-                                                       self.enrich_source_titles)}
+        def admitted_session():
+            # Snapshot only after the bounded index CPU slot admits this query.
+            # Cancelled/rejected waiters must not allocate full offset copies.
+            with self.lock:
+                current = next((s for s in self.files.values() if s.id == session_id), None)
+                if current is None:
+                    raise ControlError('Phiên chat không còn trong nguồn lịch sử.', 404)
+                frozen = copy.copy(current)
+                frozen.entry_offsets = current.entry_offsets[:current.entries_seen]
+                frozen.native_send_links = dict(current.native_send_links)
+                frozen.history_sources = tuple(current.history_sources)
+                return frozen
+        try:
+            return {'id': session_id, **index.search(None, query, offset, limit, through=through,
+                text_limit=MAX_LINE, projection_context=self._search_projection_context,
+                session_context=admitted_session, cancelled=cancelled, oversized='uncached')}
+        except SearchIndexError as error:
+            messages = {499:'Lượt tìm kiếm này đã được thay bằng yêu cầu mới.',
+                        429:'Đang có nhiều lượt tìm kiếm. Chờ một chút rồi thử lại.',
+                        413:'Hội thoại vượt giới hạn bộ nhớ tìm kiếm. Chưa trả kết quả một phần.'}
+            raise ControlError(messages.get(error.status,
+                'Nguồn lịch sử hoặc xác minh tin nhắn đã thay đổi. Tìm lại trong chat.'), error.status) from error
+        except OSError as error:
+            raise ControlError('Nguồn tìm kiếm đang thay đổi hoặc chưa đọc được. Thử lại.', 409) from error
 
     def chat_search_context(self, session_id, sequence, history_version):
         self.ensure_selected_session(session_id)
@@ -2948,6 +2994,7 @@ class Monitor:
 
 
 MONITOR = Monitor()
+SEARCH_REQUESTS = LatestSearchRequests()
 CONTROL_FOLDER = DATA_FOLDER
 UPDATES = UpdateChecker(CONTROL_FOLDER)
 ANDROID_UPDATES = AndroidUpdates(ROOT)
@@ -4178,16 +4225,18 @@ class Handler(BaseHTTPRequestHandler):
             if window not in WINDOWS:
                 raise ValueError("Khoảng thời gian không hợp lệ")
             if url.path in {'/api/chat-search', '/api/chat-search-context'}:
-                allowed = {'id', 'q', 'offset', 'limit', 'through'} if url.path == '/api/chat-search' else {'id', 'sequence', 'history_version'}
+                allowed = {'id', 'q', 'offset', 'limit', 'through', 'client_id', 'request_seq'} if url.path == '/api/chat-search' else {'id', 'sequence', 'history_version'}
                 if set(args) - allowed or any(len(values) != 1 for values in args.values()):
                     raise ValueError('Tham số tìm kiếm không hợp lệ')
                 thread_id = args.get('id', [''])[0]
                 if not ID_PATTERN.fullmatch(thread_id):
                     raise ValueError('Mã phiên không hợp lệ')
                 if url.path == '/api/chat-search':
+                    cancelled = SEARCH_REQUESTS.claim(thread_id, args.get('client_id', [None])[0],
+                                                       int(args['request_seq'][0]) if 'request_seq' in args else None)
                     value = MONITOR.chat_search(thread_id, args.get('q', [''])[0],
                                                 int(args.get('offset', ['0'])[0]), int(args.get('limit', ['30'])[0]),
-                                                int(args['through'][0]) if 'through' in args else None)
+                                                int(args['through'][0]) if 'through' in args else None, cancelled=cancelled)
                 else:
                     value = MONITOR.chat_search_context(thread_id, int(args.get('sequence', ['0'])[0]), args.get('history_version', [''])[0])
                 self.json(404 if value is None else 200, {'error': 'Không tìm thấy phiên'} if value is None else value)

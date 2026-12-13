@@ -47,13 +47,13 @@ a = Analysis([str(app / "main.py")], pathex=[str(app), str(generated)], binaries
              noarchive=False)
 pyz = PYZ(a.pure)
 version_resource = VSVersionInfo(
-    ffi=FixedFileInfo(filevers=(0, 1, 32, 0), prodvers=(0, 1, 32, 0), OS=0x40004, fileType=1),
+    ffi=FixedFileInfo(filevers=(0, 1, 33, 0), prodvers=(0, 1, 33, 0), OS=0x40004, fileType=1),
     kids=[
         StringFileInfo([StringTable("040904B0", [
             StringStruct("FileDescription", "Cockdex"),
             StringStruct("ProductName", "Cockdex"),
-            StringStruct("FileVersion", "0.1.32"),
-            StringStruct("ProductVersion", "0.1.32"),
+            StringStruct("FileVersion", "0.1.33"),
+            StringStruct("ProductVersion", "0.1.33"),
         ])]),
         VarFileInfo([VarStruct("Translation", [0x409, 1200])]),
     ],

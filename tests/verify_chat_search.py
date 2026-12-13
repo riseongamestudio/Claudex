@@ -47,6 +47,7 @@ with tempfile.TemporaryDirectory(prefix='cockdex-search-') as temporary, patch.d
     assert session.entries_seen > app.MAX_ENTRIES
     monitor = app.Monitor.__new__(app.Monitor)
     monitor.lock, monitor.lock_ids, monitor.files = threading.RLock(), set(), {path: session}
+    monitor.search_proof_root = Path(temporary) / 'proofs'
     monitor.ensure_selected_session = lambda _: None
     result = monitor.chat_search(identifier, 'TÌM TRONG CHAT', 0, 1)
     assert result['total'] == 2 and result['has_more'] and len(result['matches']) == 1
@@ -62,14 +63,13 @@ with tempfile.TemporaryDirectory(prefix='cockdex-search-') as temporary, patch.d
         projected = []
         for entry in entries:
             if entry.get('text') == bridge_carrier:
-                entry = {**entry, 'kind': 'collaborator',
-                         'author_provenance': 'verified_bridge_projection_v1',
-                         'display_text': 'VISIBLE_BRIDGE_BODY'}
+                entry = {**entry, 'text': 'VISIBLE_BRIDGE_BODY'}
             elif entry.get('text') == native_carrier:
-                entry = {**entry, **native_entry}
+                entry = {**entry, 'text': visible_search_text(native_entry)}
             projected.append(entry)
         return projected
-    with patch.object(monitor, 'enrich_source_titles', side_effect=synthetic_display_projection):
+    with patch.object(monitor, '_search_projection_context',
+                      return_value=('synthetic-test-projection', synthetic_display_projection, None)):
         assert monitor.chat_search(identifier, 'SYNTHETIC_BRIDGE_PRIVATE_HEADER')['total'] == 0
         bridge_hit = monitor.chat_search(identifier, 'VISIBLE_BRIDGE_BODY')['matches'][0]
         assert bridge_hit['text'] == 'VISIBLE_BRIDGE_BODY' and bridge_hit['source_match_start'] == 0
