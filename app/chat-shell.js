@@ -102,7 +102,7 @@
  const timerStatus=document.createElement('p');timerStatus.className='settings-note';timerStatus.setAttribute('role','status');const timerList=document.createElement('div');timerList.className='shell-timer-list';const timerRetry=document.createElement('button');timerRetry.type='button';timerRetry.className='settings-check';timerRetry.textContent='Làm mới';timerPanel.append(timerStatus,timerList,timerRetry);
  const requestStatus=document.createElement('p');requestStatus.className='settings-note';requestStatus.setAttribute('role','status');const requestBody=document.createElement('div');requestBody.className='shell-request-history';const requestRetry=document.createElement('button');requestRetry.type='button';requestRetry.className='settings-check';requestRetry.textContent='Làm mới';requestPanel.append(requestStatus,requestBody,requestRetry);
  let timerState=null,timerBusy=false,timerError='',timerGeneration=0,timerAbort,requestData=null,requestBusy=false,requestError='',requestGeneration=0,requestAbort;const requestView={id:'',data:null,offset:0,signature:''};requestView.onRequestStart=()=>{requestBusy=true;requestError='';renderThreadTools();};requestView.onRequestDone=data=>{requestData=data;requestBusy=false;renderThreadTools();};requestView.onRequestError=error=>{requestError=error.message;requestBusy=false;renderThreadTools();};
- function selectActionTab(key){actionTab=key;for(const name of Object.keys(toolTabs)){setHidden(toolPanels[name],name!==key);setAttribute(toolTabs[name],'aria-selected',String(name===key));toolTabs[name].tabIndex=name===key?0:-1;}setText(agentTitle,'Trạng thái hội thoại');if(key==='info')renderThreadInfo();if(key==='agents'&&!agentBusy)loadAgents();if(key==='timers'&&!timerBusy&&!timerState)loadTimers();if(key==='requests'&&!requestBusy&&!requestData)loadThreadRequests();}
+ function selectActionTab(key){actionTab=key;if(key!=='agents')stopAgentPolling();for(const name of Object.keys(toolTabs)){setHidden(toolPanels[name],name!==key);setAttribute(toolTabs[name],'aria-selected',String(name===key));toolTabs[name].tabIndex=name===key?0:-1;}setText(agentTitle,'Trạng thái hội thoại');if(key==='info')renderThreadInfo();if(key==='agents'&&!agentBusy)loadAgents();if(key==='timers'&&!timerBusy&&!timerState)loadTimers();if(key==='requests'&&!requestBusy&&!requestData)loadThreadRequests();}
  actionTabs.onkeydown=event=>{const keys=Object.keys(toolTabs),at=keys.indexOf(actionTab);let next;if(event.key==='ArrowRight')next=keys[(at+1)%keys.length];else if(event.key==='ArrowLeft')next=keys[(at+keys.length-1)%keys.length];else if(event.key==='Home')next=keys[0];else if(event.key==='End')next=keys.at(-1);else return;event.preventDefault();selectActionTab(next);toolTabs[next].focus();};
  function renderThreadTools(){
   const visible=(activePage==='tasks'||overviewIsSplit())&&validAgentId(selection);setHidden(statusButton,!visible);setAttribute(statusButton,'aria-expanded',String(agentDialog.open));
@@ -162,7 +162,7 @@
  function renderAgents(){
   const visible=(activePage==='tasks'||overviewIsSplit())&&validAgentId(selection);
   setHidden(agentButton,!visible);setText(agentButton,'Agent'+(agentState?' '+agentState.agents.length:agentBusy?'…':''));setAttribute(agentButton,'aria-label','Agent'+(agentState?' · '+agentState.agents.length+' phiên phụ':''));renderThreadTools();
-  const child=agentMetadata.get(selection),parent=agentState?.parent||(child?.parent_id?{id:child.parent_id,title:agentMetadata.get(child.parent_id)?.title}:null);
+  const session=currentSession(),child=[agentMetadata.get(selection),selectedSession?.id===selection?selectedSession:null,session].find(row=>row?.id===selection&&validAgentId(row.parent_id)&&row.parent_id!==selection),parent=agentState?.parent||(child?{id:child.parent_id,title:agentMetadata.get(child.parent_id)?.title||known.find(row=>row.id===child.parent_id)?.title}:null);
   setHidden(agentContext,!visible||!validAgentId(parent?.id));agentParent.onclick=()=>{if(validAgentId(parent?.id))choose(parent.id);};setAttribute(agentParent,'title',parent?.title||'Về phiên cha');
   setText(agentContextText,child?agentLabel(child)+' · '+(agentLabels[child.status]||agentLabels.unknown):'Phiên agent');
   setText(agentStatus,agentError?'Chưa tải được danh sách agent. '+agentError:agentBusy&&!agentState?'Đang tải agent…':agentState?.agents.length?(agentState.truncated?'Đang hiển thị một phần danh sách agent.':'Chọn agent để mở hội thoại.'):agentState?'Chưa có agent trong phiên này.':'Đang tải agent…');agentStatus.classList.toggle('is-error',!!agentError);
@@ -180,29 +180,31 @@
  function syncAgents(){
   const id=(activePage==='tasks'||overviewIsSplit())&&validAgentId(selection)?selection:'';
   if(id===agentThread&&toolsWindow===settings.window)return;toolsWindow=settings.window;
-  clearTimeout(agentTimer);agentAbort?.abort();agentGeneration++;timerGeneration++;requestGeneration++;requestView.requestToken=requestGeneration;timerAbort?.abort();requestAbort?.abort();timerState=null;timerBusy=false;timerError='';requestData=null;requestBusy=false;requestError='';requestBody.replaceChildren();requestView.offset=0;agentThread=id;agentBusy=false;agentError='';agentState=agentCache.get(id)||null;renderAgents();
-  if(id&&!document.hidden)loadAgents();
+  stopAgentPolling();timerGeneration++;requestGeneration++;requestView.requestToken=requestGeneration;timerAbort?.abort();requestAbort?.abort();timerState=null;timerBusy=false;timerError='';requestData=null;requestBusy=false;requestError='';requestBody.replaceChildren();requestView.offset=0;agentThread=id;agentError='';agentState=agentCache.get(id)||null;renderAgents();
+  if(agentPanelVisible())loadAgents();
  }
+ function agentPanelVisible(){return agentDialog.open&&actionTab==='agents'&&!agentPanel.hidden&&!document.hidden&&!!agentThread&&agentThread===selection&&(activePage==='tasks'||overviewIsSplit());}
+ function stopAgentPolling(){clearTimeout(agentTimer);agentTimer=null;agentGeneration++;const abort=agentAbort;agentAbort=null;agentBusy=false;abort?.abort();}
  async function loadAgents(){
-  if(!agentThread||agentBusy||document.hidden)return;
-  clearTimeout(agentTimer);const id=agentThread,generation=agentGeneration,abort=new AbortController();agentAbort=abort;agentBusy=true;agentError='';renderAgents();const timeout=setTimeout(()=>abort.abort(),4500);
+  if(!agentPanelVisible()||agentBusy)return;
+  clearTimeout(agentTimer);agentTimer=null;const id=agentThread,generation=agentGeneration,abort=new AbortController();agentAbort=abort;agentBusy=true;agentError='';renderAgents();const timeout=setTimeout(()=>abort.abort(),4500);
   try{
    const response=await fetch('/api/control/agents?thread_id='+encodeURIComponent(id),{credentials:'same-origin',cache:'no-store',signal:abort.signal});
    if(!response.ok)throw new Error(response.status===401?'Cần kết nối thiết bị.':'Máy tính chưa trả lời.');
    const state=await response.json();if(state.thread_id!==id||!Array.isArray(state.agents))throw new Error('Dữ liệu agent chưa hợp lệ.');
-   if(generation!==agentGeneration||id!==agentThread)return;
+   if(generation!==agentGeneration||id!==agentThread||abort.signal.aborted||!agentPanelVisible())return;
    const rows=state.agents.filter(row=>row&&validAgentId(row.id)&&validAgentId(row.parent_id)&&row.id!==id).slice(0,256);
    agentState={thread_id:id,agents:rows,parent:validAgentId(state.parent?.id)?state.parent:null,truncated:state.truncated===true||state.agents.length>256};
    for(const row of rows)rememberAgent(row);if(agentState.parent)rememberAgent({...agentState.parent,name:agentState.parent.title});
    agentCache.set(id,agentState);while(agentCache.size>24)agentCache.delete(agentCache.keys().next().value);
-  }catch(error){if(generation===agentGeneration&&id===agentThread)agentError=error.name==='AbortError'?'Phản hồi quá lâu.':error.message;}
-  finally{clearTimeout(timeout);if(generation===agentGeneration&&id===agentThread){agentBusy=false;agentAbort=null;renderAgents();if(!document.hidden)agentTimer=setTimeout(loadAgents,5000);}}
+  }catch(error){if(generation===agentGeneration&&id===agentThread&&agentPanelVisible())agentError=error.name==='AbortError'?'Phản hồi quá lâu.':error.message;}
+  finally{clearTimeout(timeout);if(generation===agentGeneration&&id===agentThread){agentBusy=false;agentAbort=null;renderAgents();if(agentPanelVisible())agentTimer=setTimeout(loadAgents,5000);}}
  }
  function openThreadTools(key){if(navigation?.defer(()=>openThreadTools(key)))return;if(navigation&&!navigation.openLayer('agents'))return;actionReturn=statusButton;if(!agentDialog.open){if(agentDialog.showModal)agentDialog.showModal();else agentDialog.setAttribute('open','');}selectActionTab(key);renderAgents();if(key==='agents'&&!agentBusy)loadAgents();agentDialog.focus({preventScroll:true});}
  statusButton.onclick=()=>openThreadTools('info');
- function closeAgents(){if(agentDialog.close)agentDialog.close();else agentDialog.removeAttribute('open');navigation?.closeLayer('agents');setAttribute(statusButton,'aria-expanded','false');actionReturn.focus({preventScroll:true});}
- agentClose.onclick=closeAgents;agentRetry.onclick=loadAgents;agentDialog.addEventListener('cancel',event=>{event.preventDefault();closeAgents();});agentDialog.addEventListener('close',()=>{navigation?.closeLayer('agents');setAttribute(statusButton,'aria-expanded','false');});agentDialog.addEventListener('click',event=>{if(dialogBackdropClick(event,agentDialog))closeAgents();});
- document.addEventListener('visibilitychange',()=>{clearTimeout(agentTimer);if(!document.hidden)loadAgents();});
+ function closeAgents(){stopAgentPolling();if(agentDialog.close)agentDialog.close();else agentDialog.removeAttribute('open');navigation?.closeLayer('agents');setAttribute(statusButton,'aria-expanded','false');actionReturn.focus({preventScroll:true});}
+ agentClose.onclick=closeAgents;agentRetry.onclick=loadAgents;agentDialog.addEventListener('cancel',event=>{event.preventDefault();closeAgents();});agentDialog.addEventListener('close',()=>{stopAgentPolling();navigation?.closeLayer('agents');setAttribute(statusButton,'aria-expanded','false');});agentDialog.addEventListener('click',event=>{if(dialogBackdropClick(event,agentDialog))closeAgents();});
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)stopAgentPolling();else if(agentPanelVisible())loadAgents();});
  const unpair=document.createElement('button');unpair.type='button';unpair.className='settings-check settings-unpair';unpair.textContent='Hủy ghép nối với PC';unpair.hidden=true;
  const unpairStatus=document.createElement('p');unpairStatus.className='settings-note';unpairStatus.setAttribute('role','status');
  if(androidPlatform)updatesDialog.append(unpair,unpairStatus);
@@ -495,7 +497,8 @@
   }
   if(!children.length){
    if(!emptyNode){emptyNode=document.createElement('p');emptyNode.className='empty';}
-   setText(emptyNode,settings.search?'Không tìm thấy hội thoại.':data?.loading_sessions?'Đang đọc danh sách hội thoại…':'Chưa có hội thoại.');children.push(emptyNode);
+   const loading=data?.loading_sessions&&!known.length,filtered=known.length||settings.search||settings.status!=='all'||settings.source!=='all'||Object.values(window.chatFilters?.getState()||{}).some(Boolean);
+   setText(emptyNode,loading?'Đang đọc danh sách hội thoại…':filtered?'Không có hội thoại khớp bộ lọc.':'Chưa có hội thoại.');children.push(emptyNode);
   }
   // Unchanged polls do not read geometry, assign attributes or detach nodes.
   const current=[...list.children],same=current.length===children.length&&current.every((node,index)=>node===children[index]);

@@ -303,7 +303,8 @@ async function agentPanel(){
   const d=w.document,data=structuredClone(base);data.sessions.push({id:child,title:'Child normal card must stay hidden',parent_id:ids.a,source:'subagent',status:'running',last_activity:now});w.chatShell.update(data);
   w.chatShell.choose(ids.a);const parentKey=w.history.state.cockdexNav.key;
   assert(!d.getElementById('shell-action-tab-agents').hidden);assert(d.querySelector('#shell-agent-panel > .settings-note').textContent.includes('Đang tải'));
-  release();await tick();await tick();
+   assert.equal(calls.length,0,'selecting a conversation does not load a hidden Agent panel');
+   d.getElementById('shell-chat-info').click();d.getElementById('shell-action-tab-agents').click();release();await tick();await tick();
   assert.equal(d.getElementById('shell-action-tab-agents').textContent,'Agent 2');assert.equal(d.querySelectorAll('#overview-collection [data-session="'+child+'"],.chat-list-row[data-session="'+child+'"]').length,0);
   if(!d.getElementById('shell-agents-dialog').open)d.getElementById('shell-chat-info').click();d.getElementById('shell-action-tab-agents').click();await tick();assert(d.getElementById('shell-agents-dialog').open);assert.equal(d.querySelectorAll('.shell-agent-row').length,2);
   const row=d.querySelector('[data-agent="'+child+'"]');assert(row.textContent.includes('Halley')&&row.textContent.includes('Đang chạy')&&row.textContent.includes('/root/review'));
@@ -320,6 +321,77 @@ async function agentPanel(){
   fail=true;if(!d.getElementById('shell-agents-dialog').open)d.getElementById('shell-chat-info').click();d.getElementById('shell-action-tab-agents').click();await tick();assert(d.querySelector('#shell-agent-panel > .settings-note').textContent.includes('Chưa tải được'));assert(!d.querySelector('#shell-agents-dialog .settings-check').hidden);
   fail=false;state.agents=[];d.querySelector('#shell-agents-dialog .settings-check').click();await tick();assert(d.querySelector('#shell-agent-panel > .settings-note').textContent.includes('Chưa có agent'));assert.equal(d.querySelectorAll('.shell-agent-row').length,0);
   assert(calls.every(url=>url.includes('thread_id=')));
+ }finally{dom.window.close();}
+}
+async function agentPollingVisibilityRegression(){
+ const tick=()=>new Promise(resolve=>setTimeout(resolve,0)),{dom,w}=setup(true);
+ try{
+  const d=w.document,requests=[],scheduled=new Map();let hidden=false,nextTimer=1000000;
+  Object.defineProperty(d,'hidden',{configurable:true,get:()=>hidden});
+  const timeout=w.setTimeout.bind(w),clear=w.clearTimeout.bind(w);
+  w.setTimeout=(fn,ms,...args)=>{if(fn.name==='loadAgents'&&ms===5000){const id=++nextTimer;scheduled.set(id,fn);return id;}return timeout(fn,ms,...args);};
+  w.clearTimeout=id=>{if(scheduled.has(id))scheduled.delete(id);else if(id<1000000)clear(id);};
+  w.fetch=(url,options={})=>{
+   const query=new URL(url,w.location),id=query.searchParams.get('thread_id');
+   if(query.pathname==='/api/control/agents')return new Promise(resolve=>requests.push({id,signal:options.signal,reply:agents=>resolve({ok:true,json:async()=>({thread_id:id,agents})})}));
+   return new Promise(()=>{});
+  };
+  const child='00000000-0000-0000-0000-000000000011',rows=(id,name)=>[{id:child,parent_id:id,name,status:'running'}];
+  const dialog=d.getElementById('shell-agents-dialog'),agents=d.getElementById('shell-action-tab-agents'),info=d.getElementById('shell-action-tab-info'),status=d.getElementById('shell-chat-info');
+  const close=async()=>{d.querySelector('[aria-label="Đóng trạng thái hội thoại"]').click();await navigationIdle(w);};
+  const visibility=value=>{hidden=value;d.dispatchEvent(new w.Event('visibilitychange'));};
+  const fire=()=>{assert.equal(scheduled.size,1);const [id,fn]=[...scheduled][0];scheduled.delete(id);fn();return fn;};
+  w.chatShell.update(structuredClone(base));w.chatShell.choose(ids.a);visibility(false);
+  assert.equal(requests.length,0,'closed Agent panel does not fetch on selection or resume');
+  status.click();assert(dialog.open);assert.equal(requests.length,0,'Info tab does not fetch agents');
+  agents.click();assert.equal(requests.length,1);info.click();assert(requests[0].signal.aborted,'tab hide aborts in-flight transport');
+  requests[0].reply(rows(ids.a,'Stale tab response'));await tick();
+  assert(!dialog.textContent.includes('Stale tab response'));assert.equal(scheduled.size,0);
+  agents.click();assert.equal(requests.length,2);requests[1].reply(rows(ids.a,'Fresh A'));await tick();assert(dialog.textContent.includes('Fresh A'));assert.equal(scheduled.size,1);
+  const canceledTick=[...scheduled.values()][0];info.click();assert.equal(scheduled.size,0);canceledTick();assert.equal(requests.length,2,'a late timer cannot fetch for a hidden tab');
+  agents.click();assert.equal(requests.length,3);await close();assert(requests[2].signal.aborted,'closing aborts the current request');
+  requests[2].reply(rows(ids.a,'Stale close response'));await tick();assert(!dialog.textContent.includes('Stale close response'));assert.equal(scheduled.size,0);visibility(false);assert.equal(requests.length,3);
+  status.click();agents.click();assert.equal(requests.length,4,'reopening refreshes instead of relying on cached data');requests[3].reply(rows(ids.a,'Fresh A'));await tick();
+  const hiddenTick=[...scheduled.values()][0];visibility(true);assert.equal(scheduled.size,0);hiddenTick();assert.equal(requests.length,4,'hidden document cannot fetch through a canceled tick');
+  visibility(false);assert.equal(requests.length,5,'visible active tab refreshes on resume');visibility(true);assert(requests[4].signal.aborted);requests[4].reply(rows(ids.a,'Stale hidden response'));await tick();assert(!dialog.textContent.includes('Stale hidden response'));
+  visibility(false);assert.equal(requests.length,6);requests[5].reply(rows(ids.a,'Fresh A'));await tick();
+  fire();assert.equal(requests.length,7,'one visible periodic tick makes exactly one request');
+  w.chatShell.choose(ids.b);assert.equal(requests.length,8);assert(requests[6].signal.aborted,'selection change aborts old-thread request');assert.equal(requests[7].id,ids.b);
+  requests[6].reply(rows(ids.a,'Poisoned old A'));requests[7].reply(rows(ids.b,'Fresh B'));await tick();
+  assert(dialog.textContent.includes('Fresh B'));assert(!dialog.textContent.includes('Poisoned old A'));assert.equal(scheduled.size,1,'only the current request rearms polling');
+  w.chatShell.choose(ids.a);assert.equal(requests.length,9);assert(dialog.textContent.includes('Fresh A'),'late old-thread response must not poison cached A');assert(!dialog.textContent.includes('Poisoned old A'));
+  await close();assert(requests[8].signal.aborted);requests[8].reply(rows(ids.a,'Stale final close'));await tick();
+  // Parent navigation consumes existing indexed/detail metadata, not a hidden
+  // agent request. Normal parent→agent row navigation is covered above.
+  const deep='00000000-0000-0000-0000-000000000099',count=requests.length;w.chatShell.choose(deep);
+  w.chatShell.detailRendered({id:deep,title:'Indexed child',parent_id:ids.a,agent_path:'/root/child',status:'idle'});
+  assert(!d.querySelector('.shell-agent-context').hidden);d.querySelector('.shell-agent-context button').click();assert.equal(w.T.getSelected(),ids.a);assert.equal(requests.length,count,'parent affordance works without closed-panel requests');
+  // A minimal catalog/controller projection can know the child before the
+  // richer indexed detail supplies its parent. Do not let the former mask it.
+  const detailChild='00000000-0000-0000-0000-000000000098',catalog=structuredClone(base);catalog.sessions.push({id:detailChild,title:'Known child without parent',status:'idle'});
+  w.chatShell.update(catalog);w.chatShell.choose(detailChild);assert(d.querySelector('.shell-agent-context').hidden,'previous child detail cannot bleed into a different selection');
+  w.chatShell.detailRendered({id:detailChild,title:'Verified child detail',parent_id:ids.a,agent_path:'/root/known-child',status:'idle'});
+  assert(!d.querySelector('.shell-agent-context').hidden,'same-ID detail parent survives a minimal known-session projection');
+  d.querySelector('.shell-agent-context button').click();assert.equal(w.T.getSelected(),ids.a);assert.equal(requests.length,count);
+  w.chatShell.choose(detailChild);w.chatShell.detailRendered({id:ids.b,parent_id:ids.a,status:'idle'});assert(d.querySelector('.shell-agent-context').hidden,'detail for another ID cannot provide the current parent');
+ }finally{dom.window.close();}
+}
+function filteredEmptyStateRegression(){
+ const {dom,w}=setup();
+ try{
+  const d=w.document;w.fetch=()=>new Promise(()=>{});w.eval(fs.readFileSync(root+'chat-filters.js','utf8'));
+  Object.assign(w.T.settings,{status:'all',source:'all',search:''});
+  const emptyData={...structuredClone(base),sessions:[],loading_sessions:0};w.chatShell.update(emptyData);
+  const empty=d.querySelector('#collection>.empty');assert.equal(empty.textContent,'Chưa có hội thoại.');
+  w.chatShell.update({...emptyData,loading_sessions:2});assert.equal(empty.textContent,'Đang đọc danh sách hội thoại…');
+  w.T.settings.status='idle';w.chatShell.update(structuredClone(base));assert.equal(empty.textContent,'Không có hội thoại khớp bộ lọc.','valid status filter does not claim existing chats are absent');
+  w.T.settings.status='all';w.T.settings.source='cli';const desktopOnly={...structuredClone(base),sessions:[base.sessions[2]]};w.chatShell.update(desktopOnly);assert.equal(empty.textContent,'Không có hội thoại khớp bộ lọc.','source filtering can exclude all known sessions');
+  w.T.settings.source='all';w.T.settings.search='missing conversation';w.chatShell.update(structuredClone(base));assert.equal(empty.textContent,'Không có hội thoại khớp bộ lọc.');
+  w.T.settings.search='';w.chatShell.update(structuredClone(base));const project=d.getElementById('chat-filter-project');project.value='value:d:/other';project.dispatchEvent(new w.Event('change',{bubbles:true}));
+  w.chatShell.update({...structuredClone(base),sessions:[base.sessions[0]]});assert.equal(empty.textContent,'Không có hội thoại khớp bộ lọc.','identity filter keeps honest empty wording');
+  assert.equal(d.querySelector('#collection>.empty'),empty,'the empty-state node survives every case');
+  const observer=new w.MutationObserver(()=>{});observer.observe(d.getElementById('collection'),{attributes:true,childList:true,subtree:true,characterData:true});
+  w.chatShell.update({...structuredClone(base),sessions:[base.sessions[0]]});assert.equal(observer.takeRecords().length,0,'unchanged sidebar empty state has zero DOM churn');observer.disconnect();
  }finally{dom.window.close();}
 }
 async function platformUpdateRegressions(){
@@ -911,4 +983,4 @@ async function mediumCardHistory(){
   assert.deepEqual(requests,['tail','4','2'],'reaching the beginning stops pagination');
  }finally{dom.window.close();}
 }
-baseRegressions().then(keyboardAnswerRegression).then(dialogBackdropRegression).then(viewportLayoutRegression).then(settingsUpdates).then(nativeAndroidUpdates).then(platformUpdateRegressions).then(agentPanel).then(threadToolsRegression).then(agentViewOptionsRegression).then(requestPanelRaceRegression).then(notificationPreferences).then(navigationTransitions).then(preservedStateRoutes).then(mobileOverviewSplitRegression).then(unchangedOverlayRestoreRegression).then(fullControllerIntegration).then(mediumCardHistory).then(()=>console.log('PASS chat shell: mobile overview list-only with preserved desktop split/filter/scroll and options fields, browser/native route Back restoration, unchanged overlay close skips page renders while retaining draft/focus/selection, dialog padding/backdrop, rotation and IME baseline, Agent panel/child navigation, per-platform SemVer APK updates, notification preferences, stable rendering and controller integration.')).catch(error=>{console.error(error);process.exitCode=1;});
+baseRegressions().then(keyboardAnswerRegression).then(dialogBackdropRegression).then(viewportLayoutRegression).then(settingsUpdates).then(nativeAndroidUpdates).then(platformUpdateRegressions).then(agentPanel).then(agentPollingVisibilityRegression).then(filteredEmptyStateRegression).then(threadToolsRegression).then(agentViewOptionsRegression).then(requestPanelRaceRegression).then(notificationPreferences).then(navigationTransitions).then(preservedStateRoutes).then(mobileOverviewSplitRegression).then(unchangedOverlayRestoreRegression).then(fullControllerIntegration).then(mediumCardHistory).then(()=>console.log('PASS chat shell: visibility-scoped Agent polling and stale-response fencing, honest stable filtered-empty states, mobile overview list-only with preserved desktop split/filter/scroll and options fields, browser/native route Back restoration, unchanged overlay close skips page renders while retaining draft/focus/selection, dialog padding/backdrop, rotation and IME baseline, Agent panel/child navigation, per-platform SemVer APK updates, notification preferences, stable rendering and controller integration.')).catch(error=>{console.error(error);process.exitCode=1;});
