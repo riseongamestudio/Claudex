@@ -22,8 +22,13 @@ foreach ($item in @($notice.actions) | Select-Object -First 3) {
     $actions += "<action content=`"$label`" arguments=`"$argument`" activationType=`"protocol`"/>"
 }
 if ($actions) { $actions = "<actions>$actions</actions>" }
+$audio = switch ($notice.category) {
+    'questions' { '<audio src="ms-winsoundevent:Notification.IM"/>' }
+    'completions' { '<audio src="ms-winsoundevent:Notification.Mail"/>' }
+    default { '<audio silent="true"/>' }
+}
 $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml("<toast activationType=`"protocol`" launch=`"$launch`"><visual><binding template=`"ToastGeneric`"><text>$title</text><text>$body</text></binding></visual>$actions<audio silent=`"true`"/></toast>")
+$xml.LoadXml("<toast activationType=`"protocol`" launch=`"$launch`"><visual><binding template=`"ToastGeneric`"><text>$title</text><text>$body</text></binding></visual>$actions$audio</toast>")
 $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 $toast.Tag = [string]$notice.tag
 $toast.Group = 'monitor'

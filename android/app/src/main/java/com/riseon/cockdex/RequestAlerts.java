@@ -11,6 +11,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.media.AudioAttributes;
+import android.provider.Settings;
 import android.os.Build;
 import java.util.HashMap;
 import java.util.Map;
@@ -25,6 +27,33 @@ final class RequestAlerts {
     static final String REPLY = "cockdex_notification_answer";
 
     private RequestAlerts() {}
+
+    // Existing channel tones are immutable. Keep user-configured channels intact.
+    static synchronized String alertChannel(Context context, boolean question) {
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        String legacy = question ? REQUEST_CHANNEL : "cockdex-completed";
+        String id = legacy + "-tones-v1";
+        int importance = question ? NotificationManager.IMPORTANCE_HIGH : NotificationManager.IMPORTANCE_DEFAULT;
+        if (manager.getNotificationChannel(id) != null) return id;
+        NotificationChannel old = manager.getNotificationChannel(legacy);
+        if (old != null && (old.getImportance() != importance
+                || !Settings.System.DEFAULT_NOTIFICATION_URI.equals(old.getSound())
+                || old.shouldVibrate() || old.shouldShowLights() || !old.canShowBadge()
+                || old.canBypassDnd() || old.getGroup() != null
+                || (Build.VERSION.SDK_INT >= 29 && old.hasUserSetImportance())
+                || (Build.VERSION.SDK_INT >= 30 && old.hasUserSetSound()))) {
+            return legacy;
+        }
+        NotificationChannel channel = new NotificationChannel(id,
+                question ? "Câu hỏi và yêu cầu duyệt" : "Tác vụ hoàn thành", importance);
+        Uri sound = new Uri.Builder().scheme("android.resource").authority(context.getPackageName())
+                .appendPath("raw").appendPath(question ? "cockdex_question" : "cockdex_done").build();
+        channel.setSound(sound, new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build());
+        manager.createNotificationChannel(channel);
+        return id;
+    }
 
     static void removeLegacyMonitoring(Context context, SharedPreferences preferences) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
@@ -86,15 +115,14 @@ final class RequestAlerts {
             return;
         }
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        manager.createNotificationChannel(new NotificationChannel(
-                REQUEST_CHANNEL, "Câu hỏi và yêu cầu duyệt", NotificationManager.IMPORTANCE_HIGH));
+        String channel = alertChannel(context, true);
         Intent intent = new Intent(context, MainActivity.class).setAction(OPEN_REQUEST)
                 .setData(new Uri.Builder().scheme("cockdex").authority("request")
                         .appendPath(server).appendPath(thread).appendPath(key).build())
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent open = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE);
         String text = detail + (status.isEmpty() ? "" : "\n" + status);
-        Notification.Builder notification = new Notification.Builder(context, REQUEST_CHANNEL)
+        Notification.Builder notification = new Notification.Builder(context, channel)
                 .setSmallIcon(R.drawable.ic_request).setContentTitle(title).setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setCategory(Notification.CATEGORY_MESSAGE).setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -122,8 +150,7 @@ final class RequestAlerts {
 
     static void completed(Context context, String server, String thread, String key, String title, String detail) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
-        String channel = "cockdex-completed";
-        manager.createNotificationChannel(new NotificationChannel(channel, "Tác vụ hoàn thành", NotificationManager.IMPORTANCE_DEFAULT));
+        String channel = alertChannel(context, false);
         Intent intent = new Intent(context, MainActivity.class).setAction(OPEN_REQUEST)
                 .setData(new Uri.Builder().scheme("cockdex").authority("request")
                         .appendPath(server).appendPath(thread).appendPath(key).build())
