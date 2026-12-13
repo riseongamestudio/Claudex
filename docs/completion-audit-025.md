@@ -151,6 +151,30 @@ independently. Eight independent Relay/helper/identity files were unchanged;
 Codex was not restarted. The verified temporary install rollback was removed.
 Evidence: `work/release028-public/{installed,public-verified,validation-summary}.json`.
 
+### Native Settings follow-up: functional result and delayed visibility
+
+Two later trials each used exactly one physical tap and then only sequential
+native screenshots: opening Settings from the drawer and closing it by tapping
+outside. Both intended results appeared without any later navigation input.
+Independent review verified all40 screenshot digests and the transition frames.
+This closes the earlier ambiguous Settings exterior-close functional observation
+for this bounded case; it does not establish immediate responsiveness.
+
+Relative to host tap-command start, conservative observed capture brackets are
+3091–3654ms for opening and3046–3746ms for closing. The44/70ms ADB command returns
+are not guest dispatch timestamps. Sequential captures add load and do not
+separate event handling, JavaScript, rendering, composition or capture delay.
+The shared shell matches027/028; the original loaded index version was not
+observed, so these samples are not a028 performance acceptance comparison.
+Evidence: `work/native-input028-summary.json` and both original case directories.
+
+An independent native/static-Web test subsequently observed both intended color
+changes by about0.53s in one trial, with separate guest callback/rAF clocks and
+28 hash-verified captures. This narrows the latency investigation without proving
+the production-page cause. The unique test package was removed and production
+APK hash preserved. Full methodology, excluded attempt and clock limitations:
+[Android input investigation](android-input-latency-028.md).
+
 Physical/OEM push, changed network topology, physical tray compositor timing,
 available original approval variants, timer execution state and automatic
 future Claude publication remain explicit verification boundaries. They are not

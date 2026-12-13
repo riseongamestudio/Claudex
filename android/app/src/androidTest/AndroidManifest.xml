@@ -3,5 +3,7 @@
     <application>
         <activity android:name="com.riseon.cockdex.MinimalWebActivity" android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name="com.riseon.cockdex.InputLatencyActivity" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
     </application>
 </manifest>
