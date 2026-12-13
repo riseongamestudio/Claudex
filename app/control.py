@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 from turn_outcome import terminal_outcome
+from desktop_messages import COLLABORATOR_FIELDS, project_control_item
 import queue
 import re
 import secrets
@@ -855,13 +856,24 @@ class Controller:
         self.error = ''
         return connection
 
-    def _message(self, thread, key, role, value, append=False, images=None):
+    def _message(self, thread, key, role, value, append=False, images=None, metadata=None):
         messages = thread['messages']
         item = next((m for m in reversed(messages) if m['id'] == key), None)
         if item is None:
             item = {'id': key, 'role': role, 'text': ''}
             messages.append(item)
-        item['text'] = (item['text'] + value if append else value)[-100000:]
+        body = item['text'] + value if append else value
+        # Admitted collaborator bodies already have the 2MiB native-envelope
+        # bound. Do not silently drop their beginning without a lazy pointer.
+        item['text'] = body if role == 'collaborator' else body[-100000:]
+        if role == 'collaborator' and isinstance(metadata, dict):
+            item['role'] = item['kind'] = 'collaborator'
+            for field in COLLABORATOR_FIELDS:
+                item.pop(field, None)
+                if field in metadata:
+                    item[field] = copy.deepcopy(metadata[field])
+            if isinstance(metadata.get('automation'), dict):
+                item['automation'] = copy.deepcopy(metadata['automation'])
         if images is not None:
             item['images'] = images
             item['image_count'] = len(images)
@@ -876,6 +888,14 @@ class Controller:
                     budget -= size
         if len(messages) > 300:
             del messages[:-300]
+
+    def _collaborator_item(self, thread, item):
+        projected = project_control_item(item, thread['id'])
+        if not projected:
+            return False
+        metadata = {'owner_thread_id': thread['id'], 'recipient_thread_id': thread['id'], 'direction': 'incoming', **projected}
+        self._message(thread, projected['message_id'], 'collaborator', projected['text'], metadata=metadata)
+        return True
 
     def _flush_deltas(self, thread_id=None, item_id=None):
         for key in list(self._deltas):
@@ -895,6 +915,9 @@ class Controller:
             # requests, turn ownership, or cache revision.
             if self.connection is not None and self.connection is not connection:
                 return
+            controls = getattr(self, 'chat_controls_observer', None)
+            if controls is not None and 'id' not in event and controls.owner.connection is connection:
+                controls.observe(method, params)
             if method not in self.REQUESTS | {'_disconnected', 'serverRequest/resolved', 'turn/started',
                                              'turn/completed', 'thread/closed', 'item/agentMessage/delta',
                                              'item/started', 'item/completed', 'error'}:
@@ -985,6 +1008,8 @@ class Controller:
                     thread.pop('runtime_notice', None)
                     item = params.get('item', {})
                     kind, key = item.get('type'), item.get('id', '')
+                    if method == 'item/completed':
+                        self._collaborator_item(thread, item)
                     if kind == 'agentMessage':
                         self._flush_deltas(thread_id, key)
                         self._message(thread, key, 'assistant', item.get('text', ''))
@@ -1237,6 +1262,7 @@ class Controller:
     def _hydrate(self, thread, data):
         for turn in data.get('turns', [])[-20:]:
             for item in turn.get('items', [])[-100:]:
+                self._collaborator_item(thread, item)
                 kind = item.get('type')
                 if kind == 'agentMessage':
                     self._message(thread, item.get('id', ''), 'assistant', item.get('text', ''))

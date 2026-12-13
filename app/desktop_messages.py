@@ -15,6 +15,209 @@ _ENVELOPE = re.compile(r'\s*<codex_delegation>\s*<source_thread_id>(' + _UUID
                        + r')</source_thread_id>\s*<input>([\s\S]*?)</input>\s*</codex_delegation>\s*')
 _MESSAGE_ID = re.compile(r'[A-Za-z0-9_-]{1,256}')
 
+# One contract for recent units, indexed history and full-message expansion.
+COLLABORATOR_FIELDS = ('source_thread_id', 'target_thread_id', 'target_title', 'owner_thread_id',
+    'direction', 'delivery_state', 'delivery_reason', 'native_operation', 'agent_uuid_provenance',
+    'native_item_id',
+    'recipient_thread_id', 'message_id', 'native_text_sha256', 'agent_author', 'agent_recipient',
+    'message_source', 'worker_event_id', 'worker_event_kind', 'worker_registration_id', 'worker_payload_hash')
+
+
+def _json_object(value):
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str) and len(value) <= MAX_ENVELOPE_CHARS:
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, dict) else None
+        except (ValueError, TypeError, RecursionError):
+            pass
+    return None
+
+
+def _outgoing(text, owner, identifier, source, **extra):
+    if (not isinstance(text, str) or not text.strip() or len(text) > MAX_ENVELOPE_CHARS
+            or not isinstance(owner, str) or not re.fullmatch(_UUID, owner)
+            or not isinstance(identifier, str) or not _MESSAGE_ID.fullmatch(identifier)):
+        return None
+    return {'text': text, 'message_id': 'outgoing-' + identifier, 'message_source': source,
+            'native_item_id': identifier,
+            'source_thread_id': owner, 'owner_thread_id': owner, 'direction': 'outgoing',
+            'native_text_sha256': hashlib.sha256(text.encode('utf-8')).hexdigest(), **extra}
+
+
+def extract_outgoing_desktop(row, owner):
+    """A completed native MCP item includes the actual arguments even inside exec.
+
+    Never search JavaScript source or a quoted tool result for a purported send.
+    A matching native receipt establishes acceptance, not receiver processing.
+    """
+    if not isinstance(row, dict):
+        return None
+    payload = row.get('payload')
+    if (row.get('type') != 'event_msg' or not isinstance(payload, dict)
+            or payload.get('type') != 'item_completed' or payload.get('thread_id', owner) != owner):
+        return None
+    item = payload.get('item')
+    if (not isinstance(item, dict) or item.get('type') != 'McpToolCall'
+            or item.get('server') != 'codex_app' or item.get('tool') != 'send_message_to_thread'):
+        return None
+    arguments = _json_object(item.get('arguments'))
+    target = arguments.get('threadId') if arguments else None
+    if not isinstance(target, str) or not re.fullmatch(_UUID, target):
+        return None
+    state, reason = 'uncertain', 'receipt_missing'
+    result = item.get('result')
+    if item.get('status') in {'failed', 'error'} or isinstance(result, dict) and result.get('isError') is True:
+        state, reason = 'failed', 'tool_error'
+    elif item.get('status') == 'completed' and isinstance(result, dict):
+        content = result.get('content')
+        receipt = (_json_object(content[0].get('text')) if isinstance(content, list) and len(content) == 1
+                   and isinstance(content[0], dict) and content[0].get('type') == 'text' else None)
+        if receipt and receipt.get('threadId') == target and result.get('isError') is False:
+            state, reason = 'accepted', 'matching_native_receipt'
+        elif receipt and 'threadId' in receipt:
+            reason = 'receipt_target_mismatch'
+    return _outgoing(arguments.get('prompt'), owner, item.get('id'), 'desktop_send',
+                     target_thread_id=target, recipient_thread_id=target,
+                     delivery_state=state, delivery_reason=reason)
+
+
+def native_send_call(row):
+    """Recognize real native collaboration calls, never arbitrary exec text."""
+    payload = row.get('payload') if isinstance(row, dict) else None
+    if (not isinstance(payload, dict) or row.get('type') != 'response_item'
+            or payload.get('type') != 'function_call' or payload.get('namespace') != 'collaboration'
+            or payload.get('name') not in {'send_message', 'followup_task', 'spawn_agent'}):
+        return None
+    arguments = _json_object(payload.get('arguments'))
+    identifier = payload.get('call_id')
+    if not arguments or not isinstance(identifier, str) or not _MESSAGE_ID.fullmatch(identifier):
+        return None
+    target = arguments.get('task_name') if payload['name'] == 'spawn_agent' else arguments.get('target')
+    text = arguments.get('message')
+    if (not isinstance(target, str) or not target or len(target) > 400 or '\0' in target
+            or not isinstance(text, str) or not text.strip() or len(text) > MAX_ENVELOPE_CHARS):
+        return None
+    return {'call_id': identifier, 'target': target, 'text': text, 'operation': payload['name']}
+
+
+def extract_outgoing_agent(call, row, owner):
+    payload = row.get('payload') if isinstance(row, dict) else None
+    if (not call or not isinstance(payload, dict) or row.get('type') != 'response_item'
+            or payload.get('type') != 'function_call_output' or payload.get('call_id') != call['call_id']):
+        return None
+    state, reason = 'uncertain', 'unrecognized_native_result'
+    result = _json_object(payload.get('output'))
+    target = call['target']
+    if payload.get('is_error') is True or result and (result.get('isError') is True or 'error' in result):
+        state, reason = 'failed', 'tool_error'
+    elif call['operation'] == 'spawn_agent':
+        if result and isinstance(result.get('task_name'), str) and result['task_name'].startswith('/'):
+            target = result['task_name']
+            state, reason = 'accepted', 'native_spawn_receipt'
+    elif payload.get('output') == '':
+        state, reason = 'submitted', 'native_tool_returned'
+    return _outgoing(call['text'], owner, call['call_id'], 'native_agent',
+                     agent_recipient=target, native_operation=call['operation'],
+                     delivery_state=state, delivery_reason=reason)
+
+
+class NativeAgentLinks:
+    """Resolve paths only inside the exact verified native ancestry graph.
+
+    Paths can be reused by different agent UUIDs. Ambiguous, truncated or missing
+    graphs produce no UUID link; neither titles nor message prose repair them.
+    """
+    def __init__(self, provider):
+        self.provider, self.metadata, self.graphs = provider, {}, {}
+
+    def _meta(self, identifier):
+        if identifier not in self.metadata:
+            self.metadata[identifier] = self.provider.metadata(identifier)
+        return self.metadata[identifier]
+
+    def _graph(self, owner):
+        row, seen = self._meta(owner), set()
+        if not row:
+            return None
+        while row.get('is_agent'):
+            if row['id'] in seen or len(seen) >= 8 or not row.get('parent_id'):
+                return None
+            seen.add(row['id']);row = self._meta(row['parent_id'])
+            if not row:
+                return None
+        root = row['id']
+        if root not in self.graphs:
+            graph = self.provider.snapshot(root)
+            if not graph or graph.get('truncated'):
+                self.graphs[root] = None
+            else:
+                paths = {'/root': {root}}
+                for agent in graph.get('agents', ()):
+                    if agent.get('agent_path'):
+                        paths.setdefault(agent['agent_path'], set()).add(agent['id'])
+                self.graphs[root] = paths
+        return self.graphs[root]
+
+    def enrich(self, entry):
+        if entry.get('message_source') != 'native_agent':
+            return entry
+        if entry.get('agent_uuid_provenance') == 'native_ancestry':
+            stale = {'target_thread_id', 'agent_uuid_provenance', 'target_title'}
+            if entry.get('direction') == 'outgoing':
+                stale.add('recipient_thread_id')
+            if entry.get('direction') != 'outgoing':
+                stale.update({'source_thread_id', 'source_title'})
+            entry = {key: value for key, value in entry.items() if key not in stale}
+        owner = entry.get('owner_thread_id') or entry.get('recipient_thread_id')
+        if not isinstance(owner, str) or not re.fullmatch(_UUID, owner):
+            return entry
+        try:
+            paths = self._graph(owner)
+        except (OSError, ValueError, KeyError, TypeError):
+            return entry
+        if not paths:
+            return entry
+        own_paths = [path for path, ids in paths.items() if ids == {owner}]
+        if len(own_paths) != 1:
+            return entry
+        outgoing = entry.get('direction') == 'outgoing'
+        recipient = entry.get('agent_recipient')
+        if outgoing:
+            candidates = [recipient] if isinstance(recipient, str) and recipient.startswith('/') else [own_paths[0] + '/' + str(recipient)]
+            resolved = {identifier for path in candidates for identifier in paths.get(path, ())}
+            extra = {'agent_author': own_paths[0]}
+            if len(resolved) == 1:
+                extra.update(target_thread_id=next(iter(resolved)), recipient_thread_id=next(iter(resolved)),
+                             agent_recipient=candidates[0], agent_uuid_provenance='native_ancestry')
+            return {**entry, **extra}
+        if paths.get(recipient) != {owner}:
+            return entry
+        authors = paths.get(entry.get('agent_author'), set())
+        if len(authors) != 1:
+            return entry
+        return {**entry, 'source_thread_id': next(iter(authors)), 'target_thread_id': owner,
+                'agent_uuid_provenance': 'native_ancestry'}
+
+
+def project_control_item(item, owner):
+    """Native app-server item projection; never derive identity from user text."""
+    if not isinstance(item, dict):
+        return None
+    if item.get('type') == 'mcpToolCall':
+        if item.get('status') not in {'completed', 'failed', 'error'}:
+            return None
+        return extract_outgoing_desktop({'type': 'event_msg', 'payload': {
+            'type': 'item_completed', 'thread_id': owner, 'item': {**item, 'type': 'McpToolCall'}}}, owner)
+    if item.get('type') in {'FunctionCallOutput', 'function_call_output'}:
+        row = ({'type': 'response_item', 'payload': item} if item['type'] == 'function_call_output'
+               else {'type': 'event_msg', 'payload': {'type': 'item_completed', 'item': item}})
+        return extract_incoming(row) or extract_worker_event(row, owner)
+    if item.get('type') == 'agent_message':
+        return extract_agent_message({'type': 'response_item', 'payload': item})
+    return None
+
 
 def extract_incoming(row):
     """Return text/transport/messageID for the two exact native record shapes."""

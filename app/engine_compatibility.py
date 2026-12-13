@@ -35,9 +35,92 @@ METHODS = {
                               'serverRequest/resolved', 'thread/started'},
 }
 
+# Optional human controls have their own contract. Failure here never loosens
+# or replaces the original core Relay protocol/sandbox checks.
+CHAT_CONTROL_FILES = {
+    **{'v2/' + stem + suffix + '.json': direction
+       for stem in ('ModelList', 'ThreadRead', 'ThreadResume', 'ThreadCompactStart',
+                    'ThreadGoalGet', 'ThreadGoalSet', 'ThreadGoalClear', 'ThreadSettingsUpdate')
+       for suffix, direction in (('Params', 'outgoing'), ('Response', 'incoming'))},
+    **{'v2/' + stem + 'Notification.json': 'incoming'
+       for stem in ('ThreadTokenUsageUpdated', 'ThreadSettingsUpdated',
+                    'ThreadGoalUpdated', 'ThreadGoalCleared', 'ContextCompacted')},
+}
+CHAT_CONTROL_NOTIFICATIONS = {
+    'thread/tokenUsage/updated': 'ThreadTokenUsageUpdatedNotification',
+    'thread/settings/updated': 'ThreadSettingsUpdatedNotification',
+    'thread/goal/updated': 'ThreadGoalUpdatedNotification',
+    'thread/goal/cleared': 'ThreadGoalClearedNotification',
+    'thread/compacted': 'ContextCompactedNotification',
+}
+CHAT_CONTROL_REQUESTS = {
+    'model/list': 'ModelListParams', 'thread/read': 'ThreadReadParams',
+    'thread/resume': 'ThreadResumeParams', 'thread/compact/start': 'ThreadCompactStartParams',
+    'thread/goal/get': 'ThreadGoalGetParams', 'thread/goal/set': 'ThreadGoalSetParams',
+    'thread/goal/clear': 'ThreadGoalClearParams', 'thread/settings/update': 'ThreadSettingsUpdateParams',
+}
+
 
 class CompatibilityError(Exception):
     pass
+
+
+def chat_controls_contract(path=None):
+    path = Path(path) if path else Path(getattr(sys, '_MEIPASS', Path(__file__).parent)) / 'native-thread-controls-protocol-contract.json'
+    if path.stat().st_size > 256 * 1024:
+        raise CompatibilityError('Optional chat-control contract exceeds its size limit')
+    blob = path.read_bytes()
+    value = json.loads(blob)
+    if (not isinstance(value, dict) or value.get('version') != 1 or value.get('nativeChatControlsProtocol') != 1
+            or value.get('files') != CHAT_CONTROL_FILES
+            or value.get('notificationMethods') != CHAT_CONTROL_NOTIFICATIONS
+            or value.get('requestMethods') != CHAT_CONTROL_REQUESTS
+            or not isinstance(value.get('documents'), dict) or set(value['documents']) != set(CHAT_CONTROL_FILES)):
+        raise CompatibilityError('Unsupported optional chat-control contract')
+    return value, hashlib.sha256(blob).hexdigest()
+
+
+def validate_chat_controls_protocol(folder, contract_path=None):
+    """Additive optional fields/enum members are compatible; core rules stay unchanged."""
+    baseline, digest = chat_controls_contract(contract_path)
+    def extensions(old, new):
+        if isinstance(old, dict) and isinstance(new, dict):
+            if 'enum' in old and 'enum' in new:
+                if not all(value in new['enum'] for value in old['enum']):
+                    raise CompatibilityError('An optional control enum value was removed')
+                new['enum'] = old['enum']
+            for key, value in old.items():
+                if key in new and key != 'enum':
+                    extensions(value, new[key])
+        elif isinstance(old, list) and isinstance(new, list):
+            for before, after in zip(old, new):
+                extensions(before, after)
+    for filename, direction in CHAT_CONTROL_FILES.items():
+        expected = baseline['documents'][filename]
+        actual = contract_document(folder, filename)
+        extensions(expected, actual)
+        validate_schema(expected, actual, direction)
+    for filename, methods, required in (
+            ('ServerNotification.json', CHAT_CONTROL_NOTIFICATIONS, {'method', 'params'}),
+            ('ClientRequest.json', CHAT_CONTROL_REQUESTS, {'id', 'method', 'params'})):
+        path = Path(folder) / filename
+        if path.stat().st_size > 16 * 1024 * 1024:
+            raise CompatibilityError('Optional native method schema exceeds its size limit')
+        native = json.loads(path.read_text(encoding='utf-8'))
+        found = {}
+        for branch in native.get('oneOf', ()):
+            props = branch.get('properties', {})
+            for method in props.get('method', {}).get('enum', ()):
+                if method in methods:
+                    actual_required = set(branch.get('required', ()))
+                    if (method in found or not required <= actual_required
+                            or filename == 'ClientRequest.json' and actual_required != required):
+                        raise CompatibilityError('Optional native method has ambiguous binding or lost required fields')
+                    found[method] = props.get('params', {}).get('$ref', '').removeprefix('#/definitions/')
+        if found != methods:
+            raise CompatibilityError('Optional native method binding changed')
+    return {'nativeChatControlsCompatible': True, 'nativeChatControlsProtocol': 1,
+            'nativeChatControlsContractSha256': digest}
 
 
 def normalized(value):
@@ -215,6 +298,15 @@ def verify_bundled_upgrade(engine, contract_path=None, *, extra_contract_path=No
         if extra is not None:
             for filename, direction in extra_files.items():
                 validate_schema(extra['documents'][filename], contract_document(schemas, filename), direction)
+        try:
+            chat_controls = validate_chat_controls_protocol(schemas)
+        except (CompatibilityError, OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            chat_controls = {'nativeChatControlsCompatible': False,
+                             'nativeChatControlsUnavailable': 'optional_protocol_incompatible'}
+            try:
+                chat_controls['nativeChatControlsContractSha256'] = chat_controls_contract()[1]
+            except (CompatibilityError, OSError, ValueError, KeyError, TypeError, RecursionError):
+                pass
         # Sandbox setup belongs to the actual user's Codex home. Probe it in a
         # fresh metadata-only server; never copy auth or invoke sandbox/setup.
         metadata_env = env.copy()
@@ -225,4 +317,5 @@ def verify_bundled_upgrade(engine, contract_path=None, *, extra_contract_path=No
             raise CompatibilityError('Bundled engine changed during compatibility checks')
     return {'engine': str(engine), 'engineSha256': digest, 'protocolContractVersion': CONTRACT_VERSION,
             'schemaCompatible': True, 'isolatedInitialize': True, 'sandboxReady': True, 'modelCalls': 0,
+            **chat_controls,
             **({'workerProtocolCompatible': True, 'workerProtocolContractSha256': hashlib.sha256(extra_bytes).hexdigest()} if extra is not None else {})}

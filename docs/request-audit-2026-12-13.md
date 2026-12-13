@@ -10,7 +10,7 @@ that every row below is complete.
 | Received messages from other chats appear on the right with user messages | Candidate shared input/prompt alignment; preserve collaborator identity instead of changing the source to human. Include owned-controller renderer. |
 | Timer-triggered input also appears on the right | Candidate authoritative automation request/input alignment. Assistant responses retain their actual role and timing-source label. |
 | Center attached images horizontally inside their message bubble | Candidate shared/controller image-row alignment; verify image+text, multiple images, portrait/landscape and loaded/zoom states. |
-| Expanding an image-view command displays its image inside | Candidate authenticated, call-bound image endpoint + lazy thumbnail/zoom/error state. Current static-reference implementation displays the referenced file's current bytes; it is not an immutable historic snapshot or proof a nested static call executed. |
+| Expanding an image-view command displays its image inside | Candidate authenticated, exact native call/output-bound embedded-image endpoint + lazy thumbnail/zoom/error state. Images come from original native tool-output bytes, including after source file removal/overwrite; no arbitrary current-file endpoint or JavaScript-source inference. |
 | All command types have consistent icons, not only writing | Candidate shared SVG icon mapping, collapsed and expanded command/group rows; validate all action kinds and unknown fallback. |
 | Model, effort, context button, real slash commands and goal operations | Active native integration described in [chat controls](chat-controls-implementation-031.md); unactivated source candidate, no runtime acceptance yet. |
 

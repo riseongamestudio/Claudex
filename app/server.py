@@ -55,7 +55,9 @@ from terminal_records import terminal_header, project_terminal
 from fork_history import ForkHistory, ForkHistoryError
 from external_control import ExternalControl
 from desktop_questions import REPLY_START, desktop_question, visible_question_reply, question_replies
-from desktop_messages import extract_incoming, extract_worker_event, extract_agent_message
+from desktop_messages import (extract_incoming, extract_worker_event, extract_agent_message,
+                              extract_outgoing_desktop, native_send_call, extract_outgoing_agent,
+                              NativeAgentLinks, COLLABORATOR_FIELDS)
 from automation_messages import automation_message
 from thread_timers import ThreadTimers
 from attachments import Attachments
@@ -63,6 +65,7 @@ from permission_hook import PermissionHook, TRANSPORT as HOOK_TRANSPORT
 from human_input import HumanInput, TRANSPORT as HUMAN_TRANSPORT
 from app_paths import migrate_app_data
 from notification_control import NotificationControl
+from chat_controls import ChatControls
 DATA_FOLDER = migrate_app_data()
 SESSION_ROOT = Path.home() / ".codex" / "sessions"
 FORK_HISTORY = ForkHistory(SESSION_ROOT.parent, DATA_FOLDER / "fork-history")
@@ -71,6 +74,8 @@ LOG_DB = Path.home() / ".cockpit_tools" / "codex_local_access_logs.sqlite"
 MAX_TEXT = 4000
 MAX_ENTRIES = 300
 MAX_LINE = 2 * 1024 * 1024
+MAX_CALL_IMAGE_RECORD = 64 * 1024 * 1024
+MAX_CALL_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_CHAT_IMAGES = 12
 CHAT_IMAGE_MIME = {'image/png', 'image/jpeg', 'image/webp', 'image/gif'}
 WINDOWS = {"1h", "today", "24h", "2d"}
@@ -163,8 +168,8 @@ def content_text(parts, limit=MAX_TEXT + 100):
                      if isinstance(p, dict) and isinstance(p.get("text"), str))[:limit]
 
 
-def message_images(parts):
-    """Read attachments embedded in a user message, without opening paths or URLs."""
+def message_images(parts, max_images=MAX_CHAT_IMAGES):
+    """Read embedded images, without opening paths or URLs."""
     if not isinstance(parts, list):
         return []
     images = []
@@ -177,7 +182,7 @@ def message_images(parts):
         prefix, separator, value = url.partition(',')
         if separator and prefix.endswith(';base64') and prefix[5:-7] in CHAT_IMAGE_MIME and value:
             images.append((prefix[5:-7], value))
-            if len(images) == MAX_CHAT_IMAGES:
+            if max_images is not None and len(images) == max_images:
                 break
     return images
 
@@ -565,6 +570,8 @@ class Session:
         self.skipped = 0
         self.duplicates = {}
         self.collaborator_seen = {}
+        self.native_send_calls = {}
+        self.native_send_links = {}
         self.caught_up = False
         self.waiting_for_record_end = False
         self.partial_record_fingerprint = None
@@ -633,21 +640,10 @@ class Session:
         source_owner = next((owner for start, end, owner in self.history_sources
                              if self.line_offset is not None and start <= self.line_offset < end), self.id)
         inherited = source_owner != self.id
-        incoming = extract_incoming(item) or extract_worker_event(item, source_owner) or extract_agent_message(item)
+        incoming = (extract_incoming(item) or extract_worker_event(item, source_owner)
+                    or extract_agent_message(item) or extract_outgoing_desktop(item, source_owner))
         if incoming:
-            message_id = incoming['message_id']
-            if message_id and message_id in self.collaborator_seen:
-                return
-            if message_id:
-                self.collaborator_seen[message_id] = True
-                if len(self.collaborator_seen) > 256:
-                    self.collaborator_seen.pop(next(iter(self.collaborator_seen)))
-            self.entry('collaborator', incoming['text'], ts,
-                       recipient_thread_id=source_owner,
-                       **{key: incoming[key] for key in ('source_thread_id', 'message_id',
-                           'native_text_sha256', 'agent_author', 'agent_recipient',
-                           'message_source', 'worker_event_id', 'worker_event_kind',
-                           'worker_registration_id', 'worker_payload_hash') if key in incoming})
+            self.collaborator_entry(incoming, source_owner, ts)
             return
         if not inherited and is_desktop_session(self) and not is_subagent_session(self):
             self.observe_desktop_questions(kind, p)
@@ -752,6 +748,11 @@ class Session:
             elif subtype == "reasoning":
                 self.entry("reasoning", content_text(p.get("summary")), ts)
             elif subtype in {"function_call", "custom_tool_call"}:
+                send = native_send_call(item)
+                if send and self.line_offset is not None:
+                    self.native_send_calls[send['call_id']] = self.line_offset
+                    if len(self.native_send_calls) > 256:
+                        self.native_send_calls.pop(next(iter(self.native_send_calls)))
                 args = p.get("arguments") or p.get("input") or "(không có tham số)"
                 name = safe_text(p.get("name"), 120)
                 activity = activity_meta(name, args)
@@ -771,13 +772,63 @@ class Session:
                 call_id = safe_text(p.get("call_id"), 160)
                 self.entry("tool_output", raw_output, ts,
                            call_id=call_id, status=status, exit_code=meta["exit_code"],
-                           duration=meta["duration"], failed=meta["failed"], pending=False)
+                           duration=meta["duration"], failed=meta["failed"], pending=False,
+                           image_count=len(message_images(p.get('output'), max_images=None)))
                 for call in reversed(self.timeline):
                     if call["kind"] == "tool_call" and call_id and call.get("call_id") == call_id:
                         call.update(done=True, pending=False, status=status,
                                     exit_code=meta["exit_code"], duration=meta["duration"],
                                     failed=meta["failed"])
                         break
+                outgoing = self.native_send_output(item, source_owner)
+                if outgoing:
+                    self.collaborator_entry(outgoing, source_owner, ts)
+
+    def collaborator_entry(self, message, owner, ts):
+        identifier = message.get('message_id')
+        if identifier and identifier in self.collaborator_seen:
+            return
+        if identifier:
+            self.collaborator_seen[identifier] = True
+            if len(self.collaborator_seen) > 256:
+                self.collaborator_seen.pop(next(iter(self.collaborator_seen)))
+        extra = {'owner_thread_id': owner, 'recipient_thread_id': owner, 'direction': 'incoming'}
+        extra.update({key: message[key] for key in COLLABORATOR_FIELDS if key in message})
+        self.entry('collaborator', message['text'], ts, **extra)
+
+    def native_send_output(self, row, owner):
+        """Admit a native send only with its output and its original call record.
+
+        Keep byte offsets, not private prompt copies, for indexed history/full
+        message reads. Replays receive the same output-to-call offset bindings.
+        """
+        payload = row.get('payload', {})
+        if payload.get('type') != 'function_call_output' or self.line_offset is None:
+            return None
+        position = self.native_send_links.get(str(self.line_offset))
+        if position is None:
+            position = self.native_send_calls.get(payload.get('call_id'))
+        if type(position) is not int or not 0 <= position < self.line_offset:
+            return None
+        call_owner = next((source for start, end, source in self.history_sources if start <= position < end), self.id)
+        if call_owner != owner:
+            return None
+        try:
+            with self.path.open('rb') as source:
+                stat = os.fstat(source.fileno())
+                if (stat.st_dev, stat.st_ino) != self.identity:
+                    return None
+                source.seek(position);line = source.readline(MAX_LINE + 1)
+                if len(line) > MAX_LINE or not line.endswith(b'\n') or source.tell() > self.line_offset:
+                    return None
+            call = native_send_call(json.loads(line))
+            message = extract_outgoing_agent(call, row, owner)
+        except (OSError, ValueError, TypeError, RecursionError):
+            return None
+        if message:
+            if self.native_send_links.get(str(self.line_offset)) != position:
+                self.native_send_links[str(self.line_offset)] = position
+        return message
 
     def message(self, role, text, ts, image_count=0, message_id=None):
         if role not in {"user", "assistant"} or not isinstance(text, str):
@@ -1030,6 +1081,8 @@ class Session:
         result.active_turns = set(self.active_turns)
         result.duplicates = dict(self.duplicates)
         result.collaborator_seen = dict(self.collaborator_seen)
+        result.native_send_calls = dict(self.native_send_calls)
+        result.native_send_links = dict(self.native_send_links)
         result.async_questions = dict(self.async_questions)
         # Offsets are append-only; readers must bound them by entries_seen.
         return result
@@ -1078,6 +1131,9 @@ class Session:
                         j -= 1
                 previous_position = position
                 parser = Session(self.path, stat)
+                # Indexed replay only reads already-admitted bindings. Borrowing
+                # this immutable published map avoids O(entries*sends) copies.
+                parser.native_send_links = self.native_send_links
                 parser.automation_input_id = replay.automation_input_id
                 parser.history_sources = tuple(self.history_sources)
                 parser.line_offset = position
@@ -1174,7 +1230,7 @@ class SessionCache:
     FIELDS = ("id", "title", "cwd", "originator", "source", "agent_name", "parent_id", "agent_path", "thread_source", "conversation_tail", "model", "start",
               "last_event", "last_assistant", "turn_start", "has_final_message",
               "unkeyed_active", "completed", "turn_status", "turn_error", "current_turn_id", "tool_count", "history_version",
-              "entries_seen", "skipped", "async_questions", "completion", "user_messages", "completions", "revoked_completions", "collaborator_seen", "automation_input_id")
+              "entries_seen", "skipped", "async_questions", "completion", "user_messages", "completions", "revoked_completions", "collaborator_seen", "automation_input_id", "native_send_calls", "native_send_links")
 
     def __init__(self, root=None):
         self.root = Path(root) if root is not None else DATA_FOLDER / 'session-cache'
@@ -1212,6 +1268,10 @@ class SessionCache:
                     or self.fingerprint(path, offset) != data["fingerprint"]):
                 return None
             state = data["state"]
+            if data.get('outgoing_message_metadata') is not True:
+                # Previously omitted native MCP sends change the authoritative
+                # sequence/offset index. A bounded tail patch cannot repair it.
+                return None
             if data.get('native_agent_message_metadata') is not True:
                 # Earlier indexes omitted native agent_message records entirely.
                 return None
@@ -1365,7 +1425,7 @@ class SessionCache:
                     "async_question_schema_metadata": True,
                     "bridge_provenance_bindings": True,
                     "oversized_tool_output_metadata": True,
-                    "incoming_messages_metadata": True, "native_agent_message_metadata": True, "worker_event_metadata": True, "automation_message_metadata": True, "path": str(session.path.resolve()),
+                    "incoming_messages_metadata": True, "native_agent_message_metadata": True, "outgoing_message_metadata": True, "worker_event_metadata": True, "automation_message_metadata": True, "path": str(session.path.resolve()),
                     "identity": list(session.identity), "offset": session.offset,
                     "source_size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "mtime": session.mtime,
                     "fingerprint": self.fingerprint(session.path, session.offset),
@@ -2027,6 +2087,19 @@ class Monitor:
             try:
                 projected_paths.add(FORK_HISTORY.project(path))
             except (OSError, ValueError, TypeError, sqlite3.Error) as error:
+                try:
+                    path.stat()
+                except FileNotFoundError:
+                    # A cached SQL/foreground lookup can still name a rollout
+                    # that Desktop moved. Do not resurrect its cached loading
+                    # placeholder. Missing fork dependencies are different:
+                    # an existing source may retain its last valid projection.
+                    with self.lock:
+                        self.files.pop(path, None)
+                        self.selected_agent_paths.pop(path, None)
+                    continue
+                except OSError:
+                    pass  # Permission/read errors remain visible below.
                 self.warnings.append('Chưa đọc đủ lịch sử ' + path.stem[-36:] + ': ' + safe_text(str(error), 200))
                 prior=FORK_HISTORY.last_valid(path)
                 if prior is not None:projected_paths.add(prior)
@@ -2205,6 +2278,9 @@ class Monitor:
             call['lazy'] = True
         if full and not compact:
             call["text"] = entry.get("text", "")
+            call['call_image_count'] = output.get('image_count', 0) if output else 0
+            if output:
+                call['call_image_entry'] = output['sequence']
         if output is not None and full and not compact:
             value = output.get("text", "")
             lines = value.splitlines(keepends=True)
@@ -2230,7 +2306,9 @@ class Monitor:
         if not hasattr(self,'bridge_provenance'):
             self.bridge_provenance=BridgeProvenance()
         projected=[]
+        native_links = NativeAgentLinks(AGENT_THREADS)
         for entry in entries:
+            entry = native_links.enrich(entry)
             author_fields={'author_app','author_id','author_title','author_provenance','bridge_message_id','bridge_message_sha256','display_text'}
             raw={key:value for key,value in entry.items() if key not in author_fields} if author_fields.intersection(entry) else entry
             claim=self.bridge_provenance.lookup(raw)
@@ -2245,6 +2323,8 @@ class Monitor:
                        and ID_PATTERN.fullmatch(entry['source_thread_id'])}
         identifiers.update(entry['author_id'] for entry in entries if entry.get('author_app')=='codex'
                            and isinstance(entry.get('author_id'),str) and ID_PATTERN.fullmatch(entry['author_id']))
+        identifiers.update(entry['target_thread_id'] for entry in entries
+                           if isinstance(entry.get('target_thread_id'), str) and ID_PATTERN.fullmatch(entry['target_thread_id']))
         if not identifiers:
             return entries
         if not hasattr(self, 'source_title_lock'):
@@ -2287,6 +2367,8 @@ class Monitor:
                     extra['source_title']=titles[entry['source_thread_id']]
                 if entry.get('author_app')=='codex' and entry.get('author_id') in titles:
                     extra['author_title']=titles[entry['author_id']]
+                if entry.get('target_thread_id') in titles:
+                    extra['target_title']=titles[entry['target_thread_id']]
             result.append({**entry,**extra} if extra else entry)
         return result
 
@@ -2358,10 +2440,7 @@ class Monitor:
             if entry.get('automation'):
                 unit['automation'] = entry['automation']
             if kind == 'collaborator':
-                unit.update({key: entry[key] for key in ('source_thread_id', 'message_id',
-                    'recipient_thread_id', 'native_text_sha256', 'agent_author', 'agent_recipient',
-                    'message_source', 'worker_event_id', 'worker_event_kind',
-                    'worker_registration_id', 'worker_payload_hash') if key in entry})
+                unit.update({key: entry[key] for key in COLLABORATOR_FIELDS if key in entry})
             if entry.get('text_more'):
                 unit.update(text_more=True, history_version=session.history_version)
             if entry.get('image_count'):
@@ -2452,9 +2531,7 @@ class Monitor:
             if entry.get('automation'):
                 result[-1]['automation'] = entry['automation']
             if entry['kind'] == 'collaborator':
-                result[-1].update({key: entry[key] for key in ('source_thread_id', 'message_id', 'message_source',
-                    'recipient_thread_id', 'native_text_sha256', 'agent_author', 'agent_recipient',
-                    'source_title', 'worker_event_id', 'worker_event_kind', 'worker_registration_id', 'worker_payload_hash') if key in entry})
+                result[-1].update({key: entry[key] for key in (*COLLABORATOR_FIELDS, 'source_title') if key in entry})
                 source = entry.get('source_thread_id')
                 if entry.get('message_source') != 'cockdex_worker' and isinstance(source, str) and ID_PATTERN.fullmatch(source):
                     result[-1].setdefault('source_title', source[:8])
@@ -2509,6 +2586,7 @@ class Monitor:
                 or source['payload'].get('channel') == 'analysis'):
             return None
         parser = Session(session.path, stat, text_limit=MAX_LINE)
+        parser.native_send_links = session.native_send_links
         parser.history_sources = tuple(session.history_sources)
         parser.line_offset = position
         parser.consume(source)
@@ -2523,9 +2601,7 @@ class Monitor:
             return None
         entry = entries[ordinal]
         message = {key: entry[key] for key in ('kind', 'text', 'image_count', 'question_replies',
-            'recipient_thread_id', 'native_text_sha256', 'agent_author', 'agent_recipient',
-            'source_thread_id', 'message_id', 'message_source', 'worker_event_id',
-            'worker_event_kind', 'worker_registration_id', 'worker_payload_hash', 'automation') if key in entry}
+            *COLLABORATOR_FIELDS, 'automation') if key in entry}
         # A one-line expansion cannot infer preceding requests. Reuse only an
         # exact indexed response association already observed in this session.
         previous = next((row for row in session.timeline if row['sequence'] == entry_number), None)
@@ -2533,6 +2609,46 @@ class Monitor:
             message['automation'] = previous['automation']
         message.update(sequence=entry_number, history_version=session.history_version)
         return {'message': self.enrich_source_titles([message])[0]}
+
+    def call_image(self, session_id, call_id, image_number):
+        result = self.full_call(session_id, call_id, image_metadata=False)
+        if not result:
+            return None
+        call = result['call']
+        with self.lock:
+            session = next((s for s in self.files.values() if s.id == session_id), None)
+        images = self._call_image_parts(session, call.get('call_image_entry'), call.get('call_id'))
+        if not 0 <= image_number < len(images):
+            return None
+        mime, encoded = images[image_number]
+        if len(encoded) > (MAX_CALL_IMAGE_BYTES + 2) // 3 * 4:
+            return None
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (ValueError, TypeError):
+            return None
+        return (mime, data) if len(data) <= MAX_CALL_IMAGE_BYTES and valid_image_signature(mime, data) else None
+
+    @staticmethod
+    def _call_image_parts(session, sequence, call_id):
+        # Original tool output only. No argument, URL or local image path is read.
+        if (not session or type(sequence) is not int or not 1 <= sequence <= len(session.entry_offsets)
+                or not isinstance(call_id, str) or not call_id):
+            return []
+        with session.path.open('rb') as stream:
+            info = os.fstat(stream.fileno())
+            if ((info.st_dev, info.st_ino) != session.identity or info.st_size < session.offset
+                    or info.st_size == session.offset and info.st_mtime != session.mtime):
+                return []
+            stream.seek(session.entry_offsets[sequence-1]);line = stream.readline(MAX_CALL_IMAGE_RECORD + 1)
+        if len(line) > MAX_CALL_IMAGE_RECORD or not line.endswith(b'\n'):
+            return []
+        source = json.loads(line);payload = source.get('payload') if isinstance(source, dict) else None
+        if (not isinstance(source, dict) or source.get('type') != 'response_item' or not isinstance(payload, dict)
+                or payload.get('type') not in {'function_call_output', 'custom_tool_call_output'}
+                or payload.get('call_id') != call_id):
+            return []
+        return message_images(payload.get('output'), max_images=None)
 
     def chat_image(self, session_id, entry_number, image_number):
         self.ensure_selected_session(session_id)
@@ -2564,7 +2680,7 @@ class Monitor:
         data = base64.b64decode(encoded, validate=True)
         return (mime, data) if valid_image_signature(mime, data) else None
 
-    def full_call(self, session_id, call_id):
+    def full_call(self, session_id, call_id, image_metadata=True):
         self.ensure_selected_session(session_id)
         with self.lock:
             session = next((s for s in self.files.values() if s.id == session_id), None)
@@ -2582,8 +2698,11 @@ class Monitor:
                     continue
                 if output:
                     entry = {**entry, **{key: output.get(key) for key in ("status", "exit_code", "duration", "failed")}, "done": True}
-                return {"call": self._call_view(entry, output, session.summary(time.time(), self.lock_ids)["status"] == "running",
-                                                session.turn_start, full=True)}
+                call = self._call_view(entry, output, session.summary(time.time(), self.lock_ids)["status"] == "running",
+                                       session.turn_start, full=True)
+                if image_metadata and output:
+                    call['call_image_count'] = len(self._call_image_parts(session, output['sequence'], call.get('call_id')))
+                return {"call": call}
             before = start
         if output:
             orphan = {**output, 'kind': 'tool_call', 'done': True, 'preview': 'Kết quả công cụ',
@@ -3133,6 +3252,79 @@ def completed_tasks():
     return rows
 
 
+def enrich_control_messages(value):
+    """Use the same verified provenance on owned/CLI and read-only transcripts."""
+    messages = [message for thread in value.get('threads', ()) for message in thread.get('messages', ())
+                if message.get('role') == 'collaborator' or message.get('kind') == 'collaborator']
+    if messages:
+        enriched = MONITOR.enrich_source_titles([{**message, 'kind': 'collaborator'} for message in messages])
+        for message, projected in zip(messages, enriched):
+            message.clear();message.update(projected);message['role'] = 'collaborator'
+    return value
+
+
+def project_control_transcript(thread):
+    """Merge missing native collaborator records using the selected rollout order.
+
+    Controller item IDs (or unique exact role/body matches) anchor order. We do
+    not guess a rollout position when none of its messages matches this owner.
+    Live provisional/delta messages remain in their existing relative order.
+    """
+    with MONITOR.lock:
+        session = next((item for item in MONITOR.files.values() if item.id == thread.get('id')), None)
+    if session is None:
+        return thread
+    timeline = tuple(session.timeline)
+    collaborators = [entry for entry in timeline if entry['kind'] == 'collaborator'
+                     and entry.get('owner_thread_id', thread['id']) == thread['id']]
+    if not collaborators:
+        return thread
+    by_identifier, by_body = {}, {}
+    for entry in timeline:
+        for key in ('message_id', 'call_id', 'native_item_id'):
+            if entry.get(key):
+                by_identifier.setdefault(entry[key], entry['sequence'])
+        if entry['kind'] in {'user', 'assistant'} and not entry.get('text_more'):
+            by_body.setdefault((entry['kind'], entry['text']), []).append(entry['sequence'])
+    raw = list(thread.get('messages', ()))
+    positions = []
+    for message in raw:
+        position = by_identifier.get(message.get('id')) or by_identifier.get(message.get('native_item_id'))
+        if position is None:
+            matches = by_body.get((message.get('role'), message.get('text')), ())
+            if len(matches) == 1:
+                position = matches[0]
+        positions.append(position)
+    if not any(position is not None for position in positions):
+        return thread
+    # Fill unindexed runs between known neighbors without changing their order.
+    start = 0
+    while start < len(positions):
+        if positions[start] is not None:
+            start += 1;continue
+        end = start
+        while end < len(positions) and positions[end] is None:
+            end += 1
+        left = positions[start-1] if start else (positions[end]-1 if end<len(positions) else 0)
+        right = positions[end] if end<len(positions) else max(left+1,session.entries_seen+1)
+        for index in range(start,end):
+            positions[index] = (right+index-start if end==len(positions)
+                                else left+(right-left)*(index-start+1)/(end-start+1))
+        start = end
+    candidates = {entry['message_id']: entry for entry in collaborators if entry.get('message_id')}
+    existing = {message.get('message_id') or message.get('id') for message in raw if message.get('role') == 'collaborator'}
+    merged = [(position,index,message) for index,(position,message) in enumerate(zip(positions,raw))]
+    for index,(identifier,entry) in enumerate(candidates.items(),len(raw)):
+        if identifier in existing:
+            continue
+        projected = {key: value for key,value in entry.items() if key in {
+            'kind','text','timestamp','sequence','text_more',*COLLABORATOR_FIELDS}}
+        projected.update(id=identifier, role='collaborator', history_version=session.history_version)
+        merged.append((entry['sequence'],index,projected))
+    thread['messages'] = [message for _,_,message in sorted(merged,key=lambda row:(row[0],row[1]))]
+    return thread
+
+
 EXTERNAL = ExternalControl(CONTROL_FOLDER / 'external-control', ROOT, CONTROL.command[0],
                            request_owner_metadata, NOTIFIER, question_reader=MONITOR.desktop_questions,
                            permission_hook=PERMISSION_HOOK, human_input=HUMAN_INPUT, completion_reader=completed_tasks,
@@ -3140,6 +3332,7 @@ EXTERNAL = ExternalControl(CONTROL_FOLDER / 'external-control', ROOT, CONTROL.co
 ATTACHMENTS = Attachments(CONTROL_FOLDER / 'attachments',
                           lambda thread_id: CONTROL.threads.get(thread_id) or request_owner_metadata(thread_id))
 NOTIFICATION_CONTROL = NotificationControl(CONTROL, EXTERNAL, PERMISSION_HOOK, HUMAN_INPUT, NOTIFIER, auth=CONTROL_AUTH)
+CHAT_CONTROLS = ChatControls(CONTROL_FOLDER / 'chat-controls', CONTROL, EXTERNAL)
 
 
 _IDENTITY_LOCK = threading.Lock()
@@ -3230,7 +3423,7 @@ class Handler(BaseHTTPRequestHandler):
         # Pairing/auth responses never share compression with conversation data.
         route = urlsplit(self.path).path
         compressible = route in {'/', '/form-fields.js', '/control.js', '/view-options.js', '/accounts.js',
-            '/chat-shell.js', '/chat-filters.js', '/control.css', '/view-options.css',
+            '/chat-shell.js', '/chat-filters.js', '/control.css', '/chat-controls.js', '/chat-controls.css', '/view-options.css',
             '/accounts.css', '/chat-shell.css', '/chat-filters.css',
             '/api/state', '/api/wall', '/api/session', '/api/requests', '/api/history'}
         accepted = any(part.strip().split(';')[0].strip().lower() == 'gzip'
@@ -3393,6 +3586,12 @@ class Handler(BaseHTTPRequestHandler):
             csrf = self.headers.get('X-Monitor-CSRF', '')
             if not csrf or not CONTROL_AUTH.check(token, csrf):
                 raise ControlError('Cần ghép nối thiết bị để điều khiển', 401)
+            if route in {'/api/control/chat-controls/read', '/api/control/chat-controls/models',
+                         '/api/control/chat-controls/action'}:
+                if size > 32 * 1024:
+                    raise ControlError('Yêu cầu điều khiển chat quá lớn.', 413)
+                self.json(200, CHAT_CONTROLS.perform(route.rsplit('/', 1)[-1], body))
+                return
             if route == '/api/control/upload':
                 self.json(200, ATTACHMENTS.upload(body))
                 return
@@ -3629,6 +3828,27 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError, TypeError, RecursionError):
                 self.json(404, {'error': 'Không đọc được đầy đủ tin nhắn'})
             return
+        if url.path == '/api/control/call-image':
+            try:
+                _, token = self.control_context(write=bool(self.headers.get('Origin')))
+                if not CONTROL_AUTH.check(token):
+                    raise ControlError('Cần ghép nối thiết bị để xem ảnh trong lệnh', 401)
+                query = parse_qs(url.query, max_num_fields=3, keep_blank_values=True)
+                if set(query) != {'id', 'call_id', 'image'} or any(len(value) != 1 for value in query.values()):
+                    raise ValueError('Invalid call image query')
+                thread_id, call_id, image_id = query['id'][0], query['call_id'][0], query['image'][0]
+                if not ID_PATTERN.fullmatch(thread_id) or not call_id or len(call_id) > 160 or not re.fullmatch(r'[0-9]{1,8}', image_id):
+                    raise ValueError('Invalid call image identity')
+                image = MONITOR.call_image(thread_id, call_id, int(image_id))
+                if image is None:
+                    raise ControlError('Ảnh trong lệnh không còn tải được', 404)
+                mime, data = image
+                self.send_body(200, data, mime, cache_control='private, no-store')
+            except ControlError as exc:
+                self.json(exc.status, {'error': str(exc)})
+            except (OSError, ValueError, TypeError, RecursionError):
+                self.json(404, {'error': 'Không đọc được ảnh trong lệnh'})
+            return
         if url.path == '/api/control/chat-image':
             try:
                 local, token = self.control_context()
@@ -3838,15 +4058,28 @@ class Handler(BaseHTTPRequestHandler):
                     pending_ids.update(item['thread_id'] for item in CONTROL.pending.values())
                     owned = list(CONTROL.threads.values())
                     core_version = CONTROL.version
+                    # Only typed metadata participates in this extra projection;
+                    # no copying/rebuilding every owned message on an unchanged poll.
+                    core_collaborators = {'threads': [{'id': item['id'], 'messages': [copy.deepcopy(message)
+                        for message in item['messages']]}
+                        for item in owned if item['id'] == thread and query.get('summary', ['1'])[0] != '1']}
+                for item in [*shared['threads'], *core_collaborators['threads']]:
+                    if item['id'] == thread and query.get('summary', ['1'])[0] != '1':
+                        project_control_transcript(item)
+                enrich_control_messages({'threads': [*shared['threads'], *core_collaborators['threads']]})
                 hidden = hidden_control_probes([*owned, *shared['threads']], pending_ids)
                 def combined_version(core):
-                    return int(hashlib.sha256(json.dumps([core, shared, candidate, hidden], sort_keys=True,
+                    return int(hashlib.sha256(json.dumps([core, shared, candidate, hidden, core_collaborators], sort_keys=True,
                                    separators=(',', ':')).encode()).hexdigest()[:12], 16)
                 current_version = combined_version(core_version)
                 if version == current_version:
                     value = {'version': current_version, 'unchanged': True}
                 else:
                     value = CONTROL.snapshot(thread_id=thread, summary=query.get('summary', ['1'])[0] == '1')
+                    projected = {item['id']: item['messages'] for item in core_collaborators['threads']}
+                    for item in value.get('threads', ()):
+                        if item['id'] in projected:
+                            item['messages'] = projected[item['id']]
                     value['version'] = combined_version(value['version'])
                     existing = {item['id'] for item in value.get('threads', [])}
                     value['threads'].extend(item for item in shared['threads'] if item['id'] not in existing)
@@ -3868,7 +4101,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             self.send_body(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
             return
-        if url.path in {'/form-fields.js', '/control.js', '/control.css', '/view-options.js', '/view-options.css', '/accounts.js', '/accounts.css', '/chat-filters.js', '/chat-filters.css', '/chat-shell.js', '/chat-shell.css'}:
+        if url.path in {'/form-fields.js', '/control.js', '/control.css', '/chat-controls.js', '/chat-controls.css', '/view-options.js', '/view-options.css', '/accounts.js', '/accounts.css', '/chat-filters.js', '/chat-filters.css', '/chat-shell.js', '/chat-shell.css'}:
             mime = 'application/javascript' if url.path.endswith('.js') else 'text/css'
             self.send_body(200, (ROOT / url.path[1:]).read_bytes(), mime + '; charset=utf-8')
             return

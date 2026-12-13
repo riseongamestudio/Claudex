@@ -30,26 +30,52 @@ epoch, reads native goal/model state, retains separately typed last/lifetime
 token usage, validates supported effort values, and preserves other permissions
 when changing model/effort. It records an uncertain result before a native write
 and does not automatically replay a request after an ambiguous result.
-It is not yet wired into the running Relay, HTTP app or composer; compilation
-and these offline tests are not runtime acceptance.
+The candidate is now wired into explicit authenticated Relay/app HTTP endpoints
+and the composer. It remains unactivated in production030; source and isolated
+native tests are not acceptance on the running Desktop connection.
 
-## Remaining required work
+## Actual installed-engine verification
 
-1. Independent candidate review, durable authenticated operation ledger and
-   notification/cache semantics. Preserve the native goal's usage counters on
-   pause/resume/budget-only changes; replacing its objective is a different action.
-2. Thin Relay/owned-controller adapters on their existing native connection.
-   Never create another app-server as the recipient of an existing Desktop chat.
-   Model/effort changes and compact must not interrupt an active turn silently.
-3. Composer controls with actual readback, goal view/actions and a context detail
-   button. Lifetime tokens are not the current context percentage. Missing
-   denominator/current metadata must remain explicitly unknown.
-4. Slash-command routing and discoverable menu. `/compact` invokes compaction;
-   `/goal` opens the real goal UI. Unsupported commands must not be silently
-   sent as ordinary user text and mistaken for native actions.
-5. Meaningful source/native tests, independent review and real selected-chat
-   readback. A required helper reload must use the reviewed restart guard and
-   fresh peer checkpoints; no restart is currently armed or requested.
+The installed2770 generator exposes `thread/settings/update` when invoked with
+`generate-json-schema --experimental`. The initial stable-only schema omitted it.
+An isolated, model-free probe showed that loaded-thread `thread/resume` ignores
+model/effort overrides. The candidate now sends only `{threadId,model,effort}` to
+`thread/settings/update`, then reads effective settings back while comparing
+permissions and other preserved fields with the unchanged baseline.
+
+The real2770 engine independently passed model catalog, paused goal set/read,
+budget-only edit preserving its objective, goal clear/read, and effort update
+with matching native readback and unchanged approval/sandbox. No inference turn
+started, no Desktop chat was used, and the child exited0. Evidence:
+`work/thread-controls-native031/engine-final-receipt.json`. This includes a
+different model as well as effort, and verifies removal of its temporary home.
+
+The frozen helper also passed authenticated HTTP catalog, model/effort+rights
+readback and goal roundtrip against its own private temporary engine, with no
+inference or production registry/plan change:
+`work/thread-controls-native031/frozen-native-materialized.json`.
+The fixture first materializes its temporary conversation with a paused goal.
+A truly empty, never-saved thread can reject the baseline resume with "no rollout
+found"; this original failed probe is retained. The candidate does not bypass its
+rights baseline or silently create a turn to avoid that native limitation.
+
+App-side operations reserve a durable SQLite UUID receipt before native dispatch.
+Restart, duplicate UUID, wrong-target/epoch/action results and lost responses are
+tested; uncertain actions are not automatically resent. Both app and Relay HTTP
+boundaries enforce existing authentication, CSRF, Host/Origin and32KiB input caps.
+Model changes affect subsequent turns and do not interrupt an active turn.
+
+## Acceptance remaining
+
+Source integration, independent security/UI review, durable operation ledger,
+native model-free tests, authenticated HTTP boundaries and slash no-fallback
+tests have passed. Compact acknowledgment remains separate from a later native
+completion event; its read-only watcher is bounded to60 seconds and stops when
+the chat changes or the page is hidden.
+
+Android visual acceptance, final package/installation, and readback on the actual
+running Desktop connection are still required. The helper reload must use the
+reviewed restart guard and fresh peer checkpoints; no restart is currently armed.
 
 Current030 remains installed. Optional worker ingress stays OFF and context
 recovery stays disabled; neither is a shortcut for these human UI controls.

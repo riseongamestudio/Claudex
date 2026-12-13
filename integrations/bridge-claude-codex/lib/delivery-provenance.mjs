@@ -90,12 +90,20 @@ async function readAt(handle, offset, size) {
   return bytes;
 }
 
+async function rolloutStat(handle) {
+  // NTFS file IDs exceed Number's exact integer range. Rounded IDs plus an
+  // identical creation tick can make a replacement file match the baseline.
+  const exact = await handle.stat({ bigint: true });
+  if (!exact.isFile() || exact.size <= 0n || exact.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Missing or oversized rollout');
+  return { size: Number(exact.size), dev: exact.dev.toString(), ino: exact.ino.toString(),
+    birthtimeNs: exact.birthtimeNs.toString(), mtimeNs: exact.mtimeNs.toString() };
+}
+
 async function openRollout(filename, recipient, options) {
   await noLinks(filename, options);
   const handle = await fs.open(filename, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size === 0) throw new Error('Missing rollout');
+    const stat = await rolloutStat(handle);
     const prefix = await readAt(handle, 0, Math.min(stat.size, HEADER_BYTES));
     const newline = prefix.indexOf(10);
     if (newline < 0) throw new Error('Incomplete session header');
@@ -141,7 +149,7 @@ export async function observeRecipientRollout({ recipientThreadId, env, homeDir 
     if (anchor.at(-1) !== 10) throw new Error('Incomplete baseline');
     stopped(options);
     return { filename, recipientThreadId, size: stat.size, dev: stat.dev, ino: stat.ino,
-      birthtimeMs: stat.birthtimeMs, header, anchorOffset, anchor };
+      birthtimeNs: stat.birthtimeNs, header, anchorOffset, anchor };
   } finally { await opened.handle.close(); }
 }
 
@@ -182,7 +190,7 @@ export async function publishDeliveryProvenance({ baseline, bridgeMessageId, sen
   let match;
   try {
     const { handle, stat, header } = opened;
-    if (stat.dev !== baseline.dev || stat.ino !== baseline.ino || stat.birthtimeMs !== baseline.birthtimeMs || stat.size < baseline.size || stat.size - baseline.size > TAIL_BYTES || !header.equals(baseline.header)) throw new Error('Rollout rotated or truncated');
+    if (stat.dev !== baseline.dev || stat.ino !== baseline.ino || stat.birthtimeNs !== baseline.birthtimeNs || stat.size < baseline.size || stat.size - baseline.size > TAIL_BYTES || !header.equals(baseline.header)) throw new Error('Rollout rotated or truncated');
     if (!(await readAt(handle, baseline.anchorOffset, baseline.anchor.length)).equals(baseline.anchor)) throw new Error('Baseline changed');
     const tail = await readAt(handle, baseline.size, stat.size - baseline.size);
     if (!tail.length || tail.at(-1) !== 10) throw pending('Incomplete appended tail');
@@ -199,8 +207,8 @@ export async function publishDeliveryProvenance({ baseline, bridgeMessageId, sen
     if (!matches.length) throw pending('Native item absent');
     if (matches.length !== 1) throw new Error('Native item ambiguous');
     match = matches[0];
-    const after = await handle.stat();
-    if (after.size < stat.size || (after.size === stat.size && after.mtimeMs !== stat.mtimeMs)) throw new Error('Rollout changed or truncated during read');
+    const after = await rolloutStat(handle);
+    if (after.size < stat.size || (after.size === stat.size && after.mtimeNs !== stat.mtimeNs)) throw new Error('Rollout changed or truncated during read');
     if (after.size > stat.size) throw pending('Tail still changing');
   } finally { await opened.handle.close(); }
   const record = { schema_version: 1, issuer: 'bridge-claude-codex', issuer_version: ISSUER_VERSION,

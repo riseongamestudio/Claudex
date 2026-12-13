@@ -255,6 +255,44 @@ await test('truncation detected by final stat is a hard failure, not a retry', (
   assert.equal(injected, true); assert.equal(reads, 2); assert.deepEqual(await f.records(), []);
 }));
 
+await test('hard rotation rejects distinct NTFS identities that collide as JavaScript Numbers', () => fixture(async f => {
+  // NTFS file IDs can exceed 2^53. Two distinct adjacent IDs then round to
+  // the same Number, while fast replacement files can share a creation tick.
+  const beforeInode = 2n ** 54n, afterInode = beforeInode + 1n;
+  assert.equal(Number(beforeInode), Number(afterInode));
+  const originalOpen = fs.open; let reads = 0, sends = 0;
+  fs.open = async (...args) => {
+    const handle = await originalOpen(...args);
+    if (args[0] !== f.filename) return handle;
+    const inode = ++reads === 1 ? beforeInode : afterInode;
+    return new Proxy(handle, { get(target, key) {
+      if (key === 'stat') return async (...statArgs) => {
+        const stat = await target.stat(...statArgs), exact = statArgs[0]?.bigint === true;
+        return new Proxy(stat, { get(info, field) {
+          if (field === 'ino') return exact ? inode : Number(inode);
+          if (field === 'birthtimeNs') return 1797142534570548700n;
+          if (field === 'birthtimeMs') return exact ? 1797142534570n : 1797142534570.5486;
+          const value = Reflect.get(info, field, info);
+          return typeof value === 'function' ? value.bind(info) : value;
+        } });
+      };
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+  };
+  try {
+    assert.equal(await withDeliveryProvenance(f.options, async () => {
+      sends++;
+      await fs.rename(f.filename, f.filename + '.old');
+      await fs.writeFile(f.filename, JSON.stringify({ type: 'session_meta', payload: { id: f.options.recipientThreadId } }) + '\n');
+      await f.append(f.row());
+      return 'native-success';
+    }), 'native-success');
+  } finally { fs.open = originalOpen; }
+  assert.equal(sends, 1); assert.equal(reads, 2);
+  assert.deepEqual(await f.records(), [], 'replacement file cannot publish evidence for the original baseline identity');
+}));
+
 for (const failure of ['ambiguous', 'mirror-conflict', 'rotation']) {
   await test(`hard ${failure} stops after the first observation without resend`, () => fixture(async f => {
     const originalOpen = fs.open; let reads = 0, calls = 0;

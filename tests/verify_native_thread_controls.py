@@ -16,6 +16,7 @@ class Owner:
     def __init__(self):
         self.calls, self.fail, self.wrong, self.active = [], False, False, False
         self.mutate_rights, self.missing_rights = False, False
+        self.settings_updates, self.rights_changed = 0, False
         self.model, self.effort = 'model-a', 'high'
         self.goal = None
     def call_owner(self, method, params):
@@ -41,12 +42,16 @@ class Owner:
         if method == 'thread/goal/clear':
             self.goal = None
             return {'cleared': True}
+        if method == 'thread/settings/update':
+            self.model, self.effort = params['model'], params['effort']
+            self.settings_updates += 1
+            if self.mutate_rights:
+                self.rights_changed = True
+            return {}
         if method == 'thread/resume':
-            if 'model' in params:
-                self.model, self.effort = params['model'], params['config']['model_reasoning_effort']
             value = {'thread': {'id': TARGET}, 'model': self.model, 'reasoningEffort': self.effort,
                     'modelProvider': 'fixture', 'cwd': 'D:/Fixture', 'approvalPolicy': 'on-request',
-                    'approvalsReviewer': 'user', 'sandbox': {'type': 'read-only' if 'model' in params and self.mutate_rights else 'workspace-write'}}
+                    'approvalsReviewer': 'user', 'sandbox': {'type': 'read-only' if self.rights_changed else 'workspace-write'}}
             if self.missing_rights:
                 value.pop('approvalPolicy')
             return value
@@ -77,7 +82,7 @@ for body in [command('compact', epoch=FOREIGN), command('compact', user_action=F
     assert len(owner.calls) == before, 'Invalid human control reached the native engine'
 owner.active = True
 rejects(lambda: service.mutate(command('compact')))
-rejects(lambda: service.mutate(command('configure', model='model-a', effort='low')))
+assert service.mutate(command('configure', model='model-a', effort='low'))['state'] == 'accepted'
 assert not any(method == 'thread/compact/start' for method, _ in owner.calls)
 owner.active = False
 for model, effort in [('unknown', 'high'), ('secret', 'high'), ('model-a', 'invented')]:
@@ -86,8 +91,8 @@ for model, effort in [('unknown', 'high'), ('secret', 'high'), ('model-a', 'inve
     assert sum(method == 'thread/resume' for method, _ in owner.calls) == before
 result = service.mutate(command('configure', model='model-a', effort='low'))
 assert result['state'] == 'accepted' and result['native']['reasoningEffort'] == 'low'
-assert [params for method, params in owner.calls if method == 'thread/resume'][-1] == {
-    'threadId': TARGET, 'excludeTurns': True, 'model': 'model-a', 'config': {'model_reasoning_effort': 'low'}}
+assert [params for method, params in owner.calls if method == 'thread/settings/update'][-1] == {
+    'threadId': TARGET, 'model': 'model-a', 'effort': 'low'}
 goal = command('goal_set', objective='Finish the real selected chat', status='active', token_budget=50000)
 result = service.mutate(goal)
 assert result['state'] == 'accepted'
@@ -128,7 +133,7 @@ class ProfileOwner(Owner):
     def call_owner(self, method, params):
         value = super().call_owner(method, params)
         if method == 'thread/resume':
-            profile = self.after if 'model' in params else self.before
+            profile = self.after if self.settings_updates else self.before
             if profile != 'absent':
                 value['activePermissionProfile'] = copy.deepcopy(profile)
         return value

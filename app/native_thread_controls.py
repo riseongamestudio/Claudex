@@ -33,13 +33,16 @@ class NativeThreadControls:
     def observe(self, method, params):
         """Only metadata from this owner's native notifications, bounded per chat."""
         if method not in {'thread/tokenUsage/updated', 'thread/settings/updated',
-                          'thread/goal/updated', 'thread/goal/cleared'} or not isinstance(params, dict):
+                          'thread/goal/updated', 'thread/goal/cleared', 'thread/compacted'} or not isinstance(params, dict):
             return
         try:
             target = _uuid(params.get('threadId'))
         except (ValueError, TypeError, AttributeError):
             return
         if len(json.dumps(params, ensure_ascii=False).encode()) > 128 * 1024:
+            return
+        if method == 'thread/compacted' and (not isinstance(params.get('turnId'), str)
+                or not 1 <= len(params['turnId']) <= 256):
             return
         with self.lock:
             value = self.observed.setdefault(target, {})
@@ -58,6 +61,12 @@ class NativeThreadControls:
                 value['goal'] = copy.deepcopy(params['goal'])
             elif method == 'thread/goal/cleared':
                 value['goal'] = None
+            elif method == 'thread/compacted':
+                if value.get('compaction', {}).get('turn_id') != params['turnId']:
+                    self.compaction_sequence = getattr(self, 'compaction_sequence', 0) + 1
+                    value['compaction'] = {'state': 'completed', 'turn_id': params['turnId'],
+                                           'sequence': self.compaction_sequence,
+                                           'source': 'native_notification'}
             self.observed.move_to_end(target)
             while len(self.observed) > 256:
                 self.observed.popitem(last=False)
@@ -165,22 +174,25 @@ class NativeThreadControls:
                     raise self.error('Nhật ký thao tác của kết nối đã đầy; không gửi thêm lệnh để tránh lặp thao tác cũ.', 503)
             thread = self._thread(target)
             state = thread.get('status', {})
-            if action in {'compact', 'configure'} and isinstance(state, dict) and state.get('type') == 'active':
-                raise self.error('Chờ lượt đang chạy kết thúc trước khi đổi cấu hình hoặc compact.', 409)
+            if action == 'compact' and isinstance(state, dict) and state.get('type') == 'active':
+                raise self.error('Chờ lượt đang chạy kết thúc trước khi compact.', 409)
             if action == 'configure':
+                if not isinstance(state, dict) or state.get('type') not in {'idle', 'active'}:
+                    raise self.error('Chat chưa có phiên đang được Codex nạp. Kết nối chat trước khi đổi model.', 409)
                 model, effort = body.get('model'), body.get('effort')
                 if not isinstance(model, str) or not isinstance(effort, str):
                     raise self.error('Model và effort chưa hợp lệ.', 400)
                 model_row = next((row for row in self.models(body)['models'] if row['model'] == model), None)
                 if not model_row or effort not in {e['value'] for e in model_row['efforts']}:
                     raise self.error('Model hoặc effort không nằm trong danh sách Codex hỗ trợ.', 400)
-                params = {'threadId': target, 'excludeTurns': True, 'model': model,
-                          'config': {'model_reasoning_effort': effort}}
+                params = {'threadId': target, 'model': model, 'effort': effort}
             methods = {'compact': 'thread/compact/start', 'goal_set': 'thread/goal/set',
-                       'goal_clear': 'thread/goal/clear', 'configure': 'thread/resume'}
+                       'goal_clear': 'thread/goal/clear', 'configure': 'thread/settings/update'}
             result = {'operation_id': operation, 'thread_id': target, 'epoch': self.owner.epoch,
                       'state': 'uncertain', 'action': action, 'retry_safe': False}
             with self.lock:
+                if action == 'compact':
+                    result['compaction_baseline'] = self.observed.get(target, {}).get('compaction', {}).get('sequence', 0)
                 self.operations[operation] = {'fingerprint': fingerprint, 'result': copy.deepcopy(result)}
             try:
                 if action == 'configure':
@@ -194,6 +206,10 @@ class NativeThreadControls:
                         raise self.error('Chưa xác minh cấu hình gốc của chat.', 409)
                 native = self.owner.call_owner(methods[action], params)
                 if action == 'configure':
+                    # Loaded-thread resume overrides are deliberately ignored
+                    # by Codex. The settings-only API changes subsequent turns;
+                    # an unchanged resume then reads back effective rights.
+                    native = self.owner.call_owner('thread/resume', {'threadId': target, 'excludeTurns': True})
                     if (not isinstance(native, dict) or native.get('model') != model or native.get('reasoningEffort') != effort
                             or not isinstance(native.get('thread'), dict) or native['thread'].get('id') != target
                             or any(native.get(key) != baseline.get(key) for key in self.PRESERVED)

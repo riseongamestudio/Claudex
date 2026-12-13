@@ -30,6 +30,29 @@ METHODS = {'item/commandExecution/requestApproval', 'item/fileChange/requestAppr
            'item/permissions/requestApproval', 'item/tool/requestUserInput',
            'mcpServer/elicitation/request'}
 GATES = ('engine_identity', 'sandbox_service', 'cua', 'mcp_parent_binding', 'desktop_metadata')
+CHAT_CONTROL_PATHS = {'/v1/chat-controls/read': 'read', '/v1/chat-controls/models': 'models',
+                      '/v1/chat-controls/action': 'mutate'}
+CHAT_CONTROL_REQUEST_LIMIT = 32 * 1024
+CHAT_CONTROL_RESPONSE_LIMIT = 256 * 1024
+
+
+def chat_controls_protocol_support(plan):
+    """Optional structural support never disables a healthy core Relay."""
+    from engine_compatibility import chat_controls_contract, verify_bundled_upgrade
+    try:
+        baseline, digest = chat_controls_contract()
+        if plan.get('engineSha256') == baseline.get('engineSha256'):
+            return True, None  # Exact initial reviewed schema provenance only.
+        evidence = plan.get('validation', {}).get('automaticBundledUpgrade', {})
+        if (evidence.get('engineSha256') != plan.get('engineSha256')
+                or evidence.get('nativeChatControlsContractSha256') != digest):
+            # Same model-free checker as automatic upgrades; never a chat
+            # recipient, turn, inference call or relaxation of the core guard.
+            evidence = verify_bundled_upgrade(Path(plan['engine']))
+        return (True, None) if evidence.get('nativeChatControlsCompatible') is True else (
+            False, evidence.get('nativeChatControlsUnavailable', 'optional_protocol_incompatible'))
+    except Exception:
+        return False, 'optional_protocol_unavailable'
 
 
 def process_alive(pid):
@@ -304,7 +327,8 @@ def validate_url_elicitation(params):
 class Relay:
     """One child's transport; mirrored requests live only in bounded RAM."""
     def __init__(self, write_child, epoch=None, *, worker_events=False, recovery_plan=None,
-                 recovery_plan_sha256=None, write_desktop=None):
+                 recovery_plan_sha256=None, write_desktop=None, native_chat_controls=False,
+                 native_chat_controls_unavailable=None):
         self.write_child = write_child
         self.epoch = epoch or str(uuid.uuid4())
         self.lock = threading.RLock()
@@ -326,6 +350,14 @@ class Relay:
         self._maintenance_target = None
         self._maintenance_thread = None
         self._write_desktop = write_desktop
+        self.chat_controls = None
+        self.chat_controls_unavailable = native_chat_controls_unavailable
+        if native_chat_controls is True:
+            try:
+                from native_thread_controls import NativeThreadControls
+                self.chat_controls = NativeThreadControls(self, RelayError)
+            except ImportError:
+                self.chat_controls_unavailable = 'optional_module_unavailable'
         if worker_events is True:
             from worker_relay import WorkerRelay
             self.worker_event_relay = WorkerRelay(self, RelayError)
@@ -340,6 +372,19 @@ class Relay:
             except (ImportError, OSError, ValueError, KeyError, TypeError, sqlite3.Error, RelayError):
                 # Optional maintenance never prevents the original native startup.
                 self.context_recovery_unavailable = 'reviewed_recovery_plan_unavailable'
+
+    def chat_controls_request(self, path, body):
+        method = CHAT_CONTROL_PATHS.get(path)
+        if method is None or self.chat_controls is None:
+            raise RelayError('Native chat controls are unavailable on this owner', 404)
+        if not isinstance(body, dict) or len(_json(body)) > CHAT_CONTROL_REQUEST_LIMIT:
+            raise RelayError('Invalid or oversized native chat-control request', 400)
+        if method in {'read', 'models'} and set(body) != {'epoch', 'thread_id'}:
+            raise RelayError('Invalid native chat-control query fields', 400)
+        result = getattr(self.chat_controls, method)(body)
+        if len(_json(result)) > CHAT_CONTROL_RESPONSE_LIMIT:
+            raise RelayError('Native chat-control result exceeds its safe limit', 504)
+        return result
 
     @contextmanager
     def maintenance_lock(self, thread_id):
@@ -684,6 +729,11 @@ class Relay:
             return
         if self.context_recovery is not None and 'method' in value:
             self.context_recovery.observe_notifications(value)
+        if (self.chat_controls is not None and 'id' not in value
+                and value.get('method') in {'thread/tokenUsage/updated', 'thread/settings/updated',
+                                          'thread/goal/updated', 'thread/goal/cleared', 'thread/compacted'}
+                and isinstance(value.get('params'), dict)):
+            self.chat_controls.observe(value['method'], value['params'])
         if 'id' in value and 'method' not in value:
             with self.lock:
                 try:
@@ -832,6 +882,10 @@ class Relay:
                     'supports_lossless_async_questions': True,
                     'human_messages': True, 'image_input': True,
                     'native_interrupt': True,
+                    'native_chat_controls': self.chat_controls is not None,
+                    'native_chat_controls_protocol': 1 if self.chat_controls is not None else None,
+                    **({'native_chat_controls_unavailable': self.chat_controls_unavailable}
+                       if self.chat_controls_unavailable else {}),
                     'elicitation_persistence': True, 'extended_approvals': True,
                     'supports_titled_multi_select': True,
                     'supports_url_elicitation': True,
@@ -992,6 +1046,10 @@ class RelayHandler(BaseHTTPRequestHandler):
                 value['human_messages'] = True
                 value['image_input'] = True
                 value['native_interrupt'] = True
+                value['native_chat_controls'] = snapshot.get('native_chat_controls') is True
+                value['native_chat_controls_protocol'] = snapshot.get('native_chat_controls_protocol')
+                if snapshot.get('native_chat_controls_unavailable'):
+                    value['native_chat_controls_unavailable'] = snapshot['native_chat_controls_unavailable']
                 value['elicitation_persistence'] = True
                 value['supports_titled_multi_select'] = True
                 value['supports_url_elicitation'] = True
@@ -1013,21 +1071,25 @@ class RelayHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         worker_path = self.path in {'/v1/worker/event', '/v1/worker/target', '/v1/worker/history'}
         recovery_path = self.path == '/v1/context-recovery'
+        chat_controls_path = self.path in CHAT_CONTROL_PATHS
         worker_called = False
         handler_entered = False
         try:
             self._authorize()
             if (self.path not in {'/v1/respond', '/v1/question/respond', '/v1/message', '/v1/interrupt'}
                     and not (worker_path and self.server.relay.worker_event_relay)
+                    and not (chat_controls_path and self.server.relay.chat_controls is not None)
                     and not (recovery_path and self.server.relay.context_recovery is not None)):
                 raise RelayError('Unknown endpoint', 404)
             if self.headers.get('Transfer-Encoding') or self.headers.get('Content-Type') != 'application/json':
                 raise RelayError('JSON with explicit length required', 400)
             length = int(self.headers.get('Content-Length', '0'))
-            if not 0 < length <= (MAX_FRAME - 4096 if self.path == '/v1/message' else 256 * 1024):
+            if not 0 < length <= (CHAT_CONTROL_REQUEST_LIMIT if chat_controls_path else MAX_FRAME - 4096 if self.path == '/v1/message' else 256 * 1024):
                 raise RelayError('Response too large', 413)
             value = json.loads(self.rfile.read(length))
-            if recovery_path:
+            if chat_controls_path:
+                handler = lambda body: self.server.relay.chat_controls_request(self.path, body)
+            elif recovery_path:
                 handler = self.server.relay.context_recovery.handle
             elif worker_path:
                 worker_called = True
@@ -1088,7 +1150,7 @@ class RelayAdapter:
                     or not url.port or url.path or url.query or url.fragment or url.username
                     or not isinstance(token, str) or len(token) != 64):
                 raise RelayError('Invalid relay registry')
-            connection = http.client.HTTPConnection('127.0.0.1', url.port, timeout=15 if path in {'/v1/message', '/v1/interrupt', '/v1/worker/event', '/v1/worker/target', '/v1/worker/history', '/v1/question/respond'} else 3)
+            connection = http.client.HTTPConnection('127.0.0.1', url.port, timeout=15 if path in CHAT_CONTROL_PATHS or path in {'/v1/message', '/v1/interrupt', '/v1/worker/event', '/v1/worker/target', '/v1/worker/history', '/v1/question/respond'} else 3)
             headers = {'Authorization': 'Bearer ' + token, 'X-Relay-CSRF': token,
                        'Content-Type': 'application/json'}
             try:
@@ -1202,6 +1264,25 @@ class RelayAdapter:
             raise RelayError('Native owner has changed')
         return self._call('/v1/interrupt', {'epoch': features['epoch'], 'thread_id': thread_id,
                                          'operation_id': operation_id})
+
+    def _chat_controls(self, path, body):
+        body = copy.deepcopy(body)
+        features = self.features()
+        if (not features.get('alive') or features.get('native_chat_controls') is not True
+                or features.get('native_chat_controls_protocol') != 1):
+            raise RelayError('Desktop owner has not loaded native chat controls', 409)
+        if not isinstance(body, dict) or body.get('epoch') != features.get('epoch'):
+            raise RelayError('Native chat-control owner has changed', 409)
+        return self._call(path, body)
+
+    def chat_controls_read(self, thread_id, epoch):
+        return self._chat_controls('/v1/chat-controls/read', {'epoch': epoch, 'thread_id': thread_id})
+
+    def chat_controls_models(self, thread_id, epoch):
+        return self._chat_controls('/v1/chat-controls/models', {'epoch': epoch, 'thread_id': thread_id})
+
+    def chat_controls_action(self, body):
+        return self._chat_controls('/v1/chat-controls/action', body)
 
 
 def reviewed_plan_document(path):
@@ -1552,7 +1633,8 @@ def desktop_mcp_launch_args(arguments, engine, codex_home):
 
 
 def run_relay(command, registry, stdin=None, stdout=None, env=None, mirror=True, activation_reason=None, *, worker_events=False, desktop_owner=None,
-              recovery_plan=None, recovery_plan_sha256=None):
+              recovery_plan=None, recovery_plan_sha256=None, native_chat_controls=False,
+              native_chat_controls_unavailable=None):
     """Launch exactly one provided engine; caller has already checked the plan."""
     # A blocked BufferedReader daemon can abort Python finalization if the core
     # exits before Desktop closes stdin. Raw IO has no such buffered-reader lock.
@@ -1577,7 +1659,9 @@ def run_relay(command, registry, stdin=None, stdout=None, env=None, mirror=True,
         with desktop_write_lock:
             write_all(stdout, raw)
 
-    relay = Relay(write, worker_events=worker_events, write_desktop=write_desktop)
+    relay = Relay(write, worker_events=worker_events, write_desktop=write_desktop,
+                  native_chat_controls=native_chat_controls,
+                  native_chat_controls_unavailable=native_chat_controls_unavailable)
     token = secrets.token_hex(32)
     server = None
     serving = None
@@ -1782,10 +1866,13 @@ def main(arguments=None):
             original = desktop_mcp_launch_args(
                 original, engine, os.environ.get('CODEX_HOME') or Path.home() / '.codex')
         recovery_plan, recovery_sha256 = native_recovery_configuration(plan)
+        chat_controls, chat_controls_reason = chat_controls_protocol_support(plan) if mirror else (False, 'owner_protocol_unavailable')
         return run_relay([str(engine), *original], plan.get('registry', folder / 'active.json'),
                          mirror=mirror, activation_reason=activation_reason, worker_events=worker_events,
                          recovery_plan=recovery_plan if mirror else None,
                          recovery_plan_sha256=recovery_sha256 if mirror else None,
+                         native_chat_controls=chat_controls,
+                         native_chat_controls_unavailable=chat_controls_reason,
                          desktop_owner=capture_desktop_owner() if getattr(sys, 'frozen', False) else None)
     except (RelayError, OSError, ValueError, KeyError) as error:
         if sys.stderr:
