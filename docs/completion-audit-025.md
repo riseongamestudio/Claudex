@@ -5,6 +5,10 @@ while preserving the original version and scope of each recorded measurement.
 The overall user goal is still active. Published025 is not an assertion that
 every environment, native approval type or provider is supported.
 
+New messaging, command-image/icon and native chat-control requirements from
+2026-12-13 are tracked in [the additional request audit](request-audit-2026-12-13.md).
+They extend this scope and are not closed by the earlier release evidence.
+
 ## Published and installed
 
 [v0.1.25](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.25)
