@@ -5,15 +5,18 @@ that every row below is complete.
 
 ## Current release and restart policy
 
-Windows 0.1.36 is installed and published. Android 0.1.34 is the current APK.
+Windows and Android 0.1.39 are published.
 The new relay passed the isolated native engine probe. Live activation and native readback passed on both Desktop builds.
-Physical phone verification remains pending. See [current work](CURRENT-WORK.md).
+Android acceptance uses the emulator as requested. See [current work](CURRENT-WORK.md).
 
 Finish implementation, packaging, recovery testing and independent review
 before contacting other sessions. If every other session is idle, do not wake
 anyone for a checkpoint. Confirm the same terminal turns twice and check the
-inventory again before closing. After startup, wake only the sessions whose
-latest turn was interrupted by a usage limit, once per original thread.
+inventory again before closing. Starting Cockdex, resuming a goal, an unexpected machine
+restart or an earlier usage limit never authorizes waking another session.
+Resume only the sessions explicitly paused by this coordinator for that
+specific restart, once per verified original thread. Otherwise wait for a
+direct user request to wake the specified sessions.
 For active work, send exactly one checkpoint request per session in a single batch. Each session completes its active operation safely,
 saves its checkpoint and stays paused until explicitly resumed. Checkpoints
 have no expiry. Waiting for another session never releases an earlier one.

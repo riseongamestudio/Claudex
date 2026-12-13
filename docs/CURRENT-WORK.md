@@ -25,13 +25,12 @@ during a Desktop update is unconfirmed.
 On Android API 34 with the soft keyboard open, individual taps opened the
 context panel, model picker and attached image. Removing the image left
 the keyboard open. Search and status opened from their respective icons.
-The live host served the same six UI assets as the local build. Physical
-OPPO behavior still needs independent verification.
+The live host served the same six UI assets as the local build. Android acceptance uses the emulator.
 
-## Windows 0.1.36 and Android 0.1.34
+## Historical activation of Windows 0.1.36 and Android 0.1.34
 
 [Windows 0.1.36](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.36)
-is installed. The public ZIP and checksum file were downloaded without credentials
+was installed. The public ZIP and checksum file were downloaded without credentials
 and verified against commit 0f964ad. The installed updater selected
 [Android 0.1.34](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.34)
 for a 0.1.16 client and offered no update to a 0.1.34 client.
@@ -112,11 +111,20 @@ See [026 notes](release-0.1.26.md) and the [refreshed025 requirement audit](comp
   thread's provider at the gateway and again at the owner before dispatch.
   A trusted production route reader and authenticated replay support remain
   unavailable. See [provider checks](worker-provider-history-preflight.md).
-- Original-request runtime coverage still needs available command/file/network,
-  custom-form and consent variants. Schema fixtures are not universal runtime
-  acceptance evidence.
-- Physical/OEM push behavior, real network topology changes, and physical tray
-  feedback/resource measurements retain their documented coverage limits.
+- With the installed engine from Desktop 26.1209.5187, run
+  `python tests/verify_engine_approvals.py <engine>` for native file rejection,
+  empty network grant and command cancellation. A local scripted model feeds
+  the ephemeral engine. The test checks the three resolved IDs, native tool
+  outputs, file absence and interrupted turn. No command is granted.
+- `python tests/verify_real_engine_elicitation.py <engine>` exercises six
+  original MCP responses through a local stdio tool and the native engine.
+  Form and URL accept, decline and cancel reach the caller. No browser opens.
+  Both tests use private homes and the source Relay, not an approval in a
+  user's active chat or a physical device tap.
+- On API 34, the public APK upgraded 0.1.34 to 0.1.39. During Wi-Fi to emulated
+  cellular and back, the open chat continued updating without a new pairing
+  prompt and retained its draft. The PC address remained fixed. Physical
+  devices are outside the requested Android acceptance scope.
 
 Release notes: [0.1.25](release-0.1.25.md). Public interface and verification
 references remain in the corresponding feature/runbook documents.
