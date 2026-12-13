@@ -57,6 +57,7 @@ from pet_actions import PetActions
 from pet_notifications import ActivityLedger
 from turn_outcome import terminal_outcome
 from terminal_records import terminal_header, project_terminal
+from user_image_records import user_image_header, read_user_image_record
 from fork_history import ForkHistory, ForkHistoryError
 from external_control import ExternalControl
 from desktop_questions import REPLY_START, desktop_question, visible_question_reply, question_replies
@@ -81,7 +82,6 @@ MAX_ENTRIES = 300
 MAX_LINE = 2 * 1024 * 1024
 MAX_CALL_IMAGE_RECORD = 64 * 1024 * 1024
 MAX_CALL_IMAGE_BYTES = 20 * 1024 * 1024
-MAX_CHAT_IMAGES = 12
 CHAT_IMAGE_MIME = {'image/png', 'image/jpeg', 'image/webp', 'image/gif'}
 WINDOWS = {"1h", "today", "24h", "2d"}
 HEALTH_PROBE_PROMPT = 'Reply with the single word OK.'
@@ -173,8 +173,12 @@ def content_text(parts, limit=MAX_TEXT + 100):
                      if isinstance(p, dict) and isinstance(p.get("text"), str))[:limit]
 
 
-def message_images(parts, max_images=MAX_CHAT_IMAGES):
-    """Read embedded images, without opening paths or URLs."""
+def message_images(parts, max_images=None):
+    """Read every admitted embedded image; source record bytes bound memory.
+
+    Optional explicit limits are for callers requesting a preview, never the
+    authoritative user-message count or image ordinal inventory.
+    """
     if not isinstance(parts, list):
         return []
     images = []
@@ -1035,6 +1039,7 @@ class Session:
                 oversized = len(line) > MAX_LINE
                 oversized_header = oversized_tool_output_header(line) if oversized else None
                 oversized_terminal = oversized and terminal_header(line)
+                oversized_user_image = oversized and user_image_header(line)
                 oversized_compaction = (oversized and self.pending_final
                                         and _COMPACTION_HEADER.match(line[:160]))
                 while not line.endswith(b"\n") and position < end:
@@ -1052,6 +1057,11 @@ class Session:
                     break
                 self.offset = position
                 if oversized:
+                    if oversized_user_image:
+                        original_user = read_user_image_record(stream, begin, position)
+                        if original_user is not None:
+                            self.read_record(original_user, begin)
+                            continue
                     if oversized_terminal:
                         terminal = project_terminal(stream, begin, position)
                         if terminal:
@@ -1116,10 +1126,13 @@ class Session:
                 projected = None
                 if len(line) > MAX_LINE:
                     is_terminal = terminal_header(line)
+                    is_user_image = user_image_header(line)
                     projected = oversized_tool_output_header(line)
                     while line and not line.endswith(b'\n') and stream.tell() < self.offset:
                         line = stream.readline(min(65536, self.offset - stream.tell()))
-                    if line.endswith(b'\n') and is_terminal:
+                    if line.endswith(b'\n') and is_user_image:
+                        projected = read_user_image_record(stream, position, stream.tell())
+                    elif line.endswith(b'\n') and is_terminal:
                         projected = project_terminal(stream, position, stream.tell())
                     elif not projected or not validate_oversized_tool_output(stream, position, stream.tell(), projected):
                         continue
@@ -1273,6 +1286,11 @@ class SessionCache:
                     or self.fingerprint(path, offset) != data["fingerprint"]):
                 return None
             state = data["state"]
+            if data.get('oversized_user_image_metadata') is not True and state.get('skipped', 0):
+                # Previously omitted image messages change authoritative entry
+                # ordinals. Reindex only susceptible old checkpoints once; the
+                # fresh Session creates a new history_version for search/jumps.
+                return None
             if data.get('outgoing_message_metadata') is not True:
                 # Previously omitted native MCP sends change the authoritative
                 # sequence/offset index. A bounded tail patch cannot repair it.
@@ -1336,6 +1354,34 @@ class SessionCache:
                 conversation = tuple(e for e in session.timeline if e['kind'] in {'user', 'assistant', 'collaborator'})
                 if conversation:
                     session.conversation_tail = conversation[-2:]
+            image_upgrade = data.get('complete_user_image_counts') is not True
+            if image_upgrade:
+                # Old v5 retained counts stopped at12. Re-read only suspect
+                # retained user metadata by its exact existing indexed line;
+                # older nonretained messages use lazy authoritative replay.
+                retained = (*session.timeline, *session.conversation_tail,
+                            *state.get('user_messages', ()))
+                suspects = {entry['sequence'] for entry in retained
+                            if entry.get('kind') == 'user' and entry.get('image_count') == 12
+                            and type(entry.get('sequence')) is int
+                            and 1 <= entry['sequence'] <= session.entries_seen}
+                if len(suspects) > MAX_ENTRIES + 82:
+                    return None
+                counts = {}
+                for sequence in sorted(suspects):
+                    replay, _, _ = session.history(before=sequence, count=1)
+                    entry = next((entry for entry in replay.timeline
+                                  if entry['sequence'] == sequence and entry['kind'] == 'user'), None)
+                    if entry is None:
+                        return None
+                    counts[sequence] = entry.get('image_count', 0)
+                def repaired(entry):
+                    return {**entry, 'image_count': counts[entry['sequence']]} if entry.get('sequence') in counts else entry
+                session.timeline = deque((repaired(entry) for entry in session.timeline), maxlen=MAX_ENTRIES)
+                session.conversation_tail = tuple(repaired(entry) for entry in session.conversation_tail)
+                if 'user_messages' in state:
+                    session.user_messages = [repaired(entry) for entry in session.user_messages]
+            session.cache_image_count_upgrade_pending = image_upgrade
             if 'user_messages' not in state:
                 session.user_messages = [dict(e) for e in session.timeline if e['kind'] == 'user'][-80:]
             if data.get('automation_message_metadata') is not True and session.entries_seen:
@@ -1401,7 +1447,8 @@ class SessionCache:
         previous = getattr(session, "cache_saved_offset", 0)
         elapsed = time.monotonic() - getattr(session, "cache_saved_at", 0)
         upgrade_pending = (getattr(session, 'cache_display_upgrade_pending', False)
-                           or getattr(session, 'cache_async_question_upgrade_pending', False))
+                           or getattr(session, 'cache_async_question_upgrade_pending', False)
+                           or getattr(session, 'cache_image_count_upgrade_pending', False))
         checkpoint = (not previous or session.offset - previous >= 8 * 1024 * 1024
                       or elapsed >= 10
                       or upgrade_pending
@@ -1430,6 +1477,7 @@ class SessionCache:
                     "async_question_schema_metadata": True,
                     "bridge_provenance_bindings": True,
                     "oversized_tool_output_metadata": True,
+                    "complete_user_image_counts": True, "oversized_user_image_metadata": True,
                     "incoming_messages_metadata": True, "native_agent_message_metadata": True, "outgoing_message_metadata": True, "worker_event_metadata": True, "automation_message_metadata": True, "path": str(session.path.resolve()),
                     "identity": list(session.identity), "offset": session.offset,
                     "source_size": stat.st_size, "mtime_ns": stat.st_mtime_ns, "mtime": session.mtime,
@@ -1456,6 +1504,7 @@ class SessionCache:
             session.cache_saved_completed = session.completed
             session.cache_display_upgrade_pending = False
             session.cache_async_question_upgrade_pending = False
+            session.cache_image_count_upgrade_pending = False
         except (OSError, ValueError, TypeError, OverflowError):
             pass  # A cache failure must never prevent reading authoritative history.
         finally:
@@ -2654,9 +2703,11 @@ class Monitor:
             position = session.entry_offsets[entry_number - 1]
             stream.seek(position)
             line = stream.readline(MAX_LINE + 1)
-        if len(line) > MAX_LINE or not line.endswith(b'\n'):
-            return None
-        source = json.loads(line)
+            source = read_user_image_record(stream, position) if len(line) > MAX_LINE and user_image_header(line) else None
+        if source is None:
+            if len(line) > MAX_LINE or not line.endswith(b'\n'):
+                return None
+            source = json.loads(line)
         if (not isinstance(source, dict) or not isinstance(source.get('payload'), dict)
                 or source['payload'].get('channel') == 'analysis'):
             return None
@@ -2736,11 +2787,14 @@ class Monitor:
             stat = os.fstat(stream.fileno())
             if (stat.st_dev, stat.st_ino) != session.identity or stat.st_size < session.offset:
                 return None
-            stream.seek(session.entry_offsets[entry_number - 1])
+            position = session.entry_offsets[entry_number - 1]
+            stream.seek(position)
             line = stream.readline(MAX_LINE + 1)
-        if len(line) > MAX_LINE or not line.endswith(b'\n'):
-            return None
-        source = json.loads(line)
+            source = read_user_image_record(stream, position) if len(line) > MAX_LINE and user_image_header(line) else None
+        if source is None:
+            if len(line) > MAX_LINE or not line.endswith(b'\n'):
+                return None
+            source = json.loads(line)
         if not isinstance(source, dict):
             return None
         payload = source.get('payload')

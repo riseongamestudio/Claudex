@@ -419,7 +419,8 @@ function messageAttachments(unit){
   markers=Math.max(markers,Number(number));
   return '';
  });
- const count=Math.min(12,unit.image_count||markers);
+ // Native indexed image_count is authoritative; prose-only markers are not.
+ const count=Number.isSafeInteger(unit.image_count)&&unit.image_count>=0?unit.image_count:Math.min(12,markers);
  const envelope=text.match(/^\s*# Files mentioned by the user:[ \t]*\r?\n([\s\S]*?)^## My request:[ \t]*(?:\r?\n|$)/m);
  if(!envelope||envelope.index!==0)return {...messageQuote(text),count};
  const files=[];

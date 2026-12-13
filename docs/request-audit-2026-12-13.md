@@ -3,10 +3,12 @@
 These requests extend the existing completion audit; a release does not imply
 that every row below is complete.
 
-Current installed Windows031 backend comes from65a9cb8; its release remains a
-GitHub draft and the031 native helper still awaits a coordinated safe reload.
-The existing live025 helper continues ordinary phone messages. No current peer
-READY window is reusable. Android native package remains025.
+Current installed and public Windows033 backend comes fromf71c9fb. Public032
+included the concrete UI requests below;033 adds bounded reusable search.
+Helper032 still awaits a fresh coordinated safe reload and actual feature
+readback. The live025 helper continues ordinary phone messages. No historical
+peer READY window is reusable. Android native package remains025. Later sections
+retain their original candidate wording as historical development notes.
 
 ## New requests from the phone after031 installation
 
@@ -36,8 +38,9 @@ READY window is reusable. Android native package remains025.
 
 Adjacent proactive source work preserves active forms during background session
 revalidation. The exact unpair/late-status and401 generation races are regression
-tested. The installed Windows backend is031; its native helper activation is
-pending. Candidate032 below is not installed merely because its source tests pass.
+tested. This work is included in installed033. Its native helper activation is
+pending; source and fixture acceptance alone does not establish live native
+model/goal/command operation.
 
 ## Subsequent032 requests and concrete acceptance
 

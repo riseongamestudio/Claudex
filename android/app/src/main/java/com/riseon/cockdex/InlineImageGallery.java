@@ -42,7 +42,7 @@ final class InlineImageGallery {
     private final Activity activity;
     private final FrameLayout root;
     private final WebView web;
-    private final ThreadPoolExecutor io=new ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,new LinkedBlockingQueue<>(220),new ThreadPoolExecutor.DiscardPolicy());
+    private final ThreadPoolExecutor io=new ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,new LinkedBlockingQueue<>(220),new ThreadPoolExecutor.AbortPolicy());
     private final ThreadPoolExecutor metadataIo=new ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,new LinkedBlockingQueue<>(1),new ThreadPoolExecutor.AbortPolicy());
     private static final int PAGE_SIZE=60;
     private static final int SURFACE=Color.rgb(32,33,36),RAISED=Color.rgb(39,41,45),TEXT=Color.rgb(240,241,243),MUTED=Color.rgb(173,177,186),BORDER=Color.rgb(61,65,72);
@@ -68,7 +68,7 @@ final class InlineImageGallery {
     private String lastCloseReason="none";
     private static final class Photo {
         final Uri uri;final FrameLayout cell;final ImageView image;final ImageView mark;int pixels;
-        volatile boolean wanted;boolean loading,loaded;
+        volatile boolean wanted;boolean loading,loaded,retryPending;
         Photo(Uri u,FrameLayout c,ImageView i,ImageView m,int p){uri=u;cell=c;image=i;mark=m;pixels=p;}
     }
     InlineImageGallery(Activity a,FrameLayout parent,WebView page,Runnable capture){activity=a;root=parent;web=page;takePhoto=capture;}
@@ -187,20 +187,33 @@ final class InlineImageGallery {
         int top=photoScroll.getScrollY(),bottom=top+photoScroll.getHeight();
         for(Photo photo:photos){
             int margin=photo.cell.getHeight();photo.wanted=photo.cell.getBottom()>top-margin&&photo.cell.getTop()<bottom+margin;
-            if(!photo.wanted){if(photo.loaded){photo.image.setImageDrawable(null);photo.loaded=false;}continue;}
+            if(!photo.wanted){photo.retryPending=false;if(photo.loaded){photo.image.setImageDrawable(null);photo.loaded=false;}continue;}
             if(!photo.loading&&!photo.loaded){photo.loading=true;loadPhoto(photo,generation,query);}
         }
         if(morePages&&!loadingPage&&grid.getHeight()-bottom<photoScroll.getHeight())loadNextPage();
     }
-    private void loadPhoto(Photo photo,int token,CancellationSignal cancellation){
+    private void retryThumbnailAdmissions(int token){
+        if(!current(token))return;
+        // Retry only rejected admissions when a worker completion frees capacity.
+        // Never spin on a full queue or retry a failed provider decode here.
+        for(Photo photo:photos){
+            if(photo.retryPending&&photo.wanted&&!photo.loading&&!photo.loaded){
+                photo.loading=true;if(!loadPhoto(photo,token,query))break;
+            }
+        }
+    }
+    private boolean loadPhoto(Photo photo,int token,CancellationSignal cancellation){
         int pixels=photo.pixels;
-        io.submit(()->{
-            if(token!=generation||!photo.wanted||cancellation==null||cancellation.isCanceled()){activity.runOnUiThread(()->{photo.loading=false;if(current(token)&&photo.wanted)loadVisiblePhotos();});return;}
+        photo.retryPending=false;
+        try{io.submit(()->{
+            if(token!=generation||!photo.wanted||cancellation==null||cancellation.isCanceled()){activity.runOnUiThread(()->{photo.loading=false;if(current(token)&&photo.wanted)loadVisiblePhotos();retryThumbnailAdmissions(token);});return;}
             Bitmap bitmap=null;
             try{if(Build.VERSION.SDK_INT>=29)bitmap=activity.getContentResolver().loadThumbnail(photo.uri,new Size(pixels,pixels),cancellation);
                 else{BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;try(InputStream stream=activity.getContentResolver().openInputStream(photo.uri)){BitmapFactory.decodeStream(stream,null,options);}int sample=1;while(Math.min(options.outWidth,options.outHeight)/(sample*2)>=pixels)sample*=2;while((long)(options.outWidth/sample)*(options.outHeight/sample)>3*1024*1024)sample*=2;options.inSampleSize=sample;options.inJustDecodeBounds=false;try(InputStream stream=activity.getContentResolver().openInputStream(photo.uri)){bitmap=BitmapFactory.decodeStream(stream,null,options);}}}
-            catch(Exception ignored){}Bitmap thumb=bitmap;activity.runOnUiThread(()->{photo.loading=false;if(current(token)&&photo.wanted&&photo.pixels==pixels){if(thumb!=null){photo.image.setImageBitmap(thumb);photo.loaded=true;}}else {if(thumb!=null)thumb.recycle();if(current(token)&&photo.wanted)loadVisiblePhotos();}});
-        });
+            catch(Exception ignored){}Bitmap thumb=bitmap;activity.runOnUiThread(()->{photo.loading=false;if(current(token)&&photo.wanted&&photo.pixels==pixels){if(thumb!=null){photo.image.setImageBitmap(thumb);photo.loaded=true;}}else {if(thumb!=null)thumb.recycle();if(current(token)&&photo.wanted)loadVisiblePhotos();}retryThumbnailAdmissions(token);});
+        });return true;}catch(java.util.concurrent.RejectedExecutionException full){
+            photo.loading=false;photo.retryPending=current(token);return false;
+        }
     }
     private void finish(){Result result=callback;Uri[] images=selected.toArray(new Uri[0]);close(false);if(result!=null)result.selected(images);}
     void close(boolean cancel){

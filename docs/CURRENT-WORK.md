@@ -1,7 +1,29 @@
 # Cockdex maintainer status
 
-Current published versions: [Windows0.1.26](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.26)
+Current published versions: [Windows0.1.33](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.33)
 and [Android0.1.25](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.25).
+Windows033 is installed and its public ZIP/tag/anonymous download and independent
+Windows/Android update selection have been verified. It includes the032 chat UI,
+diff/search/command work and a bounded reusable visible-text search index.
+The native helper032 is packaged but **not active**: model/effort/goal/command
+controls still require a newly coordinated Desktop reload and actual feature
+readback. No historical peer READY is reusable. Ordinary native phone messaging
+remains available through the existing lifecycle025 owner.
+
+The original chat's installed033 read-only search returned two exact matches.
+A cold query took about9.2seconds, append validation about0.8seconds, and a warm
+cache hit about63ms wall time; these observations were made while its roughly
+508MB source was active, not under a controlled latency benchmark. Source changes
+can return an explicit409 retry; cold parsing is not eliminated.
+
+Open source-confirmed issues under development: original-history user images
+were clipped at12 in both parser and renderer, oversized user-image records can
+be skipped, and Android thumbnail queue rejection can leave a cell loading.
+These are separate from the unresolved gray WebView presentation below. See
+[033 notes](release-0.1.33.md) and [the later request audit](request-audit-2026-12-13.md).
+
+The following025/026 observations are historical acceptance evidence, not the
+current installed version or proof that every requirement is complete.
 The published025 baseline has
 source tag `b8021b10d907aa5eb40df05b83fd519572d18e01`. All three public assets
 were downloaded without credentials and their hashes matched the release

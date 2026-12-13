@@ -51,7 +51,8 @@ with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'LOCALAPPD
 
         # No silently clipped multiplicity, including HTTP ordinals above 99.
         many_tid,_,_,many = fixture([part]*101)
-        assert len(m.message_images([part]*101)) == m.MAX_CHAT_IMAGES
+        assert len(m.message_images([part]*101)) == 101
+        assert len(m.message_images([part]*101, max_images=3)) == 3
         assert many.full_call(many_tid,'view-original')['call']['call_image_count'] == 101
         assert many.call_image(many_tid,'view-original',100) == ('image/png',data)
         generic_tid,_,_,generic = fixture([part],arguments='opaque arguments',output_type='custom_tool_call_output',name='unclassified_tool')
