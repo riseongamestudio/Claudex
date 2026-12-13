@@ -58,7 +58,7 @@ class NativeThreadControls:
             elif method == 'thread/settings/updated' and isinstance(params.get('threadSettings'), dict):
                 settings = params['threadSettings']
                 value['settings'] = {key: copy.deepcopy(settings.get(key))
-                                     for key in ('model', 'effort', 'modelProvider', 'serviceTier')}
+                                     for key in ('model', 'effort', 'modelProvider', 'serviceTier') if key in settings}
             elif method == 'thread/goal/updated' and isinstance(params.get('goal'), dict):
                 value['goal'] = copy.deepcopy(params['goal'])
             elif method == 'thread/goal/cleared':
@@ -102,6 +102,7 @@ class NativeThreadControls:
         return {'thread_id': target, 'epoch': self.owner.epoch,
                 'status': copy.deepcopy(thread.get('status')), 'model': thread.get('model'),
                 'effort': thread.get('reasoningEffort'), 'model_provider': thread.get('modelProvider'),
+                **({'service_tier': thread['serviceTier']} if 'serviceTier' in thread else {}),
                 'cwd': thread.get('cwd'), 'name': thread.get('name') or thread.get('title'),
                 'goal': copy.deepcopy(value), 'observed': observed,
                 'resume': self._resume_state(target, thread, value),
@@ -167,6 +168,28 @@ class NativeThreadControls:
             result.update(available=False, reason='unavailable')
         return result
 
+    @staticmethod
+    def _service_tiers(row):
+        """Actual catalog data only; no inferred eligibility, price or fast ID."""
+        tiers = row.get('serviceTiers', [])
+        default = row.get('defaultServiceTier')
+        def text(value, limit, nonblank=False):
+            return (isinstance(value, str) and len(value) <= limit and '\0' not in value
+                    and (not nonblank or bool(value.strip())))
+        if (not isinstance(tiers, list) or len(tiers) > 32
+                or default is not None and not text(default, 256, True)):
+            raise ValueError('Invalid model service-tier catalog')
+        result, seen = [], set()
+        for tier in tiers:
+            if (not isinstance(tier, dict) or not text(tier.get('id'), 256, True)
+                    or not text(tier.get('name'), 256, True)
+                    or not text(tier.get('description'), 2048)
+                    or tier['id'] in seen):
+                raise ValueError('Invalid or duplicate model service tier')
+            seen.add(tier['id'])
+            result.append({key: tier[key] for key in ('id', 'name', 'description')})
+        return result, default
+
     def models(self, body):
         target = self._bind(body)
         thread = self._thread(target)
@@ -182,12 +205,18 @@ class NativeThreadControls:
             efforts = row.get('supportedReasoningEfforts')
             if not isinstance(efforts, list):
                 continue
+            try:
+                tiers, default_tier = self._service_tiers(row)
+            except ValueError:
+                raise self.error('Danh mục service tier của model chưa hợp lệ.', 409) from None
             models.append({'id': row.get('id'), 'model': row['model'], 'name': row.get('displayName'),
+                           'service_tiers': tiers, 'default_service_tier': default_tier,
                            'default_effort': row.get('defaultReasoningEffort'),
                            'efforts': [{'value': e['reasoningEffort'], 'description': e.get('description', '')}
                                        for e in efforts if isinstance(e, dict) and isinstance(e.get('reasoningEffort'), str)]})
+        self._bind(body)
         return {'thread_id': target, 'epoch': self.owner.epoch, 'models': models,
-                'next_cursor': result.get('nextCursor')}
+                'next_cursor': result.get('nextCursor'), 'model_provider': thread.get('modelProvider')}
 
     def commands(self, body):
         target = self._bind(body)
@@ -241,6 +270,24 @@ class NativeThreadControls:
         if set(body) - allowed or action not in ACTION_FIELDS:
             raise self.error('Lệnh điều khiển chat không hợp lệ.', 400)
         params = {'threadId': target}
+        tier_selected = action == 'configure' and 'service_tier' in body
+        model_selected = action == 'configure' and ('model' in body or 'effort' in body)
+        if action == 'configure':
+            if not tier_selected and ('tier_model' in body or 'tier_model_provider' in body):
+                raise self.error('Ngữ cảnh tier chỉ dùng khi chọn rõ service tier.', 400)
+            if not model_selected and not tier_selected:
+                raise self.error('Chưa chọn trường cài đặt cần thay đổi.', 400)
+            if model_selected and (not isinstance(body.get('model'), str) or not isinstance(body.get('effort'), str)):
+                raise self.error('Cần chọn rõ cả model và effort.', 400)
+            if tier_selected:
+                if any(not isinstance(body.get(key), str) or not body[key].strip()
+                       or len(body[key]) > 256 or '\0' in body[key] for key in ('tier_model', 'tier_model_provider')):
+                    raise self.error('Thiếu đúng model/provider của catalog service tier đã chọn.', 400)
+                if getattr(self.owner, 'commands_verified', False) is not True:
+                    raise self.error('Kết nối chưa xác minh giao thức service tier.', 409)
+                tier = body['service_tier']
+                if tier is not None and (not isinstance(tier, str) or not tier.strip() or len(tier) > 256 or '\0' in tier):
+                    raise self.error('Service tier phải là ID đã chọn hoặc null để xóa lựa chọn.', 400)
         if action == 'resume_interrupted':
             expected_turn = body.get('expected_turn_id')
             if not isinstance(expected_turn, str) or not 1 <= len(expected_turn) <= 256 or '\0' in expected_turn:
@@ -318,12 +365,13 @@ class NativeThreadControls:
                 if not isinstance(state, dict) or state.get('type') not in {'idle', 'active'}:
                     raise self.error('Chat chưa có phiên đang được Codex nạp. Kết nối chat trước khi đổi model.', 409)
                 model, effort = body.get('model'), body.get('effort')
-                if not isinstance(model, str) or not isinstance(effort, str):
-                    raise self.error('Model và effort chưa hợp lệ.', 400)
-                model_row = next((row for row in self.models(body)['models'] if row['model'] == model), None)
-                if not model_row or effort not in {e['value'] for e in model_row['efforts']}:
-                    raise self.error('Model hoặc effort không nằm trong danh sách Codex hỗ trợ.', 400)
-                params = {'threadId': target, 'model': model, 'effort': effort}
+                if model_selected:
+                    if not isinstance(model, str) or not isinstance(effort, str):
+                        raise self.error('Model và effort chưa hợp lệ.', 400)
+                    model_row = next((row for row in self.models(body)['models'] if row['model'] == model), None)
+                    if not model_row or effort not in {e['value'] for e in model_row['efforts']}:
+                        raise self.error('Model hoặc effort không nằm trong danh sách Codex hỗ trợ.', 400)
+                    params = {'threadId': target, 'model': model, 'effort': effort}
             if action == 'plan':
                 modes, _ = read_catalog(self.owner, thread, 'modes', None, 50)
                 if not any(row['id'] == body['mode'] for row in modes):
@@ -366,8 +414,23 @@ class NativeThreadControls:
                             or any(key not in baseline or baseline[key] is None for key in self.PRESERVED[:5])
                             or baseline.get('modelProvider') != thread.get('modelProvider')):
                         raise self.error('Chưa xác minh cấu hình gốc của chat.', 409)
-                    if action != 'configure' and not isinstance(baseline.get('model'), str):
+                    if (action != 'configure' or tier_selected) and not isinstance(baseline.get('model'), str):
                         raise self.error('Chưa xác minh model gốc trước khi đổi cài đặt.', 409)
+                    if tier_selected:
+                        effective_model = model if model_selected else baseline['model']
+                        catalog = self.models(body)
+                        matches = [row for row in catalog['models'] if row['model'] == effective_model]
+                        if (body['tier_model'] != effective_model or body['tier_model_provider'] != baseline['modelProvider']
+                                or catalog['model_provider'] != baseline['modelProvider'] or len(matches) != 1
+                                or tier is not None and tier not in {row['id'] for row in matches[0]['service_tiers']}):
+                            rejected = self.error('Tier không nằm trong catalog của model/provider đã xác minh.', 409)
+                            rejected.no_dispatch = True
+                            raise rejected
+                        if not model_selected:
+                            model, effort = baseline['model'], baseline.get('reasoningEffort')
+                        params['serviceTier'] = tier
+                        # An owner change during catalog/baseline reads must not dispatch a write.
+                        self._bind(body)
                     if action == 'plan':
                         # A mode selection intentionally uses native built-ins.
                         # Resume returns effective instructions, including expanded
@@ -389,6 +452,24 @@ class NativeThreadControls:
                     # an unchanged resume then reads back effective rights.
                     native = self.owner.call_owner('thread/resume', {'threadId': target, 'excludeTurns': True})
                     preserved = self.PRESERVED if action != 'permissions' else tuple(key for key in self.PRESERVED if key != 'sandbox')
+                    if action == 'configure' and not tier_selected and isinstance(native, dict):
+                        if ('serviceTier' in native) != ('serviceTier' in baseline):
+                            raise self.error('Chưa xác nhận giữ nguyên lựa chọn service tier.', 504)
+                    if tier_selected:
+                        self._bind(body)
+                        preserved = tuple(key for key in preserved if key != 'serviceTier')
+                        # Presence is part of preservation. Null and omitted are not interchangeable.
+                        unchanged = preserved + ('activePermissionProfile', 'collaborationMode',
+                            'multiAgentMode', 'runtimeWorkspaceRoots', 'instructionSources')
+                        if not model_selected:
+                            unchanged += ('model', 'reasoningEffort')
+                        # Engine 2770 normalizes an explicit null reset to the wire sentinel
+                        # 'default'. Never infer a reset from an arbitrary advertised tier.
+                        valid_readback = (None, 'default') if tier is None else (tier,)
+                        if (not isinstance(native, dict) or 'serviceTier' not in native or native['serviceTier'] not in valid_readback
+                                or any((key in native) != (key in baseline) or native.get(key) != baseline.get(key)
+                                       for key in unchanged)):
+                            raise self.error('Chưa xác nhận tier đã chọn và các cài đặt khác được giữ nguyên.', 504)
                     wanted_model = model if action == 'configure' else baseline.get('model')
                     wanted_effort = effort if action == 'configure' else baseline.get('reasoningEffort')
                     profile_changed = (native.get('activePermissionProfile') if isinstance(native, dict) else None)

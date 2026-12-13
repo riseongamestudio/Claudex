@@ -4,7 +4,7 @@ import math
 import re
 
 ACTION_FIELDS = {
-    'compact': set(), 'configure': {'model', 'effort'},
+    'compact': set(), 'configure': {'model', 'effort', 'service_tier', 'tier_model', 'tier_model_provider'},
     'goal_set': {'objective', 'status', 'token_budget'}, 'goal_clear': set(),
     'rename': {'name'}, 'plan': {'mode'}, 'permissions': {'profile_id', 'confirmed'},
     'review_start': {'target', 'confirmed'}, 'archive': {'confirmed'},
@@ -17,6 +17,7 @@ SUPPORTED = [
     ('compact', 'Thu gọn ngữ cảnh', '', 'action', 'compact', 'reject_active'),
     ('goal', 'Xem hoặc đặt mục tiêu', '[nội dung]', 'ui', 'goal', 'allowed'),
     ('model', 'Chọn model và mức suy luận', '[model]', 'ui', 'model', 'allowed'),
+    ('fast', 'Chọn tốc độ xử lý từ danh sách của model', '', 'ui', 'fast', 'allowed'),
     ('reasoning', 'Chọn mức suy luận', '[effort]', 'ui', 'model', 'allowed'),
     ('rename', 'Đổi tên chat', '[tên mới]', 'action', 'rename', 'allowed'),
     ('plan', 'Chọn chế độ lập kế hoạch', '[plan|default]', 'action', 'plan', 'reject_active'),
@@ -43,7 +44,6 @@ SUPPORTED = [
 ]
 UNAVAILABLE = {
     'fork': 'Cần bộ chọn tạo bản sao chat và xác minh kế thừa quyền.',
-    'fast': 'Cần bộ chọn tier từ catalog của model và xác nhận phạm vi chi phí.',
     'cd': 'Cần bộ chọn workspace và xác minh quyền thư mục.',
     'diff': 'Chưa có adapter Git chỉ đọc đã được kiểm chứng.',
     'copy': 'Dùng thao tác sao chép trên tin nhắn.',

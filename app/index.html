@@ -231,39 +231,41 @@ function collaboratorDisplayName(unit,side){
  const name=unit[side+'_display_name'],provenance=unit[side+'_display_name_provenance'];
  return ['native_ancestry_name','chat_title'].includes(provenance)&&typeof name==='string'&&name.trim()&&!/^\/root(?:\/|$)/.test(name.trim())?name.trim().slice(0,400):'';
 }
-function collaboratorToggleState(button,expanded){button.textContent=expanded?'⌃':'⌄';button.classList.add('chat-collaborator-toggle');button.setAttribute('aria-expanded',String(expanded));const label=expanded?'Thu gọn tin nhắn':'Mở rộng tin nhắn';button.setAttribute('aria-label',label);button.title=label;}
+function collaboratorToggleState(button,expanded){button.replaceChildren();const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(svg.namespaceURI,'path');for(const [key,value]of Object.entries({viewBox:'0 0 24 24',width:'16',height:'16',fill:'none',stroke:'currentColor','stroke-width':'1.6','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(key,value);path.setAttribute('d',expanded?'m6 15 6-6 6 6':'m9 6 6 6-6 6');svg.append(path);button.append(svg);button.classList.add('chat-collaborator-toggle');button.setAttribute('aria-expanded',String(expanded));const label=expanded?'Thu gọn tin nhắn':'Mở rộng tin nhắn';button.setAttribute('aria-label',label);button.title=label;}
 function collaboratorSource(unit){
- const header=node('div',undefined,'chat-collaborator-source'),worker=unit.message_source==='cockdex_worker';
- const id=collaboratorThreadId(unit.source_thread_id);
+ const header=node('div',undefined,'chat-collaborator-source'),identity=node('span',undefined,'chat-collaborator-identity'),worker=unit.message_source==='cockdex_worker';
+ header.append(identity);const id=collaboratorThreadId(unit.source_thread_id);
  if(unit.direction==='outgoing'){
   const target=collaboratorThreadId(unit.target_thread_id),fallback=unit.message_source!=='native_agent'&&typeof unit.target_title==='string'&&!/^\/root(?:\/|$)/.test(unit.target_title.trim())?unit.target_title.trim():'';
   const title=collaboratorDisplayName(unit,'target')||fallback||target?.slice(0,8)||'không rõ';
-  header.append(document.createTextNode(unit.message_source==='native_agent'?'Gửi tới agent ':'Gửi tới chat '));
-  header.append(target?collaboratorThreadLink(target,title,'Phiên nhận'):document.createTextNode(title));
+  identity.append(document.createTextNode(unit.message_source==='native_agent'?'Gửi tới agent ':'Gửi tới chat '));
+  identity.append(target?collaboratorThreadLink(target,title,'Phiên nhận'):document.createTextNode(title));
   const delivery={accepted:'Đã tiếp nhận',submitted:'Đã gửi yêu cầu',failed:'Thất bại',uncertain:'Chưa xác định kết quả'}[unit.delivery_state];
-  if(delivery){const status=node('span',delivery,'chat-collaborator-delivery');status.title=unit.delivery_state==='accepted'?'Hệ thống đã tiếp nhận; chưa xác nhận người nhận đã đọc.':delivery;header.append(status);}
+  if(delivery){const status=node('span',delivery,'chat-collaborator-delivery');status.title=unit.delivery_state==='accepted'?'Hệ thống đã tiếp nhận; chưa xác nhận người nhận đã đọc.':delivery;identity.append(status);}
   return header;
  }
  if(unit.message_source==='native_agent'){
-  const label='Agent'+(collaboratorDisplayName(unit,'source')?' · '+collaboratorDisplayName(unit,'source'):id?' · '+id.slice(0,8):'');
-  header.append(id&&unit.agent_uuid_provenance==='native_ancestry'?collaboratorThreadLink(id,label,'Phiên agent gửi'):document.createTextNode(label));
+  const label=collaboratorDisplayName(unit,'source')||(id?id.slice(0,8):'');
+  identity.append(document.createTextNode('Agent'+(label?' · ':'')));
+  if(label)identity.append(id&&unit.agent_uuid_provenance==='native_ancestry'?collaboratorThreadLink(id,label,'Phiên agent gửi'):document.createTextNode(label));
   header.title='Phiên agent gửi'+(id?' · '+id:'');return header;
  }
  const title=collaboratorDisplayName(unit,'source')||(typeof unit.source_title==='string'&&unit.source_title.trim()?unit.source_title.trim().slice(0,400):id?id.slice(0,8):'không rõ');
  const kind={completed:'Hoàn tất',blocked:'Bị chặn',failed:'Thất bại',progress:'Tiến độ',question:'Câu hỏi'}[unit.worker_event_kind];
  const author=unit.author_provenance==='verified_bridge_projection_v1'&&['claude','codex'].includes(unit.author_app)&&typeof unit.author_id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(unit.author_id);
  if(!worker&&author){
-  const label=(unit.author_app==='claude'?'Claude':'Chat')+' · '+(typeof unit.author_title==='string'&&unit.author_title.trim()?unit.author_title.trim().slice(0,400):unit.author_id.slice(0,8));
+  identity.append(document.createTextNode((unit.author_app==='claude'?'Claude':'Chat')+' · '));
+  const label=typeof unit.author_title==='string'&&unit.author_title.trim()?unit.author_title.trim().slice(0,400):unit.author_id.slice(0,8);
   const name=node(unit.author_app==='codex'?'a':'span',label,'chat-collaborator-author');name.title=(unit.author_app==='claude'?'Phiên Claude':'Phiên Codex')+' · '+unit.author_id;
   if(unit.author_app==='codex'){name.href='#s='+unit.author_id;name.onclick=event=>{if(window.chatShell?.choose){event.preventDefault();window.chatShell.choose(unit.author_id);}};}
-  header.append(name);
-  if(id){const carrier=node('small',' · qua chat '+title,'chat-collaborator-transport');carrier.title='Chat chuyển tin · '+id;header.append(carrier);}
+  identity.append(name);
+  if(id){const carrier=node('small',' · qua chat '+title,'chat-collaborator-transport');carrier.title='Chat chuyển tin · '+id;identity.append(carrier);}
   return header;
  }
- if(!worker)header.append(document.createTextNode('Chat · '));
+ if(!worker)identity.append(document.createTextNode('Chat · '));
  const label=worker?'Worker '+(collaboratorDisplayName(unit,'source')||(id?id.slice(0,8):'không rõ')):title;
- if(id){const link=node('a',label,'chat-collaborator-link');link.href='#s='+id;link.title=(worker?'Phiên worker':'Chat chuyển tin')+' · '+title+' · '+id;link.onclick=event=>{event.stopPropagation();if(window.chatShell?.choose){event.preventDefault();window.chatShell.choose(id);}};header.append(link);}else header.append(document.createTextNode(label));
- if(worker&&kind)header.append(document.createTextNode(' · '+kind));
+ if(id){const link=node('a',label,'chat-collaborator-link');link.href='#s='+id;link.title=(worker?'Phiên worker':'Chat chuyển tin')+' · '+title+' · '+id;link.onclick=event=>{event.stopPropagation();if(window.chatShell?.choose){event.preventDefault();window.chatShell.choose(id);}};identity.append(link);}else identity.append(document.createTextNode(label));
+ if(worker&&kind)identity.append(document.createTextNode(' · '+kind));
  return header;
 }
 function rememberExpansion(details,key,onOpen){

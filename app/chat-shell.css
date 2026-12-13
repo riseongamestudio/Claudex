@@ -555,3 +555,25 @@ button:disabled{cursor:default}
 .chat-markdown .markdown-table tbody tr:nth-child(even){background:color-mix(in srgb,var(--surface) 40%,transparent)}
 .chat-markdown .markdown-table-wrap::-webkit-scrollbar{width:7px;height:7px}
 .chat-markdown .markdown-table-wrap::-webkit-scrollbar-thumb{background:var(--muted);border-radius:6px}
+
+/* One sidebar caption row; retain its options button and readable long labels. */
+.sidebar-caption>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sidebar-caption>.shell-icon{flex:none}
+
+/* Mirrored collaborator headers retain native text direction and plain surfaces. */
+.chat-message.collaborator.chat-outgoing{border-left:2px solid var(--border);border-right:0;padding-left:12px;padding-right:0;background:transparent}
+.chat-message.collaborator.chat-prompt{border-left:0;border-right:2px solid var(--border);padding-left:0;padding-right:12px;background:transparent}
+.chat-prompt-wrapper>div>.chat-message.collaborator.chat-prompt{padding-right:12px;border-right:2px solid var(--border)}
+.chat-collaborator-identity{min-width:0;flex:1;overflow-wrap:anywhere}
+.chat-collaborator-source{align-items:center;flex-wrap:nowrap!important}
+.chat-collaborator-source>.chat-collaborator-toggle{margin-left:0;margin-right:0}
+.chat-message.chat-prompt .chat-collaborator-source{flex-direction:row-reverse}
+.chat-message.chat-prompt .chat-collaborator-identity{text-align:right}
+.chat-message.chat-prompt .chat-collaborator-toggle[aria-expanded=false]>svg{transform:scaleX(-1)}
+.chat-collaborator-toggle>svg{display:block;margin:auto;width:16px;height:16px}
+.topbar-actions>.chat-search-toggle,.topbar-actions>.shell-status-button{width:34px;height:34px;min-height:34px;display:grid;place-items:center;padding:7px;flex:none;box-sizing:border-box}
+.topbar-actions>.chat-search-toggle svg,.topbar-actions>.shell-status-button svg{width:18px;height:18px;display:block}
+
+.app-content{position:relative}
+.shell-jump-bottom{position:absolute;right:22px;z-index:8;width:36px;height:36px;min-height:36px;display:grid;place-items:center;padding:8px;border:1px solid var(--border);border-radius:50%;background:var(--raised);color:var(--text);box-shadow:0 2px 8px #0003}
+.shell-jump-bottom>svg{display:block;width:18px;height:18px}.shell-jump-bottom[hidden]{display:none}
+.shell-jump-bottom:focus-visible{outline:2px solid var(--focus);outline-offset:2px}

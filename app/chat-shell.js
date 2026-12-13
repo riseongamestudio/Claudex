@@ -81,9 +81,18 @@
  const pairingLabel=document.createElement('span');pairingLabel.textContent='Ghép điện thoại';
  pairingCount.className='shell-pair-count';pairingCount.hidden=true;pairingCount.setAttribute('aria-hidden','true');
  pairingButton.replaceChildren(pairingLabel,pairingCount);
- const infoBody=document.createElement('dl');infoBody.className='shell-thread-information';const statusButton=by('shell-chat-info');statusButton.className='shell-status-button';statusButton.textContent='Trạng thái';statusButton.setAttribute('aria-label','Trạng thái hội thoại');statusButton.title='Trạng thái hội thoại';statusButton.setAttribute('aria-haspopup','dialog');statusButton.setAttribute('aria-controls','shell-agents-dialog');
+ const infoBody=document.createElement('dl');infoBody.className='shell-thread-information';const statusButton=by('shell-chat-info');statusButton.className='shell-status-button';statusButton.innerHTML='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>';statusButton.setAttribute('aria-label','Trạng thái hội thoại');statusButton.title='Trạng thái hội thoại';statusButton.setAttribute('aria-haspopup','dialog');statusButton.setAttribute('aria-controls','shell-agents-dialog');
  const chatSearchHost=document.createElement('div');chatSearchHost.className='shell-chat-search-host';document.querySelector('.app-header').after(chatSearchHost);
  const chatSearch=window.CockdexChatSearch?.mount({host:chatSearchHost,toggleHost:statusButton.parentElement,getThreadId:()=>activePage==='tasks'?selection:'',request:(path,parameters,signal)=>api(path,parameters,signal),onJump:args=>{if(args.thread_id!==selection||activePage!=='tasks')throw new Error('Chat đã thay đổi.');if(typeof window.jumpToChatSearchResult!=='function')throw new Error('Chưa tải được bộ mở ngữ cảnh tìm kiếm.');return window.jumpToChatSearchResult(args);},onError:()=>{}});
+ const jumpBottom=document.createElement('button');jumpBottom.type='button';jumpBottom.className='shell-jump-bottom';jumpBottom.hidden=true;jumpBottom.setAttribute('aria-label','Đến cuối hội thoại');jumpBottom.title='Đến cuối hội thoại';jumpBottom.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M5 13l7 7 7-7"/></svg>';content.append(jumpBottom);
+ let jumpFrame=0;
+ function jumpScrollport(){if((activePage!=='tasks'&&!overviewIsSplit())||!selection)return null;return window.monitorControl?.owns(selection)?by('controlled-detail')?.querySelector('.control-timeline'):by('detail')?.querySelector('.detail-scroll');}
+ function updateJumpBottom(){jumpFrame=0;const scroll=jumpScrollport(),away=scroll&&scroll.clientHeight>0&&(scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop>70||scroll.querySelector('.control-search-context'));setHidden(jumpBottom,!away);if(!away)return;const host=content.getBoundingClientRect(),rect=scroll.getBoundingClientRect();jumpBottom.style.top=Math.max(8,rect.bottom-host.top-48)+'px';}
+ function scheduleJumpBottom(){if(!jumpFrame)jumpFrame=requestAnimationFrame(updateJumpBottom);}
+ jumpBottom.onclick=()=>{let scroll=jumpScrollport();if(!scroll)return;scroll.querySelector('.control-search-return')?.click();scroll=jumpScrollport();if(!scroll)return;scroll._readingHistory=false;scroll.scrollTop=scroll.scrollHeight;scheduleJumpBottom();};
+ content.addEventListener('scroll',scheduleJumpBottom,{capture:true,passive:true});window.addEventListener('resize',scheduleJumpBottom);window.visualViewport?.addEventListener('resize',scheduleJumpBottom);
+ const jumpChanges=new MutationObserver(scheduleJumpBottom);jumpChanges.observe(content,{childList:true,subtree:true});
+ window.addEventListener('pagehide',()=>{jumpChanges.disconnect();if(jumpFrame)cancelAnimationFrame(jumpFrame);jumpFrame=0;},{once:true});
  function syncChatSearch(){const id=activePage==='tasks'?selection:'';chatSearch?.select(id);chatSearch?.setEnabled(validAgentId(id)&&window.monitorControl?.isAuthenticated?.()===true);}
  chatSearch?.setEnabled(false);window.addEventListener('monitor-auth-state',syncChatSearch);
  const agentMetadata=new Map(),agentCache=new Map(),agentRows=new Map();
@@ -485,10 +494,12 @@
  function renderList(){
   const list=by('collection'),wanted=new Set(),children=[],groups=new Map();
   for(const session of filteredSessions()){const name=sectionOf(session);if(!groups.has(name))groups.set(name,[]);groups.get(name).push(session);}
+  const combinedRecent=settings.group==='none'&&groups.size===1&&groups.has('Gần đây');
+  const caption=document.querySelector('.sidebar-caption>span');if(caption)setText(caption,combinedRecent?'Các cuộc trò chuyện · Gần đây':'Các cuộc trò chuyện');
   for(const [section,sessions]of groups){
    let heading=headings.get(section);
    if(!heading){heading=document.createElement('div');heading.className='chat-list-heading';heading.textContent=section;headings.set(section,heading);}
-   children.push(heading);
+   if(!combinedRecent)children.push(heading);
    for(const session of sessions){
     let row=rows.get(session.id);
     if(!row){
@@ -521,7 +532,7 @@
   setHidden(by('session-count'),true);
  }
  function renderHeader(){
-  const session=currentSession();
+  scheduleJumpBottom();const session=currentSession();
   const title=activePage==='overview'?'Tất cả phiên':activePage==='accounts'?'Tài khoản':activePage==='stats'?'Thống kê':session?sessionTitle(session):'Cockdex';
   setText(by('shell-chat-title'),title);
   setText(by('shell-chat-model'),activePage==='tasks'&&session?(session.model||''):'');
@@ -564,7 +575,7 @@
   const host=owned?by('controlled-detail'):by('readonly-detail'),key=selection+':'+owned;
   if(show&&mounted!==key&&window.monitorControl){mounted=key;window.monitorControl.embed(host,selection);}
   window.monitorControl?.syncTranscriptHost?.();
-  decorateComposer();
+  decorateComposer();scheduleJumpBottom();
  }
  const overviewButton=document.createElement('button');overviewButton.type='button';overviewButton.id='page-overview';overviewButton.className='nav-item';
  overviewButton.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Tất cả phiên</span>';

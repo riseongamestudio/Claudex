@@ -98,9 +98,67 @@
  const chatTools=el('div',undefined,'control-chat-tools');
  const commandHost=el('div',undefined,'control-command-host');let commandPalette;
  const selectedUI=(id,method,...args)=>{if(id!==selected)throw new Error('Chat đã thay đổi.');const handler=window.chatShell?.[method];if(typeof handler!=='function')throw new Error('Bảng điều khiển chưa sẵn sàng.');return handler(...args);};
+ let transcriptDialog;
+ function dismissTranscript(){
+  if(!transcriptDialog)return;
+  const current=transcriptDialog;transcriptDialog=null;
+  if(current.open)current.close?.();
+  current.remove();
+ }
+ function openTranscript(id,exportAll){
+  const thread=snapshot.threads.find(row=>row.id===id);
+  if(!authenticated||!opened||!thread||id!==selected)throw new Error('Chưa có nội dung từ chat đang mở.');
+  const rows=[];
+  for(const m of thread.messages||[]){
+   if(!['user','assistant'].includes(m.role)||m.kind==='collaborator'||m.automation||typeof m.text!=='string')continue;
+   const text=m.role==='assistant'&&typeof window.assistantDisplayText==='function'?window.assistantDisplayText(m.text,false):m.text;
+   if(text?.trim())rows.push({role:m.role,text});
+  }
+  const last=rows.findLast(row=>row.role==='assistant');
+  if(!exportAll&&!last)throw new Error('Chat chưa có câu trả lời để sao chép.');
+  if(!rows.length)throw new Error('Chưa có tin nhắn để xuất.');
+  dismissTranscript();
+  const title=exportAll?'Xuất đoạn chat đã tải':'Sao chép câu trả lời mới nhất';
+  const panel=transcriptDialog=el('dialog',undefined,'cc-dialog cc-transcript');
+  panel.setAttribute('aria-label',title);
+  const field=el('textarea'),actions=el('div',undefined,'cc-goal-actions'),status=el('div',undefined,'cc-note');
+  field.readOnly=true;field.setAttribute('aria-label','Nội dung đã chọn');status.setAttribute('role','status');
+  const value=exportAll?rows.map(row=>(row.role==='user'?'## Bạn':'## Codex')+'\n\n'+row.text).join('\n\n'):last.text;
+  field.value=value;
+  const valid=()=>panel===transcriptDialog&&opened&&authenticated&&selected===id;
+  const copy=button('Sao chép',async()=>{
+   if(!valid())return;
+   try{
+    if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(value);
+    else{field.focus();field.select();if(!document.execCommand?.('copy'))throw Error();}
+    status.textContent='Đã sao chép.';
+   }catch{if(valid()){field.focus();field.select();status.textContent='Chọn Sao chép trong menu văn bản để hoàn tất.';}}
+  });
+  if(exportAll&&typeof window.showSaveFilePicker==='function')actions.append(button('Lưu .md',async event=>{
+   if(!valid())return;
+   const trigger=event.currentTarget;trigger.disabled=true;
+   try{
+    const file=await window.showSaveFilePicker({suggestedName:'Cockdex.md',types:[{description:'Markdown',accept:{'text/markdown':['.md']}}]});
+    if(!valid())return;
+    const stream=await file.createWritable();
+    try{if(!valid())return await stream.abort();await stream.write(value);if(!valid())return await stream.abort();await stream.close();status.textContent='Đã lưu tệp.';}
+    catch(error){try{await stream.abort();}catch{}throw error;}
+   }catch(error){if(error.name!=='AbortError')status.textContent='Không lưu được tệp. Bạn có thể sao chép nội dung.';}
+   finally{trigger.disabled=false;}
+  }));
+  actions.append(copy,button('Đóng',dismissTranscript));
+  panel.append(el('h3',title));
+  if(exportAll)panel.append(el('p',rows.length+' tin nhắn của bạn và Codex đang được tải trong chat này. Chỉ xuất văn bản, bỏ qua tệp, agent và lệnh.','cc-note'));
+  panel.append(field,actions,status);
+  panel.onclose=()=>{if(panel===transcriptDialog)dismissTranscript();};
+  panel.onclick=event=>{if(event.target!==panel)return;const r=panel.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dismissTranscript();};
+  chatTools.querySelector('.cockdex-chat-controls').append(panel);
+  if(panel.showModal)panel.showModal();else panel.setAttribute('open','');
+  copy.focus();
+ }
  const nativeControls=window.CockdexChatControls?.mount({host:chatTools,getThreadId:()=>selected,
   request:(path,body)=>request(path.replace(/^\/api\/control\//,''),body),
-  onError:()=>{},ui:{openAgents:id=>selectedUI(id,'openThreadTools','agents'),openTimers:id=>selectedUI(id,'openThreadTools','timers'),openRequests:id=>selectedUI(id,'openThreadTools','requests'),openAccounts:id=>selectedUI(id,'openAccounts'),openResume:Object.assign((id,arg)=>selectedUI(id,'openResume',arg),{acceptsArguments:true}),openSettings:id=>selectedUI(id,'openSettings'),newChat:id=>{if(id!==selected)throw new Error('Chat đã thay đổi.');window.monitorControl.newChat();},attachFile:id=>{if(id!==selected)throw new Error('Chat đã thay đổi.');chooseAttachment(uploadInput);},openCommands:()=>commandPalette?commandPalette.open():Promise.reject(new Error('Bảng lệnh chưa tải được.'))}});
+  onError:()=>{},ui:{copyMessage:id=>openTranscript(id,false),exportTranscript:id=>openTranscript(id,true),openAgents:id=>selectedUI(id,'openThreadTools','agents'),openTimers:id=>selectedUI(id,'openThreadTools','timers'),openRequests:id=>selectedUI(id,'openThreadTools','requests'),openAccounts:id=>selectedUI(id,'openAccounts'),openResume:Object.assign((id,arg)=>selectedUI(id,'openResume',arg),{acceptsArguments:true}),openSettings:id=>selectedUI(id,'openSettings'),newChat:id=>{if(id!==selected)throw new Error('Chat đã thay đổi.');window.monitorControl.newChat();},attachFile:id=>{if(id!==selected)throw new Error('Chat đã thay đổi.');chooseAttachment(uploadInput);},openCommands:()=>commandPalette?commandPalette.open():Promise.reject(new Error('Bảng lệnh chưa tải được.'))}});
  commandPalette=window.CockdexCommandPalette?.mount({input,host:commandHost,getCommands:()=>nativeControls?.getCommands?.()||[],onChoose:async(command,text)=>{const id=selected,value=input.value;if(nativeCommandPending)throw new Error('Đang xử lý một lệnh khác.');if(selectedImages.length||selectedFiles.length||quoteDrafts.has(id))throw new Error('Lệnh chat không nhận ảnh, tệp hoặc trích dẫn.');nativeCommandPending=true;renderState();try{if(await nativeControls.intercept(text)){if(/^\s*\//.test(value)&&selected===id&&input.value===value){input.value='';input.style.height='auto';drafts.delete(id);}clientError='';}}finally{nativeCommandPending=false;renderState();}},onError:error=>{clientError=error.message;renderState();}});
  nativeControls?.setEnabled(false);
  input.oninput=()=>{drafts.set(selected,input.value);input.style.height='auto';const limit=Math.min(160,(window.visualViewport?.height||window.innerHeight)*.25);input.style.height=Math.min(limit,input.scrollHeight)+'px';if(document.activeElement===input){input.scrollTop=input.scrollHeight;input.scrollIntoView?.({block:'nearest',behavior:'auto'});}renderPrimaryAction();};
@@ -147,7 +205,7 @@
  }
  function parentChatLink(id,label='Mở chat cha'){const link=el('a',label);if(typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)){link.href='#s='+id;link.onclick=event=>{if(window.chatShell?.choose){event.preventDefault();window.chatShell.choose(id);}};}return link;}
  async function request(path,body,readController){const payload=body?JSON.stringify(body):undefined,limit=path==='upload'?UPLOAD_BODY_BYTES:MESSAGE_BODY_BYTES;if(payload&&new Blob([payload]).size>limit){const error=new Error('Nội dung gửi vượt khung truyền '+(limit/1024/1024)+' MiB. Giảm dung lượng nội dung/ảnh/tệp rồi thử lại.');error.status=413;throw error;}const controller=readController||new AbortController(),timeout=setTimeout(()=>controller.abort(),45000);try{const r=await fetch('/api/control/'+path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json','X-Monitor-CSRF':csrf}:{},body:payload,credentials:'same-origin',cache:'no-store',signal:controller.signal});const data=await r.json();if(!r.ok){const err=new Error(data.error||'Không thực hiện được');err.status=r.status;throw err;}return data;}finally{clearTimeout(timeout);}}
- function clearSession(){sessionGeneration++;authenticated=false;csrf='';nativeControls?.setEnabled(false);commandPalette?.setEnabled(false);clearSearchContext(false);window.dispatchEvent(new CustomEvent('monitor-auth-state'));}
+ function clearSession(){dismissTranscript();sessionGeneration++;authenticated=false;csrf='';nativeControls?.setEnabled(false);commandPalette?.setEnabled(false);clearSearchContext(false);window.dispatchEvent(new CustomEvent('monitor-auth-state'));}
  function requireSessionGeneration(generation){if(generation!==sessionGeneration)throw new Error('Phiên kết nối đã thay đổi. Thử lại thao tác.');}
  async function authenticate(code){const generation=sessionGeneration,result=await request('login',code?{code}:{});requireSessionGeneration(generation);csrf=result.csrf;authenticated=true;invalidate();}
  async function initialize(present=true){
@@ -225,6 +283,7 @@
  }
  function open(id='',key=''){previousFocus=document.activeElement;presentation='modal';dialogTitle('Điều khiển Codex');if(main.parentNode!==body)body.append(main);opened=true;invalidate();overlay.hidden=false;document.body.classList.add('modal-open');requestTarget=key;if(id)select(id);mode='';dialog.focus({preventScroll:true});if(authenticated)showIntent();else initialize();poll();}
  function close(){
+  dismissTranscript();
   const leaveCreateHistory=createHistory&&history.state?.cockpitNewChat;
   const leaveCreateLayer=modalIntent==='create'||mode==='create';
   const leavePair=modalIntent==='pair'||mode==='pair';
@@ -242,7 +301,7 @@
  window.addEventListener('popstate',()=>{if(createHistory&&!history.state?.cockpitNewChat)close();});
  function embed(host,id){embeddedHost=host;if(opened&&presentation==='modal'&&(mode==='pair'||modalIntent==='pair'))return;presentation='inline';opened=true;overlay.hidden=true;document.body.classList.remove('modal-open');if(main.parentNode!==host)host.replaceChildren(main);if(selected!==id)select(id);if(authenticated)showChat();else initialize();invalidate();poll();}
 
- function select(id){if(selected!==id){clearSearchContext(false);commandPalette?.close();cancelNativePaste();statePollController?.abort();externalSelectionEpoch++;drafts.set(selected,input.value);imageDrafts.set(selected,selectedImages);fileDrafts.set(selected,selectedFiles);selected=id;selectedImages=imageDrafts.get(id)||[];selectedFiles=fileDrafts.get(id)||[];renderAttachmentPreview();renderQuote();input.value=drafts.get(id)||'';input.style.height='auto';messageNodes.clear();requestNodes.clear();timeline.replaceChildren();invalidate();queued=true;}if(opened&&authenticated)showChat();const owned=snapshot.threads.find(item=>item.id===id);if(owned?.external&&owned.status==='disconnected')connectExternal(id);}
+ function select(id){if(selected!==id){dismissTranscript();clearSearchContext(false);commandPalette?.close();cancelNativePaste();statePollController?.abort();externalSelectionEpoch++;drafts.set(selected,input.value);imageDrafts.set(selected,selectedImages);fileDrafts.set(selected,selectedFiles);selected=id;selectedImages=imageDrafts.get(id)||[];selectedFiles=fileDrafts.get(id)||[];renderAttachmentPreview();renderQuote();input.value=drafts.get(id)||'';input.style.height='auto';messageNodes.clear();requestNodes.clear();timeline.replaceChildren();invalidate();queued=true;}if(opened&&authenticated)showChat();const owned=snapshot.threads.find(item=>item.id===id);if(owned?.external&&owned.status==='disconnected')connectExternal(id);}
  function showError(text){main.replaceChildren(el('div',text,'control-error'));}
  function deviceLabel(){
   const ua=navigator.userAgent||'',match=ua.match(/(?:Cockdex|CodexCockpit)Device\/([A-Za-z0-9_-]+)/);

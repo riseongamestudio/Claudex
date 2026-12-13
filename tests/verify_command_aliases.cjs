@@ -1,0 +1,19 @@
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),{JSDOM}=require('jsdom');
+const T='00000000-0000-0000-0000-000000000036';
+async function fixture(source,{newDisabled=false,callbacks=true}={}){
+ const dom=new JSDOM('<div id="host"></div>',{url:'http://fixture.invalid',runScripts:'outside-only'}),w=dom.window,calls=[],uiCalls=[];
+ w.eval(source);
+ const commands=[{name:'new',aliases:[],category:'ui',ui:'new',available:!newDisabled,reason:newDisabled?'Exact native new restriction':'',busy:'reject_active'},{name:'chat',aliases:[],category:'ui',ui:'new',available:!newDisabled},{name:'clear',aliases:[],category:'unavailable',available:false,reason:'Do not delete history implicitly'},...['pets','pet'].map(name=>({name,aliases:[],category:'unavailable',available:false,reason:'Other platform UI'})),{name:'resume',aliases:[],category:'ui',ui:'resume',available:true},{name:'archive',aliases:['save','save','BAD ALIAS'],category:'action',action:'archive',available:false,reason:'Exact native archive restriction'}];
+ const state={thread_id:T,epoch:'owner036',status:{type:'idle'},model:'native-model',effort:'low',observed:{},resume:{available:true,turn_id:'interrupted-turn',epoch:'owner036'}};
+ const api=w.CockdexChatControls.mount({host:w.document.getElementById('host'),getThreadId:()=>T,ui:callbacks?{newChat:(...args)=>uiCalls.push(['new',...args]),openSettings:(...args)=>uiCalls.push(['settings',...args]),openResume:(...args)=>uiCalls.push(['resume',...args])}:{},request:async(route,body)=>{calls.push({route,body});if(route.endsWith('/read'))return structuredClone(state);if(route.endsWith('/models'))return{thread_id:T,epoch:state.epoch,models:[{model:state.model,efforts:[{value:'low'}]}]};if(route.endsWith('/commands'))return{thread_id:T,epoch:state.epoch,commands};throw Error('No native actions permitted in alias fixture');}});await api.select(T);
+ return{api,calls,uiCalls,close(){api.dispose();w.close();}};
+}
+(async()=>{
+ const source=fs.readFileSync(path.join(__dirname,'../app/chat-controls.js'),'utf8'),f=await fixture(source);try{
+  const rows=await f.api.getCommands();assert(rows.find(r=>r.name==='new').aliases.includes('clear'));assert(rows.find(r=>r.name==='pets').aliases.includes('pet'));assert(!rows.some(r=>['clear','pet','chat'].includes(r.name)),'aliases appear once under canonical entries');assert.deepEqual(Array.from(rows.find(r=>r.name==='archive').aliases),['save']);
+  await f.api.intercept('/clear');await f.api.intercept('/pet');await f.api.intercept('/chat');await f.api.intercept('/resume');assert.deepEqual(f.uiCalls.map(c=>c[0]),['new','settings','new','resume']);assert(f.uiCalls.every(c=>c[1]===T));assert.equal(f.calls.filter(c=>c.route.endsWith('/action')).length,0,'alias and resume selection never trigger inference or Continue');await assert.rejects(f.api.intercept('/save'),/Exact native archive restriction/);
+ }finally{f.close();}
+ const restricted=await fixture(source,{newDisabled:true});try{const rows=await restricted.api.getCommands();assert.equal(rows.find(r=>r.name==='new').available,false);assert.equal(rows.find(r=>r.name==='new').reason,'Exact native new restriction');await assert.rejects(restricted.api.intercept('/clear'),/Exact native new restriction/);assert.equal(restricted.uiCalls.length,0);}finally{restricted.close();}
+ const missing=await fixture(source,{callbacks:false});try{await assert.rejects(missing.api.intercept('/clear'));await assert.rejects(missing.api.intercept('/pet'));assert.equal(missing.uiCalls.length,0);}finally{missing.close();}
+ console.log('PASS command aliases loaded backend catalog: canonical alias merge/dedup, one entry per alias, native denial preserved, exact local callback, no native action/inference/Continue');
+})().catch(error=>{console.error(error);process.exitCode=1;});

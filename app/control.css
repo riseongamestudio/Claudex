@@ -74,3 +74,4 @@
 @media(max-width:760px){.control-agent-parent-route{padding-right:12px;padding-left:12px}}
 .control-command-host{position:relative;flex:none;width:min(var(--conversation-width,800px),calc(100% - 24px));height:0;margin:0 auto;min-width:0;z-index:20}
 .control-search-context{flex:none;min-width:0;width:100%}.control-search-return{position:sticky;top:0;z-index:2;margin:0 0 12px;padding:7px 12px;background:var(--surface);border:1px solid var(--border);border-radius:7px;color:var(--text);font:inherit;font-size:12px}
+.cockdex-chat-controls .cc-transcript textarea{display:block;width:100%;height:clamp(110px,36dvh,380px);padding:12px;box-sizing:border-box;color:inherit;background:transparent;border:1px solid var(--border,#64748b);border-radius:8px;resize:vertical;font:inherit;line-height:1.5;overflow-wrap:anywhere;white-space:pre-wrap}

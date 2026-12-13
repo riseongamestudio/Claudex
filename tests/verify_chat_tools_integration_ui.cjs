@@ -22,6 +22,27 @@ const tick=()=>new Promise(r=>setTimeout(r,30));
  await tick();w.chatShell.update({now:Date.now()/1000,accounts:[],sessions:[{id,title:'Fixture tools',cwd:'D:/Fixture',status:'idle',last_activity:Date.now()/1000}]});w.chatShell.choose(id);await tick();await tick();
  const d=w.document,input=d.querySelector('#controlled-detail .control-composer textarea');assert(input);
  assert.equal(d.querySelectorAll('.chat-search-toggle').length,1);assert(d.querySelector('.topbar-actions>.chat-search-toggle'),'search belongs to the existing chat toolbar');
+ const copied=[],saved=[];
+ Object.defineProperty(w.navigator,'clipboard',{value:{writeText:async value=>copied.push(value)}});
+ w.showSaveFilePicker=async()=>({createWritable:async()=>({write:async value=>saved.push(value),close:async()=>{}})});
+ async function openTextCommand(name){
+  input.value='/'+name;input.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();await tick();
+  const row=[...d.querySelectorAll('.command-palette-list button')].find(b=>b.querySelector('strong').textContent==='/'+name);
+  assert(row&&!row.disabled);row.click();await tick();await tick();
+  const panel=d.querySelector('.cc-transcript[open]');assert(panel);return panel;
+ }
+ const preview=await openTextCommand('copy');
+ assert.equal(preview.querySelector('textarea').value,'Live current text');assert.deepEqual(copied,[]);
+ preview.querySelector('button').click();await tick();assert.deepEqual(copied,['Live current text']);
+ preview.querySelector('button:last-child').click();assert(!d.querySelector('.cc-transcript'));
+ state.threads[0].messages.push({id:'tool',role:'tool',text:'private output'},{id:'test-user',role:'user',text:'User message'},{id:'test-agent',role:'assistant',kind:'collaborator',text:'Peer event'});
+ state.version++;d.dispatchEvent(new w.Event('visibilitychange'));await tick();
+ const download=await openTextCommand('export');assert.deepEqual(saved,[]);
+ download.querySelector('button').click();await tick();
+ assert.deepEqual(saved,['## Codex\n\nLive current text\n\n## Bạn\n\nUser message']);
+ download.dispatchEvent(new w.MouseEvent('click',{clientX:500}));assert(!d.querySelector('.cc-transcript'));
+ state.threads[0].messages.splice(1);state.version++;d.dispatchEvent(new w.Event('visibilitychange'));await tick();
+ assert.equal(writes.length,0);
  input.value='/agents';input.dispatchEvent(new w.Event('input',{bubbles:true}));await tick();await tick();const option=[...d.querySelectorAll('.command-palette-list button')].find(b=>b.querySelector('strong').textContent==='/agents');assert(option);option.click();await tick();await tick();assert(d.getElementById('shell-agents-dialog').open);assert.equal(input.value,'');assert.equal(writes.length,0,'a UI command never falls through to send or native mutation');
  d.querySelector('[aria-label="Đóng trạng thái hội thoại"]').click();await tick();
  input.value='Keep unsent draft';input.dispatchEvent(new w.Event('input',{bubbles:true}));d.querySelector('#controlled-detail [aria-label="Lệnh /"]').click();await tick();const manual=[...d.querySelectorAll('.command-palette-list button')].find(b=>b.querySelector('strong').textContent==='/agents');manual.click();await tick();await tick();assert.equal(input.value,'Keep unsent draft','manual UI commands never consume an ordinary draft');d.querySelector('[aria-label="Đóng trạng thái hội thoại"]').click();await tick();const fragment=d.createDocumentFragment(),old=d.createElement('article');old.textContent='Historical context match';fragment.append(old);w.monitorControl.showSearchContext(id,fragment);assert.equal(input.value,'Keep unsent draft');assert(d.querySelector('.control-search-context').contains(old));assert.throws(()=>w.monitorControl.showSearchContext(other,d.createDocumentFragment()),/không khớp/);

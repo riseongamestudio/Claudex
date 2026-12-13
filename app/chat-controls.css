@@ -40,3 +40,14 @@
 .cockdex-chat-controls .cc-picker-button>svg{flex:none;width:12px;height:12px}
 .cockdex-chat-controls .cc-picker-description{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5}
 @media(max-width:600px){.cockdex-chat-controls .cc-picker-button{min-height:32px}}
+.cockdex-chat-controls .cc-tier-form{font-size:14px;line-height:1.45;overflow-wrap:anywhere}
+.cockdex-chat-controls .cc-tier-form fieldset{display:grid;gap:8px;min-width:0;border:0;margin:0;padding:0}
+.cockdex-chat-controls .cc-tier-form legend{font-weight:600;max-width:100%;padding:0 0 8px}
+.cockdex-chat-controls .cc-tier-form .cc-note{font-size:13px;margin:6px 0 10px}
+.cockdex-chat-controls .cc-tier-form .cc-note:empty{display:none}
+.cockdex-chat-controls .cc-tier-option{display:flex;gap:10px;align-items:center;min-height:44px;padding:9px 12px;box-sizing:border-box;border:1px solid var(--border,#39465b);border-radius:9px;cursor:pointer}
+.cockdex-chat-controls .cc-tier-option input{flex:none;margin:0;accent-color:var(--accent,#60a5fa);width:18px;height:18px;padding:0}
+.cockdex-chat-controls .cc-tier-option:has(:checked){border-color:var(--accent,#60a5fa);background:color-mix(in srgb,var(--accent,#60a5fa) 9%,transparent)}
+.cockdex-chat-controls .cc-tier-option small{display:block;color:var(--muted,#94a3b8);font-size:13px;white-space:pre-wrap}
+.cockdex-chat-controls .cc-tier-form button{width:100%;min-height:44px;margin-bottom:10px;font-weight:600}
+.cockdex-chat-controls .cc-tier-form button:enabled{border-color:var(--accent,#60a5fa);color:var(--accent,#60a5fa)}
