@@ -601,10 +601,14 @@ function questionScrollAnchor(scroll){
  }
  return null;
 }
-function saveScroll(scroll){
+function saveScroll(scroll,prepend=true){
  if(!scroll)return null;
+ // Unknown callers retain prepend-safe capture. Normal updates explicitly
+ // opt out: bottom-follow restoration never consumes a transcript anchor.
+ const saved={top:scroll.scrollTop,height:scroll.scrollHeight,follow:followsEnd(scroll),question:questionScrollAnchor(scroll)};
+ if(saved.follow&&!prepend&&!saved.question)return saved;
  const top=scroll.getBoundingClientRect().top,anchor=[...scroll.querySelectorAll('[data-unit-key]')].find(el=>el.getBoundingClientRect().bottom>top+1);
- return {top:scroll.scrollTop,height:scroll.scrollHeight,follow:followsEnd(scroll),key:anchor?.dataset.unitKey,y:anchor?anchor.getBoundingClientRect().top-top:0,question:questionScrollAnchor(scroll)};
+ return {...saved,key:anchor?.dataset.unitKey,y:anchor?anchor.getBoundingClientRect().top-top:0};
 }
 function restoreScroll(scroll,saved,prepend=false){
  if(!saved)return;
@@ -622,8 +626,15 @@ function restoreScroll(scroll,saved,prepend=false){
  if(Math.abs(scroll.scrollTop-target)>.5)scroll.scrollTop=target;
 }
 function syncChildren(parent,children){
- const wanted=new Set(children);for(const child of [...parent.children])if(!wanted.has(child))child.remove();
- children.forEach((child,i)=>{if(parent.children[i]!==child){if(parent.moveBefore&&child.isConnected&&parent.isConnected)parent.moveBefore(child,parent.children[i]||null);else parent.insertBefore(child,parent.children[i]||null);}});
+ // Walk siblings instead of repeatedly indexing a live HTMLCollection. Most
+ // refreshes retain this exact order and must not mutate or detach any nodes.
+ let cursor=parent.firstElementChild,ordered=true;
+ for(const child of children){if(child!==cursor){ordered=false;break;}cursor=cursor.nextElementSibling;}
+ if(ordered&&!cursor)return;
+ const wanted=new Set(children);
+ for(let child=parent.firstElementChild;child;){const next=child.nextElementSibling;if(!wanted.has(child))child.remove();child=next;}
+ cursor=parent.firstElementChild;
+ for(const child of children){if(child===cursor){cursor=cursor.nextElementSibling;continue;}if(parent.moveBefore&&child.isConnected&&parent.isConnected)parent.moveBefore(child,cursor);else parent.insertBefore(child,cursor);}
 }
 // Reconcile metadata in place. Unchanged refreshes must not detach hover/focus
 // targets, restart controls, or invalidate layout throughout every chat card.
@@ -649,7 +660,7 @@ function syncTranscript(parent,units,sessionId,scope,prefix=[]){
  if(wheelProtected(parent)&&wheelTarget.classList.contains('activity-output'))return;
  const previous=parent._unitNodes||new Map(),next=new Map(),children=[...prefix],lastSequence=Math.max(0,...[...previous.values()].map(v=>Number(v.unit?.sequence)||0));
  for(const unit of units){const key=unit.kind+':'+unitKey(unit),signature=JSON.stringify(unit),old=previous.get(key);
-  const el=old?.signature===signature?old.el:renderUnit(unit,sessionId,scope);el.dataset.unitKey=key;
+  const el=old?.signature===signature?old.el:renderUnit(unit,sessionId,scope);if(el.dataset.unitKey!==key)el.dataset.unitKey=key;
   if(!old&&previous.size&&Number(unit.sequence)>lastSequence&&parent.isConnected)animateNode(el,[{opacity:0,transform:'translateY(5px)'},{opacity:1,transform:'translateY(0)'}],{duration:220});
   if(old?.unit?.pending_count&&!unit.pending_count)animateNode(el.querySelector('.activity-status'),[{opacity:.3,transform:'scale(.9)'},{opacity:1,transform:'scale(1)'}],{duration:200});
   next.set(key,{el,signature,unit});children.push(el);
@@ -757,7 +768,7 @@ function cardFor(s){
  }
  const medium=settings.density==='medium';
  record.nextTranscriptKey=cardTranscriptKey(s,record);
- const oldFeed=record.root.querySelector('.feed'),changed=record.transcriptKey!==record.nextTranscriptKey,measurement=record.frameMeasurement,saved=measurement?measurement.saved:changed?saveScroll(oldFeed):null,top=measurement?measurement.top:changed?(oldFeed?.scrollTop||0):(record.top||0),follow=measurement?measurement.follow:changed?followsEnd(oldFeed):record.follow;
+ const oldFeed=record.root.querySelector('.feed'),changed=record.transcriptKey!==record.nextTranscriptKey,measurement=record.frameMeasurement,saved=measurement?measurement.saved:changed?saveScroll(oldFeed,!!record.prependingOlder):null,top=measurement?measurement.top:changed?(oldFeed?.scrollTop||0):(record.top||0),follow=measurement?measurement.follow:changed?followsEnd(oldFeed):record.follow;
  const root=node('div');root.className='card '+settings.density+' status-'+s.status+(s.status!=='running'?' finished':'');root.title=s.title+'\n'+(s.cwd||'')+'\n'+s.id;root.setAttribute('aria-label',s.title+' · '+(labels[s.status]||s.status));
  const title=node('div',undefined,'card-title');title.append(node('i',undefined,'dot '+s.status),node('span',sessionTitle(s)),node('small',s.requestLabel||labels[s.status]||s.status,'status-badge '+(s.requestLabel?'waiting':s.status)));
  if(s.status==='loading'){
@@ -860,7 +871,7 @@ function renderCollection(data,targetCollection=null){
  for(const session of sessions){const record=cards.get(session.id);if(!record?.feed?.isConnected)continue;
   const next=cardTranscriptKey(session,record);
   const changed=record.transcriptKey!==next;
-  record.frameMeasurement={saved:changed?saveScroll(record.feed):null,top:changed?record.feed.scrollTop:record.top,follow:changed?followsEnd(record.feed):record.follow};record.deferGeometryRestore=true;measured.push(record);
+  record.frameMeasurement={saved:changed?saveScroll(record.feed,!!record.prependingOlder):null,top:changed?record.feed.scrollTop:record.top,follow:changed?followsEnd(record.feed):record.follow};record.deferGeometryRestore=true;measured.push(record);
  }
  groups.forEach((g,index)=>{
   liveGroups.add(g.key);let record=groupNodes.get(g.key);
@@ -958,7 +969,7 @@ function renderDetail(data,view){
  window.monitorControl?.observeMessages?.(data.session.id,data.user_messages||data.history_entries||data.timeline||[]);
  if(view.historyId!==data.session.id){view.history=null;view.historyId=data.session.id;view.historyBefore=0;view.lastEntries=0;}
  const version=JSON.stringify(data.history_version);if(data.history_entries){if(!view.history||view.historyId!==data.session.id||view.historyVersion!==version||data.entries_seen<(view.lastEntries||0)){view.history=new Map();view.historyBefore=data.history_before;view.historyId=data.session.id;view.historyVersion=version;}for(const entry of data.history_entries)view.history.set(entry.sequence,entry);view.lastEntries=data.entries_seen;}
- view.data=data;const signature=JSON.stringify(data)+':'+(view.history?.size||0)+':'+view.historyBefore;if(view.signature===signature){fillHistoryGaps(view);return;}view.signature=signature;const prev=view.scrollSessionId===data.session.id?view.root.querySelector('.detail-scroll'):null,saved=saveScroll(prev);
+ view.data=data;const signature=JSON.stringify(data)+':'+(view.history?.size||0)+':'+view.historyBefore;if(view.signature===signature){fillHistoryGaps(view);return;}view.signature=signature;const prev=view.scrollSessionId===data.session.id?view.root.querySelector('.detail-scroll'):null,saved=saveScroll(prev,!!view.prependingOlder);
  const s=data.session,state=detailState(s.id),head=node('div',undefined,'detail-head');head.append(node('h2',s.title),node('div',s.cwd||'Không rõ thư mục làm việc','detail-info'),node('div',s.id,'detail-info'));
  const chips=node('div',undefined,'chips');for(const v of [labels[s.status],s.model,...(s.accounts||[]),num(s.tokens)+' token',num(s.errors)+' lỗi'].filter(Boolean)){const chip=node('span',v,'chip');chip.title=s.account_titles?.[v]||v;chips.append(chip);}head.append(chips);const controlButton=node('button','Điều khiển','control-open');controlButton.onclick=()=>window.monitorControl?.open(s.id);head.append(controlButton);
  const scroll=prev||node('div',undefined,'detail-scroll'),nextTimeline=buildTimeline(data,scroll,view),timeline=prev?.querySelector(':scope > .chat-feed')||node('div',undefined,'chat-feed');

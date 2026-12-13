@@ -124,6 +124,24 @@ trial does not establish immediate exterior-close timing. Status was not tested
 natively in this bounded trial. Both dialog variants still have focused DOM
 regressions and independent source review. Evidence: `work/native-dialog027/`.
 
+### Shared transcript performance (028)
+
+A further proactive audit reproduced repeated unchanged attributes and live DOM
+collection indexing during transcript reconciliation. The028 delta avoids those
+writes/indexing and skips unused transcript geometry only for a bottom-following
+update without prepend or an anchored question. Reading/prepending history and
+question anchoring keep the exact linear fallback; hidden units prevent assuming
+a globally monotonic geometry sequence. Loaded history is not reduced.
+
+Focused tests preserve all5,000 loaded units with zero unchanged DOM mutations,
+zero unit rectangle reads on the bottom-follow fast path, keyed node ordering,
+focus/selection and the12 existing pending-question scenarios. Independent review
+also compared605 old/new reconciliation combinations without order differences.
+These are host/JSDOM measurements, not Android input-to-paint latency evidence.
+Native video/trace was not run because the proposed diagnostic's guest-process
+ownership and clock correlation were not yet adequate; both peer slots were
+released before any recording/trace started.
+
 Physical/OEM push, changed network topology, physical tray compositor timing,
 available original approval variants, timer execution state and automatic
 future Claude publication remain explicit verification boundaries. They are not
