@@ -79,8 +79,77 @@ were different page/data/load conditions, not an acceptance benchmark for028.
 Neither the earlier transcript optimization nor a renderer cause is established
 by that comparison. Evidence: `work/native-fresh028/`.
 
-The next useful measurement must correlate production-page event/JS work with
-actual changed frames, or reproduce the delay in a source-equivalent isolated
-page. Repeating uninstrumented taps cannot by itself identify the cause. This
-work is separate from API36.1/provider159 gray-WebView investigation and current
-worker-provider compatibility.
+## Passive hooks on the actual production page
+
+The test-only `PageInputProbeInstrumentation` targets the installed,
+nondebuggable production025 APK. A separate invocation-local test package was
+signed with the existing release certificate; the production APK, its signing
+configuration and the older test package were not replaced. The runner uses
+the existing notification route to this diagnostic's own chat, then installs
+passive capture/bubble listeners, a bounded long-task observer and rAF markers.
+It records numeric clocks, fixed target labels, state flags and geometry only.
+It does not record conversation text, URLs, authentication or paired identity.
+No app event handler or DOM style is patched.
+
+Ownership is fenced by the original document/origin, the exact Root route
+(`s || control`) and a per-invocation stamp. Event/task arrays are capped at64,
+the report at64KiB, evaluations at3s, observation at30s and the invocation at60s.
+Cleanup removes only the owned listeners, observer, rAF callbacks and namespace.
+Target coordinates are unavailable while offscreen or while an ancestor's
+animation is active; the external driver performs all three physical taps.
+
+The first attempt stopped before Settings input because its button was still
+offscreen during the drawer animation. Scoped cleanup then force-stopped the
+owned target to remove uncertain hooks. Its `Process crashed` instrumentation
+message is cleanup-induced evidence, not an independently observed product
+crash. This attempt is incomplete and excluded: `work/page-input028/`.
+
+Two subsequent trials completed with different fixed observation cadences:
+
+| Measurement | 200ms observation | 6000ms observation |
+|---|---|---|
+|Initial DOM node count|1287|1246|
+|Sidebar click capture to bubble|16.3ms|9.4ms|
+|Settings click capture to bubble|85.3ms|75.8ms|
+|Backdrop click capture to bubble|9.7ms|7.9ms|
+|Pointer timestamp to capture, sidebar/Settings/backdrop|10.0/18.6/13.7ms|8.7/89.2/14.1ms|
+|Observed long tasks|79/51/98ms|100/89ms|
+|Settings first changing capture|787–1028ms|915–1220ms|
+|Settings settled capture|1110–1429ms|1302–1665ms|
+|First captured absence after backdrop tap|793–1219ms|469–841ms|
+
+Click intervals use the page's own performance clock and include synchronous
+listeners plus probe overhead; they are not isolated handler CPU measurements.
+Settings is already open at click bubble and closed at backdrop click bubble.
+Capture windows use only host time relative to the corresponding tap-command
+start. The two domains must not be subtracted to invent a JS-to-pixel duration.
+rAF callbacks likewise do not establish pixel commit.
+
+Both receipts report completion, confirmed hook cleanup, the unique test package
+absent, and byte-identical production/older-test APKs before and after. The
+ordinary Activity was reopened after each run. In the200ms case, later close
+captures show Android HOME after `Instrumentation.finish(0)` ended its target;
+these frames are not evidence of a product crash or extended close latency.
+Final separate readback after the6000ms run shows the ordinary All Sessions UI
+and no unique test package.
+
+The live data/node count differed between trials, and peer load, page evaluation
+and sequential screenshots remain confounds. Lower-frequency observation did
+not expose a3–4s JavaScript blockage in this pair of observations. It neither
+proves the earlier delay's cause nor establishes that production responsiveness
+has been fixed. No production change or Android release resulted from this
+diagnostic. Evidence: `work/page-input028-{settled,slowpoll}/result.json`,
+`work/page-input028-poll-comparison.json` and `work/page-input028-final.png`.
+Independent review verified both sets of27 PNG digests and timing arithmetic.
+It caught and corrected the derived comparison's backdrop label: a final false
+open flag is a successful true-to-false state change, not an unchanged state.
+The slow driver's inherited `observer_effect` text still says200ms in its raw
+receipt; the invocation and runner report establish6000ms. This discrepancy is
+annotated in the derived comparison without rewriting the original evidence.
+The event timestamp-to-capture delta is not a measured native dispatcher queue.
+
+The remaining useful boundary is layout/frame production, composition and
+capture under a source-equivalent page/load. Repeating the same tap trials or
+shipping a speculative redraw/layer workaround would not identify that cause.
+This remains separate from API36.1/provider159 gray-WebView investigation and
+current worker-provider compatibility.

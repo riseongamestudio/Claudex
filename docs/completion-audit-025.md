@@ -179,3 +179,16 @@ Physical/OEM push, changed network topology, physical tray compositor timing,
 available original approval variants, timer execution state and automatic
 future Claude publication remain explicit verification boundaries. They are not
 all confirmed product failures or reasons to restart working chats.
+
+The actual production page was subsequently observed through a separate,
+same-certificate test-only instrumentation package, without replacing025 or
+patching app handlers/styles. Completed200ms and6000ms observation trials saw
+Settings state change by click bubble within85.3/75.8ms; native screenshots first
+showed the changed dialog at787–1028/915–1220ms. These use separate clocks and
+are not a JS-to-pixel calculation. Both trials confirmed owned-hook cleanup,
+unique test removal and unchanged production/older-test APK hashes. A prior
+offscreen-target attempt was excluded, and HOME after instrumentation finish
+was not classified as a product crash. Different live DOM/load and probe effects
+prevent a causal or general latency claim. The original3–4s observation remains
+unresolved; no speculative renderer fix or new Android release is claimed.
+Methodology, exact limits and artifacts are in the input investigation above.
