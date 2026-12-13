@@ -1,13 +1,17 @@
 # Cockdex maintainer status
 
-Published baseline: [Windows and Android0.1.25](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.25),
+Current published versions: [Windows0.1.26](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.26)
+and [Android0.1.25](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.25).
+The published025 baseline has
 source tag `b8021b10d907aa5eb40df05b83fd519572d18e01`. All three public assets
 were downloaded without credentials and their hashes matched the release
 manifest. Legacy Android016/023 update checks offer025. The overall development
 goal remains active; a release does not certify every historical requirement.
 
-Windows026 source adds prompt open-window exit feedback and readable native
-agent report bodies, without changing Android025 or the live Desktop Relay.
+Windows026 is installed and adds prompt open-window exit feedback and readable
+native agent report bodies, without changing Android025 or the live Desktop Relay.
+Its two public assets were independently downloaded and hash-verified; installed
+legacy phone update requests still correctly select Android025.
 See [026 notes](release-0.1.26.md) and the [refreshed025 requirement audit](completion-audit-025.md).
 
 ## Verified in this release

@@ -19,6 +19,12 @@ async answers work after the coordinated lifecycle025 Relay reopen. The final
 backend-only update preserved eight protected worker/Relay/identity hashes and
 did not restart Codex. Optional worker-host ingress remains OFF.
 
+Subsequent [Windows026](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.26)
+is also published, installed and independently downloaded/hash-verified. Android
+stays025; the actual update API selects both platforms independently.026 contains
+the two subsequent presentation fixes described below without replacing the
+live Relay or independent worker binaries.
+
 Evidence: `work/release025-public/public-verified.json`,
 `work/release025-final/installed.json`,
 `work/lifecycle-helper-025/live-owner-verified.json`, and
@@ -42,7 +48,7 @@ Evidence: `work/release025-public/public-verified.json`,
 | G22: retain requirements after compact/restart | Original613-record audit, later G26–G34 entries and this refreshed matrix remain tracked. Operational continuity is private, outside release inputs. No stale READY or restart instruction is reused. |
 | G25: exact Back destination/filter/scroll and coherent navigation | Historical Android/Windows navigation and025 actual API34 Back-to-list/filters passed. Native Retry recovers authenticated base origin; same-origin fragment preservation and late callback ordering have focused JVM tests only. |
 | G26: correct update discovery and distribution | Public025 asset/hash/legacy API plus actual023 button offer passed. Root installed the real public PC backend. Physical OPPO025 installation is not asserted from emulator or API evidence. |
-| G27/G33/G34: one Status panel; agents, view/sort/operations, timers, requests | Shared view/sort/filter and parent-routed Send/Stop were implemented and actually exercised. Status header consolidation is installed. The panel capture had zero projected timers; panel/layout proof is separate from a populated live timer entry. Automation request/answer content projection has separate original-record proof. |
+| G27/G33/G34: one Status panel; agents, view/sort/operations, timers, requests | Shared view/sort/filter and parent-routed Send/Stop were implemented and actually exercised. Status header consolidation is installed. A later actual025 API34 navigation to ABook Status→Timers displayed two real existing schedules without creating/changing timers; the earlier empty-panel capture is no longer the only UI evidence. Dates remain calculated schedule metadata, not proof of execution. Automation request/answer content projection has separate original-record proof. |
 | G28/G30 and ordinary long messages: named/folded incoming text; no hidden lost user content | Actual incoming history expansion and safe exact transport labels passed. Long ordinary user/assistant/quote content has lazy-full-message fixture coverage; it is not closed solely by an incoming-collaborator screenshot. Native agent header presentation is improved in the post025 candidate below. |
 | G31: genuine registered CLI callback, active delivery, idle wake, durable UUID/receipts | Earlier actual active/idle and same-WAL lifecycle pilots remain historical facts. Current provider replay is incompatible and optional ingress is OFF. Experimental semantic context APIs alone do not establish compatible active/idle admission. Preserve WAL/registrations/uncertain receipts; no replay, retarget, invented namespace or human disguise. Current compatibility gates are explicit at the top of both worker runbooks. |
 
@@ -66,14 +72,15 @@ repair, so no such repair is claimed.
   The narrow026 source fix passed focused cancel/error/IPC tests and independent
   review. An isolated real WebView2 run hid a loading document before simulated
   two-second cleanup and restored the same process/draft without reloading.
-  The published025 binary does not contain that subsequent fix.
+  The published026 binary contains this fix;025 is retained unchanged.
 - **Native agent report presentation:** a post025 renderer change removes only
   an exact engine envelope matching current native author/recipient metadata.
   It keeps raw records and actual payload unchanged. Independent review caught
   and resolved stale provenance surviving full-message cache withdrawal. This
-  candidate change has focused UI/regression proof, not a public026/runtime claim.
+  change is in public026 and has focused UI/regression proof. A populated native
+  agent report presentation still requires a separate actual UI observation.
 
 Physical/OEM push, changed network topology, physical tray compositor timing,
-available original approval variants, populated timer runtime and automatic
+available original approval variants, timer execution state and automatic
 future Claude publication remain explicit verification boundaries. They are not
 all confirmed product failures or reasons to restart working chats.
