@@ -142,6 +142,15 @@ Native video/trace was not run because the proposed diagnostic's guest-process
 ownership and clock correlation were not yet adequate; both peer slots were
 released before any recording/trace started.
 
+[Windows028](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.28)
+is published and installed; the served index matches the reviewed source.
+All21 UI suites, focused pending-question/full-message cases, frozen backend
+and isolated native WebView2 checks passed. Unauthenticated public downloads
+matched both asset digests and the updater selects Windows028/Android025
+independently. Eight independent Relay/helper/identity files were unchanged;
+Codex was not restarted. The verified temporary install rollback was removed.
+Evidence: `work/release028-public/{installed,public-verified,validation-summary}.json`.
+
 Physical/OEM push, changed network topology, physical tray compositor timing,
 available original approval variants, timer execution state and automatic
 future Claude publication remain explicit verification boundaries. They are not
