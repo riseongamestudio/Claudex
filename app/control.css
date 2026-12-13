@@ -39,15 +39,19 @@
 .control-request .form-field input[type=checkbox]{flex:none;min-width:16px;min-height:16px}
 .chat-collaborator-source{color:var(--muted);font-size:11px;line-height:1.5;margin-bottom:6px}
 .chat-message.collaborator{border-left:2px solid var(--border);padding-left:12px}
-.chat-message.chat-prompt{align-self:flex-end;margin-left:auto;max-width:88%;min-width:0;padding:10px 16px;border:0;border-radius:18px;background:var(--bubble);text-align:left}
-.chat-prompt-wrapper{align-self:flex-end;margin-left:auto;max-width:88%;min-width:0;padding:10px 16px;border-radius:18px;background:var(--bubble)}
+.chat-message.chat-prompt{align-self:flex-end;margin-left:auto;max-width:88%;min-width:0;padding:0;border:0;border-radius:0;background:transparent;text-align:left}
+.chat-prompt-wrapper{align-self:flex-end;margin-left:auto;max-width:88%;min-width:0;padding:0;border-radius:0;background:transparent}
 .chat-prompt-wrapper>div>.chat-message.chat-prompt{margin:0;max-width:none;padding:0;background:transparent}
 .chat-collaborator-delivery{font-size:10px;white-space:normal;color:var(--muted)}
 .chat-message.chat-prompt .chat-collaborator-source{flex-wrap:wrap;white-space:normal}
 .chat-message .chat-images,.chat-message .control-outgoing-images,.control-message .control-outgoing-images{justify-content:center}
 .control-message.control-typed-message{white-space:normal;padding:0;background:none;max-width:100%;align-self:stretch}
 .chat-collaborator-source{display:flex;align-items:baseline;gap:4px;min-width:0;white-space:nowrap}.chat-collaborator-source a{display:inline-block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;text-decoration:none;border-bottom:1px solid color-mix(in srgb,var(--muted) 45%,transparent)}.chat-collaborator-source a:hover{text-decoration:underline}.chat-collaborator-source a:focus-visible{outline:2px solid var(--focus);outline-offset:3px;border-radius:2px}
-.chat-collaborator-body.collaborator-clamped{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;max-height:5.1em;overflow:hidden}.chat-message.collaborator>.more-button{margin-top:5px}
+.chat-collaborator-body.collaborator-clamped{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;max-height:3.4em;overflow:hidden}
+.chat-collaborator-body:not(.collaborator-clamped){display:block;max-height:none;overflow:visible;-webkit-line-clamp:unset}
+.chat-collaborator-body pre{max-height:none;overflow:visible;white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-collaborator-source>.chat-collaborator-toggle{flex:none;align-self:center;margin:0 0 0 auto;width:28px;height:28px;min-height:28px;min-width:28px;padding:0;font-size:18px;line-height:1;border:0;border-radius:6px;background:transparent;color:var(--muted)}
+.chat-collaborator-source>.chat-collaborator-toggle:hover{background:var(--surface);color:var(--text)}
 
 .control-attachment>button.control-attachment-open{display:block;flex:none;width:64px;height:64px;min-height:64px;padding:0;border:0;border-radius:6px;background:transparent;cursor:zoom-in}.control-attachment-open:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 
@@ -64,3 +68,9 @@
 .control-request:not(.collapsed)>.control-request-body{padding-top:0}
 .control-request:not(.collapsed) .control-request-content>:first-child:is(p,pre),.control-request:not(.collapsed) .control-request-content>:first-child>legend{padding-inline-end:40px;min-height:36px}
 .control-request-chevron svg{display:block;width:20px;height:20px}
+.control-agent-parent-route{flex:none;min-width:0;margin:0;padding:2px 18px;color:var(--muted);font-size:11px;line-height:1.4;text-align:left}
+.control-agent-parent-route a{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle;color:inherit;text-decoration:none}
+.control-agent-parent-route a:hover{text-decoration:underline}.control-agent-parent-route a:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:3px}
+@media(max-width:760px){.control-agent-parent-route{padding-right:12px;padding-left:12px}}
+.control-command-host{position:relative;flex:none;width:min(var(--conversation-width,800px),calc(100% - 24px));height:0;margin:0 auto;min-width:0;z-index:20}
+.control-search-context{flex:none;min-width:0;width:100%}.control-search-return{position:sticky;top:0;z-index:2;margin:0 0 12px;padding:7px 12px;background:var(--surface);border:1px solid var(--border);border-radius:7px;color:var(--text);font:inherit;font-size:12px}

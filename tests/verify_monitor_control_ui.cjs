@@ -38,7 +38,7 @@ async function additionalChecks(){
  const input=host.querySelector('.control-composer textarea'),form=host.querySelector('.control-composer'),send=host.querySelector('button[type=submit]');input.value='Do it';form.dispatchEvent(new view.Event('submit',{cancelable:true,bubbles:true}));await tick();assert.equal(send.disabled,true);
  state.version++;view.document.dispatchEvent(new view.Event('visibilitychange'));await tick();assert.equal(send.disabled,true,'poll cannot re-enable an in-flight send');
  form.dispatchEvent(new view.Event('submit',{cancelable:true,bubbles:true}));await tick();assert.equal(posts.filter(p=>p.action==='send').length,1,'duplicate submit while waiting makes no new write');
- releasePost();await tick();assert.equal(input.value,'');assert.equal(send.disabled,false);
+ releasePost();await tick();assert.equal(input.value,'');assert.equal(send.disabled,true,'empty idle draft keeps Send disabled after acknowledgement');
  let releaseGet;getGate=new Promise(resolve=>releaseGet=resolve);view.document.dispatchEvent(new view.Event('visibilitychange'));await tick();
  view.monitorControl.embed(host,tidB);state.threads[1].messages=[{id:'b-message',role:'assistant',text:'B only'}];state.version++;
  releaseGet();await tick();await tick();assert.equal(host.querySelector('[data-message=live]'),null,'prior chat response cannot render in new chat');assert.equal(host.querySelector('[data-message=b-message]').textContent,'B only','chat switch refetches even when old poll was in flight');

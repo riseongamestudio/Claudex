@@ -17,7 +17,10 @@
  const setAttribute=(node,name,value)=>{if(node.getAttribute(name)!==value)node.setAttribute(name,value);};
  const setHidden=(node,value)=>{if(node.hidden!==value)node.hidden=value;};
  const setClass=(node,value)=>{if(node.className!==value)node.className=value;};
- const dialogBackdropClick=(event,dialog)=>{if(event.target!==dialog)return false;const box=dialog.getBoundingClientRect();return event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom;};
+ const backdropStarts=new WeakSet();
+ const outsideDialog=(event,dialog)=>{if(event.target!==dialog)return false;const box=dialog.getBoundingClientRect();return event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom;};
+ const watchBackdrop=dialog=>{dialog.addEventListener('pointerdown',event=>{backdropStarts.delete(dialog);if(event.isPrimary!==false&&event.button===0&&outsideDialog(event,dialog))backdropStarts.add(dialog);});dialog.addEventListener('pointercancel',()=>backdropStarts.delete(dialog));dialog.addEventListener('close',()=>backdropStarts.delete(dialog));};
+ const dialogBackdropClick=(event,dialog)=>{const started=backdropStarts.has(dialog);backdropStarts.delete(dialog);return started&&event.button===0&&outsideDialog(event,dialog);};
  function initializeBrand(){
   const name='Cockdex';
   const brand=document.querySelector('.sidebar-brand strong'),welcome=document.querySelector('.shell-welcome h2');
@@ -79,6 +82,10 @@
  pairingCount.className='shell-pair-count';pairingCount.hidden=true;pairingCount.setAttribute('aria-hidden','true');
  pairingButton.replaceChildren(pairingLabel,pairingCount);
  const infoBody=document.createElement('dl');infoBody.className='shell-thread-information';const statusButton=by('shell-chat-info');statusButton.className='shell-status-button';statusButton.textContent='Trạng thái';statusButton.setAttribute('aria-label','Trạng thái hội thoại');statusButton.title='Trạng thái hội thoại';statusButton.setAttribute('aria-haspopup','dialog');statusButton.setAttribute('aria-controls','shell-agents-dialog');
+ const chatSearchHost=document.createElement('div');chatSearchHost.className='shell-chat-search-host';document.querySelector('.app-header').after(chatSearchHost);
+ const chatSearch=window.CockdexChatSearch?.mount({host:chatSearchHost,toggleHost:statusButton.parentElement,getThreadId:()=>activePage==='tasks'?selection:'',request:(path,parameters,signal)=>api(path,parameters,signal),onJump:args=>{if(args.thread_id!==selection||activePage!=='tasks')throw new Error('Chat đã thay đổi.');if(typeof window.jumpToChatSearchResult!=='function')throw new Error('Chưa tải được bộ mở ngữ cảnh tìm kiếm.');return window.jumpToChatSearchResult(args);},onError:()=>{}});
+ function syncChatSearch(){const id=activePage==='tasks'?selection:'';chatSearch?.select(id);chatSearch?.setEnabled(validAgentId(id)&&window.monitorControl?.isAuthenticated?.()===true);}
+ chatSearch?.setEnabled(false);window.addEventListener('monitor-auth-state',syncChatSearch);
  const agentMetadata=new Map(),agentCache=new Map(),agentRows=new Map();
  let toolsWindow='',agentThread='',agentState=null,agentBusy=false,agentError='',agentTimer,agentAbort,agentGeneration=0;
  const agentButton=document.createElement('button');agentButton.type='button';
@@ -93,12 +100,16 @@
  const agentPanel=document.createElement('section');agentPanel.id='shell-agent-panel';agentPanel.setAttribute('role','tabpanel');agentPanel.append(agentStatus,agentList,agentRetry);
  const timerPanel=document.createElement('section');timerPanel.id='shell-timer-panel';timerPanel.setAttribute('role','tabpanel');
  const requestPanel=document.createElement('section');requestPanel.id='shell-request-panel';requestPanel.setAttribute('role','tabpanel');
- const infoPanel=document.createElement('section');infoPanel.id='shell-info-panel';infoPanel.setAttribute('role','tabpanel');infoPanel.append(infoBody);
+ const infoPanel=document.createElement('section');infoPanel.id='shell-info-panel';infoPanel.setAttribute('role','tabpanel');
+ const infoAgentActions=document.createElement('div');infoAgentActions.className='shell-agent-info-actions';infoAgentActions.hidden=true;
+ const infoAgentStop=document.createElement('button');infoAgentStop.type='button';infoAgentStop.textContent='Yêu cầu dừng agent';infoAgentStop.title='Gửi yêu cầu qua chat cha để dùng công cụ phối hợp; chưa xác nhận agent đã dừng.';
+ const infoAgentStopNotice=document.createElement('p');infoAgentStopNotice.className='settings-note';infoAgentStopNotice.setAttribute('role','status');infoAgentActions.append(infoAgentStop,infoAgentStopNotice);infoPanel.append(infoBody,infoAgentActions);
+ infoAgentStop.onclick=async()=>{const id=selection,state=window.monitorControl?.agentStopState?.();if(state?.thread_id!==id||!state.available||state.disabled)return;const pending=window.monitorControl.requestAgentStop();renderThreadInfo();try{await pending;}finally{if(selection===id)renderThreadInfo();}};
  const toolButtons={},toolTabs={},toolPanels={info:infoPanel,agents:agentPanel,timers:timerPanel,requests:requestPanel};let actionTab='info',actionReturn=statusButton;
  for(const [key,label]of [['info','Thông tin'],['agents','Agent'],['timers','Hẹn giờ'],['requests','Yêu cầu']]){
   const tab=key==='agents'?agentButton:document.createElement('button');tab.type='button';tab.id='shell-action-tab-'+key;tab.textContent=label;tab.setAttribute('role','tab');tab.setAttribute('aria-controls',toolPanels[key].id);toolPanels[key].setAttribute('aria-labelledby',tab.id);tab.onclick=()=>selectActionTab(key);actionTabs.append(tab);toolTabs[key]=toolButtons[key]=tab;
  }
- agentDialog.append(agentHead,actionTabs,infoPanel,agentPanel,timerPanel,requestPanel);document.body.append(agentDialog);
+ agentDialog.append(agentHead,actionTabs,infoPanel,agentPanel,timerPanel,requestPanel);document.body.append(agentDialog);watchBackdrop(agentDialog);watchBackdrop(updatesDialog);
  const timerStatus=document.createElement('p');timerStatus.className='settings-note';timerStatus.setAttribute('role','status');const timerList=document.createElement('div');timerList.className='shell-timer-list';const timerRetry=document.createElement('button');timerRetry.type='button';timerRetry.className='settings-check';timerRetry.textContent='Làm mới';timerPanel.append(timerStatus,timerList,timerRetry);
  const requestStatus=document.createElement('p');requestStatus.className='settings-note';requestStatus.setAttribute('role','status');const requestBody=document.createElement('div');requestBody.className='shell-request-history';const requestRetry=document.createElement('button');requestRetry.type='button';requestRetry.className='settings-check';requestRetry.textContent='Làm mới';requestPanel.append(requestStatus,requestBody,requestRetry);
  let timerState=null,timerBusy=false,timerError='',timerGeneration=0,timerAbort,requestData=null,requestBusy=false,requestError='',requestGeneration=0,requestAbort;const requestView={id:'',data:null,offset:0,signature:''};requestView.onRequestStart=()=>{requestBusy=true;requestError='';renderThreadTools();};requestView.onRequestDone=data=>{requestData=data;requestBusy=false;renderThreadTools();};requestView.onRequestError=error=>{requestError=error.message;requestBusy=false;renderThreadTools();};
@@ -148,7 +159,7 @@
  function changeAgentOption(key,value){if(agentPreferences[key]===value)return;agentPreferences[key]=value;saveAgentOptions();renderAgents();}
  function agentStatusGroup(row){return({completed:'done',errored:'error',pending_init:'running',loading:'running',shutdown:'closed',archived:'closed',not_found:'unknown'})[row.status]|| (agentStatusValues.includes(row.status)?row.status:'unknown');}
  function orderedAgentRows(){
-  const all=agentState?.agents||[],byId=new Map(all.map(row=>[row.id,row])),query=agentPreferences.search.trim().toLocaleLowerCase('vi'),matches=new Set(all.filter(row=>(!agentPreferences.status||agentStatusGroup(row)===agentPreferences.status)&&(!query||[agentLabel(row),row.agent_path,row.role].filter(Boolean).join(' ').toLocaleLowerCase('vi').includes(query))).map(row=>row.id)),included=new Set(matches);
+  const all=agentState?.agents||[],byId=new Map(all.map(row=>[row.id,row])),query=agentPreferences.search.trim().toLocaleLowerCase('vi'),matches=new Set(all.filter(row=>(!agentPreferences.status||agentStatusGroup(row)===agentPreferences.status)&&(!query||[agentLabel(row),row.role].filter(Boolean).join(' ').toLocaleLowerCase('vi').includes(query))).map(row=>row.id)),included=new Set(matches);
   for(const id of matches){let parent=byId.get(id)?.parent_id;const seen=new Set([id]);while(byId.has(parent)&&!seen.has(parent)){seen.add(parent);included.add(parent);parent=byId.get(parent).parent_id;}}
   const groups=new Map();for(const row of all){const key=byId.has(row.parent_id)?row.parent_id:'';if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row);}
   const compare=(a,b)=>{const field=row=>agentPreferences.sort==='status'?(agentLabels[row.status]||agentLabels.unknown):agentLabel(row);const result=field(a).localeCompare(field(b),'vi',{numeric:true,sensitivity:'base'})||agentLabel(a).localeCompare(agentLabel(b),'vi',{numeric:true,sensitivity:'base'})||a.id.localeCompare(b.id);return agentPreferences.direction==='asc'?result:-result;};
@@ -156,7 +167,7 @@
   return{rows,matches,total:all.length};
  }
  const agentLabels={running:'Đang chạy',idle:'Chờ tin nhắn',loading:'Đang tải',disconnected:'Mất kết nối',waiting:'Cần xử lý',done:'Hoàn thành',completed:'Hoàn thành',stopped:'Đã dừng',errored:'Lỗi',error:'Lỗi',closed:'Đã đóng',shutdown:'Đã đóng',archived:'Đã lưu trữ',unknown:'Chưa rõ trạng thái',pending_init:'Đang khởi tạo',not_found:'Không tìm thấy'};
- function agentLabel(row){return String(row.name||row.title||row.agent_path||'Agent').slice(0,400);}
+ function agentLabel(row){const native=Object.hasOwn(row,'native_name'),name=native?row.native_name:row.name||row.title;return typeof name==='string'&&name.trim()&&!/^\/root(?:\/|$)/.test(name.trim())&&(native||name.trim()!==String(row.agent_path||'').split('/').at(-1))?name.trim().slice(0,400):'Agent';}
  function rememberAgent(row){agentMetadata.set(row.id,{...agentMetadata.get(row.id),...row,title:agentLabel(row)});while(agentMetadata.size>256)agentMetadata.delete(agentMetadata.keys().next().value);}
  function currentSession(){const metadata=agentMetadata.get(selection);return known.find(row=>row.id===selection)||(metadata?{...selectedSession,...metadata}:selectedSession);}
  function renderAgents(){
@@ -173,7 +184,7 @@
    let item=agentRows.get(row.id);
    if(!item){item=document.createElement('button');item.type='button';item.className='shell-agent-row';item.dataset.agent=row.id;const name=document.createElement('strong'),status=document.createElement('span'),path=document.createElement('small');item.append(name,status,path);agentRows.set(row.id,item);}
    item.onclick=()=>{rememberAgent(row);choose(row.id);if(agentDialog.open)closeAgents();};if(item.classList.contains('is-filter-context')===ordered.matches.has(row.id))item.classList.toggle('is-filter-context',!ordered.matches.has(row.id));if(agentList.children[index]!==item){if(agentList.moveBefore&&item.isConnected)agentList.moveBefore(item,agentList.children[index]||null);else agentList.insertBefore(item,agentList.children[index]||null);}
-   setText(item.children[0],agentLabel(row));setText(item.children[1],agentLabels[row.status]||agentLabels.unknown);setText(item.children[2],[row.agent_path,row.role].filter(Boolean).join(' · '));setHidden(item.children[2],!row.agent_path&&!row.role);setAttribute(item,'title',row.title||agentLabel(row));const depth=String(Math.max(0,Math.min(7,(Number(row.depth)||1)-1)));if(item.style.getPropertyValue('--agent-depth')!==depth)item.style.setProperty('--agent-depth',depth);
+   setText(item.children[0],agentLabel(row));setText(item.children[1],agentLabels[row.status]||agentLabels.unknown);setText(item.children[2],row.role||'');setHidden(item.children[2],!row.role);setAttribute(item,'title',agentLabel(row));const depth=String(Math.max(0,Math.min(7,(Number(row.depth)||1)-1)));if(item.style.getPropertyValue('--agent-depth')!==depth)item.style.setProperty('--agent-depth',depth);
   }
   const shown=new Set(ordered.rows.map(row=>row.id));for(const[id,item]of agentRows){if(!shown.has(id))item.remove();if(!wanted.has(id))agentRows.delete(id);}if(agentState?.agents.length&&!ordered.matches.size)setText(agentStatus,'Không có agent khớp bộ lọc.');
  }
@@ -519,7 +530,7 @@
   const terminal=['failed','blocked','cancelled'].includes(session?.status),showOutcome=activePage==='tasks'&&terminal;
   setHidden(turnNotice,!showOutcome);
   if(showOutcome){setAttribute(turnNotice,'data-state',session.status);setText(turnNoticeTitle,({failed:'Lượt chạy gặp lỗi',blocked:'Lượt chạy bị chặn',cancelled:'Lượt chạy đã huỷ'})[session.status]);setText(turnNoticeReason,session.turn_error?.message||'');setText(turnNoticeCode,session.turn_error?.code||'');setHidden(turnNoticeReason,!session.turn_error?.message);setHidden(turnNoticeCode,!session.turn_error?.code);}
-  syncAgents();renderAgents();
+  syncAgents();renderAgents();syncChatSearch();
  }
  function decorateComposer(){
   const session=currentSession();
@@ -656,6 +667,7 @@
   for(const [name,value]of [['Tên',sessionTitle(session)],['Thư mục làm việc',session.cwd],['Model',session.model],['Trạng thái',session.requestLabel||labels[session.status]]]){
    if(!value)continue;const term=document.createElement('dt'),description=document.createElement('dd');term.textContent=name;description.textContent=value;infoBody.append(term,description);
   }
+  const state=window.monitorControl?.agentStopState?.(),available=state?.thread_id===selection&&state.available;setHidden(infoAgentActions,!available);infoAgentStop.disabled=!available||state.disabled;setText(infoAgentStopNotice,({sending:'Đang gửi yêu cầu tới chat cha…',routed:'Chat cha đã nhận yêu cầu; chưa xác nhận agent đã dừng.',uncertain:'Chưa xác định kết quả; không gửi lại tự động.',failed:'Chưa gửi được yêu cầu.'})[state?.state]||'');
  }
  setAttribute(by('sidebar-open'),'aria-controls','app-sidebar');
  searchRegion.id='sidebar-search-region';setAttribute(by('shell-search'),'aria-controls',searchRegion.id);
@@ -885,7 +897,7 @@
  }
  settings.view='split';settings.density='compact';if(!Object.hasOwn(savedToolbar,'status'))settings.status='all';
  for(const key of ['view','group','status','density'])by(key).value=settings[key];
- window.chatShell={update,select,detailRendered,requestDetail,choose,overviewIsSplit,selectedContext:()=>{const session=activePage==='tasks'?currentSession():null;return session?.cwd?{cwd:session.cwd,project:session.project||''}:null;}};
+ window.chatShell={update,select,detailRendered,requestDetail,choose,overviewIsSplit,openThreadTools:key=>{if(!Object.hasOwn(toolPanels,key))throw new Error('Bảng hội thoại không tồn tại.');return openThreadTools(key);},openAccounts:()=>setPage('accounts'),openSettings:()=>updatesButton.click(),openResume:(argument='')=>{const id=String(argument).trim();if(!id)return searchBox(true,true);if(!validAgentId(id)||!known.some(row=>row.id===id)&&!agentMetadata.has(id))throw new Error('Chỉ mở UUID của hội thoại hiện có trong danh sách đã tải.');return choose(id);},selectedContext:()=>{const session=activePage==='tasks'?currentSession():null;return session?.cwd?{cwd:session.cwd,project:session.project||''}:null;}};
  initializeBrand();
  searchBox(!!settings.search,false);
  if(window.monitorControl)control=window.monitorControl.getState();rebuildKnown();breakpoint();

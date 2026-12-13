@@ -8,6 +8,7 @@ import html
 import hashlib
 import json
 import re
+from collections import OrderedDict
 
 MAX_ENVELOPE_CHARS = 2 * 1024 * 1024
 _UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
@@ -21,6 +22,9 @@ COLLABORATOR_FIELDS = ('source_thread_id', 'target_thread_id', 'target_title', '
     'native_item_id',
     'recipient_thread_id', 'message_id', 'native_text_sha256', 'agent_author', 'agent_recipient',
     'message_source', 'worker_event_id', 'worker_event_kind', 'worker_registration_id', 'worker_payload_hash')
+DISPLAY_NAME_FIELDS = ('source_display_name', 'source_display_name_provenance',
+                       'target_display_name', 'target_display_name_provenance')
+COLLABORATOR_FIELDS += DISPLAY_NAME_FIELDS
 
 
 def _json_object(value):
@@ -130,10 +134,12 @@ class NativeAgentLinks:
     graphs produce no UUID link; neither titles nor message prose repair them.
     """
     def __init__(self, provider):
-        self.provider, self.metadata, self.graphs = provider, {}, {}
+        self.provider, self.metadata, self.graphs = provider, OrderedDict(), {}
 
     def _meta(self, identifier):
         if identifier not in self.metadata:
+            if len(self.metadata) >= 4096:
+                return None
             self.metadata[identifier] = self.provider.metadata(identifier)
         return self.metadata[identifier]
 
@@ -149,6 +155,8 @@ class NativeAgentLinks:
                 return None
         root = row['id']
         if root not in self.graphs:
+            if len(self.graphs) >= 256:
+                return None
             graph = self.provider.snapshot(root)
             if not graph or graph.get('truncated'):
                 self.graphs[root] = None
@@ -163,6 +171,9 @@ class NativeAgentLinks:
     def enrich(self, entry):
         if entry.get('message_source') != 'native_agent':
             return entry
+        # Names are presentation metadata, re-derived on every projection so a
+        # rename or withdrawn ancestry can never leave a stale human identity.
+        entry = {key: value for key, value in entry.items() if key not in DISPLAY_NAME_FIELDS}
         if entry.get('agent_uuid_provenance') == 'native_ancestry':
             stale = {'target_thread_id', 'agent_uuid_provenance', 'target_title'}
             if entry.get('direction') == 'outgoing':
@@ -187,7 +198,7 @@ class NativeAgentLinks:
         if outgoing:
             candidates = [recipient] if isinstance(recipient, str) and recipient.startswith('/') else [own_paths[0] + '/' + str(recipient)]
             resolved = {identifier for path in candidates for identifier in paths.get(path, ())}
-            extra = {'agent_author': own_paths[0]}
+            extra = {'agent_author': own_paths[0], 'source_thread_id': owner}
             if len(resolved) == 1:
                 extra.update(target_thread_id=next(iter(resolved)), recipient_thread_id=next(iter(resolved)),
                              agent_recipient=candidates[0], agent_uuid_provenance='native_ancestry')
@@ -197,8 +208,45 @@ class NativeAgentLinks:
         authors = paths.get(entry.get('agent_author'), set())
         if len(authors) != 1:
             return entry
-        return {**entry, 'source_thread_id': next(iter(authors)), 'target_thread_id': owner,
+        return {**entry, 'source_thread_id': next(iter(authors)), 'target_thread_id': owner, 'recipient_thread_id': owner,
                 'agent_uuid_provenance': 'native_ancestry'}
+
+    def display_names(self, entry, titles):
+        """Human labels only for UUIDs verified by this projection's ancestry.
+
+        Reuse the per-projection bounded UUID cache above; repeated messages do
+        not cause per-message SQLite reads. AgentThreads refreshes native names
+        independently of rollout/history caches. A path-derived fallback in
+        metadata['name'] is deliberately not evidence of a native nickname.
+        """
+        if (entry.get('message_source') != 'native_agent'
+                or entry.get('agent_uuid_provenance') != 'native_ancestry'):
+            return entry
+        labels = {}
+        for side in ('source', 'target'):
+            identifier = entry.get(side + '_thread_id')
+            if not isinstance(identifier, str) or not re.fullmatch(_UUID, identifier):
+                continue
+            try:
+                meta = self._meta(identifier)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if not isinstance(meta, dict) or meta.get('id') != identifier:
+                continue
+            if meta.get('is_agent'):
+                label, provenance = meta.get('native_name'), 'native_ancestry_name'
+            else:
+                label, provenance = titles.get(identifier) or meta.get('title'), 'chat_title'
+                if label == identifier[:8]:
+                    label = meta.get('title')
+            if not isinstance(label, str):
+                continue
+            label = re.sub(r'\s+', ' ', label.replace('\0', '')).strip()[:400]
+            if not label or label.startswith('/') or label == identifier[:8]:
+                continue
+            labels[side + '_display_name'] = label
+            labels[side + '_display_name_provenance'] = provenance
+        return {**entry, **labels} if labels else entry
 
 
 def project_control_item(item, owner):

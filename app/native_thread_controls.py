@@ -8,8 +8,10 @@ from collections import OrderedDict
 import copy
 import hashlib
 import json
+import re
 import threading
 import uuid
+from native_command_registry import ACTION_FIELDS, CATALOGS, command_descriptors, read_catalog
 
 
 def _uuid(value):
@@ -100,8 +102,70 @@ class NativeThreadControls:
         return {'thread_id': target, 'epoch': self.owner.epoch,
                 'status': copy.deepcopy(thread.get('status')), 'model': thread.get('model'),
                 'effort': thread.get('reasoningEffort'), 'model_provider': thread.get('modelProvider'),
+                'cwd': thread.get('cwd'), 'name': thread.get('name') or thread.get('title'),
                 'goal': copy.deepcopy(value), 'observed': observed,
+                'resume': self._resume_state(target, thread, value),
                 'transport': 'desktop-owner-native', 'context_is_lifetime_total': False}
+
+    def _resume_state(self, target, thread=None, goal='unread'):
+        """Native Desktop's retry eligibility, from bounded public reads only."""
+        result = {'available': False, 'reason': 'unavailable', 'turn_id': None, 'epoch': self.owner.epoch}
+        if getattr(self.owner, 'commands_verified', False) is not True:
+            return {**result, 'reason': 'protocol_unverified'}
+        try:
+            thread = thread if thread is not None else self._thread(target)
+            status = thread.get('status', {}).get('type')
+            if status != 'idle':
+                return {**result, 'reason': 'active' if status == 'active' else 'not_loaded'}
+            if goal == 'unread':
+                value = self.owner.call_owner('thread/goal/get', {'threadId': target})
+                if not isinstance(value, dict) or 'goal' not in value:
+                    return result
+                goal = value['goal']
+            if goal is not None:
+                if not isinstance(goal, dict) or goal.get('threadId') != target:
+                    return result
+                if goal.get('status') != 'complete':
+                    return {**result, 'reason': 'goal_active'}
+            page = self.owner.call_owner('thread/turns/list', {'threadId': target, 'limit': 1,
+                'sortDirection': 'desc', 'itemsView': 'summary'})
+            rows = page.get('data') if isinstance(page, dict) else None
+            if not isinstance(rows, list) or len(rows) > 1:
+                return result
+            if not rows:
+                return {**result, 'reason': 'no_interrupted_turn'}
+            turn = rows[0]
+            if (not isinstance(turn, dict) or not isinstance(turn.get('id'), str)
+                    or not 1 <= len(turn['id']) <= 256 or '\0' in turn['id']):
+                return result
+            result['turn_id'] = turn['id']
+            state, error = turn.get('status'), turn.get('error')
+            if state == 'interrupted':
+                result.update(available=True, reason='interrupted')
+            elif state == 'failed' and isinstance(error, dict):
+                code = error.get('codexErrorInfo')
+                retryable = isinstance(code, str) and code in {
+                    'serverOverloaded', 'policyCapacityUnavailable', 'internalServerError'}
+                if isinstance(code, dict) and len(code) == 1:
+                    retryable = bool(set(code) & {'httpConnectionFailed', 'responseStreamConnectionFailed',
+                                                 'responseStreamDisconnected', 'responseTooManyFailedAttempts'})
+                if code == 'other' and isinstance(error.get('message'), str):
+                    message = error['message'][:8000]
+                    retryable = (not re.search(r'\b(?:usage|quota|rate[\s_-]+limit(?:s|ed|ing)?|billing|credits?)\b', message, re.I)
+                        and bool(re.search(r"\bmodel\s+is\s+temporarily\s+unavailable\b|^stream\s+disconnected\s+before\s+completion:\s*we['\u2019]re\s+currently\s+processing\s+too\s+many\s+requests\b", message, re.I)))
+                result.update(available=bool(retryable), reason='retryable_failure' if retryable else 'failure_not_retryable')
+                if isinstance(code, str) and code in {'usageLimitExceeded', 'rateLimitExceeded', 'apiKeySpendLimitExceeded', 'projectSpendLimitExceeded', 'organizationSpendLimitExceeded'}:
+                    result.update(available=False, reason='usage_limit')
+            else:
+                result['reason'] = 'no_interrupted_turn'
+            # Public turn/start has no compare-and-swap parameter. This is the
+            # same fresh idle precheck used by Desktop, never a CAS guarantee.
+            final_status = self._thread(target).get('status', {}).get('type')
+            if final_status != 'idle':
+                result.update(available=False, reason='active' if final_status == 'active' else 'not_loaded')
+        except Exception:
+            result.update(available=False, reason='unavailable')
+        return result
 
     def models(self, body):
         target = self._bind(body)
@@ -125,6 +189,39 @@ class NativeThreadControls:
         return {'thread_id': target, 'epoch': self.owner.epoch, 'models': models,
                 'next_cursor': result.get('nextCursor')}
 
+    def commands(self, body):
+        target = self._bind(body)
+        if set(body) != {'epoch', 'thread_id'}:
+            raise self.error('Tham số danh sách lệnh không hợp lệ.', 400)
+        thread = self._thread(target)
+        descriptors = command_descriptors(thread.get('status', {}).get('type') == 'active')
+        if getattr(self.owner, 'commands_verified', False) is not True:
+            descriptors = [{**row, 'available': False, 'reason': 'Kết nối chưa xác minh giao thức danh mục lệnh.'}
+                           for row in descriptors]
+        return {'thread_id': target, 'epoch': self.owner.epoch, 'protocol': 2, 'commands': descriptors}
+
+    def query(self, body):
+        target = self._bind(body)
+        if getattr(self.owner, 'commands_verified', False) is not True:
+            raise self.error('Kết nối chưa xác minh giao thức danh mục lệnh.', 409)
+        if (set(body) - {'epoch', 'thread_id', 'catalog', 'cursor', 'limit'}
+                or not isinstance(body.get('catalog'), str) or body['catalog'] not in CATALOGS):
+            raise self.error('Danh mục lệnh không hợp lệ.', 400)
+        limit, cursor = body.get('limit', 25), body.get('cursor')
+        if (type(limit) is not int or not 1 <= limit <= 50
+                or cursor is not None and (not isinstance(cursor, str) or not 1 <= len(cursor) <= 4096 or '\0' in cursor)):
+            raise self.error('Tham số phân trang không hợp lệ.', 400)
+        if (body['catalog'] not in {'permissions', 'mcp', 'apps', 'terminals'} and cursor is not None
+                and not re.fullmatch(r'offset:[0-9]{1,5}', cursor)):
+            raise self.error('Cursor của danh mục cục bộ không hợp lệ.', 400)
+        thread = self._thread(target)
+        try:
+            items, next_cursor = read_catalog(self.owner, thread, body['catalog'], cursor, limit)
+        except (ValueError, TypeError, KeyError, OverflowError):
+            raise self.error('Danh mục native chưa trả dữ liệu hợp lệ trong giới hạn.', 502) from None
+        return {'thread_id': target, 'epoch': self.owner.epoch, 'catalog': body['catalog'],
+                'items': items, 'next_cursor': next_cursor}
+
     def mutate(self, body):
         """No retries after a write. The caller also keeps a durable dispatch ledger."""
         target = self._bind(body)
@@ -135,12 +232,45 @@ class NativeThreadControls:
         if body.get('user_action') is not True:
             raise self.error('Thao tác này cần xuất phát từ lựa chọn của người dùng.', 400)
         action = body.get('action')
+        if not isinstance(action, str):
+            raise self.error('Lệnh điều khiển chat không hợp lệ.', 400)
+        if action not in {'compact', 'configure', 'goal_set', 'goal_clear'} and getattr(self.owner, 'commands_verified', False) is not True:
+            raise self.error('Kết nối chưa xác minh giao thức lệnh mới.', 409)
         allowed = {'epoch', 'thread_id', 'operation_id', 'user_action', 'action'}
-        allowed |= {'objective', 'status', 'token_budget'} if action == 'goal_set' else set()
-        allowed |= {'model', 'effort'} if action == 'configure' else set()
-        if set(body) - allowed or action not in {'compact', 'goal_set', 'goal_clear', 'configure'}:
+        allowed |= ACTION_FIELDS.get(action, set())
+        if set(body) - allowed or action not in ACTION_FIELDS:
             raise self.error('Lệnh điều khiển chat không hợp lệ.', 400)
         params = {'threadId': target}
+        if action == 'resume_interrupted':
+            expected_turn = body.get('expected_turn_id')
+            if not isinstance(expected_turn, str) or not 1 <= len(expected_turn) <= 256 or '\0' in expected_turn:
+                raise self.error('Thiếu ID lượt bị gián đoạn đã quan sát.', 400)
+            params.update(input=[], turnTrigger='resume_interrupted_task')
+        if action in {'permissions', 'review_start', 'archive'} and body.get('confirmed') is not True:
+            raise self.error('Cần xác nhận rõ thao tác và phạm vi trước khi thực hiện.', 400)
+        if action == 'rename':
+            name = body.get('name')
+            if not isinstance(name, str) or not name.strip() or len(name) > 400 or '\0' in name:
+                raise self.error('Tên chat phải có từ 1 đến 400 ký tự.', 400)
+            params['name'] = name
+        if action == 'plan' and (not isinstance(body.get('mode'), str) or body['mode'] not in {'plan', 'default'}):
+            raise self.error('Chế độ lập kế hoạch không hợp lệ.', 400)
+        if action == 'permissions':
+            profile = body.get('profile_id')
+            if not isinstance(profile, str) or not 1 <= len(profile) <= 256 or '\0' in profile:
+                raise self.error('Hồ sơ quyền không hợp lệ.', 400)
+            params['permissions'] = profile
+        if action == 'review_start':
+            review = body.get('target')
+            fields = {'uncommittedChanges': {'type'}, 'baseBranch': {'type', 'branch'},
+                      'commit': {'type', 'sha'}, 'custom': {'type', 'instructions'}}
+            if (not isinstance(review, dict) or not isinstance(review.get('type'), str)
+                    or review['type'] not in fields or set(review) != fields[review['type']]):
+                raise self.error('Mục tiêu review không hợp lệ.', 400)
+            for key, value in review.items():
+                if not isinstance(value, str) or not value.strip() or len(value) > (4000 if key == 'instructions' else 256) or '\0' in value:
+                    raise self.error('Tham số review không hợp lệ.', 400)
+            params.update(target=copy.deepcopy(review), delivery='inline')
         if action == 'goal_set':
             if 'objective' in body:
                 objective = body['objective']
@@ -174,8 +304,16 @@ class NativeThreadControls:
                     raise self.error('Nhật ký thao tác của kết nối đã đầy; không gửi thêm lệnh để tránh lặp thao tác cũ.', 503)
             thread = self._thread(target)
             state = thread.get('status', {})
-            if action == 'compact' and isinstance(state, dict) and state.get('type') == 'active':
-                raise self.error('Chờ lượt đang chạy kết thúc trước khi compact.', 409)
+            if action == 'resume_interrupted':
+                resume = self._resume_state(target, thread)
+                if not resume['available'] or resume['turn_id'] != expected_turn:
+                    rejected = self.error('Trạng thái hoặc lượt gián đoạn đã thay đổi. Đọc lại chat trước khi tiếp tục.', 409)
+                    rejected.no_dispatch = True
+                    raise rejected
+            if action in {'compact', 'plan', 'review_start', 'archive'} and isinstance(state, dict) and state.get('type') == 'active':
+                raise self.error('Chờ lượt đang chạy kết thúc trước khi thực hiện lệnh này.', 409)
+            if action in {'configure', 'plan', 'permissions'} and (not isinstance(state, dict) or state.get('type') not in {'idle', 'active'}):
+                raise self.error('Chat chưa được native owner nạp; kết nối trước khi đổi cài đặt.', 409)
             if action == 'configure':
                 if not isinstance(state, dict) or state.get('type') not in {'idle', 'active'}:
                     raise self.error('Chat chưa có phiên đang được Codex nạp. Kết nối chat trước khi đổi model.', 409)
@@ -186,8 +324,26 @@ class NativeThreadControls:
                 if not model_row or effort not in {e['value'] for e in model_row['efforts']}:
                     raise self.error('Model hoặc effort không nằm trong danh sách Codex hỗ trợ.', 400)
                 params = {'threadId': target, 'model': model, 'effort': effort}
+            if action == 'plan':
+                modes, _ = read_catalog(self.owner, thread, 'modes', None, 50)
+                if not any(row['id'] == body['mode'] for row in modes):
+                    raise self.error('Chế độ không có trong catalog native hiện tại.', 400)
+            if action == 'permissions':
+                cursor, seen, selectable = None, set(), False
+                for _ in range(5):
+                    profiles, cursor = read_catalog(self.owner, thread, 'permissions', cursor, 50)
+                    selectable = any(row['id'] == profile and row['allowed'] is True for row in profiles)
+                    if selectable or cursor is None: break
+                    if cursor in seen: raise self.error('Catalog quyền lặp cursor; không thực hiện.', 409)
+                    seen.add(cursor)
+                if not selectable:
+                    raise self.error('Hồ sơ quyền chưa được catalog native cho phép.', 400)
             methods = {'compact': 'thread/compact/start', 'goal_set': 'thread/goal/set',
-                       'goal_clear': 'thread/goal/clear', 'configure': 'thread/settings/update'}
+                       'goal_clear': 'thread/goal/clear', 'configure': 'thread/settings/update',
+                       'rename': 'thread/name/set', 'plan': 'thread/settings/update',
+                       'permissions': 'thread/settings/update', 'review_start': 'review/start',
+                       'archive': 'thread/archive'}
+            methods['resume_interrupted'] = 'turn/start'
             result = {'operation_id': operation, 'thread_id': target, 'epoch': self.owner.epoch,
                       'state': 'uncertain', 'action': action, 'retry_safe': False}
             with self.lock:
@@ -195,7 +351,13 @@ class NativeThreadControls:
                     result['compaction_baseline'] = self.observed.get(target, {}).get('compaction', {}).get('sequence', 0)
                 self.operations[operation] = {'fingerprint': fingerprint, 'result': copy.deepcopy(result)}
             try:
-                if action == 'configure':
+                if action == 'resume_interrupted':
+                    resume = self._resume_state(target)
+                    if not resume['available'] or resume['turn_id'] != expected_turn:
+                        rejected = self.error('Lượt đã đổi trước khi gửi; chưa yêu cầu tiếp tục.', 409)
+                        rejected.no_dispatch = True
+                        raise rejected
+                if action in {'configure', 'plan', 'permissions'}:
                     # Resume can load native state. Reserve the operation before
                     # this baseline request too, not only before the override.
                     baseline = self.owner.call_owner('thread/resume', {'threadId': target, 'excludeTurns': True})
@@ -204,18 +366,66 @@ class NativeThreadControls:
                             or any(key not in baseline or baseline[key] is None for key in self.PRESERVED[:5])
                             or baseline.get('modelProvider') != thread.get('modelProvider')):
                         raise self.error('Chưa xác minh cấu hình gốc của chat.', 409)
+                    if action != 'configure' and not isinstance(baseline.get('model'), str):
+                        raise self.error('Chưa xác minh model gốc trước khi đổi cài đặt.', 409)
+                    if action == 'plan':
+                        # A mode selection intentionally uses native built-ins.
+                        # Resume returns effective instructions, including expanded
+                        # built-ins; copying them would carry Plan into Default.
+                        params['collaborationMode'] = {'mode': body['mode'], 'settings': {
+                            'model': baseline['model'], 'reasoning_effort': baseline.get('reasoningEffort'),
+                            'developer_instructions': None}}
                 native = self.owner.call_owner(methods[action], params)
-                if action == 'configure':
+                if action == 'resume_interrupted':
+                    turn = native.get('turn') if isinstance(native, dict) else None
+                    if (not isinstance(turn, dict) or not isinstance(turn.get('id'), str)
+                            or not 1 <= len(turn['id']) <= 256 or turn['id'] == expected_turn or '\0' in turn['id']):
+                        raise self.error('Chưa xác nhận lượt mới sau yêu cầu tiếp tục.', 504)
+                    native = {'thread_id': target, 'requested_previous_turn_id': expected_turn,
+                              'turn': {key: turn.get(key) for key in ('id', 'status')}}
+                if action in {'configure', 'plan', 'permissions'}:
                     # Loaded-thread resume overrides are deliberately ignored
                     # by Codex. The settings-only API changes subsequent turns;
                     # an unchanged resume then reads back effective rights.
                     native = self.owner.call_owner('thread/resume', {'threadId': target, 'excludeTurns': True})
-                    if (not isinstance(native, dict) or native.get('model') != model or native.get('reasoningEffort') != effort
+                    preserved = self.PRESERVED if action != 'permissions' else tuple(key for key in self.PRESERVED if key != 'sandbox')
+                    wanted_model = model if action == 'configure' else baseline.get('model')
+                    wanted_effort = effort if action == 'configure' else baseline.get('reasoningEffort')
+                    profile_changed = (native.get('activePermissionProfile') if isinstance(native, dict) else None)
+                    if (not isinstance(native, dict) or native.get('model') != wanted_model or native.get('reasoningEffort') != wanted_effort
                             or not isinstance(native.get('thread'), dict) or native['thread'].get('id') != target
-                            or any(native.get(key) != baseline.get(key) for key in self.PRESERVED)
-                            or ('activePermissionProfile' in native) != ('activePermissionProfile' in baseline)
-                            or native.get('activePermissionProfile') != baseline.get('activePermissionProfile')):
+                            or any(native.get(key) != baseline.get(key) for key in preserved)
+                            or action != 'permissions' and (('activePermissionProfile' in native) != ('activePermissionProfile' in baseline)
+                                or native.get('activePermissionProfile') != baseline.get('activePermissionProfile'))
+                            or action == 'permissions' and (not isinstance(profile_changed, dict) or profile_changed.get('id') != profile)
+                            or action == 'plan' and (not isinstance(native.get('collaborationMode'), dict)
+                                or native['collaborationMode'].get('mode') != body['mode']
+                                or not isinstance(native['collaborationMode'].get('settings'), dict)
+                                or native['collaborationMode']['settings'].get('model') != baseline['model']
+                                or native['collaborationMode']['settings'].get('reasoning_effort') != baseline.get('reasoningEffort')
+                                or 'developer_instructions' not in native['collaborationMode']['settings']
+                                or native['collaborationMode']['settings']['developer_instructions'] is not None
+                                   and not isinstance(native['collaborationMode']['settings']['developer_instructions'], str))
+                            or action == 'permissions' and native.get('collaborationMode') != baseline.get('collaborationMode')):
                         raise self.error('Codex chưa xác nhận cấu hình đã chọn và các quyền được giữ nguyên.', 504)
+                if action == 'rename':
+                    renamed = self._thread(target)
+                    if renamed.get('name') != name:
+                        raise self.error('Native chưa xác nhận tên mới của đúng chat.', 504)
+                    native = {'thread_id': target, 'name': name}
+                if action == 'review_start':
+                    if (not isinstance(native, dict) or native.get('reviewThreadId') != target
+                            or not isinstance(native.get('turn'), dict) or not isinstance(native['turn'].get('id'), str)
+                            or not 1 <= len(native['turn']['id']) <= 256 or '\0' in native['turn']['id']):
+                        raise self.error('Native chưa xác nhận lượt review của đúng chat.', 504)
+                    native = {'reviewThreadId': target, 'turn': {key: native['turn'].get(key) for key in ('id', 'status')}}
+                if action == 'archive':
+                    archived = self.owner.call_owner('thread/list', {'archived': True, 'includedThreadIds': [target],
+                        'limit': 1, 'useStateDbOnly': True})
+                    rows = archived.get('data') if isinstance(archived, dict) else None
+                    if not isinstance(rows, list) or len(rows) != 1 or rows[0].get('id') != target:
+                        raise self.error('Native chưa xác nhận chat đã được lưu trữ.', 504)
+                    native = {'thread_id': target, 'archived': True}
                 if action == 'goal_set':
                     goal = native.get('goal') if isinstance(native, dict) else None
                     if (not isinstance(goal, dict) or goal.get('threadId') != target
@@ -225,7 +435,7 @@ class NativeThreadControls:
                     raise self.error('Codex chưa xác nhận thao tác xóa goal.', 504)
                 result.update(state='accepted', native=copy.deepcopy(native))
             except self.error as error:
-                if getattr(error, 'native_rejected', False):
+                if getattr(error, 'native_rejected', False) or getattr(error, 'no_dispatch', False):
                     result.update(state='rejected', error=str(error), retry_safe=True)
                 else:
                     result['error'] = str(error)

@@ -87,9 +87,14 @@ async function run(){
   const units=w.DetailHistory.historyUnits(mixed,{status:'done'});
   assert.deepEqual(Array.from(units,u=>u.kind),['group']);
   assert.deepEqual(Array.from(units[0].items,u=>u.kind),['activity','reasoning','activity']);
+  const projected={kind:'collaborator',direction:'outgoing',owner_thread_id:ids[1],native_item_id:'exact-send',native_operation:'send_message',message_source:'native_agent',delivery_state:'submitted',text:'Projected literal message',sequence:3,timestamp:3};
+  const direct={kind:'tool_call',name:'send_message',call_id:'exact-send',done:true,sequence:1,timestamp:1};
+  assert.deepEqual(Array.from(w.DetailHistory.historyUnits([direct,{kind:'tool_output',call_id:'exact-send',text:'',sequence:2,timestamp:2},projected],{id:ids[1],status:'done'}),u=>u.kind),['collaborator'],'exact projected direct send has one presentation');
+  for(const delta of [{name:'exec'},{failed:true},{done:false},{call_id:'different-send'}])assert(w.DetailHistory.historyUnits([{...direct,...delta},projected],{id:ids[1],status:'done'}).some(u=>u.kind==='group'),'mixed, failed, unfinished or unmatched tools remain visible');
+  assert(w.DetailHistory.historyUnits([direct,{...projected,owner_thread_id:ids[0]}],{id:ids[1],status:'done'}).some(u=>u.kind==='group'),'another owner cannot suppress a tool row');
   const rendered=w.DetailHistory.renderUnits(units,ids[1]);
   const incoming=w.DetailHistory.renderUnits([{kind:'collaborator',text:'Incoming **message** <script>alert(1)</script>',source_thread_id:ids[0],sequence:30,timestamp:3}],ids[1]);
-  assert.equal(incoming.querySelector('.chat-collaborator-source').textContent,'Qua chat '+ids[0].slice(0,8));
+  assert.equal(incoming.querySelector('.chat-collaborator-source').textContent,'Chat · '+ids[0].slice(0,8));
   assert(incoming.querySelector('.chat-message.collaborator .chat-markdown').textContent.includes('Incoming message'));
   assert(!incoming.querySelector('script'),'incoming text never becomes executable HTML');
   assert(!incoming.textContent.includes('Fish Sort'),'transport context is not a claimed author identity');

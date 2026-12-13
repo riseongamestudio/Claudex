@@ -15,7 +15,7 @@ launcher_source = (app / "launcher.pyw").read_bytes()
 launcher_module = generated / "desktop_launcher.py"
 if not launcher_module.is_file() or launcher_module.read_bytes() != launcher_source:
     launcher_module.write_bytes(launcher_source)
-assets = ["launcher.pyw", "index.html", "form-fields.js", "control.js", "control.css", "chat-controls.js", "chat-controls.css", "chat-shell.js",
+assets = ["launcher.pyw", "index.html", "form-fields.js", "control.js", "control.css", "chat-controls.js", "chat-controls.css", "command-palette.js", "command-palette.css", "chat-search.js", "chat-search.css", "chat-shell.js",
           "chat-shell.css", "view-options.js", "view-options.css", "accounts.js", "accounts.css", "chat-filters.js", "chat-filters.css", "monitor.svg", "monitor.ico", "monitor.png", "toast.ps1"]
 missing = [name for name in assets if not (app / name).is_file()]
 if missing:
@@ -47,13 +47,13 @@ a = Analysis([str(app / "main.py")], pathex=[str(app), str(generated)], binaries
              noarchive=False)
 pyz = PYZ(a.pure)
 version_resource = VSVersionInfo(
-    ffi=FixedFileInfo(filevers=(0, 1, 31, 0), prodvers=(0, 1, 31, 0), OS=0x40004, fileType=1),
+    ffi=FixedFileInfo(filevers=(0, 1, 32, 0), prodvers=(0, 1, 32, 0), OS=0x40004, fileType=1),
     kids=[
         StringFileInfo([StringTable("040904B0", [
             StringStruct("FileDescription", "Cockdex"),
             StringStruct("ProductName", "Cockdex"),
-            StringStruct("FileVersion", "0.1.31"),
-            StringStruct("ProductVersion", "0.1.31"),
+            StringStruct("FileVersion", "0.1.32"),
+            StringStruct("ProductVersion", "0.1.32"),
         ])]),
         VarFileInfo([VarStruct("Translation", [0x409, 1200])]),
     ],

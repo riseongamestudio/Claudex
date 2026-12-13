@@ -21,10 +21,10 @@ async function run(mode='ready'){
   };
   w.eval(source);await tick();w.monitorControl.embed(w.document.getElementById('readonly-detail'),child);await tick();
   const d=w.document,form=d.querySelector('.control-composer'),input=form.querySelector('textarea');
-  assert(form&&d.querySelector('.control-agent-parent-route').textContent.includes('Owning Main'));
+  assert(form&&d.querySelector('.control-agent-parent-route a').title.includes('Owning Main'));
   assert.equal(form.querySelector('.control-file-attach').disabled,mode==='no-files');
   assert.equal(form.querySelector('.control-attach').disabled,mode==='no-images');
-  w.monitorControl.observeThreadState(child,'running');assert(form.querySelector('.control-stop').hidden,'No direct child Stop is introduced');
+  w.monitorControl.observeThreadState(child,'running');assert(!form.querySelector('.control-stop')&&form.querySelector('[type=submit]').dataset.action!=='stop','No direct child Stop is introduced');
   if(mode==='no-files'||mode==='no-images')return;
   const picker=form.querySelector('input[aria-label="Chọn ảnh đính kèm"]');Object.defineProperty(picker,'files',{configurable:true,value:[{type:'image/jpeg',size:12}]});await picker.onchange();
   const uploader=form.querySelector('input[aria-label="Chọn tệp đính kèm"]');Object.defineProperty(uploader,'files',{configurable:true,value:[{name:'Mixed Case.txt',type:'text/plain',size:12}]});await uploader.onchange();

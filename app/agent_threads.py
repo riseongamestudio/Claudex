@@ -12,7 +12,7 @@ import time
 ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.I)
 MAX_ROWS, MAX_AGENTS, MAX_DEPTH = 10000, 256, 8
 FIELDS = ('id', 'source', 'thread_source', 'attached_thread_parent_id', 'agent_path',
-          'agent_nickname', 'agent_role', 'title', 'name', 'updated_at', 'updated_at_ms', 'archived', 'originator', 'rollout_path')
+          'agent_nickname', 'agent_name', 'agent_role', 'title', 'name', 'updated_at', 'updated_at_ms', 'archived', 'originator', 'rollout_path')
 
 
 def _text(value, limit=400):
@@ -50,6 +50,7 @@ def _normalize(row):
         timestamp = 0
     name = _text(row.get('agent_nickname') or row.get('agent_name') or spawn.get('agent_nickname'), 100)
     return {'id': identifier, 'parent_id': parent, 'name': name or (agent_path.rsplit('/', 1)[-1] if agent_path else 'Agent ' + identifier[:8]),
+            'native_name': name,
             'agent_path': agent_path, 'role': _text(row.get('agent_role') or row.get('role') or spawn.get('agent_role'), 100),
             'title': _text(row.get('name') or row.get('title')), 'updated_at': timestamp,
             'archived': row.get('archived') is True or row.get('archived') == 1,
@@ -192,7 +193,7 @@ class AgentThreads:
                 status = 'archived' if row['archived'] else current.get('status', 'unknown')
                 if status not in {'running', 'idle', 'done', 'stopped', 'loading', 'disconnected', 'waiting', 'archived'}:
                     status = 'unknown'
-                agents.append({key: row[key] for key in ('id', 'parent_id', 'name', 'agent_path', 'role', 'title', 'updated_at')} | {'depth': depth, 'status': status})
+                agents.append({key: row[key] for key in ('id', 'parent_id', 'name', 'native_name', 'agent_path', 'role', 'title', 'updated_at')} | {'depth': depth, 'status': status})
                 descendants = children[row['id']]
                 if depth < MAX_DEPTH:
                     queue.extend((child, depth + 1) for child in descendants)

@@ -3,6 +3,26 @@
 These requests extend the existing completion audit; a release does not imply
 that every row below is complete.
 
+Current installed Windows031 backend comes from65a9cb8; its release remains a
+GitHub draft and the031 native helper still awaits a coordinated safe reload.
+The existing live025 helper continues ordinary phone messages. No current peer
+READY window is reusable. Android native package remains025.
+
+## New requests from the phone after031 installation
+
+| Requirement | Active implementation and acceptance |
+|---|---|
+| Real agent names, no `/root/...` implementation paths | Exact native ancestry UUID to real nickname; parent/root author resolves to actual owning-chat title. Remove path subtitles from Agent layouts; preserve exact routing internally. |
+| Parent routing box wastes composer space | One compact parent link, with stop action in Status instead of a persistent explanatory box. No claim that parent admission proves child delivery. |
+| Collaborator preview only two lines; toggle costs no extra row | Shared two-line folded body and header chevron, retaining accessible expansion and full text. |
+| Request history cannot scroll and needs horizontal dragging | Bounded Status dialog with independent vertical content scrolling; phone request rows reflow with full expandable details and reachable paging. |
+| Accounts lack reset countdowns and sort choices | Independent5h/week reset clocks, absolute reset details, remaining/reset ascending/descending sorts and honest unknown/unlimited states. |
+| Account cards/list look alike; table poor on phones | Distinct tile/list/table presentations, responsive phone rows without horizontal table panning. |
+| Each account needs its own request history | Authenticated exact account-key endpoint, independent history panel with the same sanitized request fields and paging as chat history. No email inference. |
+| Every dialog closes from its backdrop | Uniform outside-only pointer dismissal, inside/drag protection, Escape and focus restoration; retain unsaved goal drafts. Audit context/goal, account history, Status, settings and image viewer. |
+| `/compact` and `/goal` were examples, not the entire command list | Searchable command registry based on actual installed Codex protocol and client commands, with genuine RPC/panel routes, descriptions, arguments and busy rules; no fake text fallback. Public installed protocol inventory includes model/settings, plan, permission profiles, rename/archive/fork/resume, review, agents, hooks/skills/plugins/apps/MCP and usage. |
+| Chat and agent message headers must look symmetric | Same header component: `Chat · name` and `Agent · name`, with identical font/gaps/link/toggle positioning; preserve real provenance/direction. |
+
 | Requirement | Current work and acceptance needed |
 |---|---|
 | Agent messages fold and their author names open the correct agent, like chat messages | Candidate renderer + exact native ancestry UUID enrichment; verify both readonly and owned-controller routes, long/lazy text, no guessed path→UUID links. |
@@ -15,7 +35,25 @@ that every row below is complete.
 | Model, effort, context button, real slash commands and goal operations | Active native integration described in [chat controls](chat-controls-implementation-031.md); unactivated source candidate, no runtime acceptance yet. |
 
 Adjacent proactive source work preserves active forms during background session
-revalidation. The exact unpair/late-status and401 generation races are now
-regression tested; frontend messaging integration is building on that frozen
-candidate. Current installed release remains030; these later candidates have
-not been claimed installed.
+revalidation. The exact unpair/late-status and401 generation races are regression
+tested. The installed Windows backend is031; its native helper activation is
+pending. Candidate032 below is not installed merely because its source tests pass.
+
+## Subsequent032 requests and concrete acceptance
+
+| Requirement | Candidate behavior and remaining verification |
+|---|---|
+| One primary Send/Stop/Continue button, including empty disabled state | Real interrupted-turn eligibility and native empty-input continuation; active draft sends, active empty stops, idle empty disables. Quote-only drafts never trigger Continue. No fabricated continuation text or automatic write retry. |
+| Incoming collaboration aligns right without human bubble formatting | Direction controls alignment only; dedicated Chat/Agent identity and unfilled body remain distinct. |
+| No duplicate send-tool row for an already projected outgoing message | Suppress only exact successful direct tool ID in the same owner; mixed exec, failed, pending and unmatched operations remain visible. |
+| Expanded messages are not nested scrollports; real scrollports need indicators | Free-flow expanded content; bounded dialogs/results/request panels retain visible overflow indicators. |
+| Expanded file changes show red/green diff instead of escaped wrapper source | Recorded static native/wrapped patches become per-file additions/deletions/context. Mixed commands decode separately. Source is retained in a secondary closed fold. Missing deleted content is explicit. Strings/comments/dynamic source never execute. |
+| Search within chat | Indexed whole visible-history search, stable append boundary, occurrence navigation/highlight and old-context jump. Exact thread/history and cancellation fences; no private analysis or transport-header search. Current implementation rescans history per query/page; client abort does not cancel the server scan. |
+
+032 verification is split into source regression, model-free isolated engine
+roundtrips, actual offline Android fixture and installed/public release checks.
+Native Plan mode verification found and corrected a real readback mismatch:
+mode selection uses native built-in instructions and accepts native expansion
+of the null request. The rebuilt frozen helper passed actual isolated Plan and
+Default roundtrips, model/effort/rights readback, catalog/rename and no-inference
+checks. This is still separate from activation in the user's Desktop owner.

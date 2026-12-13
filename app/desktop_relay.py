@@ -31,6 +31,7 @@ METHODS = {'item/commandExecution/requestApproval', 'item/fileChange/requestAppr
            'mcpServer/elicitation/request'}
 GATES = ('engine_identity', 'sandbox_service', 'cua', 'mcp_parent_binding', 'desktop_metadata')
 CHAT_CONTROL_PATHS = {'/v1/chat-controls/read': 'read', '/v1/chat-controls/models': 'models',
+                      '/v1/chat-controls/commands': 'commands', '/v1/chat-controls/query': 'query',
                       '/v1/chat-controls/action': 'mutate'}
 CHAT_CONTROL_REQUEST_LIMIT = 32 * 1024
 CHAT_CONTROL_RESPONSE_LIMIT = 256 * 1024
@@ -351,6 +352,7 @@ class Relay:
         self._maintenance_thread = None
         self._write_desktop = write_desktop
         self.chat_controls = None
+        self.commands_verified = native_chat_controls is True
         self.chat_controls_unavailable = native_chat_controls_unavailable
         if native_chat_controls is True:
             try:
@@ -379,7 +381,7 @@ class Relay:
             raise RelayError('Native chat controls are unavailable on this owner', 404)
         if not isinstance(body, dict) or len(_json(body)) > CHAT_CONTROL_REQUEST_LIMIT:
             raise RelayError('Invalid or oversized native chat-control request', 400)
-        if method in {'read', 'models'} and set(body) != {'epoch', 'thread_id'}:
+        if method in {'read', 'models', 'commands'} and set(body) != {'epoch', 'thread_id'}:
             raise RelayError('Invalid native chat-control query fields', 400)
         result = getattr(self.chat_controls, method)(body)
         if len(_json(result)) > CHAT_CONTROL_RESPONSE_LIMIT:
@@ -884,6 +886,8 @@ class Relay:
                     'native_interrupt': True,
                     'native_chat_controls': self.chat_controls is not None,
                     'native_chat_controls_protocol': 1 if self.chat_controls is not None else None,
+                    'native_chat_commands': self.chat_controls is not None and self.commands_verified,
+                    'native_chat_commands_protocol': 1 if self.chat_controls is not None and self.commands_verified else None,
                     **({'native_chat_controls_unavailable': self.chat_controls_unavailable}
                        if self.chat_controls_unavailable else {}),
                     'elicitation_persistence': True, 'extended_approvals': True,
@@ -1048,6 +1052,8 @@ class RelayHandler(BaseHTTPRequestHandler):
                 value['native_interrupt'] = True
                 value['native_chat_controls'] = snapshot.get('native_chat_controls') is True
                 value['native_chat_controls_protocol'] = snapshot.get('native_chat_controls_protocol')
+                value['native_chat_commands'] = snapshot.get('native_chat_commands') is True
+                value['native_chat_commands_protocol'] = snapshot.get('native_chat_commands_protocol')
                 if snapshot.get('native_chat_controls_unavailable'):
                     value['native_chat_controls_unavailable'] = snapshot['native_chat_controls_unavailable']
                 value['elicitation_persistence'] = True
@@ -1273,6 +1279,9 @@ class RelayAdapter:
             raise RelayError('Desktop owner has not loaded native chat controls', 409)
         if not isinstance(body, dict) or body.get('epoch') != features.get('epoch'):
             raise RelayError('Native chat-control owner has changed', 409)
+        if (path.endswith(('/commands', '/query')) or body.get('action') not in {None, 'compact', 'configure', 'goal_set', 'goal_clear'}):
+            if features.get('native_chat_commands') is not True or features.get('native_chat_commands_protocol') != 1:
+                raise RelayError('Desktop owner has not loaded verified command registry support', 409)
         return self._call(path, body)
 
     def chat_controls_read(self, thread_id, epoch):
@@ -1280,6 +1289,12 @@ class RelayAdapter:
 
     def chat_controls_models(self, thread_id, epoch):
         return self._chat_controls('/v1/chat-controls/models', {'epoch': epoch, 'thread_id': thread_id})
+
+    def chat_controls_commands(self, thread_id, epoch):
+        return self._chat_controls('/v1/chat-controls/commands', {'epoch': epoch, 'thread_id': thread_id})
+
+    def chat_controls_query(self, body):
+        return self._chat_controls('/v1/chat-controls/query', body)
 
     def chat_controls_action(self, body):
         return self._chat_controls('/v1/chat-controls/action', body)

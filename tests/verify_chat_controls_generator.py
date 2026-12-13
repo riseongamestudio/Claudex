@@ -41,6 +41,11 @@ with tempfile.TemporaryDirectory(prefix='cockdex-optional-generator-') as tempor
                 'id':{'type':'integer'},'method':{'type':'string','enum':[method]},
                 'params':{'$ref':'#/definitions/' + name}}}
             for method,name in optional['requestMethods'].items()]}
+        documents['ClientRequest.json']['oneOf'].extend(
+            {'type':'object','required':['id','method'],'properties':{
+                'id':{'type':'integer'},'method':{'type':'string','enum':[method]},
+                'params':{'anyOf':[{'$ref':'#/definitions/'+name},{'type':'null'}]}}}
+            for method,name in optional['optionalRequestMethods'].items())
         if failure == 'optional':
             documents['ClientRequest.json']['oneOf'] = [branch for branch in documents['ClientRequest.json']['oneOf']
                 if branch['properties']['method']['enum'] != ['thread/settings/update']]

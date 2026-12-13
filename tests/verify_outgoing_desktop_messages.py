@@ -49,6 +49,7 @@ def output(key, value='', **extra):
 accepted = extract_outgoing_desktop(desktop(), OWNER)
 assert accepted['text'] == 'Actual message' and accepted['direction'] == 'outgoing'
 assert accepted['source_thread_id'] == OWNER and accepted['target_thread_id'] == TARGET
+assert accepted['native_item_id']=='mcp-send-1' and accepted['message_id']=='outgoing-mcp-send-1'
 assert accepted['delivery_state'] == 'accepted' and accepted['delivery_reason'] == 'matching_native_receipt'
 assert extract_outgoing_desktop(desktop(result={'isError': True, 'content': []}), OWNER)['delivery_state'] == 'failed'
 assert extract_outgoing_desktop(desktop(result=None), OWNER)['delivery_state'] == 'uncertain'
@@ -104,6 +105,7 @@ with tempfile.TemporaryDirectory(prefix='cockdex-outgoing-') as temporary, patch
     assert len(entries) == 7, 'A repeated native MCP item must produce one bubble, not two'
     assert [entry.get('delivery_state') for entry in entries[:-1]] == ['accepted','submitted','failed','uncertain','submitted','accepted']
     assert entries[0]['text_more'] and entries[1]['text_more']
+    assert entries[1]['native_item_id']=='native-call' and entries[1]['message_id']=='outgoing-native-call'
     monitor = m.Monitor.__new__(m.Monitor)
     monitor.lock, monitor.lock_ids, monitor.files = threading.RLock(), set(), {path: session}
     with patch.object(m, 'AGENT_THREADS', provider), patch.object(m, 'desktop_catalog', return_value={

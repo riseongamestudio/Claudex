@@ -107,6 +107,10 @@ with tempfile.TemporaryDirectory() as temporary:
         'id':{'type':'integer'},'method':{'type':'string','enum':[method]},
         'params':{'$ref':'#/definitions/'+name}}}
         for method,name in contract['requestMethods'].items()]}
+    requests['oneOf'].extend({'type':'object','required':['id','method'],'properties':{
+        'id':{'type':'integer'},'method':{'type':'string','enum':[method]},
+        'params':{'anyOf':[{'$ref':'#/definitions/'+name},{'type':'null'}]}}}
+        for method,name in contract['optionalRequestMethods'].items())
     (schemas/'ClientRequest.json').write_text(json.dumps(requests))
     assert validate_chat_controls_protocol(schemas)['nativeChatControlsCompatible']
     for change in ('binding','missing','duplicate'):

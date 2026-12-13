@@ -307,7 +307,7 @@ async function agentPanel(){
    d.getElementById('shell-chat-info').click();d.getElementById('shell-action-tab-agents').click();release();await tick();await tick();
   assert.equal(d.getElementById('shell-action-tab-agents').textContent,'Agent 2');assert.equal(d.querySelectorAll('#overview-collection [data-session="'+child+'"],.chat-list-row[data-session="'+child+'"]').length,0);
   if(!d.getElementById('shell-agents-dialog').open)d.getElementById('shell-chat-info').click();d.getElementById('shell-action-tab-agents').click();await tick();assert(d.getElementById('shell-agents-dialog').open);assert.equal(d.querySelectorAll('.shell-agent-row').length,2);
-  const row=d.querySelector('[data-agent="'+child+'"]');assert(row.textContent.includes('Halley')&&row.textContent.includes('Đang chạy')&&row.textContent.includes('/root/review'));
+  const row=d.querySelector('[data-agent="'+child+'"]');assert(row.textContent.includes('Halley')&&row.textContent.includes('Đang chạy')&&!row.textContent.includes('/root/review'));
   assert(d.querySelector('[data-agent="'+nested+'"]').textContent.includes('Chưa rõ trạng thái'),'unknown status is honest');
   const sameRow=row;state.agents[0].status='done';if(!d.getElementById('shell-agents-dialog').open)d.getElementById('shell-chat-info').click();d.getElementById('shell-action-tab-agents').click();await tick();assert.equal(d.querySelector('[data-agent="'+child+'"]'),sameRow,'refresh preserves focused row DOM');assert(row.textContent.includes('Hoàn thành'));
   row.click();await tick();await tick();assert.equal(w.T.getSelected(),child);assert.equal(d.getElementById('shell-chat-title').textContent,'Halley','child metadata works outside the global known/filter list');assert(!d.querySelector('.shell-agent-context').hidden);assert.equal(d.querySelectorAll('.chat-list-row[data-session="'+child+'"]').length,0);
@@ -447,6 +447,9 @@ async function threadToolsRegression(){
   w.chatShell.choose(ids.b);await tick();d.getElementById('shell-chat-info').click();d.getElementById('shell-action-tab-timers').click();await tick();assert(d.getElementById('shell-timer-panel').textContent.includes('Chưa có lịch'));assert(!d.getElementById('shell-timer-panel').textContent.includes('Theo dõi build'));
   timerFail=true;d.querySelector('#shell-timer-panel .settings-check').click();await tick();assert(d.getElementById('shell-timer-panel').textContent.includes('Chưa tải được lịch'));
   assert(calls.some(url=>url.includes('/api/control/thread-timers?thread_id='+ids.a)));
+  let stopCalls=0,stopState={thread_id:ids.b,available:true,disabled:false,state:''};
+  w.monitorControl.agentStopState=()=>stopState;w.monitorControl.requestAgentStop=async()=>{stopCalls++;stopState={...stopState,disabled:true,state:'routed'};};
+  d.getElementById('shell-action-tab-info').click();const stopAction=d.querySelector('.shell-agent-info-actions button');assert(!stopAction.parentElement.hidden);stopAction.click();await tick();assert.equal(stopCalls,1);assert(stopAction.disabled);assert(stopAction.parentElement.textContent.includes('chưa xác nhận agent đã dừng'));assert(!d.querySelector('.control-agent-parent-route .control-parent-stop'),'Stop is in Status, never the composer route pill');stopState={...stopState,thread_id:ids.a};d.getElementById('shell-action-tab-info').click();assert(stopAction.parentElement.hidden,'another selected controller cannot expose this chat stop action');
  }finally{dom.window.close();}
 }
 async function requestPanelRaceRegression(){
@@ -866,7 +869,7 @@ async function dialogBackdropRegression(){
   for(const [triggerId,dialogId,closeLabel]of [['shell-settings','shell-settings-dialog','Đóng cài đặt'],['shell-chat-info','shell-agents-dialog','Đóng trạng thái hội thoại']]){
    const trigger=d.getElementById(triggerId),dialog=d.getElementById(dialogId);
    dialog.getBoundingClientRect=()=>({left:100,top:100,right:500,bottom:700});
-   const click=(x,y)=>dialog.dispatchEvent(new w.MouseEvent('click',{clientX:x,clientY:y,bubbles:true}));
+   const pointer=(type,x,y)=>dialog.dispatchEvent(new w.MouseEvent(type,{clientX:x,clientY:y,button:0,bubbles:true}));const click=(x,y)=>{pointer('pointerdown',x,y);pointer('click',x,y);};
    trigger.focus();trigger.click();assert(dialog.open);
    const key=w.history.state.cockdexNav.key;
    click(110,110);assert(dialog.open,'inside dialog padding is not the backdrop');
@@ -874,7 +877,7 @@ async function dialogBackdropRegression(){
    click(490,690);assert(dialog.open,'lower/right padding also stays open');
    dialog.querySelector('h2').dispatchEvent(new w.MouseEvent('click',{clientX:150,clientY:140,bubbles:true}));
    assert(dialog.open,'clicking dialog content stays open');
-   click(90,110);assert(!dialog.open,'outside left border closes only this dialog');await navigationIdle(w);
+   pointer('pointerdown',150,150);pointer('click',90,110);assert(dialog.open,'drag from content to backdrop stays open');pointer('click',90,110);assert(dialog.open,'unpaired synthetic/keyboard click cannot dismiss');click(90,110);assert(!dialog.open,'outside left border closes only this dialog');await navigationIdle(w);
    assert.equal(d.activeElement,trigger,'backdrop dismissal restores trigger focus');
    trigger.click();assert(dialog.open);const cancel=new w.Event('cancel',{cancelable:true});dialog.dispatchEvent(cancel);
    assert(cancel.defaultPrevented);assert(!dialog.open,'native Escape/cancel still closes');await navigationIdle(w);

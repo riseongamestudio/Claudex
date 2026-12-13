@@ -40,11 +40,19 @@ METHODS = {
 CHAT_CONTROL_FILES = {
     **{'v2/' + stem + suffix + '.json': direction
        for stem in ('ModelList', 'ThreadRead', 'ThreadResume', 'ThreadCompactStart',
-                    'ThreadGoalGet', 'ThreadGoalSet', 'ThreadGoalClear', 'ThreadSettingsUpdate')
+                    'ThreadGoalGet', 'ThreadGoalSet', 'ThreadGoalClear', 'ThreadSettingsUpdate',
+                    'ThreadSetName', 'ReviewStart', 'ThreadArchive', 'ThreadList',
+                    'PermissionProfileList', 'CollaborationModeList', 'HooksList', 'SkillsList',
+                    'ListMcpServerStatus', 'AppsList', 'PluginInstalled', 'ThreadBackgroundTerminalsList',
+                    'TurnStart', 'ThreadTurnsList')
        for suffix, direction in (('Params', 'outgoing'), ('Response', 'incoming'))},
     **{'v2/' + stem + 'Notification.json': 'incoming'
        for stem in ('ThreadTokenUsageUpdated', 'ThreadSettingsUpdated',
                     'ThreadGoalUpdated', 'ThreadGoalCleared', 'ContextCompacted')},
+    'v2/NullableGetAccountRateLimitsParams.json': 'outgoing',
+    'v2/GetAccountRateLimitsResponse.json': 'incoming',
+    'v2/NullableGetAccountTokenUsageParams.json': 'outgoing',
+    'v2/GetAccountTokenUsageResponse.json': 'incoming',
 }
 CHAT_CONTROL_NOTIFICATIONS = {
     'thread/tokenUsage/updated': 'ThreadTokenUsageUpdatedNotification',
@@ -58,7 +66,16 @@ CHAT_CONTROL_REQUESTS = {
     'thread/resume': 'ThreadResumeParams', 'thread/compact/start': 'ThreadCompactStartParams',
     'thread/goal/get': 'ThreadGoalGetParams', 'thread/goal/set': 'ThreadGoalSetParams',
     'thread/goal/clear': 'ThreadGoalClearParams', 'thread/settings/update': 'ThreadSettingsUpdateParams',
+    'thread/name/set': 'ThreadSetNameParams', 'review/start': 'ReviewStartParams',
+    'thread/archive': 'ThreadArchiveParams', 'thread/list': 'ThreadListParams',
+    'permissionProfile/list': 'PermissionProfileListParams', 'collaborationMode/list': 'CollaborationModeListParams',
+    'hooks/list': 'HooksListParams', 'skills/list': 'SkillsListParams',
+    'mcpServerStatus/list': 'ListMcpServerStatusParams', 'app/list': 'AppsListParams',
+    'plugin/installed': 'PluginInstalledParams', 'thread/backgroundTerminals/list': 'ThreadBackgroundTerminalsListParams',
+    'turn/start': 'TurnStartParams', 'thread/turns/list': 'ThreadTurnsListParams',
 }
+CHAT_CONTROL_OPTIONAL_REQUESTS = {'account/rateLimits/read': 'GetAccountRateLimitsParams',
+                                 'account/usage/read': 'GetAccountTokenUsageParams'}
 
 
 class CompatibilityError(Exception):
@@ -73,8 +90,10 @@ def chat_controls_contract(path=None):
     value = json.loads(blob)
     if (not isinstance(value, dict) or value.get('version') != 1 or value.get('nativeChatControlsProtocol') != 1
             or value.get('files') != CHAT_CONTROL_FILES
+            or value.get('nativeChatCommandsProtocol') != 1
             or value.get('notificationMethods') != CHAT_CONTROL_NOTIFICATIONS
             or value.get('requestMethods') != CHAT_CONTROL_REQUESTS
+            or value.get('optionalRequestMethods') != CHAT_CONTROL_OPTIONAL_REQUESTS
             or not isinstance(value.get('documents'), dict) or set(value['documents']) != set(CHAT_CONTROL_FILES)):
         raise CompatibilityError('Unsupported optional chat-control contract')
     return value, hashlib.sha256(blob).hexdigest()
@@ -102,7 +121,7 @@ def validate_chat_controls_protocol(folder, contract_path=None):
         validate_schema(expected, actual, direction)
     for filename, methods, required in (
             ('ServerNotification.json', CHAT_CONTROL_NOTIFICATIONS, {'method', 'params'}),
-            ('ClientRequest.json', CHAT_CONTROL_REQUESTS, {'id', 'method', 'params'})):
+            ('ClientRequest.json', {**CHAT_CONTROL_REQUESTS, **CHAT_CONTROL_OPTIONAL_REQUESTS}, {'id', 'method', 'params'})):
         path = Path(folder) / filename
         if path.stat().st_size > 16 * 1024 * 1024:
             raise CompatibilityError('Optional native method schema exceeds its size limit')
@@ -112,14 +131,21 @@ def validate_chat_controls_protocol(folder, contract_path=None):
             props = branch.get('properties', {})
             for method in props.get('method', {}).get('enum', ()):
                 if method in methods:
+                    needed = required - {'params'} if method in CHAT_CONTROL_OPTIONAL_REQUESTS else required
                     actual_required = set(branch.get('required', ()))
-                    if (method in found or not required <= actual_required
-                            or filename == 'ClientRequest.json' and actual_required != required):
+                    if (method in found or not needed <= actual_required
+                            or filename == 'ClientRequest.json' and actual_required != needed):
                         raise CompatibilityError('Optional native method has ambiguous binding or lost required fields')
-                    found[method] = props.get('params', {}).get('$ref', '').removeprefix('#/definitions/')
+                    if method in CHAT_CONTROL_OPTIONAL_REQUESTS:
+                        if props.get('params') != {'anyOf': [{'$ref': '#/definitions/' + methods[method]}, {'type': 'null'}]}:
+                            raise CompatibilityError('Optional nullable method binding changed')
+                        found[method] = methods[method]
+                    else:
+                        found[method] = props.get('params', {}).get('$ref', '').removeprefix('#/definitions/')
         if found != methods:
             raise CompatibilityError('Optional native method binding changed')
     return {'nativeChatControlsCompatible': True, 'nativeChatControlsProtocol': 1,
+            'nativeChatCommandsCompatible': True, 'nativeChatCommandsProtocol': 1,
             'nativeChatControlsContractSha256': digest}
 
 

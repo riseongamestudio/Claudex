@@ -10,7 +10,7 @@ const context={
  renderUnit(unit){renders++;const article=w.document.createElement('article'),input=w.document.createElement('input');input.value=unit.text;article.append(input);return article;}
 };
 vm.createContext(context);
-vm.runInContext(extract('function syncChildren(','// Reconcile metadata')+extract('function syncTranscript(','function bindCardFeed(')+'\nglobalThis.run=syncTranscript;',context);
+vm.runInContext(extract('function projectedSendIds(','function historyUnits(')+extract('function syncChildren(','// Reconcile metadata')+extract('function syncTranscript(','function bindCardFeed(')+'\nglobalThis.run=syncTranscript;',context);
 const unit=(sequence,text='Message '+sequence)=>({kind:'assistant',sequence,text});
 const mount=()=>{const parent=w.document.createElement('section');w.document.body.append(parent);return parent;};
 const nodes=parent=>Array.from(parent.childNodes);

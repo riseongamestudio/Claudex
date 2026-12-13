@@ -38,7 +38,8 @@ ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from preview import activity_meta, fast_parse, output_meta
+from preview import activity_meta, fast_parse, output_meta, tool_presentation
+from chat_search import search_conversation
 from quota_usage import QuotaUsage
 from control import Controller, ControlAuth, ControlError, identifier
 from notifications import WindowsNotifier
@@ -1087,7 +1088,7 @@ class Session:
         # Offsets are append-only; readers must bound them by entries_seen.
         return result
 
-    def history(self, before=None, count=200):
+    def history(self, before=None, count=200, text_limit=MAX_TEXT):
         """Re-read only indexed lines. Include one predecessor for thought timing/pairing."""
         end = min(self.entries_seen, self.entries_seen if before is None else max(0, before))
         start = max(0, end - count)
@@ -1096,7 +1097,7 @@ class Session:
         if ((stat.st_dev, stat.st_ino) != self.identity or stat.st_size < self.offset
                 or (stat.st_size == self.offset and stat.st_mtime != self.mtime)):
             raise ControlError('Nguồn lịch sử đã thay đổi. Mở lại phiên để tải đầy đủ.', 409)
-        replay = Session(self.path, stat)
+        replay = Session(self.path, stat, text_limit=text_limit)
         replay.history_sources = tuple(self.history_sources)
         entries = []
         previous_position = None
@@ -1130,7 +1131,7 @@ class Session:
                         ordinal += 1
                         j -= 1
                 previous_position = position
-                parser = Session(self.path, stat)
+                parser = Session(self.path, stat, text_limit=text_limit)
                 # Indexed replay only reads already-admitted bindings. Borrowing
                 # this immutable published map avoids O(entries*sends) copies.
                 parser.native_send_links = self.native_send_links
@@ -2278,6 +2279,7 @@ class Monitor:
             call['lazy'] = True
         if full and not compact:
             call["text"] = entry.get("text", "")
+            call['presentation'] = tool_presentation(entry.get('name', ''), entry.get('text', ''))
             call['call_image_count'] = output.get('image_count', 0) if output else 0
             if output:
                 call['call_image_entry'] = output['sequence']
@@ -2369,7 +2371,8 @@ class Monitor:
                     extra['author_title']=titles[entry['author_id']]
                 if entry.get('target_thread_id') in titles:
                     extra['target_title']=titles[entry['target_thread_id']]
-            result.append({**entry,**extra} if extra else entry)
+            named = {**entry,**extra} if extra else entry
+            result.append(native_links.display_names(named, titles))
         return result
 
     def rendered_units(self, session, limit=None, now=None, include_live=True, full=False, compact=False, raw_limit=None, enrich_sources=True):
@@ -2559,6 +2562,32 @@ class Monitor:
                 "before": start, "end": end, "has_older": start > 0,
                 "entries_seen": session.entries_seen, "tool_count": session.tool_count,
                 "history_version": session.history_version}
+
+    def chat_search(self, session_id, query, offset=0, limit=30, through=None):
+        self.ensure_selected_session(session_id)
+        with self.lock:
+            session = next((s for s in self.files.values() if s.id == session_id), None)
+        if session is None:
+            return None
+        return {'id': session_id, **search_conversation(session, query, offset, limit, MAX_LINE, through,
+                                                       self.enrich_source_titles)}
+
+    def chat_search_context(self, session_id, sequence, history_version):
+        self.ensure_selected_session(session_id)
+        with self.lock:
+            session = next((s for s in self.files.values() if s.id == session_id), None)
+        if session is None:
+            return None
+        if history_version != session.history_version:
+            raise ControlError('Lịch sử đã thay đổi. Tìm lại trong chat.', 409)
+        if not 1 <= sequence <= session.entries_seen:
+            raise ValueError('Vị trí hội thoại không hợp lệ')
+        replay, start, end = session.history(min(session.entries_seen, sequence + 20), count=41)
+        return {'id': session_id, 'sequence': sequence,
+                'entries': self.enrich_source_titles([self.history_entry(e, session.history_version)
+                            for e in replay.timeline if e['sequence'] > start]),
+                'before': start, 'end': end, 'entries_seen': session.entries_seen,
+                'history_version': session.history_version}
 
     def chat_message(self, session_id, entry_number, history_version):
         """Expand only one indexed visible message; never expose analysis or tool records."""
@@ -2839,6 +2868,29 @@ class Monitor:
                         if any(old is not new for old, new in zip(previous, current)):
                             item[field] = current
             return result
+
+    def account_requests(self, account_key, window, offset=0, limit=50):
+        """Only sanitized request projections; exact account identity, never email."""
+        if (not isinstance(account_key, str) or not 1 <= len(account_key) <= 512
+                or window not in WINDOWS or type(offset) is not int or not 0 <= offset <= 10000000
+                or type(limit) is not int or not 1 <= limit <= 200):
+            raise ValueError('Bộ lọc yêu cầu tài khoản không hợp lệ')
+        self.start()
+        with self.lock:
+            known = {'id:' + str(key) for key in _EMAILS['map']}
+            known.update(row['account_key'] for row in self.requests)
+            if account_key not in known:
+                return None
+            since = cutoff(window, time.time())
+            rows = [row for row in self.requests
+                    if row['account_key'] == account_key and row['timestamp'] >= since]
+            # Same bounded, already-sanitized field projection as chat request
+            # history. Internal incremental-cache metadata never reaches UI.
+            visible = [{key: copy.deepcopy(value) for key, value in row.items() if not key.startswith('_')}
+                       for row in rows[offset:offset + limit]]
+            return {'account_key': account_key, 'window': window, 'requests': visible,
+                    'offset': offset, 'limit': limit, 'request_total': len(rows),
+                    'has_more': offset + limit < len(rows), 'stats': counters(rows)}
 
     def detail(self, session_id, window, offset=0, limit=100, requests_only=False, full_call=None, recent=MAX_ENTRIES, entries_only=False):
         self.start()
@@ -3424,8 +3476,9 @@ class Handler(BaseHTTPRequestHandler):
         route = urlsplit(self.path).path
         compressible = route in {'/', '/form-fields.js', '/control.js', '/view-options.js', '/accounts.js',
             '/chat-shell.js', '/chat-filters.js', '/control.css', '/chat-controls.js', '/chat-controls.css', '/view-options.css',
-            '/accounts.css', '/chat-shell.css', '/chat-filters.css',
-            '/api/state', '/api/wall', '/api/session', '/api/requests', '/api/history'}
+            '/accounts.css', '/chat-shell.css', '/chat-filters.css', '/command-palette.js', '/command-palette.css', '/chat-search.js', '/chat-search.css',
+            '/api/state', '/api/wall', '/api/session', '/api/requests', '/api/history',
+            '/api/chat-search', '/api/chat-search-context'}
         accepted = any(part.strip().split(';')[0].strip().lower() == 'gzip'
                        and not re.search(r';\s*q=0(?:\.0*)?\s*$', part)
                        for part in self.headers.get('Accept-Encoding', '').split(','))
@@ -3587,6 +3640,7 @@ class Handler(BaseHTTPRequestHandler):
             if not csrf or not CONTROL_AUTH.check(token, csrf):
                 raise ControlError('Cần ghép nối thiết bị để điều khiển', 401)
             if route in {'/api/control/chat-controls/read', '/api/control/chat-controls/models',
+                         '/api/control/chat-controls/commands', '/api/control/chat-controls/query',
                          '/api/control/chat-controls/action'}:
                 if size > 32 * 1024:
                     raise ControlError('Yêu cầu điều khiển chat quá lớn.', 413)
@@ -4101,7 +4155,7 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             self.send_body(200, (ROOT / "index.html").read_bytes(), "text/html; charset=utf-8")
             return
-        if url.path in {'/form-fields.js', '/control.js', '/control.css', '/chat-controls.js', '/chat-controls.css', '/view-options.js', '/view-options.css', '/accounts.js', '/accounts.css', '/chat-filters.js', '/chat-filters.css', '/chat-shell.js', '/chat-shell.css'}:
+        if url.path in {'/form-fields.js', '/control.js', '/control.css', '/chat-controls.js', '/chat-controls.css', '/view-options.js', '/view-options.css', '/accounts.js', '/accounts.css', '/chat-filters.js', '/chat-filters.css', '/chat-shell.js', '/chat-shell.css', '/command-palette.js', '/command-palette.css', '/chat-search.js', '/chat-search.css'}:
             mime = 'application/javascript' if url.path.endswith('.js') else 'text/css'
             self.send_body(200, (ROOT / url.path[1:]).read_bytes(), mime + '; charset=utf-8')
             return
@@ -4111,7 +4165,7 @@ class Handler(BaseHTTPRequestHandler):
             mime = {".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon"}[asset.suffix]
             self.send_body(200, asset.read_bytes(), mime)
             return
-        if url.path not in {"/api/state", "/api/wall", "/api/session", "/api/requests", "/api/history"}:
+        if url.path not in {"/api/state", "/api/wall", "/api/session", "/api/requests", "/api/account-requests", "/api/history", "/api/chat-search", "/api/chat-search-context"}:
             self.json(404, {"error": "Không tìm thấy đường dẫn"})
             return
         local, token = self.control_context()
@@ -4123,6 +4177,33 @@ class Handler(BaseHTTPRequestHandler):
             window = args.get("window", ["2d"])[0]
             if window not in WINDOWS:
                 raise ValueError("Khoảng thời gian không hợp lệ")
+            if url.path in {'/api/chat-search', '/api/chat-search-context'}:
+                allowed = {'id', 'q', 'offset', 'limit', 'through'} if url.path == '/api/chat-search' else {'id', 'sequence', 'history_version'}
+                if set(args) - allowed or any(len(values) != 1 for values in args.values()):
+                    raise ValueError('Tham số tìm kiếm không hợp lệ')
+                thread_id = args.get('id', [''])[0]
+                if not ID_PATTERN.fullmatch(thread_id):
+                    raise ValueError('Mã phiên không hợp lệ')
+                if url.path == '/api/chat-search':
+                    value = MONITOR.chat_search(thread_id, args.get('q', [''])[0],
+                                                int(args.get('offset', ['0'])[0]), int(args.get('limit', ['30'])[0]),
+                                                int(args['through'][0]) if 'through' in args else None)
+                else:
+                    value = MONITOR.chat_search_context(thread_id, int(args.get('sequence', ['0'])[0]), args.get('history_version', [''])[0])
+                self.json(404 if value is None else 200, {'error': 'Không tìm thấy phiên'} if value is None else value)
+                return
+            if url.path == '/api/account-requests':
+                if (set(args) - {'account_key', 'window', 'offset', 'limit'}
+                        or any(len(values) != 1 for values in args.values())):
+                    raise ValueError('Bộ lọc tài khoản không hợp lệ')
+                value = MONITOR.account_requests(args.get('account_key', [''])[0], window,
+                                                int(args.get('offset', ['0'])[0]),
+                                                int(args.get('limit', ['50'])[0]))
+                if value is None:
+                    self.json(404, {'error': 'Không tìm thấy tài khoản'})
+                else:
+                    self.json(200, value)
+                return
             if url.path == "/api/wall":
                 show_all = args.get("all", ["0"])[0]
                 if show_all not in {"0", "1"}:
@@ -4168,6 +4249,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.json(404, {"error": "Không tìm thấy phiên trong khoảng đã chọn"})
                     return
             self.json(200, value)
+        except ControlError as exc:
+            self.json(exc.status, {"error": safe_text(str(exc), 200)})
         except ValueError as exc:
             self.json(400, {"error": safe_text(str(exc), 200)})
         except Exception:

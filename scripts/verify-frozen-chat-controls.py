@@ -21,6 +21,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('helper', type=Path)
 parser.add_argument('reviewed_plan', type=Path)
 parser.add_argument('receipt', type=Path)
+parser.add_argument('--commands', action='store_true', help='Verify optional032 read catalogs and model-free fixture actions')
 args = parser.parse_args()
 helper = args.helper.resolve(strict=True)
 source_plan = args.reviewed_plan.resolve(strict=True)
@@ -85,6 +86,28 @@ with tempfile.TemporaryDirectory(prefix='cockdex-frozen-controls-', ignore_clean
         assert adapter.chat_controls_action(clear)['state'] == 'accepted'
         assert adapter.chat_controls_read(target, epoch)['goal'] is None
         receipt['checks']['http_native_goal_roundtrip'] = True
+        if args.commands:
+            assert features.get('native_chat_commands') is True and features.get('native_chat_commands_protocol') == 1
+            registry_rows = adapter.chat_controls_commands(target, epoch)
+            assert len(registry_rows['commands']) > 30
+            for catalog in ('permissions', 'modes'):
+                page = adapter.chat_controls_query({'thread_id': target, 'epoch': epoch, 'catalog': catalog, 'limit': 25})
+                assert isinstance(page['items'], list) and page['thread_id'] == target
+                receipt['checks']['native_catalog_' + catalog] = len(page['items'])
+            rename = {'thread_id': target, 'epoch': epoch, 'operation_id': str(uuid.uuid4()),
+                      'user_action': True, 'action': 'rename', 'name': 'Isolated032 protocol fixture'}
+            renamed = adapter.chat_controls_action(rename)
+            assert renamed['state'] == 'accepted', renamed
+            assert adapter.chat_controls_read(target, epoch)['name'] == rename['name']
+            receipt['checks']['native_rename_readback'] = True
+            for mode in ('plan', 'default'):
+                change_mode = {'thread_id': target, 'epoch': epoch, 'operation_id': str(uuid.uuid4()),
+                               'user_action': True, 'action': 'plan', 'mode': mode}
+                changed_mode = adapter.chat_controls_action(change_mode)
+                assert changed_mode['state'] == 'accepted', changed_mode
+                receipt['checks']['native_mode_' + mode + '_rights_readback'] = True
+            assert adapter.chat_controls_read(target, epoch)['resume']['available'] is False
+            receipt['checks']['empty_native_thread_not_resumable'] = True
         assert not any(event.get('method') == 'turn/started' for event in events)
         receipt['checks']['no_inference_turn'] = True
     finally:

@@ -12,7 +12,7 @@ async function fixture(){
  w.fetch=async(url,options={})=>{let data={version:1,threads:[{id:one,status:'idle',messages:[]},{id:two,status:'idle',messages:[]}],pending:[]};if(url.endsWith('/status'))data={local:false,authenticated:true,csrf:'fixture'};if(options.body){posts.push(JSON.parse(options.body));data={accepted:true};}return{ok:true,json:async()=>data};};
  w.eval(source);await tick();w.monitorControl.embed(w.document.getElementById('host'),one);await tick();
  const input=w.document.querySelector('.control-composer textarea'),send=w.document.querySelector('[aria-label="Gửi tin nhắn"]'),api=w.CockdexNativeAttachments;
- input.focus();input.value='Keep this draft';
+ input.focus();input.value='Keep this draft';input.dispatchEvent(new w.Event('input',{bubbles:true}));
  return{w,dom,api,input,send,posts,decodes,close:()=>dom.window.close()};
 }
 function start(f,rows=[{name:'clipboard.png',type:'image/png',size:4}]){assert.equal(f.api.preparePaste(nonce),true);assert.equal(f.api.beginPaste(nonce,rows),true);}

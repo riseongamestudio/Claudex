@@ -51,7 +51,7 @@ for(const width of [360,411]){
   const saved=w.localStorage.getItem('codex-monitor-accounts'),restored=setup(saved);
   try{restored.render();assert.equal(restored.w.document.getElementById('accounts-table').dataset.accountView,'cards');assert.equal(restored.w.document.getElementById('accounts-table').dataset.accountDensity,'compact');assert.equal(restored.w.document.getElementById('accounts-sort').value,'auth');assert.equal(restored.w.document.querySelector('.accounts-direction').getAttribute('aria-label'),'Giảm dần');assert.deepEqual(restored.order(),['a','d','g','b']);}finally{restored.dom.window.close();}
   data.now=now+1300;render();assert.equal(w.document.querySelector('.account-item[data-account-key="a"] .auth-pill').textContent,'Chưa rõ','auth freshness remains live');
-  view('table');assert.equal(w.document.querySelector('table'),table,'view changes preserve the table itself');assert.equal(w.document.querySelector('tbody [data-account-key="a"]').querySelector('.account-hourly').textContent,'27%');
+  view('table');assert.equal(w.document.querySelector('table'),table,'view changes preserve the table itself');assert.equal(w.document.querySelector('tbody [data-account-key="a"]').querySelector('.account-hourly .account-quota>span').textContent,'27%');
  }finally{dom.window.close();}
 }
 {

@@ -517,3 +517,33 @@ button:disabled{cursor:default}
 .shell-turn-notice{flex:none;max-height:30dvh;overflow:auto;margin:6px 16px;font-size:13px}.shell-turn-notice strong,.chat-turn-error strong{color:var(--red);font-weight:600}.shell-turn-notice p,.chat-turn-error p{margin:4px 0;white-space:pre-wrap}.shell-turn-notice code,.chat-turn-error code{color:var(--muted);font-size:11px;white-space:pre-wrap}
 .shell-turn-notice[data-state=blocked] strong,.shell-turn-notice[data-state=cancelled] strong{color:var(--orange)}
 .chat-message.user>.chat-markdown>p,.chat-question-quote{white-space:pre-wrap}
+.chat-message.chat-prompt,.chat-prompt-wrapper{background:transparent;border:0;border-radius:0;padding:0}
+.control-composer{grid-template-columns:minmax(0,1fr) repeat(3,auto)}
+.control-composer>button[type=submit]{grid-column:4}
+@media(max-width:760px){.control-composer{grid-template-columns:minmax(0,1fr) repeat(3,44px)}}
+:is(.collection,.detail-scroll,.control-timeline,.overview-content,.shell-settings-dialog,.view-options-panel,.accounts-workspace,.shell-agents-dialog>[role=tabpanel]){scrollbar-width:thin;scrollbar-color:#777 transparent}
+:is(.collection,.detail-scroll,.control-timeline,.overview-content,.shell-settings-dialog,.view-options-panel,.accounts-workspace,.shell-agents-dialog>[role=tabpanel])::-webkit-scrollbar{width:8px;height:8px}
+:is(.collection,.detail-scroll,.control-timeline,.overview-content,.shell-settings-dialog,.view-options-panel,.accounts-workspace,.shell-agents-dialog>[role=tabpanel])::-webkit-scrollbar-thumb{background:#777;border:2px solid transparent;background-clip:padding-box;border-radius:8px}
+:is(.collection,.detail-scroll,.control-timeline,.overview-content,.shell-settings-dialog,.view-options-panel,.accounts-workspace,.shell-agents-dialog>[role=tabpanel])::-webkit-scrollbar-thumb:hover{background-color:#999}
+/* Keep the status header and tabs outside the only scrolling panel. */
+.shell-agents-dialog[open]{display:flex;flex-direction:column;height:min(740px,calc(var(--app-height,100dvh) - 24px));max-height:calc(var(--app-height,100dvh) - 24px);overflow:hidden}
+.shell-agents-dialog>.settings-heading{position:static;flex:none;margin-top:0}
+.shell-agents-dialog>.shell-action-tabs{position:static;flex:none;top:auto}
+.shell-agents-dialog>[role=tabpanel]{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-gutter:stable;padding:0 2px 8px}
+.shell-agents-dialog>[role=tabpanel][hidden]{display:none!important}
+.shell-agent-info-actions{padding:12px 0 0;border-top:1px solid var(--border)}.shell-agent-info-actions button{font-size:12px;min-height:36px}.shell-agent-info-actions .settings-note:empty{display:none}
+.shell-chat-search-host{flex:none;min-width:0}.shell-chat-search-host:has(.chat-search-bar:not([hidden])){padding:8px max(12px,calc((100% - var(--conversation-width))/2));border-bottom:1px solid var(--border)}
+.topbar-actions>.chat-search-toggle{flex:none;min-height:32px;padding:5px 9px;font:inherit;font-size:11px;color:var(--muted);border:1px solid var(--border);border-radius:7px;background:transparent}
+.shell-request-history .table-wrap{overflow:visible;max-width:100%}.shell-request-history table{min-width:0;width:100%;table-layout:fixed}.shell-request-history td,.shell-request-history th{min-width:0;white-space:normal;overflow-wrap:anywhere}.request-field-detail{display:none}
+@media(max-width:760px){
+ .shell-agents-dialog[open]{height:calc(var(--app-height,100dvh) - 20px);max-height:calc(var(--app-height,100dvh) - 20px)}
+ .shell-agents-dialog>.settings-heading{min-height:40px;margin-bottom:8px;padding-bottom:4px}.shell-agents-dialog>.shell-action-tabs{margin:0 0 12px}
+ .shell-request-history table,.shell-request-history tbody{display:block;width:100%;min-width:0}
+ .shell-request-history thead{position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%)}
+ .shell-request-history tbody{display:grid;gap:12px}
+ .shell-request-history tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px 12px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface);min-width:0}
+ .shell-request-history td{display:block;min-width:0;max-width:100%;padding:0;border:0;font-size:13px;line-height:1.5;text-align:left}
+ .shell-request-history td:before{content:attr(data-label);display:block;margin-bottom:3px;font-size:10px;color:var(--muted)}
+ .shell-request-history td:last-child{grid-column:1/-1}.shell-request-history .request-field-detail{display:block;margin-top:3px;color:var(--muted);font-size:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+ .shell-request-history .pager{margin-top:14px}.shell-request-history .pager button{min-height:40px}
+}

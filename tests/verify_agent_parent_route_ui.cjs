@@ -17,11 +17,11 @@ async function run(tampered=false){
   };
   w.eval(source);await tick();w.monitorControl.embed(w.document.getElementById('readonly-detail'),child);await tick();
   const d=w.document,form=d.querySelector('.control-composer'),input=form.querySelector('textarea'),send=form.querySelector('[type=submit]');
-  assert(send.getAttribute('aria-label').includes('Gửi qua chat cha'));assert(input.placeholder.includes('qua chat cha'));
-  assert(d.querySelector('.control-agent-parent-route').textContent.includes('Owning parent'));
+  assert(send.getAttribute('aria-label').includes('Gửi qua chat cha'));assert(input.placeholder.includes('Yêu cầu cho agent'));
+  const routeNote=d.querySelector('.control-agent-parent-route');assert.equal(routeNote.textContent,'Qua Cockdex');assert(routeNote.querySelector('a').title.includes('Owning parent'));assert.equal(routeNote.querySelector('a').getAttribute('href'),'#s='+root);assert(!routeNote.querySelector('p,button'));assert(!routeNote.classList.contains('control-empty'));
   assert(form.querySelector('.control-attach').disabled&&form.querySelector('.control-file-attach').disabled);
   assert(form.querySelector('.control-file-attach').title.includes('chưa sẵn sàng'));
-  w.monitorControl.observeThreadState(child,'running');assert(form.querySelector('.control-stop').hidden,'native v2 agent never exposes direct Stop');
+  w.monitorControl.observeThreadState(child,'running');assert(!form.querySelector('.control-stop')&&form.querySelector('[type=submit]').dataset.action!=='stop','native v2 agent never exposes direct Stop');
   input.value='Literal text for selected agent';form.dispatchEvent(new w.Event('submit',{cancelable:true,bubbles:true}));await tick();
   assert.equal(posts.length,1);assert.equal(posts[0].url,'/api/control/external/action');assert.equal(posts[0].body.transport,'desktop-agent-parent');assert.equal(posts[0].body.thread_id,child);assert(!('parent_thread_id' in posts[0].body),'client never supplies the authoritative parent route');
   assert.equal(posts[0].body.expected_parent_thread_id,root);assert.equal(posts[0].body.expected_agent_thread_id,child);

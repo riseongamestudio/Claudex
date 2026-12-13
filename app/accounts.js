@@ -7,8 +7,8 @@
  // redundant and can be clipped when the responsive cards grow.
  workspace.querySelector('.accounts-caption')?.remove();
  const storageKey='codex-monitor-accounts',emptyFilters={account:'',workspace:'',plan:'',auth:'',quota:''},defaults={view:window.matchMedia?.('(max-width:760px)').matches?'list':'table',density:'normal',sort:'name',direction:'asc'};
- let preferences={...defaults,filters:{...emptyFilters}},lastData=null,lastQuery='';
- try{const saved=JSON.parse(localStorage.getItem(storageKey)||'{}');for(const [key,allowed]of Object.entries({view:['table','list','cards'],density:['compact','normal','relaxed'],sort:['name','hourly','weekly','auth'],direction:['asc','desc']}))if(allowed.includes(saved?.[key]))preferences[key]=saved[key];for(const key of ['account','workspace','plan'])if(typeof saved?.filters?.[key]==='string'&&saved.filters[key].length<=1024)preferences.filters[key]=saved.filters[key];for(const[key,allowed]of Object.entries({auth:['','ok','error','unknown'],quota:['','available','hourly-empty','weekly-empty','unknown','stale']}))if(allowed.includes(saved?.filters?.[key]))preferences.filters[key]=saved.filters[key];}catch{}
+ let preferences={...defaults,filters:{...emptyFilters}},lastData=null,lastQuery='',clockBase=0,clockStart=0,countdownTimer=null,activeEntries=[];
+ try{const saved=JSON.parse(localStorage.getItem(storageKey)||'{}');for(const [key,allowed]of Object.entries({view:['table','list','cards'],density:['compact','normal','relaxed'],sort:['name','hourly','weekly','hourlyReset','weeklyReset','auth'],direction:['asc','desc']}))if(allowed.includes(saved?.[key]))preferences[key]=saved[key];for(const key of ['account','workspace','plan'])if(typeof saved?.filters?.[key]==='string'&&saved.filters[key].length<=1024)preferences.filters[key]=saved.filters[key];for(const[key,allowed]of Object.entries({auth:['','ok','error','unknown'],quota:['','available','hourly-empty','weekly-empty','unknown','stale']}))if(allowed.includes(saved?.filters?.[key]))preferences.filters[key]=saved.filters[key];}catch{}
  const rows=new Map(),cards=new Map(),collator=new Intl.Collator('vi',{numeric:true,sensitivity:'base'});
  const make=(tag,text,className)=>{const element=document.createElement(tag);if(text!==undefined)element.textContent=text;if(className)element.className=className;return element;};
  const text=(element,value)=>{if(element.textContent!==value)element.textContent=value;};
@@ -16,13 +16,16 @@
  const hidden=(element,value)=>{if(element.hidden!==value)element.hidden=value;};
  const number=value=>Number.isFinite(value)?value.toLocaleString('vi-VN',{maximumFractionDigits:1}):'—';
  const quota=value=>Number.isFinite(value)&&value>=0&&value<=100?value:null;
- const time=value=>Number.isFinite(value)&&value>0?new Date(value*1000).toLocaleString('vi-VN'):'chưa rõ';
+ const time=value=>Number.isFinite(value)&&value>=0?new Date(value*1000).toLocaleString('vi-VN'):'chưa rõ';
+ const epoch=value=>typeof value==='number'&&Number.isFinite(value)&&value>=0?value:null;
+ const clockNow=()=>clockBase+(performance.now()-clockStart)/1000;
+ function countdown(value,now){if(value===null)return 'Chưa rõ thời điểm reset';const seconds=Math.max(0,Math.ceil(value-now));if(seconds===0)return 'Đến hạn reset · chờ cập nhật';const days=Math.floor(seconds/86400),hours=Math.floor(seconds%86400/3600),minutes=Math.floor(seconds%3600/60),remaining=seconds%60;return 'Reset sau '+(days?days+' ngày ':'')+[hours,minutes,remaining].map(value=>String(value).padStart(2,'0')).join(':');}
  const toolbar=make('div',undefined,'accounts-controls'),viewGroup=make('div',undefined,'accounts-view-options');
  viewGroup.setAttribute('role','group');viewGroup.setAttribute('aria-label','Bố cục tài khoản');
  const viewButtons=new Map();
  for(const [value,label]of [['table','Bảng'],['list','Danh sách'],['cards','Thẻ']]){const button=make('button',label);button.type='button';button.dataset.accountView=value;button.onclick=()=>change('view',value);viewGroup.append(button);viewButtons.set(value,button);}
  const selectControl=(label,options,key)=>{const wrapper=make('label',undefined,'accounts-option'),caption=make('span',label),select=make('select');select.setAttribute('aria-label',label);select.id='accounts-'+key;for(const [value,name]of options){const option=make('option',name);option.value=value;select.append(option);}select.value=preferences[key];select.onchange=()=>change(key,select.value);wrapper.append(caption,select);return{wrapper,select};};
- const sort=selectControl('Sắp xếp',[['name','Tên tài khoản'],['hourly','5h còn'],['weekly','Tuần còn'],['auth','Đăng nhập']],'sort');
+ const sort=selectControl('Sắp xếp',[['name','Tên tài khoản'],['hourly','5h còn'],['weekly','Tuần còn'],['hourlyReset','Reset 5h'],['weeklyReset','Reset tuần'],['auth','Đăng nhập']],'sort');
  const density=selectControl('Mật độ',[['compact','Gọn'],['normal','Vừa'],['relaxed','Thoáng']],'density');
  const direction=make('button',undefined,'accounts-direction');direction.type='button';direction.onclick=()=>change('direction',preferences.direction==='asc'?'desc':'asc');
  toolbar.append(viewGroup,sort.wrapper,direction,density.wrapper);workspace.insertBefore(toolbar,host);
@@ -61,22 +64,49 @@
  function projection(account,now,index){
   const known=!!account.auth_checked_at&&now-account.auth_checked_at<=1200&&typeof account.auth_error==='boolean';
   const weekly=account.weekly_window_present===false?null:quota(account.weekly_percentage),converted=account.hourly_window_present===false;
-  return {key:String(account.key||account.account||account.header||'unknown-'+index),name:String(account.account||account.header||account.title||'Không rõ tài khoản'),
+  return {key:String(account.key||'unknown-'+index),historyKey:typeof account.key==='string'?account.key:null,name:String(account.account||account.header||account.title||'Không rõ tài khoản'),
    title:String(account.title||account.header||account.account||''),workspace:String(account.workspace||''),plan:String(account.plan||''),stale:!!account.meta_stale,
-   hourly:converted?(weekly==null?null:weekly*7):quota(account.hourly_percentage),weekly,converted,hourlyReset:time(account.hourly_reset_time),weeklyReset:time(account.weekly_reset_time),
+   hourly:converted?(weekly==null?null:weekly*7):quota(account.hourly_percentage),weekly,converted,hourlyReset:converted?null:epoch(account.hourly_reset_time),weeklyReset:epoch(account.weekly_reset_time),
    speed:Number.isFinite(account.speed_tps)?account.speed_tps:null,auth:known?(account.auth_error?'error':'ok'):'unknown',authTime:time(account.auth_checked_at)};
+ }
+ const entryObserver=typeof IntersectionObserver==='function'?new IntersectionObserver(values=>{for(const value of values)value.target._countdownVisible=value.isIntersecting;tickCountdown();scheduleCountdown();},{root:workspace}):null;
+ function updateCountdown(entry,now){const account=entry.root._account;if(!account)return;for(const key of ['hourly','weekly']){const field=entry.metrics[key],absent=key==='hourly'&&account.converted;const reset=account[key+'Reset'];text(field.reset,absent?'Theo cửa sổ tuần':countdown(reset,now));attr(field.reset,'title',absent?'Không có cửa sổ 5h riêng':'Reset: '+time(reset));}}
+ function visible(){return document.visibilityState!=='hidden'&&!workspace.hidden&&!workspace.closest('[hidden]');}
+ function tickCountdown(){if(!visible())return;const now=clockNow();for(const entry of activeEntries)if(entry.root.isConnected&&(!entryObserver||entry.root._countdownVisible))updateCountdown(entry,now);}
+ function scheduleCountdown(){if(countdownTimer!==null){clearTimeout(countdownTimer);countdownTimer=null;}if(!visible()||!activeEntries.some(entry=>(!entryObserver||entry.root._countdownVisible)&&['hourlyReset','weeklyReset'].some(key=>entry.root._account?.[key]!==null)))return;countdownTimer=setTimeout(()=>{countdownTimer=null;tickCountdown();scheduleCountdown();},1000);}
+ document.addEventListener('visibilitychange',scheduleCountdown);const visibilityObserver=new MutationObserver(()=>{tickCountdown();scheduleCountdown();});visibilityObserver.observe(workspace,{attributes:true,attributeFilter:['hidden']});
+ const historyDialog=make('dialog',undefined,'account-history-dialog'),historyHeading=make('h2','Yêu cầu theo tài khoản'),historyClose=make('button','Đóng'),historyStatus=make('p','','account-history-status'),historyBody=make('div',undefined,'account-history-body'),historyTop=make('div',undefined,'account-history-head'),historyWindow=make('select');
+ historyHeading.id='account-history-heading';historyDialog.setAttribute('aria-labelledby',historyHeading.id);historyDialog.setAttribute('aria-modal','true');historyClose.type='button';historyClose.setAttribute('aria-label','Đóng lịch sử yêu cầu');historyWindow.setAttribute('aria-label','Khoảng lịch sử tài khoản');for(const[value,label]of[['1h','1 giờ'],['today','Hôm nay'],['24h','24 giờ'],['2d','2 ngày']]){const option=make('option',label);option.value=value;historyWindow.append(option);}historyWindow.value='2d';historyTop.append(historyHeading,historyWindow,historyClose);historyStatus.setAttribute('role','status');historyDialog.append(historyTop,historyStatus,historyBody);document.body.append(historyDialog);
+ let historyTarget=null,historyGeneration=0,historyAbort=null,historyTrigger=null;
+ function closeHistory(){historyGeneration++;historyAbort?.abort();if(historyDialog.open){if(typeof historyDialog.close==='function')historyDialog.close();else historyDialog.removeAttribute('open');}historyTarget=null;if(historyTrigger?.isConnected)historyTrigger.focus();}
+ historyClose.onclick=closeHistory;historyDialog.addEventListener('cancel',event=>{event.preventDefault();closeHistory();});historyWindow.onchange=()=>loadHistory(0);
+ let historyPointer=null;const historyOutside=event=>{const rect=historyDialog.getBoundingClientRect();return event.target===historyDialog&&(event.clientX<rect.left||event.clientX>rect.right||event.clientY<rect.top||event.clientY>rect.bottom);};historyDialog.addEventListener('pointerdown',event=>{historyPointer={id:event.pointerId,outside:historyOutside(event)};});historyDialog.addEventListener('pointerup',event=>{const dismiss=historyPointer?.id===event.pointerId&&historyPointer.outside&&historyOutside(event);historyPointer=null;if(dismiss)closeHistory();});historyDialog.addEventListener('pointercancel',()=>{historyPointer=null;});
+ function openHistory(account,trigger){if(!account?.historyKey)return;historyTarget={key:account.historyKey,name:account.name};historyTrigger=trigger;historyBody.replaceChildren();text(historyHeading,'Yêu cầu · '+account.name);if(!historyDialog.open){if(typeof historyDialog.showModal==='function')historyDialog.showModal();else historyDialog.setAttribute('open','');}historyClose.focus();loadHistory(0);}
+ async function loadHistory(offset){if(!historyTarget)return;historyAbort?.abort();historyAbort=new AbortController();const version=++historyGeneration,target=historyTarget,period=historyWindow.value;const params=new URLSearchParams({account_key:target.key,window:period,offset:String(offset),limit:'50'});text(historyStatus,'Đang tải yêu cầu…');historyBody.setAttribute('aria-busy','true');historyBody.hidden=true;try{const response=await fetch('/api/account-requests?'+params,{credentials:'same-origin',signal:historyAbort.signal,headers:{Accept:'application/json'}}),data=await response.json();if(version!==historyGeneration||historyTarget!==target||!historyDialog.open)return;if(!response.ok)throw new Error(data.error||'Không tải được yêu cầu.');if(data.account_key!==target.key||!Array.isArray(data.requests))throw new Error('Lịch sử trả về không đúng tài khoản.');text(historyStatus,number(data.request_total)+' yêu cầu · '+number(data.stats?.tokens)+' token · '+number(data.stats?.errors)+' lỗi');drawHistory(data);}catch(error){if(version!==historyGeneration||error.name==='AbortError')return;text(historyStatus,error.message||'Không tải được yêu cầu.');const retry=make('button','Thử tải lại');retry.type='button';retry.onclick=()=>loadHistory(offset);historyBody.replaceChildren(retry);}finally{if(version===historyGeneration){historyBody.hidden=false;historyBody.setAttribute('aria-busy','false');}}}
+ function drawHistory(data){
+  historyBody.replaceChildren();const list=make('div',undefined,'account-request-list');
+  for(const request of data.requests){
+   const item=make('article',undefined,'account-request'+(request.error?' error':'')),heading=make('div',undefined,'account-request-title'),model=make('strong',request.model||'Chưa rõ model'),stamp=make('time',time(request.timestamp));heading.append(model,stamp);
+   const status=request.error?[request.http_status,request.error_message||'Lỗi'].filter(Boolean).join(' · '):request.http_status||'Thành công',stats=make('p',number(request.total_tokens)+' token · '+number(Math.round(request.latency_ms||0))+' ms · '+status),details=make('details'),summary=make('summary','Chi tiết yêu cầu'),metrics=make('dl');details.append(summary,metrics);
+   for(const[label,value]of [['Tài khoản',request.account_title||request.account||historyTarget.name],['Model',request.model||'Chưa rõ'],['Mức suy luận',request.effort||'Chưa rõ'],['Tốc độ ưu tiên',request.tier||'Chưa rõ'],['Token vào',number(request.input_tokens)],['Token ra',number(request.output_tokens)],['Token cache',number(request.cached_tokens)],['Tổng token',number(request.total_tokens)],['Độ trễ',number(request.latency_ms)+' ms'],['Trạng thái / lỗi',status],['Mã chat',request.thread_id||'Chưa rõ']])metrics.append(make('dt',label),make('dd',value));
+   item.append(heading,stats,details);
+   if(typeof request.thread_id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(request.thread_id)){const link=make('a','Mở chat');link.href='#s='+request.thread_id;link.onclick=()=>{closeHistory();window.chatShell?.choose?.(request.thread_id);};item.append(link);}list.append(item);
+  }
+  if(!data.requests.length)list.append(make('p','Chưa có yêu cầu Codex trong khoảng này.'));historyBody.append(list);const pager=make('div',undefined,'pager');pager.append(make('span',data.request_total?number(data.offset+1)+'–'+number(data.offset+data.requests.length)+' / '+number(data.request_total):'0 yêu cầu'));
+  for(const[label,offset,disabled]of[['← Trước',Math.max(0,data.offset-data.limit),data.offset===0],['Sau →',data.offset+data.limit,!data.has_more]]){const button=make('button',label);button.type='button';button.disabled=disabled;button.onclick=()=>loadHistory(offset);pager.append(button);}historyBody.append(pager);
  }
  function createEntry(card){
   const root=make(card?'article':'tr',undefined,card?'account-item':''),identity=make(card?'div':'td',undefined,'account-identity'),name=make('div',undefined,'account-name'),plan=make('div',undefined,'account-secondary'),stale=make('div','Dữ liệu hạn mức cũ','account-secondary slow');identity.append(name,plan,stale);root.append(identity);
+  const tools=make('div',undefined,'account-tools'),history=make('button','Yêu cầu','account-history-button'),details=make('details',undefined,'account-row-details'),summary=make('summary','Chi tiết'),detailText=make('p');history.type='button';history.onclick=()=>openHistory(root._account,history);details.append(summary,detailText);tools.append(history,details);identity.append(tools);
   const metrics={};
-  for(const [key,label]of [['weekly','Tuần còn'],['hourly','5h còn']]){const cell=make(card?'div':'td',undefined,'account-'+key),caption=make('span',label,'account-field-label'),box=make('div',undefined,'account-quota'),value=make('span'),track=make('div',undefined,'quota-track'),fill=make('div',undefined,'quota-fill');track.append(fill);box.append(value,track);if(card)cell.append(caption);cell.append(box);root.append(cell);metrics[key]={cell,value,fill};}
-  const speed=make(card?'div':'td',undefined,'account-speed'),speedCaption=make('span','Tốc độ','account-field-label'),speedValue=make('span');if(card)speed.append(speedCaption);speed.append(speedValue);root.append(speed);
-  const auth=make(card?'div':'td',undefined,'account-auth'),authCaption=make('span','Đăng nhập','account-field-label'),pill=make('span',undefined,'auth-pill');if(card)auth.append(authCaption);auth.append(pill);root.append(auth);
-  return{root,name,plan,stale,metrics,speedValue,pill,signature:''};
+  for(const [key,label]of [['weekly','Tuần còn'],['hourly','5h còn']]){const cell=make(card?'div':'td',undefined,'account-'+key),caption=make('span',label,'account-field-label'),box=make('div',undefined,'account-quota'),value=make('span'),track=make('div',undefined,'quota-track'),fill=make('div',undefined,'quota-fill'),reset=make('span',undefined,'account-reset');track.append(fill);box.append(value,track);cell.append(caption,box,reset);root.append(cell);metrics[key]={cell,value,fill,reset};}
+  const speed=make(card?'div':'td',undefined,'account-speed'),speedCaption=make('span','Tốc độ','account-field-label'),speedValue=make('span');speed.append(speedCaption,speedValue);root.append(speed);
+  const auth=make(card?'div':'td',undefined,'account-auth'),authCaption=make('span','Đăng nhập','account-field-label'),pill=make('span',undefined,'auth-pill');auth.append(authCaption,pill);root.append(auth);
+  const entry={root,name,plan,stale,metrics,speedValue,pill,history,detailText,signature:''};entryObserver?.observe(root);return entry;
  }
  function updateEntry(entry,value){
   const signature=JSON.stringify(value);if(signature===entry.signature)return;entry.signature=signature;
-  attr(entry.root,'data-account-key',value.key);text(entry.name,value.name);attr(entry.name,'title',value.title);text(entry.plan,[value.workspace,value.plan].filter(Boolean).join(' · ')||'Tài khoản pool');hidden(entry.stale,!value.stale);
+  entry.root._account=value;attr(entry.root,'data-account-key',value.key);text(entry.name,value.name);attr(entry.name,'title',value.title);text(entry.plan,[value.workspace,value.plan].filter(Boolean).join(' · ')||'Tài khoản pool');hidden(entry.stale,!value.stale);entry.history.disabled=!value.historyKey;attr(entry.history,'aria-label','Yêu cầu của '+value.name);text(entry.detailText,'Mã tài khoản: '+value.key+'\nKiểm tra đăng nhập: '+value.authTime+'\n'+(value.converted?'Không có cửa sổ 5h; giá trị quy đổi từ tuần, không phải hạn mức vô hạn.':'Hạn mức chưa rõ không có nghĩa là không giới hạn.'));
   for(const key of ['weekly','hourly']){
    const field=entry.metrics[key],amount=value[key],hourly=key==='hourly';
    const converted=hourly&&value.converted;
@@ -92,18 +122,19 @@
     if(field.fill.style.getPropertyValue(name)!==String(width))field.fill.style.setProperty(name,String(width));
    const explanation=hourly&&amount!=null?(usable==null?' · Chưa có hạn mức tuần để quy đổi':
     ' · Quy đổi ước tính theo tỷ lệ 1% tuần = 7% 5h: '+number(usable)+'% xanh, '+number(Math.max(0,amount-usable))+'% vượt phần tuần còn lại'):'',
-    title=(converted?'Không có cửa sổ 5h · '+(amount==null?'Chưa có hạn mức tuần để quy đổi':number(value.weekly)+'% tuần × 7 = '+number(amount)+'% 5h quy đổi')+' · Đặt lại tuần '+value.weeklyReset:'Đặt lại '+value[key+'Reset'])+explanation+(hourly&&value.weekly===0&&amount>0?' · chưa dùng được vì hết tuần':'');
+    title=(converted?'Không có cửa sổ 5h · '+(amount==null?'Chưa có hạn mức tuần để quy đổi':number(value.weekly)+'% tuần × 7 = '+number(amount)+'% 5h quy đổi')+' · Đặt lại tuần '+time(value.weeklyReset):'Đặt lại '+time(value[key+'Reset']))+explanation+(hourly&&value.weekly===0&&amount>0?' · chưa dùng được vì hết tuần':'');
    attr(field.cell,'title',title);attr(field.fill.parentNode,'aria-label',title);
   }
   text(entry.speedValue,value.speed==null?'—':number(value.speed)+' tok/s');const speedClass=value.speed!=null&&value.speed<15?'slow':'';if(entry.speedValue.className!==speedClass)entry.speedValue.className=speedClass;
   text(entry.pill,value.auth==='unknown'?'Chưa rõ':value.auth==='error'?'Cần đăng nhập':'Đã đăng nhập');const authClass='auth-pill'+(value.auth==='ok'?'':' '+value.auth);if(entry.pill.className!==authClass)entry.pill.className=authClass;attr(entry.pill,'title','Kiểm tra '+value.authTime);
+  updateCountdown(entry,clockNow());
  }
  function order(parent,children){
   const wanted=new Set(children);for(const child of [...parent.children])if(!wanted.has(child))child.remove();
   children.forEach((child,index)=>{if(parent.children[index]===child)return;if(parent.moveBefore&&child.isConnected&&parent.isConnected)parent.moveBefore(child,parent.children[index]||null);else parent.insertBefore(child,parent.children[index]||null);});
  }
  function render(data,query=''){
-  lastData=data;lastQuery=query;const search=String(query||'').trim().toLocaleLowerCase('vi'),now=Number.isFinite(data.now)?data.now:Date.now()/1000;
+  lastData=data;lastQuery=query;const search=String(query||'').trim().toLocaleLowerCase('vi'),now=Number.isFinite(data.now)?data.now:Date.now()/1000;if(clockBase!==now){clockBase=now;clockStart=performance.now();}
   const accounts=(data.accounts||[]).filter(a=>a.registered).map((a,index)=>projection(a,now,index));updateFilters(accounts);
   const selected=preferences.filters,values=accounts.filter(value=>{
    if(search&&![value.name,value.title,value.workspace,value.plan].join(' ').toLocaleLowerCase('vi').includes(search))return false;
@@ -113,11 +144,11 @@
    switch(selected.quota){case 'available':return value.hourly>0&&value.weekly>0;case 'hourly-empty':return value.hourly===0;case 'weekly-empty':return value.weekly===0;case 'unknown':return value.hourly==null||value.weekly==null;case 'stale':return value.stale;default:return true;}
   });text(resultCount,values.length===accounts.length?number(accounts.length)+' tài khoản':number(values.length)+' / '+number(accounts.length)+' tài khoản');
   const factor=preferences.direction==='asc'?1:-1;
-  values.sort((a,b)=>{let compared=0;if(preferences.sort==='name')compared=collator.compare(a.name,b.name);else if(preferences.sort==='auth')compared=({error:0,unknown:1,ok:2}[a.auth]-{error:0,unknown:1,ok:2}[b.auth]);else{const left=a[preferences.sort],right=b[preferences.sort];if(left==null||right==null){if(left!==right)return left==null?1:-1;}else compared=left-right;}return factor*compared||collator.compare(a.name,b.name)||collator.compare(a.key,b.key);});
-  const cache=preferences.view==='table'?rows:cards,parent=preferences.view==='table'?body:items,wanted=new Set(values.map(value=>value.key)),children=[];
-  for(const value of values){let entry=cache.get(value.key);if(!entry){entry=createEntry(cache===cards);cache.set(value.key,entry);}updateEntry(entry,value);children.push(entry.root);}order(parent,children);
-  for(const cache of [rows,cards])for(const[key,entry]of cache)if(!wanted.has(key)){entry.root.remove();cache.delete(key);}
-  hidden(empty,values.length!==0);updateControls();
+  values.sort((a,b)=>{let compared=0;if(preferences.sort==='name')compared=collator.compare(a.name,b.name);else if(preferences.sort==='auth')compared=({error:0,unknown:1,ok:2}[a.auth]-{error:0,unknown:1,ok:2}[b.auth]);else{const left=a[preferences.sort],right=b[preferences.sort];if(left==null||right==null){if(left!==right)return left==null?1:-1;}else compared=preferences.sort.endsWith('Reset')?Math.max(0,left-now)-Math.max(0,right-now):left-right;}return factor*compared||collator.compare(a.name,b.name)||collator.compare(a.key,b.key);});
+  const cache=preferences.view==='table'?rows:cards,parent=preferences.view==='table'?body:items,wanted=new Set(values.map(value=>value.key)),children=[];activeEntries=[];
+  for(const value of values){let entry=cache.get(value.key);if(!entry){entry=createEntry(cache===cards);cache.set(value.key,entry);}updateEntry(entry,value);children.push(entry.root);activeEntries.push(entry);}order(parent,children);
+  for(const cache of [rows,cards])for(const[key,entry]of cache)if(!wanted.has(key)){entryObserver?.unobserve(entry.root);entry.root.remove();cache.delete(key);}
+  hidden(empty,values.length!==0);updateControls();scheduleCountdown();
  }
  updateControls();hidden(empty,true);
  window.monitorAccounts={render};

@@ -10,6 +10,7 @@ _STR = {'"': re.compile(r'"((?:[^"\\]|\\.)*)"', re.S),
 _PATCH = re.compile(r"\*\*\* (Add|Update|Delete) File: ([^\r\n\"']+)")
 _NOISE = re.compile(r"^\s*(?:\[Console\]::\w*Encoding\s*=[^;]*;\s*|\$OutputEncoding\s*=[^;]*;\s*|chcp \d+[^;]*;\s*)+", re.I)
 _VERB = {"Add": "tạo", "Update": "sửa", "Delete": "xoá"}
+_JS_IDENTIFIER = re.compile(r'[A-Za-z_$][\w$]*')
 
 
 def _js_string(text, key):
@@ -95,43 +96,163 @@ _WALL = re.compile(r"(?:Wall time:?\s*|wall_time_seconds[\"']?\s*:\s*)([\d.]+)",
 _EXIT = re.compile(r"(?:exit[_ ]code|exited with code)[\"']?\s*:?\s*(-?\d+)", re.I)
 
 
-def patch_details(name, args):
-    """Extract actual patch bodies, including patches nested in JS tool scripts."""
+def _js_literal(text, position):
+    """A static JS string only; concatenation/interpolation is never evaluated."""
+    if position >= len(text) or text[position] not in _STR:
+        return None
+    match = _STR[text[position]].match(text, position)
+    if not match or text[position] == '`' and '${' in match.group(1):
+        return None
+    try:
+        value = (json.loads(match[0]) if text[position] == '"'
+                 else _ESC.sub(_unescape, match.group(1)))
+    except (ValueError, UnicodeError):
+        return None
+    return value, match.end()
+
+
+def _js_tokens(text):
+    """Non-evaluating lexical walk; strings, comments and regexes stay opaque."""
+    position = 0
+    while position < len(text):
+        char = text[position]
+        if char.isspace():
+            position += 1;continue
+        if text.startswith('//', position):
+            end = text.find('\n', position + 2);position = len(text) if end < 0 else end + 1;continue
+        if text.startswith('/*', position):
+            end = text.find('*/', position + 2);position = len(text) if end < 0 else end + 2;continue
+        if char in _STR:
+            match = _STR[char].match(text, position)
+            if not match:return
+            yield 'string', position, match.end()
+            position = match.end();continue
+        if char == '/':
+            # Conservatively keep regex literals opaque. An ambiguous division
+            # expression may stay raw rather than fabricate a recorded call.
+            end, escaped, bracket = position + 1, False, False
+            while end < len(text) and text[end] not in '\r\n':
+                current = text[end]
+                if escaped:escaped = False
+                elif current == '\\':escaped = True
+                elif current == '[':bracket = True
+                elif current == ']':bracket = False
+                elif current == '/' and not bracket:break
+                end += 1
+            if end < len(text) and text[end] == '/':
+                position = end + 1
+                while position < len(text) and text[position].isalpha():position += 1
+                continue
+        identifier = _JS_IDENTIFIER.match(text, position)
+        end = position + len(identifier[0]) if identifier else position + 1
+        yield 'identifier' if identifier else char, position, end
+        position = end
+
+
+def _object_command(text, tokens, start, end):
+    depth = 0
+    for index in range(start, end):
+        kind, begin, finish = tokens[index]
+        if kind in {'{', '['}:depth += 1;continue
+        if kind in {'}', ']'}:depth -= 1;continue
+        if depth != 1 or kind not in {'identifier', 'string'}:continue
+        literal = _js_literal(text, begin) if kind == 'string' else None
+        key = literal[0] if literal else text[begin:finish]
+        if key != 'cmd' or index + 3 >= len(tokens) or tokens[index + 1][0] != ':':continue
+        value = _js_literal(text, tokens[index + 2][1])
+        if value and tokens[index + 2][0] == 'string' and tokens[index + 3][0] in {',', '}'}:
+            return value[0]
+    return None
+
+
+def _recorded_operations(name, args, depth=0):
+    if depth > 6:return []
+    short = name.rsplit('.', 1)[-1].rsplit('__', 1)[-1]
     text = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
-    bodies = []
-    if "apply_patch" not in name and "apply_patch" not in text:
-        return {"patch_added": 0, "patch_removed": 0, "patch_files": []}
-    if "*** Begin Patch" in text and text.lstrip().startswith("***"):
-        bodies = [text]
-    else:
-        # JSON tool arguments can wrap the patch; JS exec scripts use a string literal.
-        try:
-            parsed = json.loads(text)
-        except (ValueError, TypeError):
-            parsed = None
-        if isinstance(parsed, str):
-            bodies = [parsed]
-        elif isinstance(parsed, dict):
-            bodies = [v for v in parsed.values() if isinstance(v, str) and "*** Begin Patch" in v]
-        if not bodies:
-            for match in re.finditer(r"(?:tools\.)?apply_patch\s*\(\s*([\"'`])", text):
-                literal = _STR[match.group(1)].match(text, match.end() - 1)
-                if literal:
-                    raw = literal.group(1)
-                    try:
-                        bodies.append(json.loads('"' + raw.replace("\n", "\\n") + '"')
-                                      if match.group(1) == '"' else raw.replace("\\n", "\n"))
-                    except ValueError:
-                        bodies.append(raw.replace("\\n", "\n"))
-            if not bodies:
-                candidate = _js_string(text, "patch") or _js_string(text, "input")
-                if candidate:
-                    bodies = [candidate]
+    try:parsed = json.loads(text)
+    except (ValueError, TypeError, RecursionError):parsed = None
+    if short == 'apply_patch':
+        value = parsed if isinstance(parsed, str) else next((parsed[key] for key in ('patch', 'input')
+            if isinstance(parsed, dict) and isinstance(parsed.get(key), str)), text)
+        return [('patch', value)] if value.lstrip().startswith('*** Begin Patch') else []
+    if short == 'exec_command':
+        return [('command', parsed['cmd'])] if isinstance(parsed, dict) and isinstance(parsed.get('cmd'), str) else []
+    if short != 'exec':return []
+    if isinstance(parsed, str):return []  # A top-level JS string literal is data, not a call.
+    if isinstance(parsed, dict):
+        source = parsed.get('code') or parsed.get('input')
+        return _recorded_operations(name, source, depth + 1) if isinstance(source, str) else []
+    tokens = list(_js_tokens(text));operations = []
+    for index in range(len(tokens) - 4):
+        kind, begin, end = tokens[index]
+        if kind != 'identifier' or text[begin:end] != 'tools' or index and tokens[index - 1][0] == '.':continue
+        if tokens[index + 1][0] != '.' or tokens[index + 2][0] != 'identifier' or tokens[index + 3][0] != '(':continue
+        method = text[tokens[index + 2][1]:tokens[index + 2][2]]
+        argument = tokens[index + 4]
+        if method == 'apply_patch' and argument[0] == 'string':
+            literal = _js_literal(text, argument[1])
+            if literal and index + 5 < len(tokens) and tokens[index + 5][0] == ')' and literal[0].lstrip().startswith('*** Begin Patch'):
+                operations.append(('patch', literal[0]))
+        elif method == 'exec_command' and argument[0] == '{':
+            level, closing = 0, None
+            for item in range(index + 4, len(tokens)):
+                if tokens[item][0] == '{':level += 1
+                elif tokens[item][0] == '}':
+                    level -= 1
+                    if level == 0:closing = item;break
+            if closing is not None and closing + 1 < len(tokens) and tokens[closing + 1][0] == ')':
+                command = _object_command(text, tokens, index + 4, closing + 1)
+                if command is not None:operations.append(('command', command))
+    return operations
+
+
+def patch_bodies(name, args):
+    """Only direct native patches or static real tools.apply_patch arguments."""
+    return [value for kind, value in _recorded_operations(name, args) if kind == 'patch']
+
+
+def patch_details(name, args):
+    bodies = patch_bodies(name, args)
     lines = "\n".join(bodies).splitlines()
     files = list(dict.fromkeys(p.strip() for body in bodies for _, p in _PATCH.findall(body)))
     return {"patch_added": sum(line.startswith("+") and not line.startswith("+++") for line in lines),
             "patch_removed": sum(line.startswith("-") and not line.startswith("---") for line in lines),
             "patch_files": files}
+
+
+def tool_presentation(name, args):
+    """Project recorded operations, never execute source or invent before/after bytes.
+
+    Only requested full-call expansion includes these sections. Mixed exec scripts
+    retain their other commands and the original source remains separately available.
+    """
+    sections = []
+    for operation, body in _recorded_operations(name, args):
+        if operation == 'command':
+            sections.append({'kind': 'command', 'text': body})
+            continue
+        current = None
+        for line in body.splitlines():
+            file = re.fullmatch(r"\*\*\* (Add|Update|Delete) File: (.+)", line)
+            if file:
+                current = {'kind': 'diff', 'operation': file[1].lower(),
+                           'path': file[2], 'lines': [], 'added': 0, 'removed': 0}
+                sections.append(current)
+            elif line == '*** End Patch':
+                current = None
+            elif current is not None:
+                if line.startswith('*** Move to: '):
+                    current['move_to'] = line[len('*** Move to: '):]
+                elif line == '*** End of File':
+                    continue
+                elif line.startswith('@@'):
+                    current['lines'].append({'kind': 'hunk', 'text': line})
+                elif line[:1] in ('+', '-', ' '):
+                    kind = {'+': 'added', '-': 'removed', ' ': 'context'}[line[0]]
+                    current['lines'].append({'kind': kind, 'text': line[1:]})
+                    if kind in ('added', 'removed'):
+                        current[kind] += 1
+    return sections
 
 
 def activity_meta(name, args):

@@ -38,3 +38,47 @@
 @media(max-width:900px){[data-account-view=list] .account-item{grid-template-columns:minmax(150px,1.5fr) repeat(2,minmax(85px,1fr)) minmax(85px,1fr);gap:13px}[data-account-view=list] .account-speed{display:none}.account-item .quota-track{display:block;width:38px}}
 @media(max-width:760px){.accounts-controls{gap:9px;margin-bottom:8px}.accounts-view-options{width:100%}.accounts-view-options button{flex:1;min-height:35px;font-size:12px}.accounts-option{gap:5px;font-size:10px}.accounts-option select{max-width:148px;font-size:12px}.accounts-option:has(#accounts-density)>span{display:none}.accounts-direction{width:32px}.accounts-result-count{width:100%;padding-top:3px}.accounts-filter-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 9px}.accounts-filter-fields select{font-size:12px}.accounts-clear-filters{min-height:35px}[data-account-view=list] .account-item{grid-template-columns:repeat(2,minmax(0,1fr));gap:15px;padding:15px}[data-account-view=list] .account-identity{grid-column:1/-1}[data-account-view=list] .account-speed{display:block}.account-item .account-name{font-size:12px}.account-item .quota-track{width:48px}.accounts-workspace [data-account-density=compact] .account-item{padding:11px 13px;gap:12px}.accounts-workspace [data-account-density=relaxed] .account-item{padding:21px;gap:20px}}
 @media(prefers-reduced-motion:reduce){.accounts-filters>summary:before{transition:none}}
+/* Cards are quota summary tiles; lists are compact scan rows. */
+.accounts-items{gap:0}
+[data-account-view=list] .account-item{grid-template-columns:minmax(150px,1.6fr) minmax(110px,1fr) minmax(110px,1fr) minmax(75px,.7fr) minmax(95px,.8fr);border:0;border-bottom:1px solid var(--border);border-radius:0;gap:14px;padding:11px 12px;background:transparent}
+[data-account-view=list] .account-item:first-child{border-top:1px solid var(--border)}
+[data-account-view=list] .account-field-label{font-size:9px;margin-bottom:3px}
+.account-reset{display:block;margin-top:5px;font-size:9px;color:var(--muted);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.account-tools{display:flex;gap:8px;align-items:start;margin-top:5px;flex-wrap:wrap}
+.account-history-button,.account-row-details>summary{font-size:10px;min-height:25px;padding:3px 6px;color:var(--muted);border-radius:5px;cursor:pointer}
+.account-row-details{font-size:10px;color:var(--muted);min-width:0}
+.account-row-details>summary{list-style:none}
+.account-row-details[open]{flex-basis:100%}.account-row-details p{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+.account-table[data-account-view=table] .account-field-label{display:none}
+.accounts-workspace .account-table[data-account-view=cards] .accounts-items{grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr));gap:12px}
+[data-account-view=cards] .account-item{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:'identity identity' 'hourly weekly' 'speed auth';gap:13px 18px;padding:17px;border:1px solid var(--border);border-radius:12px;background:var(--panel);box-shadow:var(--shadow)}
+[data-account-view=cards] .account-identity{grid-area:identity;border-bottom:1px solid var(--border);padding-bottom:10px}
+[data-account-view=cards] .account-hourly{grid-area:hourly}[data-account-view=cards] .account-weekly{grid-area:weekly}[data-account-view=cards] .account-speed{grid-area:speed}[data-account-view=cards] .account-auth{grid-area:auth}
+[data-account-view=cards] .account-quota{display:flex;flex-direction:column;align-items:stretch;gap:8px;min-width:0}
+[data-account-view=cards] .account-quota>span{font-size:22px;font-weight:600;line-height:1.2;letter-spacing:-.5px}
+[data-account-view=cards] .account-quota .quota-track{width:100%;height:5px}
+[data-account-view=cards] .account-hourly:has(.quota-converted) .account-quota>span{font-size:18px}
+.account-history-dialog{width:min(840px,calc(100vw - 32px));max-height:calc(100dvh - 40px);padding:0;border:1px solid var(--border);border-radius:12px;background:var(--panel);color:var(--text);overflow:auto;box-sizing:border-box}
+.account-history-dialog::backdrop{background:#0007}
+.account-history-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--border);padding:13px 16px;z-index:1}
+.account-history-head h2{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px;margin:0}.account-history-head select{max-width:110px}
+.account-history-status,.account-history-body{padding:10px 16px;margin:0;font-size:11px}.account-history-body{padding-top:0}.account-history-body .pager{padding-bottom:8px}
+.account-request{padding:11px 0;border-bottom:1px solid var(--border);min-width:0;overflow-wrap:anywhere;font-size:11px}.account-request-title{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}.account-request-title time{color:var(--muted);font-size:10px}.account-request p{margin:6px 0;line-height:1.6}.account-request a{font-size:10px}.account-request.error{color:var(--red)}
+.account-request details{margin:7px 0;color:var(--muted)}.account-request summary{cursor:pointer;min-height:26px;line-height:26px}.account-request dl{display:grid;grid-template-columns:minmax(90px,.7fr) minmax(0,1.3fr);gap:7px 12px;margin:10px 0}.account-request dt{color:var(--muted)}.account-request dd{margin:0;overflow-wrap:anywhere;color:var(--text)}
+@media(max-width:760px){
+ .accounts-workspace .account-table{overflow:visible;box-shadow:none;border:0;background:transparent}
+ .account-table[data-account-view=table] table{min-width:0;width:100%;table-layout:fixed;display:block}.account-table[data-account-view=table] thead{display:none}.account-table[data-account-view=table] tbody{display:block}
+ .account-table[data-account-view=table] tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:12px 0;border-bottom:1px solid var(--border)}
+ .account-table[data-account-view=table] td{display:block;min-width:0;padding:0;border:0}.account-table[data-account-view=table] .account-identity{grid-column:1/-1}.account-table[data-account-view=table] .account-field-label{display:block}
+ .account-table .account-name{max-width:none;white-space:normal;overflow-wrap:anywhere}.account-table .account-quota{min-width:0}.account-table .quota-track{display:block;width:40px}
+ [data-account-view=list] .account-item{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px 14px;padding:10px 0}
+ [data-account-view=list] .account-identity{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 9px;align-items:start}
+ [data-account-view=list] .account-identity>.account-name,[data-account-view=list] .account-identity>.account-secondary{grid-column:1}
+ [data-account-view=list] .account-tools{grid-column:2;grid-row:1/4;margin:0;justify-content:flex-end;max-width:110px}
+ [data-account-view=list] .account-speed,[data-account-view=list] .account-auth{display:block;font-size:10px}.account-reset{font-size:9px}
+ [data-account-view=list] .account-speed .account-field-label,[data-account-view=list] .account-auth .account-field-label{display:none}
+ [data-account-view=list] .account-speed{color:var(--muted)}
+ .accounts-workspace [data-account-view=list][data-account-density=compact] .account-item{padding:8px 0;gap:4px 12px}
+ .accounts-workspace [data-account-view=list][data-account-density=relaxed] .account-item{padding:15px 0;gap:10px 14px}
+ .account-history-dialog{width:calc(100vw - 20px);max-height:calc(100dvh - 24px);border-radius:10px}.account-history-head{padding:11px;gap:7px}.account-history-head h2{flex-basis:calc(100% - 60px)}.account-history-status,.account-history-body{padding-left:12px;padding-right:12px}
+}
