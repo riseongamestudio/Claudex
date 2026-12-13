@@ -22,7 +22,7 @@ const base={now,loading_sessions:0,pool_health:{weekly_remaining:890,hourly_rema
  {id:ids.b,title:'Review changes',cwd:'D:/Other',model:'gpt-test',status:'done',last_activity:now-100},
  {id:ids.desktop,title:'Private desktop',status:'running',last_activity:now,desktop:true},
 ]};
-function setup(mobile=false,url='http://127.0.0.1:8765/',userAgent='',storage={}){
+function setup(mobile=false,url='http://127.0.0.1:8765/',userAgent='',storage={},orientationType=''){
  const dom=new JSDOM(html,{url,runScripts:'dangerously',pretendToBeVisual:true}),w=dom.window;
  w.scrollTo=()=>{};
  for(const [key,value]of Object.entries(storage))w.localStorage.setItem(key,value);
@@ -32,6 +32,8 @@ function setup(mobile=false,url='http://127.0.0.1:8765/',userAgent='',storage={}
  w.matchMedia=query=>query==='(max-width:760px)'?mql:{matches:false,addEventListener(){}};
  Object.defineProperty(w,'innerHeight',{value:840,writable:true,configurable:true});
  const viewport=new w.EventTarget();viewport.height=840;Object.defineProperty(w,'visualViewport',{value:viewport,configurable:true});
+ let orientation=null;
+ if(orientationType){orientation=new w.EventTarget();orientation.type=orientationType;Object.defineProperty(w.screen,'orientation',{value:orientation,configurable:true});}
  const embeds=[],newCalls=[],pairCalls=[];
  let currentControl={threads:[],pending:[]};
  const main=w.document.createElement('div');main.className='control-main';const draft=w.document.createElement('textarea');draft.className='test-draft';main.append(draft);
@@ -41,7 +43,7 @@ function setup(mobile=false,url='http://127.0.0.1:8765/',userAgent='',storage={}
  w.eval(`startMonitor=function(){applyView();readHash();};refresh=async()=>{};window.T={settings,views,getSelected:()=>selected,setPage};`);
  w.eval(fs.readFileSync(root+'view-options.js','utf8'));w.eval(shell);
  const deliver=control=>{currentControl=structuredClone(control);w.dispatchEvent(new w.CustomEvent('monitor-control-state',{detail:currentControl}));};
- return {dom,w,embeds,newCalls,pairCalls,draft,deliver,mobile(value){isMobile=value;mql.dispatchEvent(new w.Event('change'));},viewport};
+ return {dom,w,embeds,newCalls,pairCalls,draft,deliver,mobile(value){isMobile=value;mql.dispatchEvent(new w.Event('change'));},viewport,orientation};
 }
 function mutations(w,fn){const obs=new w.MutationObserver(()=>{});obs.observe(w.document.documentElement,{attributes:true,characterData:true,childList:true,subtree:true});fn();const records=obs.takeRecords();obs.disconnect();return records;}
 async function navigationIdle(w){for(let i=0;i<30;i++){await new Promise(resolve=>setTimeout(resolve,5));if(!w.CockdexNavigation?.pending)return;}throw new Error('Navigation remained pending');}
@@ -693,6 +695,72 @@ async function keyboardAnswerRegression(){
   assert.equal(scrolls,1,'deferred scroll cannot pull focus back after user changes fields');
  }finally{dom.window.close();}
 }
+async function dialogBackdropRegression(){
+ const {dom,w}=setup();
+ try{
+  const d=w.document;
+  w.chatShell.update(structuredClone(base));w.chatShell.choose(ids.a);await navigationIdle(w);
+  for(const [triggerId,dialogId,closeLabel]of [['shell-settings','shell-settings-dialog','Đóng cài đặt'],['shell-chat-info','shell-agents-dialog','Đóng trạng thái hội thoại']]){
+   const trigger=d.getElementById(triggerId),dialog=d.getElementById(dialogId);
+   dialog.getBoundingClientRect=()=>({left:100,top:100,right:500,bottom:700});
+   const click=(x,y)=>dialog.dispatchEvent(new w.MouseEvent('click',{clientX:x,clientY:y,bubbles:true}));
+   trigger.focus();trigger.click();assert(dialog.open);
+   const key=w.history.state.cockdexNav.key;
+   click(110,110);assert(dialog.open,'inside dialog padding is not the backdrop');
+   assert.equal(w.history.state.cockdexNav.key,key,'inside padding does not navigate Back');
+   click(490,690);assert(dialog.open,'lower/right padding also stays open');
+   dialog.querySelector('h2').dispatchEvent(new w.MouseEvent('click',{clientX:150,clientY:140,bubbles:true}));
+   assert(dialog.open,'clicking dialog content stays open');
+   click(90,110);assert(!dialog.open,'outside left border closes only this dialog');await navigationIdle(w);
+   assert.equal(d.activeElement,trigger,'backdrop dismissal restores trigger focus');
+   trigger.click();assert(dialog.open);const cancel=new w.Event('cancel',{cancelable:true});dialog.dispatchEvent(cancel);
+   assert(cancel.defaultPrevented);assert(!dialog.open,'native Escape/cancel still closes');await navigationIdle(w);
+   trigger.click();assert(dialog.open);dialog.querySelector('[aria-label="'+closeLabel+'"]').click();
+   assert(!dialog.open,'explicit Close still works');await navigationIdle(w);
+  }
+ }finally{dom.window.close();}
+}
+async function viewportLayoutRegression(){
+ const {dom,w,viewport,orientation}=setup(true,undefined,undefined,undefined,'portrait-primary');
+ try{
+  const d=w.document,input=d.createElement('textarea');d.body.append(input);
+  const resize=(width,layoutHeight,visualHeight)=>{w.innerWidth=width;w.innerHeight=layoutHeight;viewport.height=visualHeight;viewport.dispatchEvent(new w.Event('resize'));};
+  const settle=()=>new Promise(resolve=>w.requestAnimationFrame(()=>w.requestAnimationFrame(resolve)));
+  const keyboard=()=>d.documentElement.classList.contains('keyboard-open');
+  resize(390,840,840);await settle();input.focus();assert(!keyboard(),'focused input without IME keeps ordinary layout');
+  resize(390,840,450);assert(keyboard(),'same-width visual viewport shrink detects IME');
+  resize(390,840,840);assert(!keyboard(),'IME close clears state while focus stays');
+  resize(390,450,450);assert(keyboard(),'adjustResize shrinking both heights retains the same-width baseline');
+  resize(390,840,840);assert(!keyboard());
+  // Visual viewport can report the new orientation before innerHeight.
+  orientation.type='landscape-primary';resize(700,840,840);assert(!keyboard(),'width/orientation-only signal cannot classify the old heights as IME');
+  resize(700,840,420);assert(!keyboard(),'rotation cannot retain the old taller layout height');
+  input.blur();input.focus();assert(!keyboard(),'intermediate focus events cannot regrow a stale portrait baseline');
+  resize(700,420,420);await settle();assert(!keyboard(),'settled focused landscape is not an IME');
+  resize(700,420,220);assert(keyboard(),'IME still opens after rotation');
+  resize(700,420,420);assert(!keyboard(),'landscape IME close recovers');
+  // The inverse event order must also be harmless when returning to portrait.
+  orientation.type='portrait-primary';resize(390,840,420);assert(!keyboard());
+  resize(390,840,840);await settle();assert(!keyboard());
+  resize(390,450,450);assert(keyboard(),'portrait baseline grows after the delayed visual resize');
+  resize(390,840,840);assert(!keyboard());
+  // Orientation-only transitions are observed even if width is unchanged.
+  orientation.type='landscape-primary';orientation.dispatchEvent(new w.Event('change'));
+  w.innerHeight=420;viewport.height=420;viewport.dispatchEvent(new w.Event('resize'));await settle();
+  assert(!keyboard(),'orientation event resets a focused same-width layout');
+  resize(390,420,220);assert(keyboard());resize(390,420,420);assert(!keyboard());
+  // A superseded callback must not clear the newer layout's pending interval.
+  const raf=w.requestAnimationFrame,pending=[];w.requestAnimationFrame=callback=>pending.push(callback);
+  orientation.type='portrait-primary';resize(390,840,840);pending.shift()();
+  orientation.type='landscape-primary';resize(700,420,420);
+  pending.shift()(); // Retired portrait reconciliation.
+  resize(700,420,220);assert(!keyboard(),'stale generation cannot activate keyboard logic during a newer transition');
+  resize(700,420,420);pending.shift()();pending.shift()();
+  resize(700,420,220);assert(keyboard(),'same-width IME detection resumes after the current generation settles');
+  resize(700,420,420);assert(!keyboard());w.requestAnimationFrame=raf;
+  assert.equal(d.activeElement,input);
+ }finally{dom.window.close();}
+}
 async function mediumCardHistory(){
  const {dom,w}=setup();
  try{
@@ -752,4 +820,4 @@ async function mediumCardHistory(){
   assert.deepEqual(requests,['tail','4','2'],'reaching the beginning stops pagination');
  }finally{dom.window.close();}
 }
-baseRegressions().then(keyboardAnswerRegression).then(settingsUpdates).then(nativeAndroidUpdates).then(platformUpdateRegressions).then(agentPanel).then(threadToolsRegression).then(agentViewOptionsRegression).then(requestPanelRaceRegression).then(notificationPreferences).then(navigationTransitions).then(preservedStateRoutes).then(fullControllerIntegration).then(mediumCardHistory).then(()=>console.log('PASS chat shell: browser/native route Back restores exact overview/filter/scroll, Agent panel/child navigation, per-platform SemVer APK updates, notification preferences, stable rendering and controller integration.')).catch(error=>{console.error(error);process.exitCode=1;});
+baseRegressions().then(keyboardAnswerRegression).then(dialogBackdropRegression).then(viewportLayoutRegression).then(settingsUpdates).then(nativeAndroidUpdates).then(platformUpdateRegressions).then(agentPanel).then(threadToolsRegression).then(agentViewOptionsRegression).then(requestPanelRaceRegression).then(notificationPreferences).then(navigationTransitions).then(preservedStateRoutes).then(fullControllerIntegration).then(mediumCardHistory).then(()=>console.log('PASS chat shell: browser/native route Back restores exact overview/filter/scroll, dialog padding/backdrop, rotation and IME baseline, Agent panel/child navigation, per-platform SemVer APK updates, notification preferences, stable rendering and controller integration.')).catch(error=>{console.error(error);process.exitCode=1;});

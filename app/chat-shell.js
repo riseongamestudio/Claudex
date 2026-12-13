@@ -9,13 +9,15 @@
  const numberFormat=new Intl.NumberFormat('vi-VN',{maximumFractionDigits:1});
  const mobileQuery=matchMedia('(max-width:760px)');
  let data=null,control={threads:[],pending:[]},selection='',mounted='',sidebarRestore=null,selectedSession=null;
- let known=[],pendingIds=new Set(),emptyNode=null,viewportHeight=0,fullViewportHeight=window.innerHeight;
+ let known=[],pendingIds=new Set(),emptyNode=null,viewportHeight=0,fullViewportHeight=window.innerHeight,viewportLayoutKey=Math.round(window.innerWidth)+':'+(window.screen?.orientation?.type||'');
+ let viewportLayoutGeneration=0,viewportLayoutPending=false;
  let navigation=null;
  const mobile=()=>mobileQuery.matches;
  const setText=(node,value)=>{if(node.textContent!==value)node.textContent=value;};
  const setAttribute=(node,name,value)=>{if(node.getAttribute(name)!==value)node.setAttribute(name,value);};
  const setHidden=(node,value)=>{if(node.hidden!==value)node.hidden=value;};
  const setClass=(node,value)=>{if(node.className!==value)node.className=value;};
+ const dialogBackdropClick=(event,dialog)=>{if(event.target!==dialog)return false;const box=dialog.getBoundingClientRect();return event.clientX<box.left||event.clientX>box.right||event.clientY<box.top||event.clientY>box.bottom;};
  function initializeBrand(){
   const name='Cockdex';
   const brand=document.querySelector('.sidebar-brand strong'),welcome=document.querySelector('.shell-welcome h2');
@@ -199,7 +201,7 @@
  function openThreadTools(key){if(navigation?.defer(()=>openThreadTools(key)))return;if(navigation&&!navigation.openLayer('agents'))return;actionReturn=statusButton;if(!agentDialog.open){if(agentDialog.showModal)agentDialog.showModal();else agentDialog.setAttribute('open','');}selectActionTab(key);renderAgents();if(key==='agents'&&!agentBusy)loadAgents();agentDialog.focus({preventScroll:true});}
  statusButton.onclick=()=>openThreadTools('info');
  function closeAgents(){if(agentDialog.close)agentDialog.close();else agentDialog.removeAttribute('open');navigation?.closeLayer('agents');setAttribute(statusButton,'aria-expanded','false');actionReturn.focus({preventScroll:true});}
- agentClose.onclick=closeAgents;agentRetry.onclick=loadAgents;agentDialog.addEventListener('cancel',event=>{event.preventDefault();closeAgents();});agentDialog.addEventListener('close',()=>{navigation?.closeLayer('agents');setAttribute(statusButton,'aria-expanded','false');});agentDialog.addEventListener('click',event=>{if(event.target===agentDialog)closeAgents();});
+ agentClose.onclick=closeAgents;agentRetry.onclick=loadAgents;agentDialog.addEventListener('cancel',event=>{event.preventDefault();closeAgents();});agentDialog.addEventListener('close',()=>{navigation?.closeLayer('agents');setAttribute(statusButton,'aria-expanded','false');});agentDialog.addEventListener('click',event=>{if(dialogBackdropClick(event,agentDialog))closeAgents();});
  document.addEventListener('visibilitychange',()=>{clearTimeout(agentTimer);if(!document.hidden)loadAgents();});
  const unpair=document.createElement('button');unpair.type='button';unpair.className='settings-check settings-unpair';unpair.textContent='Hủy ghép nối với PC';unpair.hidden=true;
  const unpairStatus=document.createElement('p');unpairStatus.className='settings-note';unpairStatus.setAttribute('role','status');
@@ -394,7 +396,7 @@
  };
  function closeSettings(){if(updatesDialog.close)updatesDialog.close();else updatesDialog.removeAttribute('open');navigation?.closeLayer('settings');if(updatesReturn?.isConnected&&!updatesReturn.closest('[inert]'))updatesReturn.focus({preventScroll:true});else by('sidebar-open').focus({preventScroll:true});}
  updatesDialog.addEventListener('close',()=>navigation?.closeLayer('settings'));
- updatesClose.onclick=closeSettings;updatesDialog.addEventListener('click',event=>{if(event.target===updatesDialog)closeSettings();});
+ updatesClose.onclick=closeSettings;updatesDialog.addEventListener('click',event=>{if(dialogBackdropClick(event,updatesDialog))closeSettings();});
  updatesDialog.addEventListener('cancel',event=>{event.preventDefault();closeSettings();});
  updatesCheck.onclick=()=>checkUpdates(true);
  function searchBox(open,focus=true){
@@ -692,14 +694,32 @@
   const height=Math.round(window.visualViewport?.height||window.innerHeight);
   if(height!==viewportHeight){viewportHeight=height;document.documentElement.style.setProperty('--app-height',height+'px');}
   const editing=!!document.activeElement?.closest('textarea,input:not([type=checkbox]):not([type=radio])');
-  if(!editing)fullViewportHeight=Math.max(fullViewportHeight,window.innerHeight,height);
-  const keyboard=mobile()&&editing&&height<fullViewportHeight*.8;
+  // An IME changes height within a layout. A new width/orientation needs its
+  // own baseline, including when an input retains focus during rotation.
+  const layoutKey=Math.round(window.innerWidth)+':'+(window.screen?.orientation?.type||'');
+  // Resize signals may arrive separately. Do not seed/grow a new baseline
+  // from the taller stale member while layout and visual heights disagree.
+  const layoutHeight=Math.min(window.innerHeight,height);
+  if(layoutKey!==viewportLayoutKey){
+   viewportLayoutKey=layoutKey;fullViewportHeight=layoutHeight;viewportLayoutPending=true;
+   const generation=++viewportLayoutGeneration;
+   // Orientation/width can arrive before both heights. Reconcile once after
+   // two frames; ordinary same-width IME resizes never reopen this window.
+   requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    if(generation!==viewportLayoutGeneration)return;
+    fullViewportHeight=Math.min(window.innerHeight,Math.round(window.visualViewport?.height||window.innerHeight));
+    viewportLayoutPending=false;viewport();
+   }));
+  }
+  else fullViewportHeight=Math.max(fullViewportHeight,layoutHeight);
+  const keyboard=!viewportLayoutPending&&mobile()&&editing&&height<fullViewportHeight*.8;
   if(document.documentElement.classList.contains('keyboard-open')!==keyboard)document.documentElement.classList.toggle('keyboard-open',keyboard);
   if(keyboard){const target=document.activeElement;if(target?.closest('.control-request,.control-login,.control-create'))requestAnimationFrame(()=>{if(document.activeElement===target&&target.isConnected)target.scrollIntoView?.({block:'center',behavior:'auto'});});}
  }
  function breakpoint(){app.classList.remove('sidebar-open');content.inert=false;
   if(mobile())sidebar(false,false);else{let collapsed=false;try{collapsed=localStorage.getItem('monitor-sidebar-collapsed')==='true';}catch{}sidebar(!collapsed,false);}viewport();}
  window.visualViewport?.addEventListener('resize',viewport);window.addEventListener('resize',viewport);
+ window.screen?.orientation?.addEventListener?.('change',viewport);
  const selectionReply=document.createElement('button');selectionReply.type='button';selectionReply.className='selection-reply';selectionReply.textContent='Trả lời đoạn này';selectionReply.hidden=true;document.body.append(selectionReply);let selectedExcerpt='';
  function offerSelectionReply(){const selection=window.getSelection?.(),node=selection?.anchorNode,element=node?.nodeType===1?node:node?.parentElement;const text=selection?.toString().trim();if(!text||!element?.closest('.chat-message,.control-message')||!window.monitorControl?.quoteSelection){selectionReply.hidden=true;return;}selectedExcerpt=text.slice(0,8000);const range=selection.getRangeAt(0),bounds=range.getBoundingClientRect?.();selectionReply.style.left=Math.max(8,Math.min(window.innerWidth-170,bounds?.left||16))+'px';selectionReply.style.top=Math.max(8,Math.min((window.visualViewport?.height||window.innerHeight)-48,(bounds?.bottom||80)+8))+'px';selectionReply.hidden=false;}
  selectionReply.onpointerdown=event=>event.preventDefault();selectionReply.onclick=()=>{window.monitorControl?.quoteSelection(selectedExcerpt);window.getSelection?.()?.removeAllRanges();selectionReply.hidden=true;};

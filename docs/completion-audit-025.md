@@ -85,6 +85,33 @@ repair, so no such repair is claimed.
   runtime collapse is not claimed from that sequence. Local evidence:
   `work/native-agent026-readback/result.json`.
 
+### Later native collapse verification (2026-12-13)
+
+A separate physical-input trial on the same owned API34 device confirmed the
+exact403-character native FINAL report can expand and collapse. After one tap
+on its visible **Thu gọn**, a later scroll re-exposed the same report as a
+three-line preview with **Xem thêm**. Independent readonly image review agreed.
+This supersedes the earlier unconfirmed functional-collapse gate, while keeping
+the original trial and its result intact. Evidence and image digests:
+`work/native-collapse026/result.json`.
+
+The400ms frame still looks expanded and the3s frame has the target outside the
+viewport. Neither establishes subsecond responsiveness. Persistence is confirmed
+only through waiting/scrolling within the same live view, not reload/relaunch.
+No production change, message send, question answer or device restart was needed.
+
+### Proactive shared-interface review (027 candidate)
+
+Source/DOM review found two additional reproducible interaction defects beyond
+the original reported cases: clicking the inner padding of Settings/Status
+dismissed the dialog, and a remembered portrait-height maximum could mislabel
+a focused landscape viewport as an open keyboard. The027 candidate distinguishes
+backdrop coordinates from dialog padding and resets keyboard baselines for new
+layout widths/orientations. Regression cases include split resize-event ordering,
+retained focus, actual same-layout IME shrink/close and dialog focus restoration.
+These are source-level behavior checks; they do not measure every OEM's resize
+ordering or compositor timing. Publication/install status is recorded separately.
+
 Physical/OEM push, changed network topology, physical tray compositor timing,
 available original approval variants, timer execution state and automatic
 future Claude publication remain explicit verification boundaries. They are not
