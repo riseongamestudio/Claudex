@@ -1,5 +1,13 @@
 # Cockdex maintainer status
 
+## Windows 0.1.38 tray recovery
+
+The tray retains its own backend process handle and observes abnormal exit.
+Run tests/verify_backend_recovery.py and scripts/smoke-backend-recovery.py
+with a frozen executable for crash recovery and explicit shutdown coverage.
+This covers a surviving tray. The cause of the earlier full process loss
+during a Desktop update is unconfirmed.
+
 ## Windows 0.1.37 composer update
 
 [Composer changes](release-0.1.37.md) are served by the Windows host.

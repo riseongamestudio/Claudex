@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix='cockdex-launch-visibility-') as directo
              patch.object(module, 'RotatingFileHandler', return_value=None), \
              patch.dict(sys.modules, {'notifications': SimpleNamespace(install_shortcut=lambda *a: None,
                                 register_shortcut_app_id=lambda: None)}), \
-             patch.object(module, 'run_desktop', side_effect=lambda actions, url, background: events.append(('fresh', background))):
+             patch.object(module, 'run_desktop', side_effect=lambda actions, url, background, backend: events.append(('fresh', background))):
             assert module.main() == 0
         assert events == [('gate', show), *([('fresh', not show)] if primary else []), 'closed']
 print('PASS launch visibility: saved tray/window mode on fresh and existing process, first launch, explicit background/show/deep-link, startup opt-out independence, no settings/registry writes')

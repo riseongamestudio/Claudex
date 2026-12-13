@@ -46,22 +46,77 @@ def start_server():
         if not healthy():
             raise RuntimeError("Cổng 8765 đang được một ứng dụng khác sử dụng.")
         return
+    process = spawn_backend()
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            break
+        if healthy():
+            return process
+        time.sleep(0.15)
+    raise RuntimeError("Cockdex chưa khởi động được. Hãy mở lại ứng dụng.")
+
+
+def spawn_backend():
     runner = Path(sys.executable)
     if runner.name.lower() == "python.exe":
         runner = runner.with_name("pythonw.exe")
     command = ([str(runner), "--backend", "--port", "8765"] if getattr(sys, 'frozen', False)
                else [str(runner), "-I", str(HERE / "server.py"), "--port", "8765"])
-    subprocess.Popen(
+    return subprocess.Popen(
         command,
         cwd=str(HERE), creationflags=0x00000008 | 0x00000200 | 0x08000000,
         close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        if healthy():
+
+
+class BackendRecovery:
+    """Observe only our own server handle. Never use a network timeout as proof of exit."""
+
+    def __init__(self, process, actions):
+        self.actions = actions
+        self.process = process
+        self.failures = 0
+        self.started = time.monotonic()
+        if process is not None:
+            self.watch(process)
+
+    def watch(self, process):
+        def wait_for_exit():
+            if process.wait() != 0:
+                self.actions.put(('backend_failed', process))
+        threading.Thread(target=wait_for_exit, daemon=True, name='cockdex-backend-wait').start()
+
+    def failed(self, process):
+        if process is not self.process or process is None:
             return
-        time.sleep(0.15)
-    raise RuntimeError("Cockdex chưa khởi động được. Hãy mở lại ứng dụng.")
+        self.process = None
+        if time.monotonic() - self.started >= 60:
+            self.failures = 0
+        self.retry()
+
+    def retry(self):
+        self.failures += 1
+        delay = min(60, 2 ** min(6, self.failures - 1))
+        logging.warning('Backend unavailable, retrying in %ds', delay)
+        timer = threading.Timer(delay, self.actions.put, args=(('backend_retry', self.failures),))
+        timer.daemon = True
+        timer.start()
+
+    def recover(self, attempt):
+        if self.process is not None or attempt != self.failures:
+            return
+        if listening():
+            # An independent owner may already have reclaimed the port.
+            return
+        try:
+            self.process = spawn_backend()
+        except OSError:
+            logging.exception('Could not restart Cockdex backend')
+            self.retry()
+            return
+        self.started = time.monotonic()
+        self.watch(self.process)
 
 
 def launch_url():
@@ -324,7 +379,7 @@ def exit_cockpit(*, confirm_busy=True, result=None):
     return True
 
 
-def run_desktop(actions, initial_url, background):
+def run_desktop(actions, initial_url, background, backend=None):
     from desktop import NativeTray, native_window
 
     tray = None
@@ -360,6 +415,7 @@ def run_desktop(actions, initial_url, background):
             desktop_pet(resume=True)
             native_window(initial_url, APP_DATA, HERE)
             return
+        recovery = BackendRecovery(backend, actions)
         if not background:
             actions.put(('show', initial_url))
         while True:
@@ -375,7 +431,11 @@ def run_desktop(actions, initial_url, background):
             except Empty:
                 continue
             try:
-                if action == 'show':
+                if action == 'backend_failed':
+                    recovery.failed(value)
+                elif action == 'backend_retry':
+                    recovery.recover(value)
+                elif action == 'show':
                     if renderer.show(value):
                         desktop_pet(resume=True)
                     else:
@@ -614,8 +674,8 @@ def main():
             register_shortcut_app_id()
         except OSError:
             logging.exception('Could not register Monitor notification identity')
-        start_server()
-        run_desktop(actions, launch_url(), background)
+        backend = start_server()
+        run_desktop(actions, launch_url(), background, backend)
         return 0
     except Exception as error:
         logging.exception("Desktop startup failed")
