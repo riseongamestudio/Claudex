@@ -192,3 +192,23 @@ was not classified as a product crash. Different live DOM/load and probe effects
 prevent a causal or general latency claim. The original3–4s observation remains
 unresolved; no speculative renderer fix or new Android release is claimed.
 Methodology, exact limits and artifacts are in the input investigation above.
+
+### Navigation and shared options (029)
+
+[Windows029](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.29)
+is public and installed with Android remaining025. Unchanged overlay close no
+longer renders its underlying page; mobile saved-split uses a full-page chat and
+Back to its original overview, retaining the desktop preference. Shared phone
+view/options controls are readable; sort/density/filter controls remain in one
+sheet. Effective scrollport and hidden-detail-fetch corrections have dedicated
+regressions. Independent review caught and resolved a refresh scrollport mismatch
+and a hidden selected-option restoration case before publication.
+
+All22 npm suites, focused navigation/catalog/updater checks, two real WebView2
+geometry suites, frozen backend and isolated GUI checks passed. Ordinary API34
+native screenshots confirm actual conversation→Back→overview and options close,
+with no redundant welcome panel or truncated toolbar labels. This is separate
+from unresolved latency, gray-provider and worker compatibility boundaries.
+Public downloads/hash verification, installed native-send capability and eight
+protected helper/identity hashes passed without restarting Codex. Details:
+[navigation and options verification](navigation-options-029.md).

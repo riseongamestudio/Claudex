@@ -50,3 +50,24 @@ Android production remains025/code26. The Windows/shared-interface release does
 not change the Relay, worker ingress, history, identity or pairing state. The
 separate passive input probe and its clock/observer limitations are documented
 in [the Android investigation](android-input-latency-028.md).
+
+## Installed and ordinary Android observation
+
+[Windows029](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.29)
+was published and installed. Independent unauthenticated asset downloads matched
+the ZIP and checksum-file digests. The actual updater selects Windows029 and
+Android025 independently, including an Android016 client receiving the025 offer.
+Eight independent installed helper/identity hashes were preserved. Codex was
+not restarted; installed human-send capability remains available.
+
+Ordinary Android025 on the owned API34 emulator5588 loaded the served029 page.
+Native screenshots confirm the393-CSS-pixel phone list has no redundant welcome
+panel and displays “Danh sách”/“Tùy chọn” without the earlier truncated labels.
+One physical row tap opened this actual conversation; one native Back returned
+to the original one-row filtered overview. Opening its options showed readable,
+full-width sort/density fields, and native Back retained “Danh sách”/filter1.
+No messages, answers, settings or schedules were submitted during these checks.
+This actual sequence does not measure latency, deep-list scroll restoration or
+all OEMs. The deterministic refresh/scroll and filter cases remain source tests.
+Evidence: `work/native-navigation029/result.json`, five corresponding PNGs and
+`work/release029-public/{installed,public-verified}.json`.
