@@ -24,6 +24,19 @@ function start(f,rows=[{name:'clipboard.png',type:'image/png',size:4}]){assert.e
   assert.equal(f.api.preparePaste(nonce),false,'Only one operation');assert.equal(f.api.appendPaste(nonce,0,'AQIDBA=='),true);assert.equal(f.api.finishPaste(nonce),true);
   assert.equal(f.send.disabled,true,'Image decode remains busy after native transfer ends');assert.equal(f.input.value,'Keep this draft');
   f.decodes.shift()();await tick();assert.equal(f.send.disabled,false);assert.equal(f.w.document.querySelectorAll('.control-attachment img').length,1);assert.equal(f.posts.length,0,'Paste never sends automatically');
+  const doc=f.w.document,thumb=doc.querySelector('.control-attachment img'),remove=doc.querySelector('.control-attachment-remove');
+  let opens=0;f.w.openChatImage=()=>opens++;f.input.focus();
+  function touch(target,type,x=12){
+   const point={identifier:4,clientX:x,clientY:8};
+   const event=new f.w.Event(type,{bubbles:true,cancelable:true});
+   Object.assign(event,{touches:type==='touchend'?[]:[point],changedTouches:[point]});
+   target.dispatchEvent(event);return event.defaultPrevented;
+  }
+  touch(thumb,'touchstart');touch(thumb,'touchmove',45);touch(thumb,'touchend');assert.equal(opens,0);
+  touch(thumb,'touchstart');touch(thumb,'touchcancel');touch(thumb,'touchend');assert.equal(opens,0);
+  touch(thumb,'touchstart');assert(touch(thumb,'touchend'));assert.equal(opens,1);
+  touch(remove,'touchstart');assert(touch(remove,'touchend'));assert.equal(thumb.isConnected,false);
+  assert.equal(doc.activeElement,f.input);assert.equal(f.posts.length,0);
  }finally{f.close();}
  f=await fixture();try{
   const rows=Array.from({length:7},(_,index)=>({name:'clipboard-'+index+'.png',type:'image/png',size:4}));start(f,rows);for(let index=0;index<rows.length;index++)assert.equal(f.api.appendPaste(nonce,index,'AQIDBA=='),true);assert.equal(f.api.finishPaste(nonce),true);

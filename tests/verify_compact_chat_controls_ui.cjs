@@ -11,15 +11,16 @@ async function fixture(unavailable=false){
  return{dom,w,d,api,calls,model,name,description,close(){api.dispose();w.close();}};
 }
 (async()=>{
- const missing=await fixture(true);try{const buttons=[...missing.d.querySelectorAll('.cc-picker-button')];assert.deepEqual(buttons.map(b=>b.textContent),['Model','Suy luận']);assert(buttons.every(b=>b.disabled));assert(!missing.d.querySelector('.cc-notice').hidden);assert(missing.d.querySelector('.cc-notice').textContent.includes('Bạn vẫn có thể gửi tin nhắn'));}finally{missing.close();}
+ const missing=await fixture(true);try{const buttons=[...missing.d.querySelectorAll('.cc-picker-button')];assert.deepEqual(buttons.map(b=>b.textContent),['Model']);assert(buttons.every(b=>b.disabled));assert(!missing.d.querySelector('.cc-notice').hidden);assert(missing.d.querySelector('.cc-notice').textContent.includes('Bạn vẫn có thể gửi tin nhắn'));}finally{missing.close();}
  const f=await fixture();try{
-  const [model,effort]=f.d.querySelectorAll('.cc-picker-button');assert.equal(model.textContent,f.model);assert.equal(effort.textContent,'high');assert(model.title.includes(f.name)&&model.getAttribute('aria-label').includes(f.model));assert(effort.title.includes(f.description));assert.equal(model.getAttribute('aria-haspopup'),'dialog');
-  model.click();await tick();const dialog=[...f.d.querySelectorAll('dialog')].at(-1),select=dialog.querySelector('[name="model"]'),level=dialog.querySelector('[name="effort"]');assert(dialog.open);assert.equal(f.d.activeElement,select);assert(select.options[1].textContent.includes(f.name));assert(level.options[1].textContent.includes(f.description));assert(dialog.querySelector('.cc-picker-description').textContent.includes(f.model));assert.equal(f.calls.filter(c=>c.route.endsWith('/action')).length,0);
-  level.value='low';level.dispatchEvent(new f.w.Event('change'));assert(dialog.querySelector('.cc-picker-description').textContent.includes('Lower native reasoning cost'));
-  dialog.dispatchEvent(new f.w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert(!dialog.open);assert.equal(f.d.activeElement,model);
-  effort.click();await tick();assert(dialog.open);assert.equal(f.d.activeElement,dialog.querySelector('[name="effort"]'));assert.equal(dialog.querySelector('[name="effort"]').value,'low','dismissed picker draft survives reopen');
-  const form=dialog.querySelector('form');form.dispatchEvent(new f.w.Event('submit',{bubbles:true,cancelable:true}));await tick();await tick();
-  const actions=f.calls.filter(c=>c.route.endsWith('/action'));assert.equal(actions.length,1);assert.equal(actions[0].body.action,'configure');assert.equal(actions[0].body.model,f.model);assert.equal(actions[0].body.effort,'low');assert.equal(actions[0].body.thread_id,A);assert.equal(actions[0].body.user_action,true);assert.equal(f.d.getElementById('composer').value,'KEEP UNSENT DRAFT');assert(!dialog.open);assert.equal(f.d.activeElement,effort);
+  const model=f.d.querySelector('.cc-picker-button');assert.equal(f.d.querySelectorAll('.cc-picker-button').length,1);
+  assert(model.textContent.includes('High'));assert(model.title.includes(f.name)&&model.title.includes(f.description));
+  model.click();await tick();const dialog=[...f.d.querySelectorAll('dialog')].at(-1),select=dialog.querySelector('[name="model"]'),level=dialog.querySelector('[name="effort"]');
+  assert(dialog.open);assert.equal(select.value,f.model);assert.equal(level.type,'range');assert.equal(level.getAttribute('aria-valuetext'),'High');assert(!dialog.querySelector('button[type=submit]'));
+  level.value='1';level.dispatchEvent(new f.w.Event('input'));assert.equal(level.getAttribute('aria-valuetext'),'Low');assert(dialog.querySelector('.cc-picker-description').textContent.includes('Lower native reasoning cost'));
+  assert(!f.calls.some(c=>c.route.endsWith('/action')),'drag only previews');
+  level.dispatchEvent(new f.w.Event('change'));await tick();await tick();
+  const actions=f.calls.filter(c=>c.route.endsWith('/action'));assert.equal(actions.length,1);assert.equal(actions[0].body.action,'configure');assert.equal(actions[0].body.model,f.model);assert.equal(actions[0].body.effort,'low');assert.equal(actions[0].body.thread_id,A);assert.equal(actions[0].body.user_action,true);assert.equal(f.d.getElementById('composer').value,'KEEP UNSENT DRAFT');assert(!dialog.open);assert.equal(f.d.activeElement,model);assert(model.textContent.endsWith("Low"));
  }finally{f.close();}
  console.log('PASS isolated035: concise unavailable labels, full catalog/title/aria/description, exact shared configure flow, focus restoration and picker/composer drafts');
 })().catch(error=>{console.error(error);process.exitCode=1;});

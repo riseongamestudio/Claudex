@@ -6,8 +6,8 @@ that every row below is complete.
 ## Current release and restart policy
 
 Windows 0.1.36 is installed and published. Android 0.1.34 is the current APK.
-The new relay passed the isolated native engine probe. Live activation and
-phone verification remain pending. See [current work](CURRENT-WORK.md).
+The new relay passed the isolated native engine probe. Live activation and native readback passed on both Desktop builds.
+Physical phone verification remains pending. See [current work](CURRENT-WORK.md).
 
 Finish implementation, packaging, recovery testing and independent review
 before contacting other sessions. If every other session is idle, do not wake
@@ -51,13 +51,12 @@ Historical acknowledgments belong to their original run only.
 | Center attached images horizontally inside their message bubble | Candidate shared/controller image-row alignment; verify image+text, multiple images, portrait/landscape and loaded/zoom states. |
 | Expanding an image-view command displays its image inside | Candidate authenticated, exact native call/output-bound embedded-image endpoint + lazy thumbnail/zoom/error state. Images come from original native tool-output bytes, including after source file removal/overwrite; no arbitrary current-file endpoint or JavaScript-source inference. |
 | All command types have consistent icons, not only writing | Candidate shared SVG icon mapping, collapsed and expanded command/group rows; validate all action kinds and unknown fallback. |
-| Model, effort, context button, real slash commands and goal operations | Active native integration described in [chat controls](chat-controls-implementation-031.md); unactivated source candidate, no runtime acceptance yet. |
+| Model, effort, context button, real slash commands and goal operations | Active native integration described in [chat controls](chat-controls-implementation-031.md); live reads verified on 036, with isolated write tests. |
 
 Adjacent proactive source work preserves active forms during background session
 revalidation. The exact unpair/late-status and401 generation races are regression
-tested. This work is included in installed033. Its native helper activation is
-pending; source and fixture acceptance alone does not establish live native
-model/goal/command operation.
+tested. This work is included in installed033. The 036 relay subsequently passed live model, goal and command reads.
+Write tests used an isolated engine to preserve active sessions.
 
 ## Subsequent032 requests and concrete acceptance
 
@@ -76,4 +75,4 @@ Native Plan mode verification found and corrected a real readback mismatch:
 mode selection uses native built-in instructions and accepts native expansion
 of the null request. The rebuilt frozen helper passed actual isolated Plan and
 Default roundtrips, model/effort/rights readback, catalog/rename and no-inference
-checks. This is still separate from activation in the user's Desktop owner.
+checks. The later 036 activation check used read-only calls on the live Desktop owner.

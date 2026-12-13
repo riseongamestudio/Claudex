@@ -17,7 +17,7 @@ async function fixture(){const dom=new JSDOM('<div id="host"></div><textarea id=
  }
  {
   const f=await fixture();try{const callbacks=f.callbacks.length;await assert.rejects(f.api.intercept('/agents unexpected'),/chưa nhận tham số/);assert.equal(f.callbacks.length,callbacks,'unsupported UI arguments are never discarded by a callback');for(const name of['mcp','apps','plugins','hooks','usage']){const before=f.actions().length;await f.api.intercept('/'+name);assert(f.d.querySelectorAll('dialog')[2].textContent.includes(f.catalogs[name][0].label));assert.equal(f.actions().length,before);}await f.api.intercept('/skills');const use=[...f.d.querySelectorAll('button')].find(button=>button.textContent==='Dùng kỹ năng');use.click();await tick();assert.equal(f.callbacks.at(-1)[0],'skill');assert.equal(f.callbacks.at(-1)[2].path,'D:/Skill/SKILL.md');assert.equal(f.actions().length,0);
-   await f.api.intercept('/rename Keep stale draft');f.state.epoch='changed-owner';const refresh=[...f.d.querySelectorAll('button')].find(button=>button.getAttribute('aria-label')==='Làm mới');refresh.click();await tick();await tick();await f.submit();assert.equal(f.actions().length,0,'a stale parameter form cannot silently rebind to a new owner epoch');assert(f.d.querySelectorAll('dialog')[2].textContent.includes('kết nối đã thay đổi'));
+   await f.api.intercept('/rename Keep stale draft');f.state.epoch='changed-owner';assert(!f.d.querySelector('button[aria-label="Làm mới"]'));await f.api.refresh();await f.submit();assert.equal(f.actions().length,0,'a stale parameter form cannot silently rebind to a new owner epoch');assert(f.d.querySelectorAll('dialog')[2].textContent.includes('kết nối đã thay đổi'));
   }finally{f.close();}
  }
  {

@@ -1,5 +1,14 @@
 # Cockdex maintainer status
 
+## Windows 0.1.37 composer update
+
+[Composer changes](release-0.1.37.md) are served by the Windows host.
+On Android API 34 with the soft keyboard open, individual taps opened the
+context panel, model picker and attached image. Removing the image left
+the keyboard open. Search and status opened from their respective icons.
+The live host served the same six UI assets as the local build. Physical
+OPPO behavior still needs independent verification.
+
 ## Windows 0.1.36 and Android 0.1.34
 
 [Windows 0.1.36](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.36)
@@ -12,9 +21,17 @@ for a 0.1.16 client and offered no update to a 0.1.34 client.
 the latest-message button and accessible icon controls. The new relay was tested
 with an isolated engine on 11 catalog models. Changing and clearing a service
 tier on a temporary thread preserved its other settings. The installed Windows
-backend passed native send capability inspection. The Desktop owner still needs
-a coordinated activation and live readback for the new controls. Previous
-checkpoints do not authorize another restart.
+backend passed native send capability inspection. The registered restart succeeded on 2026-12-13. After Codex moved from
+26.1209.2770 to 26.1209.5187, the installed relay followed the bundled engine.
+The engine path, digest and automatic upgrade evidence were the only changes
+to the staged plan. The live Cockdex thread returned its actual goal, model
+and effort, 12 models and 83 command descriptors. These counts describe the
+catalog. Availability depends on the selected model and thread state.
+
+Three active sessions each received one resume message after the
+restart and executed commands. The temporary recovery heartbeat was removed.
+Evidence is in work/lifecycle-controls036/verified-after-update.json and the
+per-thread dispatch records. Previous receipts cannot authorize another restart.
 
 ## Historical observations
 

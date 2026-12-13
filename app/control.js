@@ -59,6 +59,34 @@
  // Moving focus on pointerdown can hide the keyboard before pointerup, making
  // an otherwise valid attachment tap miss its original button.
  for(const pickerButton of [attach,fileAttach,send])pickerButton.addEventListener('pointerdown',event=>{if(!pickerButton.disabled&&event.isPrimary!==false&&event.button===0)event.preventDefault();});
+ // A WebView can move the entire composer between touchend and its compatibility click.
+ const draftControl=target=>target.closest?.('button.control-attachment-open,button.control-attachment-remove,button.cc-context-ring,button.cc-picker-button');
+ let draftTap=null;
+ function retainDraftFocus(event){
+  if(document.activeElement===input&&event.button===0&&event.isPrimary!==false&&draftControl(event.target))event.preventDefault();
+ }
+ for(const type of ['pointerdown','mousedown'])composer.addEventListener(type,retainDraftFocus,true);
+ composer.addEventListener('touchstart',event=>{
+  draftTap=null;
+  const button=draftControl(event.target);
+  if(!button||button.disabled||document.activeElement!==input||event.touches.length!==1)return;
+  const {identifier,clientX,clientY}=event.touches[0];
+  draftTap={button,identifier,clientX,clientY,thread:selected};
+ },{capture:true,passive:true});
+ function sameTap(point){
+  return draftTap&&point&&point.identifier===draftTap.identifier&&Math.hypot(point.clientX-draftTap.clientX,point.clientY-draftTap.clientY)<=10;
+ }
+ composer.addEventListener('touchmove',event=>{
+  if(event.touches.length!==1||!sameTap(event.touches[0]))draftTap=null;
+ },{capture:true,passive:true});
+ composer.addEventListener('touchcancel',()=>{draftTap=null;},true);
+ composer.addEventListener('touchend',event=>{
+  const tap=draftTap,valid=sameTap(event.changedTouches[0]);
+  draftTap=null;
+  if(!valid||event.touches.length||!event.cancelable||event.defaultPrevented)return;
+  event.preventDefault();
+  if(tap.thread===selected&&tap.button.isConnected&&!tap.button.disabled&&draftControl(event.target)===tap.button)tap.button.click();
+ },{capture:true,passive:false});
  fileInput.type='file';fileInput.accept='image/png,image/jpeg,image/webp,image/gif';fileInput.multiple=true;fileInput.hidden=true;fileInput.setAttribute('aria-label','Chọn ảnh đính kèm');
  input.placeholder='Nhắn cho Codex…';input.setAttribute('aria-label','Tin nhắn gửi Codex');input.rows=1;send.type='submit';send.setAttribute('aria-label','Gửi tin nhắn');send.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>';stop.setAttribute('aria-label','Dừng lượt');stop.innerHTML='<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';composer.append(fileInput,uploadInput,attachmentPreview,input,attach,fileAttach,send);
  function imageData(file){
@@ -156,7 +184,7 @@
   if(panel.showModal)panel.showModal();else panel.setAttribute('open','');
   copy.focus();
  }
- const nativeControls=window.CockdexChatControls?.mount({host:chatTools,getThreadId:()=>selected,
+ const nativeControls=window.CockdexChatControls?.mount({host:chatTools,composer,getThreadId:()=>selected,
   request:(path,body)=>request(path.replace(/^\/api\/control\//,''),body),
   onError:()=>{},ui:{copyMessage:id=>openTranscript(id,false),exportTranscript:id=>openTranscript(id,true),openAgents:id=>selectedUI(id,'openThreadTools','agents'),openTimers:id=>selectedUI(id,'openThreadTools','timers'),openRequests:id=>selectedUI(id,'openThreadTools','requests'),openAccounts:id=>selectedUI(id,'openAccounts'),openResume:Object.assign((id,arg)=>selectedUI(id,'openResume',arg),{acceptsArguments:true}),openSettings:id=>selectedUI(id,'openSettings'),newChat:id=>{if(id!==selected)throw new Error('Chat đã thay đổi.');window.monitorControl.newChat();},attachFile:id=>{if(id!==selected)throw new Error('Chat đã thay đổi.');chooseAttachment(uploadInput);},openCommands:()=>commandPalette?commandPalette.open():Promise.reject(new Error('Bảng lệnh chưa tải được.'))}});
  commandPalette=window.CockdexCommandPalette?.mount({input,host:commandHost,getCommands:()=>nativeControls?.getCommands?.()||[],onChoose:async(command,text)=>{const id=selected,value=input.value;if(nativeCommandPending)throw new Error('Đang xử lý một lệnh khác.');if(selectedImages.length||selectedFiles.length||quoteDrafts.has(id))throw new Error('Lệnh chat không nhận ảnh, tệp hoặc trích dẫn.');nativeCommandPending=true;renderState();try{if(await nativeControls.intercept(text)){if(/^\s*\//.test(value)&&selected===id&&input.value===value){input.value='';input.style.height='auto';drafts.delete(id);}clientError='';}}finally{nativeCommandPending=false;renderState();}},onError:error=>{clientError=error.message;renderState();}});

@@ -565,15 +565,56 @@ button:disabled{cursor:default}
 .chat-prompt-wrapper>div>.chat-message.collaborator.chat-prompt{padding-right:12px;border-right:2px solid var(--border)}
 .chat-collaborator-identity{min-width:0;flex:1;overflow-wrap:anywhere}
 .chat-collaborator-source{align-items:center;flex-wrap:nowrap!important}
-.chat-collaborator-source>.chat-collaborator-toggle{margin-left:0;margin-right:0}
+.chat-collaborator-source>.chat-collaborator-toggle{order:-1;margin:0}
 .chat-message.chat-prompt .chat-collaborator-source{flex-direction:row-reverse}
 .chat-message.chat-prompt .chat-collaborator-identity{text-align:right}
 .chat-message.chat-prompt .chat-collaborator-toggle[aria-expanded=false]>svg{transform:scaleX(-1)}
 .chat-collaborator-toggle>svg{display:block;margin:auto;width:16px;height:16px}
-.topbar-actions>.chat-search-toggle,.topbar-actions>.shell-status-button{width:34px;height:34px;min-height:34px;display:grid;place-items:center;padding:7px;flex:none;box-sizing:border-box}
+.topbar .topbar-actions{gap:8px}
+.topbar-actions>.chat-search-toggle,.topbar-actions>.shell-status-button{width:38px;height:38px;min-height:38px;display:grid;place-items:center;padding:7px;flex:none;box-sizing:border-box}
 .topbar-actions>.chat-search-toggle svg,.topbar-actions>.shell-status-button svg{width:18px;height:18px;display:block}
 
 .app-content{position:relative}
-.shell-jump-bottom{position:absolute;right:22px;z-index:8;width:36px;height:36px;min-height:36px;display:grid;place-items:center;padding:8px;border:1px solid var(--border);border-radius:50%;background:var(--raised);color:var(--text);box-shadow:0 2px 8px #0003}
+.shell-jump-bottom{position:absolute;left:50%;transform:translateX(-50%);z-index:8;width:36px;height:36px;min-height:36px;display:grid;place-items:center;padding:8px;border:1px solid var(--border);border-radius:50%;background:var(--raised);color:var(--text);box-shadow:0 2px 8px #0003}
 .shell-jump-bottom>svg{display:block;width:18px;height:18px}.shell-jump-bottom[hidden]{display:none}
 .shell-jump-bottom:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+/* Keep the action row inside the composer without nesting dialog forms. */
+.control-composer{grid-template-columns:auto auto minmax(0,1fr) auto}
+.control-composer>button.control-attach{grid-column:1}
+.control-composer>button.control-file-attach{grid-column:2}
+.control-composer>.cc-composer-tools{grid-column:3;grid-row:3;display:flex;align-items:center;justify-content:flex-end;min-width:0;gap:3px;align-self:center}
+.control-composer:has(.control-quote-preview:not([hidden]))>.cc-composer-tools{grid-row:4}
+.control-composer>.cc-composer-tools[hidden]{display:none}
+.control-composer .cc-composer-tools button.cc-picker-button{display:flex;align-items:center;justify-content:center;gap:4px;width:auto;min-width:0;max-width:100%;flex:0 1 auto;height:32px;min-height:32px;border:0;border-radius:18px;background:color-mix(in srgb,var(--text) 7%,transparent);font:inherit;font-size:12px;font-weight:500;color:var(--text);padding:0 10px}
+.cc-composer-tools .cc-picker-value{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}
+.control-composer .cc-picker-button svg{width:12px;height:12px;flex:none}
+.control-composer .cc-composer-tools button.cc-context-ring{width:34px;height:34px;min-height:34px;display:grid;place-items:center;border:0;padding:0}
+.cc-ring{display:block;width:15px;height:15px;border-radius:50%;background:conic-gradient(var(--text) var(--cc-fill,0deg),var(--muted) 0);-webkit-mask:radial-gradient(circle,transparent 43%,#000 48%);mask:radial-gradient(circle,transparent 43%,#000 48%)}
+.control-chat-tools:not(:has(.cc-notice:not([hidden]):not(:empty),.cc-receipt:not(:empty))){height:0;padding:0}
+.control-chat-tools .cc-toolbar[hidden],.cockdex-chat-controls .cc-receipt:empty{display:none}
+.cockdex-chat-controls .cc-dialog:has(.cc-quick-picker){width:min(320px,calc(100vw - 24px));border-radius:20px;padding:16px;background:var(--raised)}
+.cockdex-chat-controls .cc-dialog:has(.cc-quick-picker)>h3,.cockdex-chat-controls .cc-dialog:has(.cc-quick-picker)>button{display:none}
+.cc-quick-picker{display:grid;justify-items:center;gap:7px;text-align:center}
+.cc-quick-picker output{color:var(--accent,#70b7ff);font-size:16px;font-weight:600}
+.cockdex-chat-controls .cc-quick-picker select{font-size:14px;max-width:100%;border:none;text-align:center;background:var(--raised);padding:4px 8px}
+.cockdex-chat-controls .cc-quick-picker input[type=range]{width:100%;min-height:36px;box-sizing:border-box;cursor:pointer;accent-color:var(--accent,#70b7ff);padding:0}
+.cc-quick-picker small{color:var(--muted);font-size:12px}
+@media(max-width:760px){
+ .control-composer{grid-template-columns:36px 36px minmax(0,1fr) 44px;column-gap:3px}
+ .control-composer>button.control-attach,.control-composer>button.control-file-attach{width:36px;border:0;padding:5px}
+ .control-composer .cc-composer-tools button.cc-picker-button{padding:0 7px;font-size:12px;min-height:36px}
+ .control-composer .cc-picker-button svg{display:none}
+}
+@media(max-width:350px){.control-composer .cc-composer-tools button.cc-picker-button{font-size:11px;padding:0 4px}.control-composer .cc-composer-tools button.cc-context-ring{width:26px}}
+
+.sidebar-footer-head:empty{display:none}
+.sidebar-brand .shell-settings{margin-left:auto;flex:none}
+.sidebar-brand .shell-settings+#sidebar-close{margin-left:0}
+
+.cc-ring{position:relative}
+.cc-ring::after{content:"";position:absolute;inset:3px;background:var(--surface);border-radius:50%}
+.app-content:has(.command-palette:not([hidden])) .shell-jump-bottom{display:none}
+.cockdex-chat-controls .cc-quick-picker input[type=range]{appearance:none;-webkit-appearance:none;min-height:32px;height:32px;background:transparent}
+.cc-quick-picker input[type=range]::-webkit-slider-runnable-track{height:26px;border-radius:16px;background:radial-gradient(circle,var(--muted) 1.5px,transparent 2px) 0 center / var(--cc-step) 100% repeat-x,color-mix(in srgb,var(--text) 10%,transparent)}
+.cc-quick-picker input[type=range]::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:24px;height:24px;margin-top:1px;border-radius:50%;background:var(--accent,#70b7ff);border:2px solid var(--raised)}

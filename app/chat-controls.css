@@ -1,5 +1,5 @@
-.control-chat-tools{flex:none;min-width:0;box-sizing:border-box;padding:0 18px}
-@media(max-width:760px){.control-chat-tools{padding-right:12px;padding-left:12px}}
+.control-chat-tools{flex:none;min-width:0;box-sizing:border-box;width:min(var(--conversation-width,760px),calc(100% - 52px));margin:0 auto;padding:0}
+@media(max-width:760px){.control-chat-tools{width:calc(100% - 22px)}}
 .cockdex-chat-controls{padding:6px 0;color:var(--text,#e5e7eb);font-size:11px;min-width:0}
 .cockdex-chat-controls .cc-toolbar{display:flex;align-items:end;gap:6px;flex-wrap:wrap}
 .cockdex-chat-controls .cc-field{display:flex;flex-direction:column;gap:4px;min-width:0}

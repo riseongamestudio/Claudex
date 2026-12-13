@@ -779,8 +779,9 @@ async function fullControllerIntegration(){
   const form=host.querySelector('.control-request'),free=form.querySelector('textarea');
   assert(form&&free);assert.equal(host.querySelector('.control-message.assistant').textContent,'Hello **Codex**','running text remains a stable streaming node');
   const composer=host.querySelector('.control-composer'),context=composer.querySelector('.shell-composer-context');
-  assert(context);assert.equal(context.querySelector('.composer-folder').textContent,'Interactive');
-  assert.equal(context.querySelector('.composer-folder').title,'D:/Interactive','composer displays actual project metadata');
+  assert.equal(context,null,'composer must not duplicate folder and model metadata');
+  assert.equal(d.getElementById('shell-chat-model').textContent,'');
+  assert.equal(d.querySelector('.sidebar-brand #shell-settings').nextElementSibling.id,'sidebar-close');
   const ownedChatKey=w.history.state.cockdexNav.key,requestFocus=[];
   w.HTMLElement.prototype.scrollIntoView=function(){if(this.dataset.request)requestFocus.push(this.dataset.request);};
   const notification=new Promise(resolve=>w.addEventListener('hashchange',resolve,{once:true}));

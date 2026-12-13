@@ -46,7 +46,11 @@
 .chat-message.chat-prompt .chat-collaborator-source{flex-wrap:wrap;white-space:normal}
 .chat-message .chat-images,.chat-message .control-outgoing-images,.control-message .control-outgoing-images{justify-content:center}
 .control-message.control-typed-message{white-space:normal;padding:0;background:none;max-width:100%;align-self:stretch}
-.chat-collaborator-source{display:flex;align-items:baseline;gap:4px;min-width:0;white-space:nowrap}.chat-collaborator-source a{display:inline-block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit;text-decoration:none;border-bottom:1px solid color-mix(in srgb,var(--muted) 45%,transparent)}.chat-collaborator-source a:hover{text-decoration:underline}.chat-collaborator-source a:focus-visible{outline:2px solid var(--focus);outline-offset:3px;border-radius:2px}
+.chat-collaborator-source{display:flex;align-items:baseline;gap:4px;min-width:0;white-space:nowrap}.chat-collaborator-source a{display:inline;vertical-align:baseline;font:inherit;color:inherit;white-space:normal;overflow-wrap:anywhere;text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 55%,transparent);text-underline-offset:.18em}
+.chat-collaborator-source a:hover{text-decoration-color:currentColor}
+.chat-collaborator-identity{white-space:normal}
+.chat-collaborator-delivery::before{content:"\00a0\00b7\00a0";white-space:pre}
+.chat-collaborator-source a:focus-visible{outline:2px solid var(--focus);outline-offset:3px;border-radius:2px}
 .chat-collaborator-body.collaborator-clamped{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;max-height:3.4em;overflow:hidden}
 .chat-collaborator-body:not(.collaborator-clamped){display:block;max-height:none;overflow:visible;-webkit-line-clamp:unset}
 .chat-collaborator-body pre{max-height:none;overflow:visible;white-space:pre-wrap;overflow-wrap:anywhere}
