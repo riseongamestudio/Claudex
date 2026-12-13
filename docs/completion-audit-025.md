@@ -77,8 +77,13 @@ repair, so no such repair is claimed.
   an exact engine envelope matching current native author/recipient metadata.
   It keeps raw records and actual payload unchanged. Independent review caught
   and resolved stale provenance surviving full-message cache withdrawal. This
-  change is in public026 and has focused UI/regression proof. A populated native
-  agent report presentation still requires a separate actual UI observation.
+  change is in public026 and now also has actual API34 direct-chat observation:
+  genuine MESSAGE/FINAL bodies appear beneath the native agent label without
+  the redundant envelope. A physical expand and transcript swipe exposed the
+  exact FINAL body ending; raw native source identity/digests were bound in the
+  receipt. A collapse tap did not produce a confirmed collapsed screenshot, so
+  runtime collapse is not claimed from that sequence. Local evidence:
+  `work/native-agent026-readback/result.json`.
 
 Physical/OEM push, changed network topology, physical tray compositor timing,
 available original approval variants, timer execution state and automatic

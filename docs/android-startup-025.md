@@ -1,5 +1,54 @@
 # Android startup/resume investigation, 025
 
+## Current026 diagnostic addendum: Window PixelCopy
+
+The older measurements below retain their original app/provider versions. A new
+test-only opt-in in the independent `MinimalWebActivity` adds one PixelCopy
+request20seconds after Activity creation. It does not modify production
+MainActivity, its APK, HTML/CSS, graphics settings or the WebView layer.
+The Android [PixelCopy Window API](https://developer.android.com/reference/android/view/PixelCopy)
+copies from the Window surface. A successful copy is not an assertion that the
+HTML is correct; the actual returned pixels were inspected.
+
+On the same owned5558/API36.1/provider159.0.8154.58, three independent static
+cycles produced one retained-content cycle and two cycles that showed HTML at
+2seconds but lost its text/magenta block by5seconds. Both failed cycles stayed
+white/cyan at15/19seconds, before the PixelCopy request. Actual request times
+were20.123/20.032/20.025seconds after the first Activity event, not inferred from
+host filename cutoffs. No script, layer/visibility/layout change or redraw was
+used to induce or repair the failure.
+
+| Cycle | Native content at19s | PixelCopy result | Copy latency | Native content at25s |
+|---|---|---|---|---|
+|1|HTML/text/magenta visible|SUCCESS; same visible content|50ms|Still visible|
+|2|HTML/text/magenta absent|SUCCESS; same white/cyan pixels|61ms|Still absent|
+|3|HTML/text/magenta absent|SUCCESS; same white/cyan pixels|52ms|Still absent|
+
+Recorded WebView/decor/window geometry is1080×1920 at(0,0). After excluding
+system-bar overlay bands, the1,900,800-pixel native19s crop and corresponding
+Window copy have **zero different pixels in every cycle**. Native19s captures
+ended2814/1325/1184ms before the copy request. The copy itself did not restore
+either failed cycle.
+
+This excludes an explanation confined to the display screenshot path for these
+frames and places the missing content at or before the copied Window buffer.
+It does not by itself distinguish Chromium, HWUI, GPU translation or a missing
+child SurfaceControl. Post-copy captures are observations after that diagnostic
+operation, not an untouched baseline. This is diagnostic progress, not a
+production fix or a reason to ship a software-rendering workaround.
+
+The exact test package was removed; its process is absent. The production
+pairing/preferences digest and provider before/after matched. The existing AVD
+was not restarted, and no other device or ADB service was changed.5558 was left
+on HOME. Evidence: `outputs/android-minimal-pixelcopy-026/result.json`,
+`comparison.json`, original PNGs and the reviewed test artifact receipt
+`work/minimal-pixel-copy-025-artifact.json`. Independent source review checked
+window-coordinate alignment, opt-in timing, status/save separation and late
+callback/bitmap retirement. Only `assembleDebugAndroidTest` was built; no new
+production release is implied by this test-source change.
+
+## Earlier025 investigation
+
 This is a diagnostic continuation on Android023/code24, not an Android025 release.
 Only root-owned `emulator-5558` was used. No production source, authentication,
 network/system settings, graphics layers, chat messages or question answers were
