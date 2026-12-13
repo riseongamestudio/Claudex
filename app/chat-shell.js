@@ -807,9 +807,16 @@
   function restore(value){
    const state=entries.get(value.key)||value;
    if(!pages.has(state.route?.page))return;
+   const snapshot=state.snapshot||{},sameValues=(left,right)=>Object.keys(left).length===Object.keys(right).length&&Object.entries(left).every(([name,value])=>right[name]===value);
+   // Closing a layer on an unchanged route needs its scroll/focus restoration,
+   // not another render of the underlying page and conversation controller.
+   const closeUnchangedLayer=!!current?.overlay&&!state.overlay&&sameRoute(route(),state.route)
+    &&(!snapshot.settings||sameValues(settings,snapshot.settings))
+    &&(!snapshot.filters||sameValues(window.chatFilters?.getState()||{},snapshot.filters))
+    &&(!snapshot.overviewView||snapshot.overviewView===overviewView)
+    &&(!snapshot.overviewDensity||snapshot.overviewDensity===overviewDensity);
    current=remember(state);replaying=true;
    try{
-    const snapshot=state.snapshot||{};
     closeDialog(updatesDialog);if(state.overlay!=='agents'&&!(state.overlay==='options'&&state.parentOverlay==='agents'))closeDialog(agentDialog);for(const panel of document.querySelectorAll('.view-options-panel[open]'))panel.querySelector('.view-options-close')?.click();sidebar(mobile()?false:!snapshot.sidebarCollapsed,false);
     if(!['pair','create'].includes(state.overlay))window.monitorControl?.closeModal?.();
     if(snapshot.settings){Object.assign(settings,snapshot.settings);for(const name of ['search','view','density','status','group','sort','window','source'])if(by(name)&&Object.hasOwn(settings,name))by(name).value=settings[name];}
@@ -817,8 +824,8 @@
     for(const [name,value]of Object.entries(snapshot.filters||{})){const control=by('chat-filter-'+name);if(control&&control.value!==value){control.value=value;control.dispatchEvent(new Event('change',{bubbles:true}));}}
     const id=state.route.selection||'',changed=selection!==id;
     selection=id;selected=id||null;if(changed)selectedSession=null;
-    rebuildKnown();applyPage(state.route.page);renderList();renderHeader();
-    if(id&&(state.route.page==='tasks'||overviewIsSplit())){
+    if(!closeUnchangedLayer){rebuildKnown();applyPage(state.route.page);renderList();renderHeader();}
+    if(!closeUnchangedLayer&&id&&(state.route.page==='tasks'||overviewIsSplit())){
      if(changed||views.panel.id!==id)originalOpenTask(id);else mount();
     }
     if(state.overlay==='settings')updatesButton.click();else if(state.overlay==='info')openThreadTools('info');else if(state.overlay==='agents'){if(agentDialog.open)selectActionTab(snapshot.statusTab||'info');else openThreadTools(snapshot.statusTab||'info');}else if(state.overlay==='drawer')sidebar(true,false);else if(state.overlay==='options'){if(state.parentOverlay==='agents'){if(!agentDialog.open)openThreadTools('agents');else selectActionTab('agents');}document.querySelector('[aria-controls="'+state.target+'"]')?.click();}else if(state.overlay==='pair')window.monitorControl?.pairPhone(state.target||'');else if(state.overlay==='create')window.monitorControl?.newChat();

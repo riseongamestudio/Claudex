@@ -582,6 +582,66 @@ async function preservedStateRoutes(){
   assert.equal(w.location.hash,'','a settings action is never swallowed by the route ownership shortcut');
  }finally{dom.window.close();}
 }
+async function unchangedOverlayRestoreRegression(){
+ const move=async(w,direction)=>{const popped=new Promise(resolve=>w.addEventListener('popstate',resolve,{once:true}));w.history[direction]();await popped;await navigationIdle(w);};
+ for(const mobile of [false,true]){
+  const {dom,w,draft,deliver}=setup(mobile);
+  try{
+   const d=w.document;
+   w.fetch=async()=>({ok:true,json:async()=>({})});
+   w.monitorControl.notificationSettings=async()=>({questions:true,completions:true});
+   w.monitorControl.desktopSettings=async()=>({supported:false});w.monitorControl.petSettings=async()=>({available:false,characters:[]});
+   w.eval(fs.readFileSync(root+'chat-filters.js','utf8'));w.chatShell.update(structuredClone(base));
+   w.OverlayFixtureData=structuredClone(base);w.eval('lastData=window.OverlayFixtureData;');
+   deliver({threads:[{id:ids.a,title:'Build controlled draft',cwd:'D:/Project',status:'idle',messages:[]}],pending:[]});
+   w.chatShell.choose(ids.a);await navigationIdle(w);
+   const timeline=d.createElement('div');timeline.className='control-timeline';draft.before(timeline);
+   timeline.scrollTop=149;d.getElementById('workspace').scrollTop=29;draft.value='Keep unsent draft';draft.focus();draft.setSelectionRange(5,11);
+   w.eval(`(()=>{window.OverlayRenderQA={apply:0,render:0};const apply=applyPage,render=renderPage;applyPage=function(...args){window.OverlayRenderQA.apply++;return apply(...args);};renderPage=function(...args){window.OverlayRenderQA.render++;return render(...args);};})()`);
+   const trigger=d.getElementById('shell-settings'),modal=d.getElementById('shell-settings-dialog'),list=d.getElementById('collection'),rows=[...list.children];
+   trigger.click();assert(modal.open);await new Promise(resolve=>setTimeout(resolve,0));
+   d.querySelector('[aria-label="Đóng cài đặt"]').click();await navigationIdle(w);
+   assert.equal(w.OverlayRenderQA.apply,0,'unchanged Settings close avoids applying the underlying page');
+   assert.equal(w.OverlayRenderQA.render,0,'unchanged Settings close avoids full page render');
+   assert.deepEqual([...list.children],rows);assert.equal(draft.value,'Keep unsent draft');assert.equal(d.activeElement,draft);
+   assert.equal(draft.selectionStart,5);assert.equal(draft.selectionEnd,11);assert.equal(timeline.scrollTop,149);assert.equal(d.getElementById('workspace').scrollTop,29);
+   // Browser Back closes the same overlay without reapplying its route, too.
+   trigger.focus();trigger.click();await move(w,'back');assert(!modal.open);assert.equal(w.OverlayRenderQA.apply,0);assert.equal(w.OverlayRenderQA.render,0);
+   await move(w,'forward');assert(modal.open,'Forward retains normal overlay restoration');
+   assert(w.OverlayRenderQA.apply>0,'Forward is not mistaken for closing an unchanged layer');
+   d.querySelector('[aria-label="Đóng cài đặt"]').click();await navigationIdle(w);
+   // A true route change must still restore the page, settings, identity filter,
+   // and actual scroll container rather than taking the same-route shortcut.
+   d.getElementById('page-overview').click();w.chatShell.update(structuredClone(base));
+   Object.assign(w.T.settings,{view:'rows',source:'all',search:'Build',sort:'title'});
+   for(const name of ['view','source','search','sort'])d.getElementById(name).value=w.T.settings[name];
+   d.getElementById('view').dispatchEvent(new w.Event('change',{bubbles:true}));
+   const project=d.getElementById('chat-filter-project');project.value='value:d:/project';project.dispatchEvent(new w.Event('change',{bubbles:true}));
+   const scroller=d.querySelector('#overview-workspace .overview-content');scroller.scrollTop=327;
+   const card=d.querySelector('#overview-collection [data-session="'+ids.a+'"]');assert(card);card.click();
+   const applyBefore=w.OverlayRenderQA.apply;await move(w,'back');
+   assert(w.OverlayRenderQA.apply>applyBefore,'actual chat→overview Back reapplies the restored page');
+   assert(w.OverlayRenderQA.render>0,'actual navigation still renders the cached page data');
+   assert(!d.getElementById('overview-workspace').hidden);assert.equal(w.T.settings.search,'Build');assert.equal(w.T.settings.sort,'title');assert.equal(project.value,'value:d:/project');assert.equal(scroller.scrollTop,327);
+   const options=d.querySelector('#overview-workspace .view-options-filter');options.focus();options.click();
+   const beforeOptions={...w.OverlayRenderQA},overviewRows=[...d.querySelectorAll('#overview-collection [data-session]')];
+   const optionPanel=d.getElementById(options.getAttribute('aria-controls'));optionPanel.querySelector('.view-options-close').click();await navigationIdle(w);
+   assert.equal(w.OverlayRenderQA.apply,beforeOptions.apply);assert.equal(w.OverlayRenderQA.render,beforeOptions.render);
+   assert.deepEqual([...d.querySelectorAll('#overview-collection [data-session]')],overviewRows);assert.equal(d.activeElement,options);assert.equal(scroller.scrollTop,327);assert.equal(project.value,'value:d:/project');
+  }finally{dom.window.close();}
+ }
+ // A same-route history snapshot with different presentation state is genuine
+ // restoration work, even if the current entry happens to be an overlay.
+ const {dom,w}=setup();
+ try{
+  w.fetch=async()=>({ok:true,json:async()=>({})});w.chatShell.update(structuredClone(base));
+  w.document.getElementById('shell-settings').click();
+  const overlay=w.history.state.cockdexNav,changed=structuredClone(overlay);changed.key='different-presentation';delete changed.overlay;delete changed.target;changed.snapshot.settings.search='Review';
+  w.eval(`(()=>{window.OverlayApplyCount=0;const apply=applyPage;applyPage=function(...args){window.OverlayApplyCount++;return apply(...args);};})()`);
+  w.dispatchEvent(new w.PopStateEvent('popstate',{state:{cockdexNav:changed}}));
+  assert.equal(w.T.settings.search,'Review');assert.equal(w.OverlayApplyCount,1,'changed same-route presentation retains full restoration');
+ }finally{dom.window.close();}
+}
 async function fullControllerIntegration(){
  const dom=new JSDOM(html,{url:'http://127.0.0.1:8765/#control='+ids.c,runScripts:'dangerously',pretendToBeVisual:true}),w=dom.window;
  const style=w.document.createElement('style');style.textContent=css;w.document.head.append(style);
@@ -820,4 +880,4 @@ async function mediumCardHistory(){
   assert.deepEqual(requests,['tail','4','2'],'reaching the beginning stops pagination');
  }finally{dom.window.close();}
 }
-baseRegressions().then(keyboardAnswerRegression).then(dialogBackdropRegression).then(viewportLayoutRegression).then(settingsUpdates).then(nativeAndroidUpdates).then(platformUpdateRegressions).then(agentPanel).then(threadToolsRegression).then(agentViewOptionsRegression).then(requestPanelRaceRegression).then(notificationPreferences).then(navigationTransitions).then(preservedStateRoutes).then(fullControllerIntegration).then(mediumCardHistory).then(()=>console.log('PASS chat shell: browser/native route Back restores exact overview/filter/scroll, dialog padding/backdrop, rotation and IME baseline, Agent panel/child navigation, per-platform SemVer APK updates, notification preferences, stable rendering and controller integration.')).catch(error=>{console.error(error);process.exitCode=1;});
+baseRegressions().then(keyboardAnswerRegression).then(dialogBackdropRegression).then(viewportLayoutRegression).then(settingsUpdates).then(nativeAndroidUpdates).then(platformUpdateRegressions).then(agentPanel).then(threadToolsRegression).then(agentViewOptionsRegression).then(requestPanelRaceRegression).then(notificationPreferences).then(navigationTransitions).then(preservedStateRoutes).then(unchangedOverlayRestoreRegression).then(fullControllerIntegration).then(mediumCardHistory).then(()=>console.log('PASS chat shell: browser/native route Back restores exact overview/filter/scroll, unchanged overlay close skips page renders while retaining draft/focus/selection, dialog padding/backdrop, rotation and IME baseline, Agent panel/child navigation, per-platform SemVer APK updates, notification preferences, stable rendering and controller integration.')).catch(error=>{console.error(error);process.exitCode=1;});
