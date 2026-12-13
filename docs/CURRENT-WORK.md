@@ -62,8 +62,7 @@ can return an explicit409 retry; cold parsing is not eliminated.
 
 [0.1.34](release-0.1.34.md) removed the 12-image display cap and repaired
 thumbnail queue rejection. [0.1.35](release-0.1.35.md) introduced Markdown
-tables and compact selectors. The gray WebView presentation issue remains
-a separate verification item.
+tables and compact selectors. See the 0.1.39 measurements above for WebView recovery.
 
 The following025/026 observations are historical acceptance evidence, not the
 current installed version or proof that every requirement is complete.
@@ -107,12 +106,12 @@ See [026 notes](release-0.1.26.md) and the [refreshed025 requirement audit](comp
 
 ## Remaining verification and development
 
-- Intermittent gray WebView presentation was observed on the API36.1
-  emulator. Default/static and diagnostic layer comparisons narrow the path but
-  do not establish a reliable production remedy; hardware defaults are unchanged.
-- Optional worker-host ingress is disabled with the currently incompatible
-  local provider. Earlier genuine active/idle delivery evidence does not prove
-  the current provider's replay path is compatible.
+- The 0.1.39 gray-frame recovery is limited to the affected emulator and
+  WebView combination. Other devices retain standard rendering.
+- Optional worker ingress remains disabled. The source now checks the registered
+  thread's provider at the gateway and again at the owner before dispatch.
+  A trusted production route reader and authenticated replay support remain
+  unavailable. See [provider checks](worker-provider-history-preflight.md).
 - Original-request runtime coverage still needs available command/file/network,
   custom-form and consent variants. Schema fixtures are not universal runtime
   acceptance evidence.

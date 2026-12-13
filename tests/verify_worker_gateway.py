@@ -18,6 +18,13 @@ from worker_gateway import (GatewayError, GatewayHTTP, WorkerGateway, WorkerRela
                             call_gateway, private_json, read_json_file, verify_executor_evidence)
 
 
+def verified_route(target, epoch, provider):
+    assert provider == 'fixture-provider'
+    return {'epoch': epoch, 'main_thread_id': target, 'model_provider_id': provider,
+            'provider_history': {'protocol': 1, 'provider_id': provider,
+                'route_kind': 'other', 'evidence': 'native_thread_effective_provider'}}
+
+
 def uid():
     return str(uuid.uuid4())
 
@@ -43,7 +50,7 @@ class Native:
 
     def target(self, target):
         self.targets.append(target)
-        return {'ready': True, 'main_thread_id': target, 'status': 'active'}
+        return {'ready': True, 'status': 'active', **verified_route(target, 'isolated-owner', 'fixture-provider')}
 
     def worker_event(self, frame):
         self.frames.append(frame)
@@ -293,7 +300,7 @@ with tempfile.TemporaryDirectory(prefix='cockdex-worker-gateway-') as temporary:
         frame = json.loads(raw)
         relay_frames.append(frame)
         if frame['method'] == 'thread/read':
-            response = {'thread': {'id': main, 'originator': 'Codex Desktop', 'source': 'vscode', 'status': {'type': 'idle'}}}
+            response = {'thread': {'id': main, 'modelProvider': 'fixture-provider', 'originator': 'Codex Desktop', 'source': 'vscode', 'status': {'type': 'idle'}}}
             assert frame['params']['includeTurns'] is False
         elif frame['method'] == 'thread/items/list':
             assert frame['params'] == {'threadId': main, 'limit': 100, 'sortDirection': 'desc'}
@@ -314,7 +321,7 @@ with tempfile.TemporaryDirectory(prefix='cockdex-worker-gateway-') as temporary:
                 raise OSError('Synthetic native ACK lost after persistence')
             response = {'turn': {'id': 'integrated-native-turn', 'status': 'inProgress'}}
         owner.observe({'id': frame['id'], 'result': response})
-    owner = Relay(native_wire, worker_events=True)
+    owner = Relay(native_wire, worker_events=True, worker_provider_reader=verified_route)
     owner_http = RelayHTTP(owner, 'b' * 64)
     owner_listener = threading.Thread(target=owner_http.serve_forever, daemon=True)
     owner_listener.start()
@@ -327,7 +334,22 @@ with tempfile.TemporaryDirectory(prefix='cockdex-worker-gateway-') as temporary:
                                        folder / 'codex', folder / 'active.json')
             assert integrated.relay.target(main)['ready'] is True
             actual = {'event_id': uid(), 'kind': 'completed', 'text': 'Integration fixture output'}
+            owner.worker_event_relay.provider_reader = None
+            held = integrated.submit(regid, secret, actual)
+            assert held['state'] == 'queued' and held['no_dispatch'] is True
+            assert held['reason'] == 'provider_history_preflight_unavailable'
+            def unsupported_route(target, epoch, provider):
+                proof = verified_route(target, epoch, provider)
+                proof['provider_history'].update(route_kind='cockpit_codex_local_access',
+                                                 evidence='authenticated_provider_connection')
+                return proof
+            owner.worker_event_relay.provider_reader = unsupported_route
+            held = integrated.submit(regid, secret, actual)
+            assert held['state'] == 'queued' and held['reason'] == 'provider_history_incompatible'
+            assert all(frame['method'] == 'thread/read' for frame in relay_frames)
+            owner.worker_event_relay.provider_reader = verified_route
             assert integrated.submit(regid, secret, actual)['state'] == 'accepted'
+            assert len(persisted_outputs) == 1
             native_count = len(relay_frames)
             assert integrated.submit(regid, secret, actual)['state'] == 'accepted'
             assert len(relay_frames) == native_count

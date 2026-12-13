@@ -152,13 +152,18 @@ def interrupt_retry():
 
 def worker_no_dispatch_and_uncertain():
     for uncertain in (False, True):
-        relay = Relay(lambda raw: None, worker_events=True)
+        def provider_reader(target, epoch, provider):
+            assert target == TARGET and provider == 'fixture-provider'
+            return {'main_thread_id': target, 'epoch': epoch, 'model_provider_id': provider,
+                    'provider_history': {'provider_id': provider, 'protocol': 1,
+                        'route_kind': 'other', 'evidence': 'native_thread_effective_provider'}}
+        relay = Relay(lambda raw: None, worker_events=True, worker_provider_reader=provider_reader)
         attempts = []
 
         def fake(method, params, timeout=2):
             if method == 'thread/read':
                 return {'thread': {'id': TARGET, 'status': {'type': 'idle'},
-                                   'originator': 'Codex Desktop', 'source': 'vscode'}}
+                                   'originator': 'Codex Desktop', 'source': 'vscode', 'modelProvider': 'fixture-provider'}}
             attempts.append(method)
             if uncertain or len(attempts) == 1:
                 error = RelayError('Synthetic uncertain' if uncertain else 'Maintenance before write',

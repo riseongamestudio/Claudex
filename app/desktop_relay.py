@@ -329,7 +329,7 @@ class Relay:
     """One child's transport; mirrored requests live only in bounded RAM."""
     def __init__(self, write_child, epoch=None, *, worker_events=False, recovery_plan=None,
                  recovery_plan_sha256=None, write_desktop=None, native_chat_controls=False,
-                 native_chat_controls_unavailable=None):
+                 native_chat_controls_unavailable=None, worker_provider_reader=None):
         self.write_child = write_child
         self.epoch = epoch or str(uuid.uuid4())
         self.lock = threading.RLock()
@@ -362,7 +362,7 @@ class Relay:
                 self.chat_controls_unavailable = 'optional_module_unavailable'
         if worker_events is True:
             from worker_relay import WorkerRelay
-            self.worker_event_relay = WorkerRelay(self, RelayError)
+            self.worker_event_relay = WorkerRelay(self, RelayError, provider_reader=worker_provider_reader)
         self.configure_context_recovery(recovery_plan, recovery_plan_sha256)
 
     def configure_context_recovery(self, recovery_plan, recovery_plan_sha256):

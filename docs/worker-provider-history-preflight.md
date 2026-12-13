@@ -4,7 +4,7 @@ This is a preventative source candidate, not a complete worker-delivery feature 
 
 Before claiming a queued event, the gateway reads its immutable registered Main from its private event WAL and asks the Desktop owner for fresh metadata about that exact native thread. It never selects the provider from a global default or worker-submitted input.
 
-The existing owner `/v1/worker/target` response currently omits the thread's provider and route information. Therefore the candidate cannot honestly identify a Cockpit route with the old owner. Deployment requires a reviewed owner metadata implementation; it must not synthesize compatibility merely to release queued work.
+The source owner reads `modelProvider` from the target's native `thread/read`. Its optional in-process reader must bind route evidence to the exact target, current owner epoch and provider. The HTTP caller cannot supply this reader. Only validated fields leave the owner. The packaged owner has no authenticated route reader available, so production worker ingress stays disabled.
 
 ## Required owner metadata contract
 
@@ -42,14 +42,14 @@ No currently deployed stock capability is asserted to provide this declaration. 
 
 Known Cockpit routes without the explicit capability remain `queued` with `reason:"provider_history_incompatible"`, `no_dispatch:true`. No native event is sent and no `submitted`, `error` or `uncertain` transition occurs.
 
-Missing, stale, cross-thread, cross-provider or otherwise unverified owner metadata produces the separate `provider_history_preflight_unavailable` queued reason. This broader technical gate is deliberately visible and requires root review before activation; it does not label unknown providers as Cockpit or as incompatible. The old owner would produce this reason until its metadata contract is implemented.
+Missing, stale, cross-thread, cross-provider or otherwise unverified owner metadata produces the separate `provider_history_preflight_unavailable` queued reason. This broader technical gate is deliberately visible and requires root review before activation; it does not label unknown providers as Cockpit or as incompatible. This is also the outcome when no trusted reader is configured.
 
 Reasons are additional metadata in `worker_provider_holds_v1` inside the existing private event WAL. Immutable payloads, hashes, registrations and all existing event states remain unchanged. Authenticated GET receipts include the reason across gateway restarts. Retry the same event UUID and unchanged payload after a legitimate compatible provider upgrade or restored metadata; the gateway rechecks before claiming. Accepted/uncertain/error events are not replayed by this guard.
 
-The preflight is a fresh read, not an atomic native provider lock. A provider change between preflight and native dispatch remains an integration concern; a stronger owner-side final check or native revision-bound API is needed before claiming race-free behavior.
+The owner repeats the check immediately before `turn/start`. Loss of proof after a gateway claim results in a definite rejection when the response arrives. This is a terminal error, not a queued retry. A lost response remains uncertain. The two checks reduce the race window but cannot lock a native route across dispatch.
 
 ## Verification
 
 `python tests/verify_worker_provider_compat.py` exercises synthetic per-thread provider evidence and actual isolated HTTP/WAL behavior: Cockpit unknown/incompatible queues without a native frame or owner claim; different providers are distinguished; malformed/misbound evidence cannot release events; reason/UUID/hash survive reopen; a compatible upgrade releases that exact event once; accepted events stay deduplicated. `verify_worker_events.py` and `verify_worker_executor_launch_metadata.py` also pass.
 
-Existing gateway fixtures do not yet implement the new owner metadata contract. Their broad delivery/lifecycle suites must be updated and rerun with the reviewed owner implementation before release. No binary was built, installed, restarted or activated for this candidate.
+The gateway, relay, lifecycle and native-context fixtures use synthetic route evidence. The authenticated HTTP integration test submits one immutable event first without evidence, then with an incompatible route, then twice with a compatible route. It verifies zero native sends while held and exactly one persisted output overall. These tests do not certify the installed provider.

@@ -25,6 +25,13 @@ def body(relay):
             'main_thread_id': MAIN, 'payload_hash': envelope_hash(envelope), 'envelope': envelope}
 
 
+def verified_route(target, epoch, provider):
+    assert provider == 'fixture-provider'
+    return {'epoch': epoch, 'main_thread_id': target, 'model_provider_id': provider,
+            'provider_history': {'protocol': 1, 'provider_id': provider,
+                'route_kind': 'other', 'evidence': 'native_thread_effective_provider'}}
+
+
 def fixture(status='idle', fail=None, child=False, target_mismatch=False):
     frames, queued, started = [], [], []
     relay = None
@@ -33,7 +40,7 @@ def fixture(status='idle', fail=None, child=False, target_mismatch=False):
         assert set(frame['params']) in ({'threadId', 'includeTurns'}, {'threadId', 'input', 'toolOutput'}, {'threadId','limit','sortDirection'}, {'threadId','limit','sortDirection','cursor'})
         if frame['method'] == 'thread/read':
             result = {'thread': {'id': OTHER if target_mismatch else frame['params']['threadId'],
-                                'status': {'type': status}, 'originator': 'Codex Desktop',
+                                'status': {'type': status}, 'originator': 'Codex Desktop', 'modelProvider': 'fixture-provider',
                                 'source': 'vscode', 'parentThreadId': OTHER if child else None}}
         elif frame['method'] == 'thread/items/list':
             result = {'data': [], 'nextCursor': None}
@@ -57,7 +64,7 @@ def fixture(status='idle', fail=None, child=False, target_mismatch=False):
                 (queued if status == 'active' else started).append(event)
                 result = {'turn': {'id': 'existing-turn' if status == 'active' else 'new-turn', 'status': 'inProgress'}}
         relay.observe({'id': frame['id'], 'result': result})
-    relay = Relay(write, worker_events=True)
+    relay = Relay(write, worker_events=True, worker_provider_reader=verified_route)
     return relay, frames, queued, started
 
 
@@ -248,3 +255,41 @@ with tempfile.TemporaryDirectory() as directory:
             assert run.call_args.kwargs['worker_events'] is (flag is True)
             assert verify.call_count == int(flag is True)
 print('PASS opt-in worker Relay: default cap absent, exact toolOutput/schema/hash/identity, idle/start vs active/queue fixtures, read-only target, dedup/uncertainty and typed rejection over authenticated HTTP')
+
+
+# Native owner must reject direct writes even if an older gateway skipped its check.
+for bad in (None, lambda *args: {}, lambda *args: 1 / 0,
+            lambda *args: dict(verified_route(*args), epoch='stale'),
+            lambda *args: dict(verified_route(*args), main_thread_id=OTHER),
+            lambda *args: dict(verified_route(*args), model_provider_id='foreign')):
+    relay, frames, _, _ = fixture()
+    relay.worker_event_relay.provider_reader = bad
+    rejected(lambda: relay.worker_event_relay.submit(body(relay)), no_dispatch=True)
+    assert [frame['method'] for frame in frames] == ['thread/read']
+
+for supported in (False, True):
+    relay, frames, _, _ = fixture()
+    def connection(target, epoch, provider):
+        proof = verified_route(target, epoch, provider)
+        proof['provider_history'].update(route_kind='cockpit_codex_local_access',
+            evidence='authenticated_provider_capability', token='never-forward-this',
+            capabilities={'protocol': 1, 'account_rebuild': supported,
+                          'standalone_host_results': ['cockdex.worker_event', 'private-detail']})
+        return proof
+    owner = relay.worker_event_relay
+    owner.provider_reader = connection
+    metadata = owner.validate_target({'epoch': relay.epoch, 'main_thread_id': MAIN})
+    assert 'never-forward-this' not in json.dumps(metadata) and 'private-detail' not in json.dumps(metadata)
+    if supported:
+        # The provider loses support between gateway preflight and the final owner check.
+        request = body(relay)
+        supported = False
+        rejected(lambda: owner.submit(request), no_dispatch=True)
+        assert all(frame['method'] == 'thread/read' for frame in frames)
+        supported = True
+        assert owner.submit(request)['accepted'] is True
+        assert sum(frame['method'] == 'turn/start' for frame in frames) == 1
+    else:
+        rejected(lambda: owner.submit(body(relay)), no_dispatch=True)
+        assert all(frame['method'] == 'thread/read' for frame in frames)
+print('PASS owner-bound provider proof, final recheck, redaction, stale/foreign/unknown no-dispatch')

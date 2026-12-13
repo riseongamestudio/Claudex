@@ -24,6 +24,11 @@ def reject(call, code):
 class Native:
     def __init__(self):self.entered=threading.Event();self.release=threading.Event();self.frames=[]
     def features(self):return {'alive':True,'worker_events':True,'worker_events_protocol':1,'worker_tool_output':True,'epoch':'fixture-epoch'}
+    def target(self, target):
+        return {'ready': True, 'main_thread_id': target, 'epoch': 'fixture-epoch',
+                'model_provider_id': 'fixture-provider', 'provider_history': {
+                    'protocol': 1, 'provider_id': 'fixture-provider', 'route_kind': 'other',
+                    'evidence': 'native_thread_effective_provider'}}
     def worker_event(self, request):
         self.frames.append(request);self.entered.set();assert self.release.wait(5)
         return {**{key:request[key] for key in ('epoch','event_id','worker_thread_id','main_thread_id')},

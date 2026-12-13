@@ -13,6 +13,8 @@ import time
 import uuid
 
 from worker_events import MAX_ENVELOPE_BYTES, WorkerEventError, envelope_hash, tool_output_params, validate_envelope
+from worker_provider_compat import assess, HOST_RESULT
+
 MAX_HISTORY_PAGES = 4
 MAX_HISTORY_ITEMS = 400
 HISTORY_DEADLINE_SECONDS = 6.0
@@ -49,7 +51,8 @@ def verify_worker_engine(engine, contract_path=None):
 
 
 class WorkerRelay:
-    def __init__(self, owner, error_type):
+    def __init__(self, owner, error_type, *, provider_reader=None):
+        self.provider_reader = provider_reader
         self.owner, self.error_type = owner, error_type
         self.lock = threading.RLock()
         self.operations = {}
@@ -89,13 +92,51 @@ class WorkerRelay:
                     or not isinstance(thread.get('originator'), str)
                     or not thread['originator'].casefold().startswith('codex desktop')):
                 raise self.error('Worker target is not a loaded original Desktop main thread', no_dispatch=True)
-            return {'epoch': self.owner.epoch, 'main_thread_id': target, 'ready': True, 'status': status['type']}
+            self.epoch(body)
+            ready = {'epoch': body['epoch'], 'main_thread_id': target, 'ready': True, 'status': status['type']}
+            provider = thread.get('modelProvider')
+            if (isinstance(provider, str) and 0 < len(provider) <= 128
+                    and provider.strip() == provider and '\0' not in provider):
+                ready['model_provider_id'] = provider
+                self.attach_provider_history(ready)
+            self.epoch(body)
+            return ready
         except self.error_type as error:
             error.no_dispatch = True
             error.delivery_rejected = True
             raise
         except Exception:
             raise self.error('Could not verify the worker target before dispatch', no_dispatch=True) from None
+
+    def attach_provider_history(self, ready):
+        # Only a trusted owner-side reader may supply evidence. Never consume
+        # caller metadata, global defaults, credentials or a guessed endpoint.
+        if self.provider_reader is None:
+            return
+        target, epoch, provider = (ready[k] for k in ('main_thread_id', 'epoch', 'model_provider_id'))
+        try:
+            proof = self.provider_reader(target, epoch, provider)
+            if not isinstance(proof, dict) or any(proof.get(k) != ready[k] for k in
+                    ('main_thread_id', 'epoch', 'model_provider_id')):
+                return
+            metadata = proof.get('provider_history')
+            decision = assess(dict(ready, provider_history=metadata), target, epoch)
+            if decision['reason'] == 'provider_history_preflight_unavailable':
+                return
+            # Never return the raw connection object or arbitrary capability data.
+            clean = {'protocol': 1, 'provider_id': provider, 'route_kind': metadata['route_kind']}
+            if clean['route_kind'] == 'other':
+                clean['evidence'] = 'native_thread_effective_provider'
+            elif decision['allowed']:
+                clean.update(evidence='authenticated_provider_capability', capabilities={
+                    'protocol': 1, 'account_rebuild': True, 'standalone_host_results': [HOST_RESULT]})
+            else:
+                clean['evidence'] = 'authenticated_provider_connection'
+            ready['provider_history'] = clean
+        except Exception:
+            # Registration and read-only reconciliation can still use native
+            # identity. New dispatch remains closed without fresh evidence.
+            return
 
     def validate(self, body):
         self.epoch(body)
@@ -132,6 +173,9 @@ class WorkerRelay:
         dispatched = False
         try:
             target = self.validate_target({'epoch': body['epoch'], 'main_thread_id': envelope['main_thread_id']})
+            decision = assess(target, envelope['main_thread_id'], body['epoch'])
+            if not decision['allowed']:
+                raise self.error(decision['reason'], no_dispatch=True)
             params = tool_output_params(envelope)
             dispatched = True
             result = self.owner.call_owner('turn/start', params, timeout=6)
