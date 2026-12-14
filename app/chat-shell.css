@@ -72,7 +72,7 @@ button:disabled{cursor:default}
 .chat-list-row:focus-visible,.sidebar-action:focus-visible,.sidebar-nav .nav-item:focus-visible{outline:1px solid var(--focus);outline-offset:-2px}
 .app-sidebar .empty{padding:20px 12px;font-size:11px;line-height:1.7;background:none;border:0}
 .app-sidebar .count{margin:0;padding:6px 11px;font-size:10px;color:var(--muted)}
-.sidebar-bottom{flex:none;padding:10px 10px 7px;border-top:1px solid var(--surface)}
+.sidebar-bottom{flex:none;order:2;padding:10px 10px 7px;border-top:1px solid var(--surface)}
 .sidebar-footer-head{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:0 0 10px;color:var(--muted);font-size:11px}
 .sidebar-footer-head>.shell-avatar{display:grid;place-items:center;flex:0 0 25px;width:25px;height:25px;min-width:25px;border:1px solid var(--border-strong);border-radius:50%;font-size:10px;color:#d6d6d6}
 .sidebar-footer-head>span:not(.shell-avatar){flex:1}
@@ -121,7 +121,8 @@ button:disabled{cursor:default}
 .shell-info-dialog dl{margin:10px 0 0}
 .shell-info-dialog dt{margin-top:10px;color:var(--muted);font-size:11px}
 .shell-info-dialog dd{margin:3px 0 0;color:var(--text);overflow-wrap:anywhere}
-.load-status{position:absolute;left:17px;bottom:130px;width:226px;padding:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:10px}
+.load-status{position:static;flex:none;order:1;min-width:0;width:auto;margin:0;padding:6px 11px 8px;overflow:hidden;white-space:nowrap;color:var(--muted);font-size:10px}
+.load-status[hidden]{display:none}.load-status>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .load-progress{display:none}
 .warning{position:fixed;right:16px;bottom:14px;z-index:20;max-width:min(500px,90vw);margin:0;padding:10px 13px;border:1px solid #534735;border-radius:10px;background:#2b271f;font-size:11px}
 .workspace,.workspace.split{display:flex;flex-direction:column;flex:1;gap:0;min-width:0;min-height:0;overflow:hidden;padding:0;scrollbar-gutter:auto}
@@ -308,7 +309,6 @@ button:disabled{cursor:default}
  .control-overlay{padding:12px}.control-dialog{height:auto;min-height:340px;max-height:calc(var(--app-height) - 24px);border-radius:13px}.control-body{min-height:0;overflow:auto}
  .control-overlay .control-sidebar{display:none}.control-overlay .control-bar{padding:12px 15px}.control-overlay .control-bar h2{font-size:13px}.control-overlay .control-bar button{font-size:10px}
  .control-create,.control-pair,.control-login{padding:20px}.control-create input,.control-login input{font-size:16px}
- .load-status{bottom:135px}
  .keyboard-open .shell-footer{min-height:4px;padding:2px}.keyboard-open .mobile-quota{display:none}.keyboard-open .control-state{min-height:13px;padding:3px 10px 0;font-size:8px}.keyboard-open .shell-welcome{padding-bottom:15px}
 }
 @media(prefers-reduced-motion:reduce){.app-sidebar,.chat-list-row,.detail-head{transition:none!important}.control-dialog,.control-request{animation:none!important}}

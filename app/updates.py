@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
-CURRENT_VERSION = '0.1.43'
+CURRENT_VERSION = '0.1.44'
 REPOSITORY = 'riseongamestudio/Cockdex'
 API_URL = 'https://api.github.com/repos/' + REPOSITORY + '/releases?per_page=20'
 ASSETS = {'windows_url': 'Cockdex-windows-x64.zip', 'android_url': 'Cockdex-android.apk'}
