@@ -659,6 +659,10 @@ function renderLongMessage(unit,sessionId,scope){
  draw();root.append(content,...(unit.kind==='collaborator'?[]:[toggle]),status);return root;
 }
 function renderUnit(unit,sessionId,scope='detail',options={}){
+ if(unit.kind==='provider_notice'){
+  const notice=node('aside',undefined,'chat-provider-notice');notice.setAttribute('role','status');
+  notice.append(node('span','Đổi tài khoản','chat-provider-notice-label'),node('p',String(unit.text||'')));return notice;
+ }
  if(['user','assistant','collaborator'].includes(unit.kind)&&unit.text_more)return renderLongMessage(unit,sessionId,scope);
  if(unit.kind==='live')return renderLive(unit);
  if(unit.kind==='group')return renderGroup(unit,sessionId,scope);

@@ -612,6 +612,9 @@ button:disabled{cursor:default}
 
 .sidebar-footer-head:empty{display:none}
 .sidebar-brand .shell-settings{margin-left:auto;flex:none}
+.chat-provider-notice{display:flex;align-items:baseline;gap:8px;max-width:100%;padding:5px 0;color:var(--muted);font-size:11px;line-height:1.55;overflow-wrap:anywhere}
+.chat-provider-notice-label{flex:none;color:var(--orange);font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.chat-provider-notice p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .sidebar-brand .shell-settings+#sidebar-close{margin-left:0}
 
 .cc-ring{position:relative}

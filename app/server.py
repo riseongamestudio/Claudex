@@ -56,6 +56,7 @@ from pet import PetManager
 from pet_actions import PetActions
 from pet_notifications import ActivityLedger
 from turn_outcome import terminal_outcome
+from provider_notices import is_account_switch_notice
 from terminal_records import terminal_header, project_terminal
 from user_image_records import user_image_header, read_user_image_record
 from fork_history import ForkHistory, ForkHistoryError
@@ -586,6 +587,16 @@ class Session:
         self.partial_record_fingerprint = None
 
     def entry(self, kind, text, ts, **extra):
+        # A provider switch item can be observed once through the live event
+        # stream and again when the same native record is reconciled from the
+        # indexed history.  Its native message id is authoritative; do not
+        # render the same notice twice.  Keep this bounded to the retained
+        # timeline so a recycled id from an unrelated old turn is harmless.
+        if kind == 'provider_notice' and extra.get('message_id'):
+            message_id = extra['message_id']
+            if any(entry.get('kind') == kind and entry.get('message_id') == message_id
+                   for entry in self.timeline):
+                return
         if kind in {'user', 'assistant', 'collaborator'}:
             visible = safe_text(text, MAX_LINE)
             if len(visible) > self.text_limit:
@@ -842,6 +853,9 @@ class Session:
     def message(self, role, text, ts, image_count=0, message_id=None):
         if role not in {"user", "assistant"} or not isinstance(text, str):
             return
+        if role == 'assistant' and is_account_switch_notice(message_id):
+            self.entry('provider_notice', text, ts, message_id=message_id)
+            return False
         extra = {'image_count': image_count} if image_count else {}
         projected = automation_message(role, text)
         if projected:
@@ -1243,7 +1257,7 @@ class SessionCache:
     """
     MAGIC = b"CCSESS01"
     # Bump when consume()/preview metadata semantics change, not just file layout.
-    VERSION = 5
+    VERSION = 6
     MAX_BYTES = 64 * 1024 * 1024
     FIELDS = ("id", "title", "cwd", "originator", "source", "agent_name", "parent_id", "agent_path", "thread_source", "conversation_tail", "model", "start",
               "last_event", "last_assistant", "turn_start", "has_final_message",

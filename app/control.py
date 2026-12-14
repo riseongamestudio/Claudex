@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 from turn_outcome import terminal_outcome
+from provider_notices import is_account_switch_notice
 from desktop_messages import COLLABORATOR_FIELDS, project_control_item
 import queue
 import re
@@ -857,6 +858,8 @@ class Controller:
         return connection
 
     def _message(self, thread, key, role, value, append=False, images=None, metadata=None):
+        if role == 'assistant' and is_account_switch_notice(key):
+            role = 'provider_notice'
         messages = thread['messages']
         item = next((m for m in reversed(messages) if m['id'] == key), None)
         if item is None:

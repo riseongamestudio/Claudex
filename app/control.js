@@ -464,7 +464,7 @@
   observeMessages(selected,t.messages||[]);
   timeline.querySelector('.control-empty')?.remove();const follow=timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<70,ids=new Set(),messages=typeof withoutProjectedSendTools==='function'?withoutProjectedSendTools(t.messages||[],selected):t.messages||[];
   for(const [index,m]of messages.entries()){ids.add(m.id);let n=messageNodes.get(m.id);if(!n){n=el('div',undefined,'control-message '+m.role);n.dataset.message=m.id;messageNodes.set(m.id,n);timeline.insertBefore(n,timeline.querySelector('.control-request')||timeline.querySelector('.control-activity'));if(!matchMedia('(prefers-reduced-motion: reduce)').matches)n.animate?.([{opacity:0,transform:'translateY(5px)'},{opacity:1,transform:'translateY(0)'}],{duration:170});}
-   const collaborator=m.kind==='collaborator'||m.role==='collaborator',typed=(collaborator||m.automation?.kind==='heartbeat')&&typeof renderUnit==='function';
+   const collaborator=m.kind==='collaborator'||m.role==='collaborator',typed=(collaborator||m.role==='provider_notice'||m.automation?.kind==='heartbeat')&&typeof renderUnit==='function';
    if(typed){
     const signature=JSON.stringify(m);
     if(n._typedSignature!==signature){
