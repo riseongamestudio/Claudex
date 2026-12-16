@@ -47,6 +47,8 @@ pub fn tick(watchdog: &mut Watchdog) -> Result<TickReport> {
     }
     for chat in chats {
         if let Ok(Some(row)) = discover(&chat.path, &chat.id, &client.epoch, now, &mut budget) {
+            // Even an already-finished newer turn supersedes an older queued retry.
+            // Absence from a budget-limited scan is never proof of cancellation.
             // Opting in must not revive an old failure from before installation.
             if row["status"]=="failed" && row["ended_at"].as_f64().is_none_or(|t|t*1000.0 < prefs.retry_since_ms as f64){continue}
             rows.push(row);
@@ -517,6 +519,7 @@ fn desktop_header(p: &Value, id: &str) -> bool {
         )
 }
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 struct Turn {
     id: Option<String>,
     status: String,
@@ -561,6 +564,28 @@ impl Turn {
             }
             self.blocked_by_input = true;
         }
+        if item["type"] == "event_msg" && matches!(p["type"].as_str(),
+            Some("task_complete" | "task_failed" | "turn_failed" | "turn_aborted" |
+                 "task_aborted" | "shutdown_complete"))
+        {
+            if p["turn_id"].as_str().is_some_and(|id| self.id.as_deref() != Some(id)) {
+                return;
+            }
+            let (status, error) = terminal(p);
+            // A final task_complete envelope can follow a more specific error.
+            // Do not advance the activity clock for a redundant envelope: that
+            // would invalidate the failed turn. Never undo a manual interruption.
+            if matches!(self.status.as_str(), "cancelled" | "blocked" | "stopped")
+                || (self.status == "failed" && status == "completed")
+            {
+                return;
+            }
+            self.last = self.last.max(at);
+            self.status = status.into();
+            self.error = error;
+            self.ended = at;
+            return;
+        }
         self.last = self.last.max(at);
         if item["type"] == "event_msg" {
             match p["type"].as_str().unwrap_or("") {
@@ -576,24 +601,6 @@ impl Turn {
                     self.effort = None;
                 }
                 "user_message" if self.status == "failed" => self.blocked_by_input = true,
-                "task_complete" | "task_failed" | "turn_failed" | "turn_aborted"
-                | "task_aborted" | "shutdown_complete" => {
-                    if p["turn_id"]
-                        .as_str()
-                        .is_some_and(|id| self.id.as_deref() != Some(id))
-                    {
-                        return;
-                    }
-                    let (status, error) = terminal(p);
-                    if ["failed", "cancelled", "blocked"].contains(&self.status.as_str())
-                        && status == "completed"
-                    {
-                        return;
-                    }
-                    self.status = status.into();
-                    self.error = error;
-                    self.ended = at;
-                }
                 _ => (),
             }
         } else if item["type"] == "response_item" {
@@ -612,9 +619,12 @@ impl Turn {
     }
     fn row(self, id: &str, epoch: &str) -> Option<Value> {
         let turn = self.id?;
-        if self.blocked_by_input || !["failed", "running"].contains(&self.status.as_str()) {
-            return None;
+        if self.blocked_by_input || matches!(self.status.as_str(),
+            "cancelled" | "completed" | "blocked" | "stopped")
+        {
+            return Some(json!({"thread_id":id,"turn_id":turn,"status":"superseded"}));
         }
+        if !matches!(self.status.as_str(), "failed" | "running") { return None; }
         let mut row = json!({"terminal_goal":self.terminal_goal,"owner_id":epoch,"thread_id":id,"turn_id":turn,"source":"desktop","is_subagent":false,"pending_approval":false,"pending_tool_count":self.pending.len(),"status":self.status,"ended_at":self.ended,"last_activity_at":self.last,"error":self.error});
         if let Some(model) = self.model { row["model"] = json!(model); }
         if let Some(effort) = self.effort { row["effort"] = json!(effort); }
@@ -692,6 +702,8 @@ mod tests {
         state.feed(&failed);
         state.feed(&event("task_complete", "a", 3));
         assert_eq!(state.status, "failed");
+        assert_eq!(state.last, state.ended);
+        assert!(Candidate::parse(&state.clone().row("t", "o").unwrap()).is_some());
         state.feed(&event("task_started", "b", 4));
         state.feed(&context);
         assert!(state.model.is_none() && state.effort.is_none());
@@ -736,7 +748,9 @@ mod tests {
         assert_eq!(observed["model"], "chosen");
         assert_eq!(observed["effort"], "xhigh");
         state.feed(&event("user_message", "b", 6));
-        assert!(state.row("t", "o").is_none());
+        let row = state.row("t", "o").unwrap();
+        assert_eq!(row["status"], "superseded");
+        assert!(Candidate::parse(&row).is_none());
     }
     #[test]
     fn pending_tool_is_preserved_across_failure() {

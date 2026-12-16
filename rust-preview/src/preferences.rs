@@ -285,6 +285,7 @@ pub(crate) fn recovery_entries() -> rusqlite::Result<Vec<RecoveryEntry>> {
             "queued" => "Đang chờ kiểm tra lại",
             _ => match reason.as_str() {
                 "configuration_changed" => "Đã đổi model hoặc effort",
+                "superseded" => "Đã bỏ lượt chờ vì chat có hoạt động mới",
                 "retry_window_expired" => "Đã hết thời gian thử lại",
                 "pending_native_request" => "Đang chờ bạn trả lời",
                 "pending_uncertain_operation" => "Còn thao tác chưa rõ kết quả",

@@ -232,7 +232,7 @@ impl Candidate {
     }
     pub fn operation_key(&self) -> String {
         let bytes =
-            serde_json::to_vec(&json!([self.thread_id(), self.turn_id(), self.ended()])).unwrap();
+            serde_json::to_vec(&json!([self.thread_id(), self.turn_id()])).unwrap();
         format!("{:x}", Sha256::digest(bytes))
     }
 }
@@ -368,6 +368,8 @@ impl Watchdog {
               due_at REAL NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,created_at REAL NOT NULL,
               updated_at REAL NOT NULL,reason TEXT NOT NULL DEFAULT '');
             CREATE INDEX IF NOT EXISTS recovery_recent ON operations(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS recovery_turn ON operations(thread_id,turn_id);
+            CREATE INDEX IF NOT EXISTS recovery_queued ON operations(thread_id) WHERE state='queued';
             CREATE TABLE IF NOT EXISTS retry_turns(
               thread_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, depth INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS alerts(event_key TEXT PRIMARY KEY,created_at REAL NOT NULL,payload_json TEXT NOT NULL DEFAULT '{}');
@@ -447,7 +449,31 @@ impl Watchdog {
             return Ok(report);
         }
         self.db.execute("UPDATE operations SET state='rejected',reason='retry_window_expired',updated_at=? WHERE state='queued' AND due_at+?<=?", params![now,FRESH_SECONDS,now]).map_err(|_| "watchdog_ledger_unavailable")?;
+        // Retire only known obsolete, never-submitted work. Missing rows may
+        // simply be outside the current scan budget. Preserve every receipt.
+        let queued = (|| -> rusqlite::Result<std::collections::HashSet<String>> {
+            let mut query = self.db.prepare(
+                "SELECT DISTINCT thread_id FROM operations WHERE state='queued'"
+            )?;
+            query.query_map([], |row| row.get(0))?.collect()
+        })().map_err(|_| "watchdog_ledger_unavailable")?;
+        if !queued.is_empty() {
+            let mut retire = self.db.prepare(
+                "UPDATE operations SET state='rejected',reason='superseded',updated_at=?1
+                 WHERE state='queued' AND thread_id=?2 AND (turn_id<>?3 OR ?4)"
+            ).map_err(|_| "watchdog_ledger_unavailable")?;
+            for row in rows {
+                if let (Some(id),Some(turn)) = (row["thread_id"].as_str(),row["turn_id"].as_str())
+                    && queued.contains(id) && !turn.is_empty()
+                    && matches!(row["status"].as_str(),Some("running" | "failed" | "superseded"))
+                {
+                    retire.execute(params![now,id,turn,row["status"]=="superseded"])
+                        .map_err(|_| "watchdog_ledger_unavailable")?;
+                }
+            }
+        }
         for raw in rows {
+            if raw["status"] == "superseded" { continue; }
             if !self.enabled()? {
                 break;
             }
@@ -511,10 +537,22 @@ impl Watchdog {
                 let wait = (60_u32 << (depth - 1).min(4)).min(900);
                 due.max(candidate.ended() + f64::from(wait))
             };
-            let key = candidate.operation_key();
+            // A second error envelope may update the end timestamp for the
+            // same turn. Preserve the original UUID and any uncertain receipt,
+            // including ledgers created with timestamp-dependent event keys.
+            let key = self.db.query_row(
+                "SELECT event_key FROM operations WHERE thread_id=? AND turn_id=?
+                 ORDER BY (state='queued'), created_at LIMIT 1",
+                params![candidate.thread_id(), candidate.turn_id()],
+                |r| r.get::<_, String>(0)
+            ).optional().map_err(|_| "watchdog_ledger_unavailable")?
+                .unwrap_or_else(|| candidate.operation_key());
             self.db
                 .execute(
-                    "INSERT OR IGNORE INTO operations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO operations VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                     ON CONFLICT(event_key) DO UPDATE SET due_at=excluded.due_at,
+                       ended_at=excluded.ended_at,kind=excluded.kind,updated_at=excluded.updated_at
+                     WHERE operations.state='queued' AND excluded.ended_at>operations.ended_at",
                     params![
                         key,
                         Uuid::new_v4().to_string(),
@@ -775,7 +813,15 @@ mod tests {
         let mut r = row();
         r["error"] = json!({"code":"usageLimit","reset_at":12000});
         assert_eq!(w.tick(11000.0, &[r.clone()], &a).unwrap().sent, 0);
-        assert_eq!(w.tick(12060.0, &[r], &a).unwrap().sent, 1);
+        assert_eq!(w.tick(12060.0, &[r.clone()], &a).unwrap().sent, 1);
+        let mut w = watchdog();
+        w.tick(11000.0, &[r.clone()], &a).unwrap();
+        w.tick(11001.0, &[], &a).unwrap();
+        assert_eq!(w.status().unwrap().operations["queued"], 1);
+        let newer = json!({"thread_id":"thread","turn_id":"next","status":"superseded"});
+        w.tick(11002.0, &[newer], &a).unwrap();
+        assert_eq!(w.status().unwrap().operations["rejected"], 1);
+        assert_eq!(w.tick(12060.0, &[r], &a).unwrap().sent, 0);
         let mut w = watchdog();
         assert_eq!(w.tick(11800.0, &[row()], &a).unwrap().sent, 0);
     }
@@ -848,6 +894,9 @@ mod tests {
         w.tick(10002.0, &[row()], &a).unwrap();
         let mut r = row();
         r["owner_id"] = json!("new-owner");
+        r["ended_at"] = json!(10002.0);
+        r["last_activity_at"] = json!(10002.0);
+        a.current.borrow_mut().owner_id = "new-owner".into();
         w.tick(10003.0, &[r], &a).unwrap();
         assert_eq!(a.count.get(), 1);
         assert_eq!(w.status().unwrap().operations["uncertain"], 1);
