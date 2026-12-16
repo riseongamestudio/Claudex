@@ -53,7 +53,7 @@ fn read_at(root: &Path) -> Result<Prefs, String> {
         .transpose()
         .map(|v| v.unwrap_or_default())
 }
-fn write_at(root: &Path, value: Prefs) -> Result<(), String> {
+pub(crate) fn write_at(root: &Path, value: Prefs) -> Result<(), String> {
     db(root)?
         .execute(
             "INSERT OR REPLACE INTO settings(id,value) VALUES(1,?1)",
@@ -216,6 +216,19 @@ pub fn Settings(
             saving.set(false)
         });
     });
+    let transfer = use_callback(move |_: ()| {
+        if saving() || sandbox() {return;}
+        saving.set(true);
+        failure.set(String::new());
+        dioxus::dioxus_core::spawn_forever(async move {
+            match tokio::task::spawn_blocking(crate::recovery::transfer_retry).await {
+                Ok(Ok(next)) => prefs.set(next),
+                Ok(Err(e)) => failure.set(e),
+                Err(_) => failure.set("Chưa xác nhận được việc chuyển thử lại.".into()),
+            }
+            saving.set(false);
+        });
+    });
     let rows = [
         ("Thông báo", p.notifications.enabled),
         ("Có câu hỏi cần trả lời", p.notifications.questions),
@@ -237,7 +250,12 @@ pub fn Settings(
     if i==4{div{class:"prefGroup","Khôi phục"}}
     if i==5{div{class:"prefGroup","Ứng dụng"}}
     button{class:"prefRow",role:"switch",aria_checked:value,disabled:saving()||(i>0&&i<4&&!p.notifications.enabled)||(i==6&&!p.startup.enabled),onclick:move|_|change.call(i),span{"{name}"}span{class:"switchTrack"}}
-    if i==4{small{"Giữ model và effort của phiên. Không tự tiếp tục khi bạn chủ động dừng."} RecoveryLog{chats}}
+    if i==4{small{"Giữ model và effort của phiên. Không tự tiếp tục khi bạn chủ động dừng."} if cfg!(windows) && p.retry && health().contains(crate::services::OLD_RETRY) {
+        button{class:"prefRow",disabled:saving(),onclick:move|_|transfer.call(()),
+            span{"Chuyển tự thử lại sang Cockdex Rust"}Icon{name:"chevron"}}
+        small{"Tắt thử lại ở bản cũ và chỉ nhận các lỗi mới từ lúc chuyển."}
+    }
+    RecoveryLog{chats}}
     }
     if !update_first {UpdateSettings{}}
     if !health().is_empty(){p{role:"status","{health}"}}

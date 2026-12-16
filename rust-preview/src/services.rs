@@ -19,10 +19,11 @@ static RETRY_HEALTH: std::sync::Mutex<Option<(bool, String)>> = std::sync::Mutex
 pub(crate) fn retry_health() -> Option<(bool, String)> {
     RETRY_HEALTH.lock().ok().and_then(|status| status.clone())
 }
+pub const OLD_RETRY: &str = "Bản cũ vẫn bật thử lại. Cockdex Rust đang chờ chuyển.";
 fn describe(code: &str) -> String {
     match code {
         "legacy_watchdog_enabled" => {
-            "Bản Cockdex cũ đang phụ trách thử lại. Đã tránh chạy trùng.".into()
+            OLD_RETRY.into()
         }
         "legacy_watchdog_state_unknown" => {
             "Chưa xác nhận được trạng thái tự khôi phục của bản cũ.".into()
@@ -100,6 +101,7 @@ pub fn Background(
             let mut delay = 2;
             let mut issue = String::new();
             let before = prefs.peek().retry;
+            let since = prefs.peek().retry_since_ms;
             if before {
                 let old = ledger.take();
                 let result = tokio::task::spawn_blocking(move || {
@@ -124,7 +126,7 @@ pub fn Background(
             } else {
                 ledger = None
             }
-            if prefs.peek().retry != before {continue;}
+            if prefs.peek().retry != before || prefs.peek().retry_since_ms != since {continue;}
             if let Ok(mut status) = RETRY_HEALTH.lock() {
                 *status = Some((before, issue.clone()));
             }
@@ -133,7 +135,7 @@ pub fn Background(
             }
             for _ in 0..delay {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                if prefs.peek().retry != before {
+                if prefs.peek().retry != before || prefs.peek().retry_since_ms != since {
                     break;
                 }
             }

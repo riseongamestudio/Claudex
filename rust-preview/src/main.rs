@@ -114,6 +114,19 @@ fn main() {
     let smoke = args.iter().any(|a| a == "--smoke");
     let show = !smoke
         && !os_integration::start_hidden(&args, &preferences::load().unwrap_or_default().startup);
+    // Command-line tools and isolated QA never compete with the user's GUI.
+    let _owner = if preferences::sandbox() {
+        None
+    } else {
+        let claim = relay::base().and_then(|home|
+            tray::acquire(&home.join("rust-preview"), args.iter().any(|a| a=="--background"))
+                .map_err(|e| e.to_string()));
+        match claim {
+            Ok(Some(owner)) => Some(owner),
+            Ok(None) => return,
+            Err(e) => { eprintln!("Cockdex: {e}"); std::process::exit(1); }
+        }
+    };
     let window = dioxus::desktop::WindowBuilder::new()
         .with_transparent(true)
         .with_visible(show)
@@ -444,7 +457,7 @@ fn App() -> Element {
     rsx! {
     style {"{CSS}"}
     main {class:layout,"data-mode":dark(),"data-mini":if mini(){"yes"}else{"no"},
-    if !preferences::sandbox(){tray::Tray{hide:prefs().tray} services::Background{prefs,chats,health}}
+    if !preferences::sandbox(){tray::Tray{hide:prefs().tray,mini} services::Background{prefs,chats,health}}
     if welcome(){preferences::Welcome{prefs,opened:welcome}}
     if accounts(){accounts::Accounts{open:accounts}}
     if settings(){preferences::Settings{prefs,opened:settings,health,chats,saving:saving_prefs,failure:prefs_error}}

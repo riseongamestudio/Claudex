@@ -1,6 +1,6 @@
 # Cockdex Rust Preview · Windows, macOS và Android
 
-[Máy tính 0.2.8](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.8) · [Android 0.2.7](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.7)
+[Máy tính 0.2.9](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.9) · [Android 0.2.7](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.7)
 
 Cockdex dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trên macOS, Tokio và SQLite. Windows chạy từ thư mục giải nén. Chỉ bật một bộ tự thử lại cho mỗi phiên và kiểm tra thiết lập relay trước khi chuyển hẳn. APK phát hành dùng cùng ID với bản ổn định và cần ghép nối lại. Bản debug có ID riêng. Cần relay Cockdex đang chạy để điều khiển chat. Khi mất relay, lịch sử trên máy vẫn đọc được.
 
@@ -19,6 +19,12 @@ Từ 0.2.2, nếu phiên bản đã cài được đánh dấu thử nghiệm tr
 Ứng dụng tìm bản cập nhật sau khi mở 15 giây và mỗi 6 giờ, chỉ tải ZIP khi bạn chọn. Trong Cài đặt, trạng thái kết nối với Codex Desktop tự cập nhật sau mỗi 10 giây. Có thể kiểm tra từ dòng lệnh bằng `Cockdex.exe --relay-status`. Khi kết nối hỏng trước lúc gửi, bộ phục hồi kiểm tra lại đúng lượt lỗi trước khi thử tiếp. Sau khi bắt đầu gửi, nếu phản hồi bị cắt hoặc mất, ứng dụng giữ biên nhận chưa rõ kết quả và không tự gửi trùng.
 
 Khi relay chưa có số liệu ngữ cảnh, Cockdex đọc bản ghi gần nhất trong 2 MiB cuối của lịch sử. Bấm phần trăm để xem số token và nguồn. Số liệu lưu có thể cũ hơn trạng thái hiện tại. Khi có bản ghi nén mới mà chưa có số liệu tiếp theo, ứng dụng hiển thị dấu gạch ngang.
+
+## Chuyển bộ tự thử lại trên Windows
+
+Nếu bản cũ còn bật thử lại, Rust sẽ chờ để tránh gửi trùng. Khi relay Rust đã kết nối, bật **Thử lại khi chat gặp lỗi** rồi chọn **Chuyển tự thử lại sang Cockdex Rust** trong Cài đặt. Thao tác này chỉ tắt tùy chọn thử lại của bản cũ và nhận các lỗi mới từ thời điểm chuyển. Nếu còn yêu cầu đang gửi hoặc đang chờ trong hạn, ứng dụng giữ nguyên lựa chọn cũ.
+
+Mở lại ứng dụng từ lối tắt khi đang ở khay sẽ hiện cửa sổ hiện có. Khởi động nền lần hai không yêu cầu hiện cửa sổ. Cơ chế này áp dụng từ 0.2.9, nên cần thoát phiên bản Rust cũ hơn trước khi sử dụng.
 
 ## Ghép nối và dữ liệu
 

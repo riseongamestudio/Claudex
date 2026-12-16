@@ -8,6 +8,57 @@ use dioxus::{
     },
     prelude::*,
 };
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    path::Path,
+    time::Duration,
+};
+
+// The owner retains this OS lock until process exit, including when hidden
+// in the tray. A crashed process leaves a harmless, unlocked file behind.
+// Only a manual second launch requests a window. No arguments are forwarded.
+pub fn acquire(root: &Path, background: bool) -> io::Result<Option<File>> {
+    fs::create_dir_all(root)?;
+    let open = |name: &str| {
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join(name))
+    };
+    // Serialize the owner election and removal of a stale restore request.
+    let election = open("launch.lock")?;
+    election.lock()?;
+    let owner = open("desktop.lock")?;
+    match owner.try_lock() {
+        Ok(()) => {
+            consume_restore(root)?;
+            Ok(Some(owner))
+        }
+        Err(std::fs::TryLockError::WouldBlock) => {
+            if !background {
+                open("restore.request")?;
+            }
+            Ok(None)
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+fn consume_restore(root: &Path) -> io::Result<bool> {
+    let path = root.join("restore.request");
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 fn build() -> Option<trayicon::TrayIcon> {
     let menu = Menu::new();
     let show = MenuItem::with_id("cockdex.open", "Mở Cockdex", true, None);
@@ -33,7 +84,22 @@ fn restore() {
     ctx.window.set_focus();
 }
 #[component]
-pub fn Tray(hide: bool) -> Element {
+pub fn Tray(hide: bool, mut mini: Signal<bool>) -> Element {
+    use_future(move || async move {
+        let Ok(home) = crate::relay::base() else {
+            return;
+        };
+        let root = home.join("rust-preview");
+        loop {
+            if consume_restore(&root).unwrap_or(false) {
+                if *mini.peek() {
+                    mini.set(false);
+                }
+                restore();
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+    });
     let icon = use_hook(build);
     let available = icon.is_some();
     use_effect(use_reactive!(|hide| {

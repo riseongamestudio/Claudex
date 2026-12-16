@@ -84,7 +84,9 @@ impl NativeAdapter {
             .ok_or_else(|| "desktop_metadata_changed".into())
     }
     fn fresh(&self, candidate: &Candidate) -> Result<Preflight> {
-        if !crate::preferences::load()?.retry {
+        let prefs = crate::preferences::load()?;
+        if !prefs.retry || candidate.raw["ended_at"].as_f64()
+            .is_none_or(|end| end * 1000.0 < prefs.retry_since_ms as f64) {
             return Err("retry_disabled".into());
         }
         let now = clock()?;
@@ -297,6 +299,60 @@ fn guard_old_ledger(path: &Path) -> Result<()> {
         .map_err(|_| "legacy_watchdog_state_unknown")?;
     old_enabled(&value)
 }
+// Called only by the explicit transfer button. Read the very same settings
+// row that the previous watchdog consults before each dispatch. A stale file
+// alone is never evidence that the previous process is running.
+pub(crate) fn transfer_retry() -> Result<crate::preferences::Prefs> {
+    if crate::preferences::sandbox() { return Err("Chế độ kiểm thử".into()); }
+    let client = relay::Client::open()?;
+    let f = client.call("/v1/status", None)?;
+    if f["alive"] != true || f["epoch"] != client.epoch || f["guarded_retry"] != true
+        || f["native_chat_controls"] != true || f["human_messages"] != true {
+        return Err("Cần kết nối relay Rust hỗ trợ khôi phục trước khi chuyển.".into());
+    }
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        .ok_or("Không tìm thấy dữ liệu Cockdex cũ.")?;
+    let root = relay::base()?.join("rust-preview");
+    let mut prefs = crate::preferences::load()?;
+    if !prefs.retry { return Err("Tự thử lại đã tắt.".into()); }
+    let mut chosen = None;
+    for name in ["Cockdex", "CodexPoolMonitor"] {
+        let path = local.join(name).join("watchdog.sqlite");
+        match guard_old_ledger(&path) {
+            Ok(()) => (),
+            Err(e) if e == "legacy_watchdog_enabled" && chosen.is_none() => chosen = Some(path),
+            _ => return Err("Hãy kiểm tra cài đặt thử lại của các bản cũ trước khi chuyển.".into()),
+        }
+    }
+    let path = chosen.ok_or("Trạng thái đã thay đổi. Đang kiểm tra lại.")?;
+    transfer_at(&path, || {
+        prefs.retry_since_ms = chrono::Utc::now().timestamp_millis();
+        crate::preferences::write_at(&root, prefs)
+    })?;
+    Ok(prefs)
+}
+
+fn transfer_at(path: &Path, save_cutoff: impl FnOnce() -> Result<()>) -> Result<()> {
+    const BUSY: &str = "Chưa thể chuyển. Bản cũ vẫn giữ cài đặt thử lại.";
+    let meta = std::fs::symlink_metadata(path).map_err(|_| BUSY)?;
+    if !meta.is_file() || meta.file_type().is_symlink() { return Err(BUSY.into()); }
+    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE |
+        OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(|_| BUSY)?;
+    db.busy_timeout(Duration::from_millis(250)).map_err(|_| BUSY)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| BUSY)?;
+    let pending: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM operations WHERE state='submitted'
+            OR (state='queued' AND due_at + ?1 > ?2))",
+        rusqlite::params![watchdog::FRESH_SECONDS, clock()?], |row| row.get(0)).map_err(|_| BUSY)?;
+    if pending { return Err("Bản cũ còn lượt đang chờ hoặc đang gửi. Hãy đợi xử lý xong.".into()); }
+    if tx.execute("UPDATE settings SET value='false' WHERE key='enabled' AND value='true'", [])
+        .map_err(|_| BUSY)? != 1 { return Err(BUSY.into()); }
+    save_cutoff()?;
+    tx.commit().map_err(|_| BUSY)?;
+    guard_old_ledger(path).map_err(|_| "Chưa xác nhận được trạng thái sau khi chuyển.".to_string())
+}
+
 fn old_enabled(value: &str) -> Result<()> {
     match value {
         "false" => Ok(()),
@@ -769,6 +825,22 @@ mod tests {
         assert!(old_enabled("false").is_ok());
         assert_eq!(old_enabled("true").unwrap_err(), "legacy_watchdog_enabled");
         assert!(old_enabled("unknown").is_err());
+        let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+            INSERT INTO settings VALUES('enabled','true');
+            CREATE TABLE operations(state TEXT,due_at REAL);
+            INSERT INTO operations VALUES('submitted',0);").unwrap();
+        assert!(transfer_at(&path, || panic!("busy transfer")).is_err());
+        db.execute("UPDATE operations SET state='queued',due_at=?1",[clock().unwrap()]).unwrap();
+        assert!(transfer_at(&path, || panic!("queued transfer")).is_err());
+        db.execute("UPDATE operations SET due_at=0", []).unwrap();
+        assert!(transfer_at(&path, || Err("write failed".into())).is_err());
+        assert_eq!(guard_old_ledger(&path).unwrap_err(), "legacy_watchdog_enabled");
+        transfer_at(&path, || Ok(())).unwrap();
+        assert!(guard_old_ledger(&path).is_ok());
+        drop(db);
+        std::fs::remove_file(path).unwrap();
         let p = json!({"id":"t","source":"vscode","originator":"Codex Desktop"});
         assert!(desktop_header(&p, "t"));
         let mut p = p;
