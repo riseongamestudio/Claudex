@@ -57,6 +57,18 @@ main{height:var(--viewport,100dvh)}#compose{flex-shrink:0;margin-bottom:max(8px,
 #sheet .stopConfirm button{width:auto;padding:0 10px}
 #sheet .stopConfirm button:last-child{color:#c03641}
 @media(prefers-color-scheme:dark){#sheet .stopConfirm button:last-child{color:#ffa5aa}}
+#sheet nav.accountBar{position:sticky;top:-10px;padding:7px 0;background:var(--paper);z-index:1}
+#sheet nav.accountBar select{min-height:44px;max-width:42%;font-size:14px;min-width:0}
+#sheet nav.accountBar h2{font-size:16px;line-height:1.25}
+#sheet .accountRow{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;font-size:15px}
+.accountName,.accountRow>small{grid-column:1/-1}
+.accountName{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.accountName span{font-size:22px;color:var(--muted)}
+.accountQuota{display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 4px;font-variant-numeric:tabular-nums}
+.accountQuota small:last-child{grid-column:1/-1}
+.accountRow small{color:var(--muted);font-size:13px}
+.accountQuota b{font-size:15px}
+.accountQuota+.accountQuota{padding-left:12px;border-left:1px solid var(--edge)}
 </style>
 <main><div id="shade" hidden></div><div id="viewer" hidden></div>
 <div id="setup"><h1>Cockdex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48126" autocapitalize="off" spellcheck="false"></label>
@@ -337,7 +349,7 @@ async function act(action,extra={},baseline=state){if(working||composing||!selec
  }catch(e){show(e.message||'Chưa gửi được tệp.')}finally{working=false;buttons();await refresh()}}
 
 let sheetVersion=0;
-function closeSheet(){nodes.shade.hidden=true;sheetVersion++;sheet.hidden=true;sheet.replaceChildren()}
+function closeSheet(){stopAccounts();nodes.shade.hidden=true;sheetVersion++;sheet.hidden=true;sheet.replaceChildren()}
 const sessionTabs=[
  ['agents','Agent',operationIcons.agent],
  ['timers','Hẹn giờ',operationIcons.wait],
@@ -473,13 +485,114 @@ function questionCards(body,r,thread,gen){
  const out=await rpc({action:'answer',thread,signature:card.signature,response:{answers}});if(gen!==sheetVersion)return;
  feedback.textContent=out.state==='accepted'?'Đã gửi câu trả lời.':out.error||'Chưa xác nhận được. Kiểm tra trên máy tính trước khi gửi lại.'};
  }}
-function accountSheet(id,name){const gen=++sheetVersion;nodes.shade.hidden=false;sheet.hidden=false;sheet.replaceChildren();const nav=el('nav'),backBtn=el('button',id?'‹ Tài khoản':'Đóng');backBtn.onclick=()=>id?accountSheet():closeSheet();nav.append(backBtn);sheet.append(nav,el('h2',name||'Tài khoản'));const body=el('div','Đang tải…');sheet.append(body);
- rpc({action:'accounts',account:id}).then(r=>{if(gen!==sheetVersion)return;body.replaceChildren();if(r.error)return body.append(el('p',r.error));
- if(id){if(!r.requests.length)body.append(el('p','Không có yêu cầu gần đây.'));for(const row of r.requests){const n=el('section');n.append(el('small',row.time+' · '+row.code,row.ok?'add':'del'),el('p',row.chat),el('small',row.detail));body.append(n)}return}
- const sort=el('select');sort.setAttribute('aria-label','Sắp xếp tài khoản');for(const label of ['Mặc định','5 giờ còn lại','Tuần còn lại','Reset 5 giờ','Reset tuần','Tốc độ'])sort.append(el('option',label));nav.append(sort);
- const num=v=>Number.isFinite(v)?v.toLocaleString('vi-VN',{maximumFractionDigits:1}):'—',left=end=>{if(!end)return '—';let m=Math.ceil((end-r.now)/60);return m<=0?'Đang cập nhật':(m>=1440?Math.floor(m/1440)+'n ':'')+Math.floor(m%1440/60)+'g '+m%60+'p'};
- sort.onchange=()=>{body.replaceChildren();const i=sort.selectedIndex,rank=a=>[0,a.quota[0],a.quota[1],a.reset[0]?-a.reset[0]:null,a.reset[1]?-a.reset[1]:null,a.speed][i];
- for(const a of [...r.accounts].sort((a,b)=>(rank(b)??-Infinity)-(rank(a)??-Infinity))){const n=el('button','','accountRow');n.append(el('b',a.name),el('small','5h '+num(a.quota[0])+'% · '+left(a.reset[0])+'   /   Tuần '+num(a.quota[1])+'% · '+left(a.reset[1])),el('small',a.auth?'Lỗi xác thực':a.last===false?'Yêu cầu gần nhất lỗi':a.speed!=null?num(a.speed)+' token/s':'Xem yêu cầu ›'));n.onclick=()=>accountSheet(a.id,a.name);body.append(n)}};sort.onchange()})}
+let accountView=null,accountOrder=0,accountReverse=false;
+function stopAccounts(){
+ if(accountView)clearTimeout(accountView.timer);
+ accountView=null
+}
+function accountSheet(id,name,restore=0){
+ stopAccounts();
+ const gen=++sheetVersion,view=accountView={timer:0,revision:null};
+ const current=()=>view===accountView&&gen===sheetVersion&&!sheet.hidden;
+ const visible=()=>current()&&!document.hidden&&!document.body.classList.contains('compact');
+ nodes.shade.hidden=sheet.hidden=false;sheet.replaceChildren();sheet.scrollTop=0;
+ const nav=el('nav','','childBar accountBar'),title=el('h2',name||'Tài khoản');
+ const leave=()=>id?accountSheet(null,null,restore):closeSheet();
+ view.back=leave;
+ if(id)nav.append(sheetIcon('Quay lại tài khoản','M15 5l-7 7 7 7',leave));
+ nav.append(title,sheetIcon('Đóng','M6 6l12 12M18 6L6 18',closeSheet));
+ const status=el('small','Đang tải…'),body=el('div');
+ status.setAttribute('role','status');sheet.append(nav,status,body);
+ let snapshot,received=0,busy=false,next=0,rows=[],rehydrate=!id&&restore>0;
+ const now=()=>snapshot.now+Math.floor((performance.now()-received)/1000);
+ const num=v=>Number.isFinite(v)?v.toLocaleString('vi-VN',{maximumFractionDigits:1}):'—';
+ const left=t=>t>=86400?Math.floor(t/86400)+'n '+Math.floor(t/3600)%24+'g':t>=3600?Math.floor(t/3600)+'g '+Math.floor(t/60)%60+'p':Math.floor(t/60)+'p '+String(t%60).padStart(2,'0')+'s';
+ const sort=el('select'),order=sheetIcon('Đảo thứ tự','M8 4v16m-4-4 4 4 4-4M16 20V4m-4 4 4-4 4 4',()=>{accountReverse=!accountReverse;render(true)});
+ if(!id){
+  sort.setAttribute('aria-label','Sắp xếp tài khoản');
+  for(const label of ['Mặc định','5 giờ còn lại','Tuần còn lại','Reset 5 giờ','Reset tuần','Tốc độ'])sort.append(el('option',label));
+  sort.selectedIndex=accountOrder;
+  sort.onchange=()=>{accountOrder=sort.selectedIndex;accountReverse=false;render(true)};
+  nav.insertBefore(sort,nav.lastChild);nav.insertBefore(order,nav.lastChild);
+ }
+ function render(manual=false){
+  order.hidden=accountOrder===0;order.setAttribute('aria-pressed',String(accountReverse));
+  if(!snapshot)return;
+  const top=manual?0:rehydrate?restore:sheet.scrollTop;
+  const anchor=top>0&&id?[...body.children].find(n=>n.getBoundingClientRect().bottom>nav.getBoundingClientRect().bottom):null;
+  const anchorY=anchor?.getBoundingClientRect().top;
+  rehydrate=false;rows=[];body.replaceChildren();
+  if(id){
+   if(!snapshot.requests.length)body.append(el('p','Không có yêu cầu gần đây.'));
+   for(const row of snapshot.requests){
+    const n=el('section');n.append(el('small',row.time+' · '+row.code,row.ok?'add':'del'),el('p',row.chat),el('small',row.detail));body.append(n)
+   }
+  }else{
+   const i=accountOrder,rank=a=>[0,...a.quota,...a.reset,a.speed][i],sign=(i===3||i===4?1:-1)*(accountReverse?-1:1);
+   if(!snapshot.accounts.length)body.append(el('p','Chưa có tài khoản.'));
+   for(const a of [...snapshot.accounts].sort((a,b)=>rank(a)==null?Number(rank(b)!=null):rank(b)==null?-1:sign*(rank(a)-rank(b)))){
+    const n=el('button','','accountRow'),head=el('span','','accountName'),state=el('small');
+    head.append(el('b',a.name),el('span','›'));n.append(head);
+    const quota=['5 giờ','Tuần'].map(label=>{
+     const cell=el('span','','accountQuota'),value=el('b'),clock=el('small');
+     cell.append(el('small',label),value,clock);n.append(cell);return {value,clock}
+    });
+    n.append(state);n.onclick=()=>accountSheet(a.id,a.name,sheet.scrollTop);
+    rows.push({a,quota,state});body.append(n)
+   }
+   tick()
+  }
+  sheet.scrollTop=top;
+  if(anchor){
+   const match=[...body.children].find(n=>n.textContent===anchor.textContent);
+   if(match)sheet.scrollTop+=match.getBoundingClientRect().top-anchorY
+  }
+ }
+ function tick(){
+  const time=now();
+  for(const {a,quota,state} of rows){
+   let stale=false;
+   quota.forEach(({value,clock},i)=>{
+    const end=a.reset[i],t=end-time,expired=end&&t<=0;
+    stale||=!!expired;
+    const valueText=expired||a.quota[i]==null?'—':num(a.quota[i])+'%';
+    const clockText=!end?'—':expired?'Chờ cập nhật':left(t);
+    if(value.textContent!==valueText)value.textContent=valueText;
+    if(clock.textContent!==clockText)clock.textContent=clockText
+   });
+   const label=a.auth?'Lỗi xác thực':a.last===false?'Yêu cầu gần nhất lỗi':a.auth==null?'Chưa xác minh':!stale&&a.speed!=null&&(!a.refresh_at||time<a.refresh_at)&&status.hidden?num(a.speed)+' token/s':'Xem yêu cầu';
+   if(state.textContent!==label)state.textContent=label
+  }
+ }
+ async function load(){
+  if(!visible()||busy)return;
+  busy=true;
+  try{
+   const r=await rpc({action:'accounts',account:id});
+   if(!current())return;
+   if(r.error){status.hidden=false;status.textContent=snapshot?'Dữ liệu chưa cập nhật · '+r.error:r.error;next=performance.now()+15000;return}
+   status.hidden=true;received=performance.now();snapshot=r;view.revision=r.revision;
+   const deadlines=id?[]:r.accounts.flatMap(a=>[...a.reset,a.refresh_at]).filter(t=>t>r.now);
+   next=received+1000*Math.min(r.revision?Infinity:30,...deadlines.map(t=>t-r.now));
+   render()
+  }finally{busy=false}
+ }
+ function pulse(){
+  clearTimeout(view.timer);if(!visible())return;
+  if(snapshot&&!id)tick();
+  if(performance.now()>=next)load();
+  view.timer=setTimeout(pulse,1000)
+ }
+ view.changed=(rev,error)=>{
+  if(!visible()||busy||!snapshot)return;
+  if(error){status.hidden=false;status.textContent='Dữ liệu chưa cập nhật';next=Math.min(next,performance.now()+15000);return}
+  if(rev&&rev!==view.revision&&status.hidden)load()
+ };
+ view.resume=()=>{next=0;pulse()};
+ render();pulse()
+}
+document.addEventListener('visibilitychange',()=>accountView?.resume());
+new MutationObserver(()=>accountView?.resume()).observe(document.body,{attributes:true,attributeFilter:['class']});
 dashboard.onclick=()=>accountSheet();dashboard.setAttribute('role','button');dashboard.tabIndex=0;dashboard.onkeydown=e=>{if(e.key==='Enter'||e.key===' ')accountSheet()};
 nodes.shade.onclick=closeSheet;moremenu.onclick=()=>sessionSheet();
 function goalView(){
@@ -530,7 +643,7 @@ new ResizeObserver(()=>{
  jumpState()
 }).observe(stream);
 stream.onscroll=()=>{jumpState();if(stream.scrollTop<90)older();else if(stream.scrollHeight-stream.scrollTop-stream.clientHeight<100)loadNewer()};
-window.goBack=()=>{if(window.CockdexGallery?.back())return true;if(!nodes.viewer.hidden){nodes.viewer.click();return true}if(working)return true;if(!sheet.hidden){closeSheet();return true}if(!setup.hidden&&Cockdex.address()){home();refresh();return true}if(!query.hidden){find.click();return true}if(selected){if(!panel.hidden)panel.hidden=true;else home();return true}return false};back.onclick=window.goBack;
+window.goBack=()=>{if(window.CockdexGallery?.back())return true;if(!nodes.viewer.hidden){nodes.viewer.click();return true}if(working)return true;if(!sheet.hidden){if(accountView)accountView.back();else closeSheet();return true}if(!setup.hidden&&Cockdex.address()){home();refresh();return true}if(!query.hidden){find.click();return true}if(selected){if(!panel.hidden)panel.hidden=true;else home();return true}return false};back.onclick=window.goBack;
 let metricTimer;
 function statsVisible(){return !document.hidden&&setup.hidden&&(!dashboard.hidden||document.body.classList.contains('compact'))}
 async function metrics(){
@@ -539,8 +652,10 @@ async function metrics(){
  let delay=15000;
  metricsBusy=true;
  try{
-  const r=await rpc({action:'metrics'}),pip=$('#pipStats');
+  const watched=document.body.classList.contains('compact')?null:accountView;
+  const r=await rpc({action:'metrics',watch_accounts:!!watched}),pip=$('#pipStats');
   if(!statsVisible())return;
+  if(watched&&watched===accountView)watched.changed(r.account_revision,r.error);
   if(Number.isFinite(r.refresh_in_ms))delay=Math.min(15000,Math.max(1000,r.refresh_in_ms));
   dashboard.replaceChildren();pip.replaceChildren();
   if(r.error){for(const into of [dashboard,pip])into.append(el('div','Chưa có số liệu tài khoản','pipActive'));return}

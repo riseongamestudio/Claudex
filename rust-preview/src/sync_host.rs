@@ -91,7 +91,11 @@ pub fn answer(v: &Value) -> Value {
 pub fn dispatch(v: &Value) -> Res<Value> {
     let op = v["action"].as_str().ok_or("Thiếu thao tác")?;
     if op == "metrics" {
-        return Ok(crate::monitor::mobile());
+        let mut stats = crate::monitor::mobile();
+        if v["watch_accounts"] == true {
+            stats["account_revision"] = json!(crate::accounts::change_token());
+        }
+        return Ok(stats);
     }
     if op=="accounts" {return crate::accounts::mobile(v["account"].as_str().map(str::to_owned));}
     let chats = history::list(&history::home())?;
