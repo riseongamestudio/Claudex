@@ -98,16 +98,27 @@ pub fn launch() -> io::Result<Plan> {
             && plan["workerEventsEnabled"] != true
             && plan["nativeContextRecoveryEnabled"] != true
         {
+            let launch_home = std::env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".codex"));
+            let node = engine
+                .parent()
+                .ok_or_else(deny)?
+                .join("cua_node/bin/node_repl.exe");
             let receipt = base.join("rust-compat.json");
             let binding = json!({
-                "version":1, "engine":engine, "digest":digest,
+                "version":2, "home":launch_home, "engine":engine, "digest":digest,
                 "protocol":include_str!("../protocol.sha256").trim(),
                 "review":format!("{:x}", Sha256::digest(serde_json::to_vec(&plan)?))
             });
             // Only cache the check for this exact signed-package path, binary and policy.
             // Parent ownership and a fresh file digest are always required.
             let cached = read(&receipt).is_ok_and(|v| v == binding);
-            valid = (cached || crate::compat::verify(&engine, &digest).is_ok())
+            valid = node.is_file()
+                && launch_home.is_dir()
+                && (cached
+                    || (crate::setup::validate_launch(&engine, &launch_home, &node).is_ok()
+                        && crate::compat::verify(&engine, &digest).is_ok()))
                 && read(&path).is_ok_and(|v| v == plan);
             if valid && !cached {
                 let _ = (|| -> io::Result<()> {
@@ -124,7 +135,8 @@ pub fn launch() -> io::Result<Plan> {
     if !valid {
         return Err(deny());
     }
-    if server && !fixture {
+    // A rejected upgrade must leave the original Desktop command untouched.
+    if server && valid && !fixture {
         #[cfg(windows)]
         if !args.iter().any(|a| {
             a.to_string_lossy()

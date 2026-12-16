@@ -44,3 +44,13 @@ Release builds use application ID `com.riseon.cockdex` and asset name
 `Cockdex-android.apk`. Debug builds keep `com.riseon.cockdex.rust` for
 side-by-side testing. The Java/JNI class namespace stays unchanged.
 No legacy preferences or pairing secrets are imported.
+
+## In-app updates
+
+The app checks stable GitHub release metadata and the Rust manifest. On user
+request it downloads the APK into private storage, compares length and SHA-256,
+and checks the installed application ID, current signing certificates, advertised
+version and increasing version code. It checks the staged file again before
+granting the Android installer read access to that file. The system handles
+permission and installation. A cancelled install can be retried without a new
+download. No legacy preferences or pairing keys are imported.

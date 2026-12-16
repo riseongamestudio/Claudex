@@ -161,52 +161,7 @@ pub fn inspect(prepare: bool) -> io::Result<Value> {
         return Err(fail("no enabled installed CUA launch declaration"));
     }
 
-    let launch = vec![
-        "-c".into(),
-        "features.windows_sandbox_service=true".into(),
-        "-c".into(),
-        "features.code_mode_host=true".into(),
-        "app-server".into(),
-        "--analytics-default-enabled".into(),
-        "--plugin-mcp-launch-cwd".into(),
-        "unified-computer-use@openai-bundled".into(),
-        "cua_repl".into(),
-        home.clone().into_os_string(),
-        "--mcp-launch-cwd".into(),
-        "node_repl".into(),
-        node.clone().into_os_string(),
-        home.clone().into_os_string(),
-        "--mcp-launch-cwd".into(),
-        "artifact_session".into(),
-        node.clone().into_os_string(),
-        home.clone().into_os_string(),
-    ];
-    let help = tempfile::tempfile()?;
-    let mut child = Command::new(&engine)
-        .args(&launch)
-        .arg("--help")
-        .creation_flags(0x08000000)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(help.try_clone()?))
-        .stderr(Stdio::null())
-        .spawn()?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            if !status.success() || help.metadata()?.len() == 0 {
-                return Err(fail("installed engine rejected Desktop launch arguments"));
-            }
-            break;
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(fail(
-                "installed engine launch-argument validation timed out",
-            ));
-        }
-        thread::sleep(Duration::from_millis(25));
-    }
+    let launch = validate_launch(&engine, &home, &node)?;
     crate::compat::verify(&engine, &hash)?;
     if registry::installed_desktop()? != engine || digest(&engine)? != hash {
         return Err(fail("installed Desktop changed during verification"));
@@ -251,4 +206,62 @@ pub fn inspect(prepare: bool) -> io::Result<Value> {
         "gates":gates,"evidence":evidence,"activated":false,"environment_changed":false,"restart_required_for_activation":true,
         "live_cua_ui_verified":false}),
     )
+}
+
+pub(crate) fn validate_launch(
+    engine: &Path,
+    home: &Path,
+    node: &Path,
+) -> io::Result<Vec<std::ffi::OsString>> {
+    file(node)?;
+    if !home.is_absolute() || !home.is_dir() {
+        return Err(fail("missing Desktop launch directory"));
+    }
+    let launch = vec![
+        "-c".into(),
+        "features.windows_sandbox_service=true".into(),
+        "-c".into(),
+        "features.code_mode_host=true".into(),
+        "app-server".into(),
+        "--analytics-default-enabled".into(),
+        "--plugin-mcp-launch-cwd".into(),
+        "unified-computer-use@openai-bundled".into(),
+        "cua_repl".into(),
+        home.as_os_str().to_owned(),
+        "--mcp-launch-cwd".into(),
+        "node_repl".into(),
+        node.as_os_str().to_owned(),
+        home.as_os_str().to_owned(),
+        "--mcp-launch-cwd".into(),
+        "artifact_session".into(),
+        node.as_os_str().to_owned(),
+        home.as_os_str().to_owned(),
+    ];
+    let help = tempfile::tempfile()?;
+    let mut child = Command::new(engine)
+        .args(&launch)
+        .arg("--help")
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(help.try_clone()?))
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() || help.metadata()?.len() == 0 {
+                return Err(fail("installed engine rejected Desktop launch arguments"));
+            }
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(fail(
+                "installed engine launch-argument validation timed out",
+            ));
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    Ok(launch)
 }

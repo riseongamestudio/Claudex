@@ -16,7 +16,7 @@ import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 import org.json.JSONObject;
 
-public final class MainActivity extends Activity {
+public final class MainActivity extends Activity implements AppUpdate.Observer {
  static { System.loadLibrary("cockdex_phone"); }
  static native String call(String address,String key,String body);
  static native void initRemote(android.content.Context context);
@@ -26,6 +26,8 @@ public final class MainActivity extends Activity {
  private ValueCallback<Uri[]> chooser;
  private String pendingQrPayload="";
  private MobileNotifications notifications;
+ private AppUpdate updates;
+ private android.app.AlertDialog updateDialog;
  private final ExecutorService queue=Executors.newFixedThreadPool(3);
  private volatile String host="",credential="";
  private static final String ALIAS="cockdex.rust.pair.v1";
@@ -72,25 +74,12 @@ public final class MainActivity extends Activity {
  private void reply(int seq,String response){
   runOnUiThread(()->{if(!isDestroyed()&&view!=null)view.evaluateJavascript("window.receive("+seq+","+JSONObject.quote(response)+")",null);});
  }
- private final java.util.concurrent.atomic.AtomicBoolean checking=new java.util.concurrent.atomic.AtomicBoolean();
- private volatile String releaseLink;
  public final class Local {
   @JavascriptInterface public void checkUpdate(){
-   if(!checking.compareAndSet(false,true))return;
-   queue.execute(()->{
-    String message;releaseLink=null;
-    try{
-     String version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;
-     releaseLink=ReleaseCheck.find(version);
-     message=releaseLink!=null?"Có bản cập nhật trên GitHub":"Chưa có bản Rust mới hơn • "+version;
-    }catch(Exception ex){message="Không kiểm tra được bản cập nhật. Thử lại sau.";}
-    final String result=JSONObject.quote(message);
-    runOnUiThread(()->{checking.set(false);if(view!=null)view.evaluateJavascript("window.updateResult("+result+","+(releaseLink!=null)+")",null);});
-   });
+   if(updates!=null)updates.check();
   }
   @JavascriptInterface public void downloadUpdate(){
-   final String link=releaseLink;
-   if(link!=null)runOnUiThread(()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(link)));}catch(Exception e){if(view!=null)view.evaluateJavascript("window.updateResult('Không mở được trình duyệt',false)",null);}});
+   runOnUiThread(()->confirmUpdate());
   }
   @JavascriptInterface public void galleryRequest(String action,String json){runOnUiThread(()->{if(gallery!=null)gallery.request(action,json);});}
   @JavascriptInterface public String address(){return host;}
@@ -147,6 +136,7 @@ public final class MainActivity extends Activity {
   NetworkChanges.start(this,this);
   restore();
   notifications=MobileNotifications.get(this);
+  updates=AppUpdate.get(this);
   view=new WebView(this);
   gallery=new Gallery(this,new Gallery.Callback(){
     public void emit(String json){if(view!=null)view.evaluateJavascript("window.CockdexGallery&&window.CockdexGallery.receive("+json+")",null);}
@@ -160,7 +150,7 @@ public final class MainActivity extends Activity {
   settings.setBlockNetworkLoads(true);settings.setDomStorageEnabled(false);settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
   view.setWebViewClient(new WebViewClient(){
     @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
-    @Override public void onPageFinished(WebView v,String url){gallery.install(v);openNoticeTarget();deliverQrPayload();}
+    @Override public void onPageFinished(WebView v,String url){gallery.install(v);openNoticeTarget();deliverQrPayload();if(updates!=null)updates.attach(MainActivity.this);}
   });
   view.setWebChromeClient(new WebChromeClient(){
    @Override public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> callback,FileChooserParams params){
@@ -190,14 +180,29 @@ public final class MainActivity extends Activity {
   }catch(Exception e){finish();}
  }
  private void openNoticeTarget(){String thread=getIntent().getStringExtra("noticeThread");if(thread!=null&&view!=null)view.evaluateJavascript("window.openNoticeThread&&window.openNoticeThread("+JSONObject.quote(thread)+")",null);}
+ @Override public void updateChanged(String message,boolean actionable,String state){
+  if(view==null||isDestroyed()||message.isEmpty())return;
+  // Keep the existing two-argument UI contract; newer UI can optionally show progress/state.
+  view.evaluateJavascript("window.updateResult&&window.updateResult("+JSONObject.quote(message)+","+actionable+");window.updateDownloadState&&window.updateDownloadState("+JSONObject.quote(state)+")",null);
+ }
+ @Override public void updateReady(){if(resumed)confirmUpdate();}
+ private void confirmUpdate(){
+  if(updates==null||updates.isBusy()||updates.version().isEmpty()||isFinishing()||isDestroyed()||!resumed||(updateDialog!=null&&updateDialog.isShowing()))return;
+  final boolean install=updates.isReady();
+  updateDialog=new android.app.AlertDialog.Builder(this).setTitle(install?"Cài Cockdex "+updates.version()+"?":"Tải Cockdex "+updates.version()+"?")
+   .setMessage(install?"Gói sẽ được kiểm tra lại trước khi mở trình cài đặt Android. Bạn quyết định cài đặt trong màn hình hệ thống.":"Tải APK từ bản phát hành GitHub chính thức. Cockdex sẽ kiểm tra SHA-256, dung lượng, tên gói, phiên bản và chữ ký trước khi cho phép cài.")
+   .setNegativeButton("Để sau",null).setPositiveButton(install?"Tiếp tục cài đặt":"Tải bản cập nhật",(dialog,which)->{if(install)updates.install(this);else updates.download();}).create();
+  updateDialog.setOnDismissListener(dialog->{updateDialog=null;if(updates!=null&&!isDestroyed())updates.attach(this);});updateDialog.show();
+ }
  private void deliverQrPayload(){if(view==null||pendingQrPayload.isEmpty())return;final String payload=pendingQrPayload;view.evaluateJavascript("window.CockdexQr?(window.CockdexQr.scanned("+JSONObject.quote(payload)+"),true):false",result->{if("true".equals(result)&&pendingQrPayload.equals(payload))pendingQrPayload="";});}
  @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);openNoticeTarget();}
  private boolean resumed;
- @Override protected void onResume(){super.onResume();resumed=true;NetworkChanges.refresh();if(notifications!=null)notifications.start(this);BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
+ @Override protected void onResume(){super.onResume();resumed=true;if(updates!=null)updates.attach(this);NetworkChanges.refresh();if(notifications!=null)notifications.start(this);BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
  @Override protected void onPause(){resumed=false;if(notifications!=null&&!isInPictureInPictureMode())notifications.stop(this);super.onPause();}
  private void refreshNotificationSettings(){if(view!=null)view.evaluateJavascript("window.refreshPhoneNotificationSettings&&window.refreshPhoneNotificationSettings()",null);}
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
+  if(updates!=null&&updates.activityResult(request,result))return;
   if(gallery!=null&&gallery.activityResult(request,result,data))return;
   if(request==42&&result==RESULT_OK&&data!=null){String payload=data.getStringExtra(QrScannerActivity.EXTRA_PAYLOAD);if(payload!=null&&payload.length()<=4096){pendingQrPayload=payload;deliverQrPayload();}return;}
   if(request==41&&chooser!=null){Uri[] uris=null;
@@ -212,5 +217,5 @@ public final class MainActivity extends Activity {
   if(code==72&&resumed){BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
  }
  @Override public void onBackPressed(){view.evaluateJavascript("window.goBack&&window.goBack()",res->{if(!"true".equals(res))finish();});}
- @Override protected void onDestroy(){if(gallery!=null)gallery.close();if(notifications!=null)notifications.close(this);NetworkChanges.stop(this);if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();view.removeJavascriptInterface("Cockdex");view.destroy();view=null;super.onDestroy();}
+ @Override protected void onDestroy(){resumed=false;if(updateDialog!=null){updateDialog.setOnDismissListener(null);updateDialog.dismiss();updateDialog=null;}if(updates!=null)updates.detach(this);if(gallery!=null)gallery.close();if(notifications!=null)notifications.close(this);NetworkChanges.stop(this);if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();if(view!=null){view.removeJavascriptInterface("Cockdex");view.destroy();view=null;}super.onDestroy();}
 }

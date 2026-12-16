@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.riseon.cockdex.rust">
  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
  <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
@@ -13,6 +14,7 @@
  <uses-feature android:name="android.hardware.camera.any" android:required="false"/>
  <application android:icon="@mipmap/ic_cockdex" android:roundIcon="@mipmap/ic_cockdex" android:allowBackup="false" android:label="Cockdex" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
  <provider android:name=".Gallery$CaptureProvider" android:authorities="com.riseon.cockdex.rust.gallery" android:exported="false" android:grantUriPermissions="true"/>
+ <provider android:name=".UpdateApkProvider" android:authorities="com.riseon.cockdex.rust.updates" android:exported="false" android:grantUriPermissions="true"/>
  <provider android:name=".NoticeSounds" android:authorities="com.riseon.cockdex.rust.sounds" android:exported="true" android:grantUriPermissions="true"/>
  <activity android:name=".QrScannerActivity" android:exported="false" android:screenOrientation="portrait"/>
  <service android:name=".BackgroundNotifications" android:exported="false" android:foregroundServiceType="remoteMessaging"/>
