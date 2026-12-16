@@ -68,6 +68,31 @@ def run(*args):
                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
+def package_manifest(src, out, release):
+    if not release:
+        return src
+    # JNI names remain in the Java namespace. Only the published app ID
+    # and its two provider authorities change, so preview and release coexist.
+    import xml.etree.ElementTree as ET
+    ns = 'http://schemas.android.com/apk/res/android'
+    ET.register_namespace('android', ns)
+    tree = ET.parse(src)
+    root = tree.getroot()
+    java = root.attrib['package']
+    package = 'com.riseon.cockdex'
+    root.set('package', package)
+    for item in root.findall('./application/*'):
+        name = item.get('{%s}name' % ns, '')
+        if name.startswith('.'):
+            item.set('{%s}name' % ns, java + name)
+        if item.tag == 'provider':
+            key = '{%s}authorities' % ns
+            item.set(key, package + item.attrib[key][len(java):])
+    path = out / 'AndroidManifest.xml'
+    tree.write(path, encoding='utf-8', xml_declaration=True)
+    return path
+
+
 def main(argv=None):
     args = parse_args(argv)
     out = ROOT / 'out'
@@ -87,7 +112,7 @@ def main(argv=None):
         os.pathsep.join(map(str, [api, zxing])), '-d', classes, *list((src / 'java').rglob('*.java')))
     run(jdk / 'java.exe', '-Xmx512m', '-cp', bt / 'lib/d8.jar', 'com.android.tools.r8.D8',
         '--lib', api, '--min-api', '26', '--output', out, zxing, *classes.rglob('*.class'))
-    run(bt / 'aapt2.exe', 'link', '-I', api, '--manifest', src / 'AndroidManifest.xml', '-A', src / 'assets',
+    run(bt / 'aapt2.exe', 'link', '-I', api, '--manifest', package_manifest(src / 'AndroidManifest.xml', out, args.release), '-A', src / 'assets',
         '--version-code', str(args.version_code or 1), '--version-name', args.version_name or '0.1.0-preview',
         '-o', out / 'unsigned.apk')
     with zipfile.ZipFile(out / 'unsigned.apk', 'a', compression=zipfile.ZIP_DEFLATED) as archive:
@@ -96,7 +121,7 @@ def main(argv=None):
             rel = abi + '/libcockdex_phone.so'
             archive.write(ROOT / 'libs' / rel, 'lib/' + rel)
     run(bt / 'zipalign.exe', '-f', '-P', '16', '4', out / 'unsigned.apk', out / 'aligned.apk')
-    apk = out / ('Cockdex-Rust-release.apk' if args.release else 'Cockdex-Rust-debug.apk')
+    apk = out / ('Cockdex-android.apk' if args.release else 'Cockdex-Rust-debug.apk')
     sign = [jdk / 'java.exe', '-jar', bt / 'lib/apksigner.jar']
     signing = ['--ks', args.keystore, '--ks-key-alias', args.key_alias,
                '--ks-pass', 'env:COCKDEX_ANDROID_KS_PASS', '--key-pass', 'env:COCKDEX_ANDROID_KEY_PASS'] if args.release else [

@@ -27,7 +27,7 @@ main{height:var(--viewport,100dvh)}#compose{flex-shrink:0;margin-bottom:max(8px,
 <div id="setup"><h1>Cockdex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48126" autocapitalize="off" spellcheck="false"></label>
 <label>Mã ghép nối<input id="key" type="password" autocomplete="off" placeholder="Nhập mã trên máy tính"></label><button id="autoaddr">Tự tìm máy tính đã ghép nối</button>
 <div id="hint">Lần sau, nếu PC đổi địa chỉ, chỉ cần sửa địa chỉ và giữ trống ô mã.</div>
-<button class="primary" id="connect">Kết nối</button><button id="cancel" hidden>Quay lại</button><button id="forget" hidden>Quên máy tính</button></div>
+<button class="primary" id="connect">Kết nối</button><button id="cancel" hidden>Quay lại</button><button id="forget" hidden>Quên máy tính</button><div id="setupUpdates"></div></div>
 <header hidden><button id="back" aria-label="Quay lại"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><strong>Cockdex</strong>
 <button id="find" aria-label="Tìm kiếm"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
 <button id="moremenu" aria-label="Theo dõi phiên"><svg viewBox="0 0 24 24"><path d="M5 12h.1M12 12h.1M19 12h.1" style="stroke-width:3.5"/></svg></button><button id="mini" aria-label="Bảng theo dõi thu nhỏ"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3"/><rect x="12" y="11" width="7" height="7" rx="1"/></svg></button>
@@ -51,9 +51,21 @@ function show(text='',check=false){notice.replaceChildren(el('span',text));notic
 function pair(){closeSheet();setup.hidden=false;$('header').hidden=list.hidden=stream.hidden=query.hidden=compose.hidden=jump.hidden=true;dashboard.hidden=true;addr.value=Cockdex.address();key.value='';cancel.hidden=forget.hidden=!addr.value;version++;show()}
 connect.onclick=async()=>{connect.disabled=true;show('Đang kết nối…');const r=await rpc({action:'pair',address:addr.value,code:key.value});connect.disabled=false;if(r.error)return show(r.error);key.value='';all=r.chats||[];home();refresh();metrics()};
 forget.onclick=async()=>{await rpc({action:'forget'});all=[];drafts.clear();uncertain.clear();files=[];list.replaceChildren();stream.replaceChildren();pair()};
+let checkingUpdate=false,updateHint='',hasUpdate=false;
+function drawUpdates(){
+ for(const box of document.querySelectorAll('#setupUpdates,#settingsUpdates')){
+  box.replaceChildren();if(typeof Cockdex.checkUpdate!=='function')continue;
+  const check=el('button',checkingUpdate?'Đang kiểm tra…':'Kiểm tra cập nhật');
+  check.disabled=checkingUpdate;
+  check.onclick=()=>{checkingUpdate=true;updateHint='';hasUpdate=false;drawUpdates();Cockdex.checkUpdate()};
+  box.append(check);if(updateHint)box.append(el('small',updateHint));
+  if(hasUpdate){const b=el('button','Tải APK từ GitHub','primary');b.onclick=()=>Cockdex.downloadUpdate();box.append(b)}
+ }
+}
+window.updateResult=(msg,available)=>{checkingUpdate=false;updateHint=msg;hasUpdate=available;drawUpdates()};drawUpdates();
 function phoneSettings(){if(typeof Cockdex.notificationSettings!=='function')return pair();sheetVersion++;nodes.shade.hidden=false;sheet.hidden=false;sheet.replaceChildren();const nav=el('nav'),pc=el('button','Ghép nối'),close=el('button','Đóng');pc.onclick=pair;close.onclick=closeSheet;nav.append(pc,close);sheet.append(nav,el('h2','Thông báo'));const wrap=el('div');wrap.id='noticeSettings';sheet.append(wrap);const values=JSON.parse(Cockdex.notificationSettings());
  for(const [key,label] of [['enabled','Thông báo khi ứng dụng mở hoặc thu nhỏ PiP'],['questions','Có câu hỏi'],['completions','Đã hoàn thành'],['muted','Tắt âm thanh']]){const l=el('label'),box=el('input');box.type='checkbox';box.checked=!!values[key];box.onchange=()=>{const next=JSON.parse(Cockdex.configureNotifications(JSON.stringify({[key]:box.checked})));if(next.error){box.checked=!box.checked;show(next.error)}else if(key==='enabled'&&box.checked&&!next.permission)Cockdex.requestNotificationPermission()};l.append(box,el('span',label));wrap.append(l)}
- const system=el('button','Cài đặt thông báo Android');system.onclick=()=>Cockdex.openNotificationSettings();wrap.append(system)}
+ const system=el('button','Cài đặt thông báo Android');system.onclick=()=>Cockdex.openNotificationSettings();wrap.append(system);const updates=el('div');updates.id='settingsUpdates';sheet.append(updates);drawUpdates()}
 settings.onclick=phoneSettings;cancel.onclick=()=>{home();refresh()};mini.onclick=()=>{metrics();Cockdex.compact()};autoaddr.onclick=()=>{addr.value='auto';show('Đã chọn tự tìm. Giữ nguyên mã của máy đã ghép nối, rồi nhấn Kết nối.')};
 function home(){clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;closeSheet();moremenu.hidden=true;version++;selected=null;state=null;savedChat=null;more=false;files=[];show();setup.hidden=true;$('header').hidden=dashboard.hidden=false;settings.hidden=list.hidden=false;back.hidden=query.hidden=compose.hidden=jump.hidden=stream.hidden=true;query.value='';$('strong').textContent='Cockdex';drawList()}
 function drawList(){const pos=list.scrollTop;list.replaceChildren();for(const c of all.filter(c=>c.name.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))){const b=el('button',c.name);b.append(el('small',new Date(c.updated*1000).toLocaleString('vi-VN')));b.onclick=()=>openChat(c);list.append(b)}list.scrollTop=pos}

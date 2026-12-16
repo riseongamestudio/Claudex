@@ -35,7 +35,12 @@ production/upload certificate; the script cannot identify an arbitrary key's
 ownership. No key is created, rotated, or selected automatically.
 
 Outputs are `android/out/Cockdex-Rust-debug.apk` or
-`android/out/Cockdex-Rust-release.apk`. Both are zipaligned for 16 KiB and checked
+`android/out/Cockdex-android.apk`. Both are zipaligned for 16 KiB and checked
 with apksigner. This script produces an APK, not an AAB, and does not install,
 upload, or publish it. Before distribution, independently inspect the version,
 certificate, merged manifest, packaged JNI provenance and actual device behavior.
+
+Release builds use application ID `com.riseon.cockdex` and asset name
+`Cockdex-android.apk`. Debug builds keep `com.riseon.cockdex.rust` for
+side-by-side testing. The Java/JNI class namespace stays unchanged.
+No legacy preferences or pairing secrets are imported.

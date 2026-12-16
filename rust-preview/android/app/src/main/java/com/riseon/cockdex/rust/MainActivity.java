@@ -62,7 +62,26 @@ public final class MainActivity extends Activity {
  private void reply(int seq,String response){
   runOnUiThread(()->{if(!isDestroyed()&&view!=null)view.evaluateJavascript("window.receive("+seq+","+JSONObject.quote(response)+")",null);});
  }
+ private final java.util.concurrent.atomic.AtomicBoolean checking=new java.util.concurrent.atomic.AtomicBoolean();
+ private volatile String releaseLink;
  public final class Local {
+  @JavascriptInterface public void checkUpdate(){
+   if(!checking.compareAndSet(false,true))return;
+   queue.execute(()->{
+    String message;releaseLink=null;
+    try{
+     String version=getPackageManager().getPackageInfo(getPackageName(),0).versionName;
+     releaseLink=ReleaseCheck.find(version);
+     message=releaseLink!=null?"Có bản cập nhật trên GitHub":"Chưa có bản Rust mới hơn • "+version;
+    }catch(Exception ex){message="Không kiểm tra được bản cập nhật. Thử lại sau.";}
+    final String result=JSONObject.quote(message);
+    runOnUiThread(()->{checking.set(false);if(view!=null)view.evaluateJavascript("window.updateResult("+result+","+(releaseLink!=null)+")",null);});
+   });
+  }
+  @JavascriptInterface public void downloadUpdate(){
+   final String link=releaseLink;
+   if(link!=null)runOnUiThread(()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(link)));}catch(Exception e){if(view!=null)view.evaluateJavascript("window.updateResult('Không mở được trình duyệt',false)",null);}});
+  }
   @JavascriptInterface public void galleryRequest(String action,String json){runOnUiThread(()->{if(gallery!=null)gallery.request(action,json);});}
   @JavascriptInterface public String address(){return host;}
   @JavascriptInterface public String operation(){return java.util.UUID.randomUUID().toString();}
