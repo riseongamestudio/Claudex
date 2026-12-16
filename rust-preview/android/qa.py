@@ -145,13 +145,25 @@ def main(retained_device=None):
             if assistant:
                 text='**Kết quả** · ~~cũ~~\n\n| Mục | Trạng thái |\n| :--- | ---: |\n| A\\|B | **Đạt** |\n\n'+chr(96)*3+'diff\n-cũ\n+mới\n'+chr(96)*3
             out.write(json.dumps(dict(type='response_item',timestamp='2026-12-16T00:00:00Z',payload=dict(type='message',role='assistant' if assistant else 'user',content=[dict(type='output_text' if assistant else 'input_text',text=text)])))+'\n')
+    child=str(uuid.uuid4())
+    child_log=fixture/'sessions'/f'rollout-{child}.jsonl'
+    patch='*** Begin Patch\n*** Update File: sample.rs\n@@\n-oldValue\n+newValue\n*** End Patch'
+    child_log.write_text(json.dumps(dict(type='response_item',timestamp='2026-12-16T00:00:01Z',payload=dict(type='custom_tool_call',name='apply_patch',call_id='qa-child',input=patch)))+'\n',encoding='utf8')
     with sqlite3.connect(fixture/'state_5.sqlite') as db:
         db.execute('CREATE TABLE threads(id,name,title,rollout_path,updated_at,archived,source,originator,attached_thread_parent_id,thread_source,is_pinned)')
         db.execute('INSERT INTO threads VALUES(?,?,?,?,?,?,?,?,?,?,?)',(target,'Android Fixture','',str(log),20,0,'vscode','Codex Desktop',None,'user',0))
+        db.execute('ALTER TABLE threads ADD COLUMN agent_nickname TEXT')
+        db.execute('CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id)')
+        db.execute('INSERT INTO threads VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(child,'/root/fixture','',str(child_log),21,0,'subagent','',target,'subagent',0,'Orchid'))
+        db.execute('INSERT INTO thread_spawn_edges VALUES(?,?)',(target,child))
     server,seen=launch(fixture,target,android=True)
     binary=Path(os.environ.get('COCKDEX_QA_EXE',str(ROOT/'target/debug/cockdex-preview.exe')))
     exe=run/'cockdex-preview.exe'; shutil.copy2(binary,exe)
-    apk=run/'Cockdex-Rust-debug.apk'; shutil.copy2(ROOT/'android/out/Cockdex-Rust-debug.apk',apk)
+    signed=os.environ.get('COCKDEX_QA_SIGNED')=='1'
+    package='com.riseon.cockdex' if signed else 'com.riseon.cockdex.rust'
+    activity=package+'/com.riseon.cockdex.rust.MainActivity'
+    apk=run/('Cockdex-android.apk' if signed else 'Cockdex-Rust-debug.apk')
+    shutil.copy2(ROOT/'android/out'/apk.name,apk)
     pc=subprocess.Popen([str(exe),'--sync-fixture'],env={**os.environ,'CODEX_HOME':str(fixture),'COCKDEX_TEST_HOME':str(fixture)},
         stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,creationflags=HIDDEN)
     passed=Evidence()
@@ -169,15 +181,16 @@ def main(retained_device=None):
             if retained_device:
                 # A retry is a separate synthetic attempt, never a replay of the
                 # prior fixture's UUIDs, credentials, or pending operations.
-                device.adb_run('shell','am','force-stop','com.riseon.cockdex.rust',check=False)
-                device.adb_run('shell','pm','clear','com.riseon.cockdex.rust',check=False)
+                device.adb_run('shell','am','force-stop',package,check=False)
+                device.adb_run('shell','pm','clear',package,check=False)
             device.adb_run('reverse','--remove-all')
             device.adb_run('reverse',f'tcp:{port}',f'tcp:{port}')
-            device.adb_run('install','--no-streaming','-r',str(apk),timeout=60)
+            installed=device.adb_run('install','--no-streaming','-r',str(apk),timeout=60)
+            assert 'Success' in installed,installed
             ui=UI(device,run)
             # Resolve only the freshly owned image's boot UI before app launch.
             ui.snapshot()
-            receipt['launch_result']=device.adb_run('shell','am','start','-W','-n','com.riseon.cockdex.rust/.MainActivity')
+            receipt['launch_result']=device.adb_run('shell','am','start','-W','-n',activity)
             # Software keyboard is intentionally shown for the newline/geometry
             # case below. Pairing uses the emulator's hardware-keyboard mode so
             # secret fields remain in one stable native viewport.
@@ -196,6 +209,10 @@ def main(retained_device=None):
             ui.shot('01-list')
             ui.click('Android Fixture');ui.find('Fixture message 669');passed.append('open_history_latest')
             ui.find('A|B');ui.find('+mới');ui.shot('02-chat')
+            ui.tap(ui.by_id('moremenu'));ui.find('Orchid');ui.click('Xem hội thoại')
+            ui.click('sample.rs');ui.find('+newValue');ui.find('-oldValue');ui.shot('02b-agent')
+            device.adb_run('shell','input','keyevent','4');ui.find('Fixture message 669')
+            passed.append('child_scoped_patch_and_back')
             device.adb_run('reverse','--remove',f'tcp:{port}')
             ui.find('Đang kết nối',timeout=25)
             device.adb_run('reverse',f'tcp:{port}',f'tcp:{port}')
@@ -256,8 +273,8 @@ def main(retained_device=None):
             assert len(seen)==3,'Uncertain response unexpectedly retried'
             passed.append('uncertain_response_blocks_replay');ui.shot('05-uncertain')
             # Process death/relaunch must decrypt saved pairing and reconnect.
-            device.adb_run('shell','am','force-stop','com.riseon.cockdex.rust')
-            device.adb_run('shell','am','start','-n','com.riseon.cockdex.rust/.MainActivity')
+            device.adb_run('shell','am','force-stop',package)
+            device.adb_run('shell','am','start','-n',activity)
             ui.find('Android Fixture');passed.append('keystore_reconnect_after_process_death');ui.shot('06-reconnected')
             ui.click('Android Fixture');ui.find('ANDROID_QA_SEND')
             ui.find('Kiểm tra biên nhận',timeout=20)
@@ -267,7 +284,6 @@ def main(retained_device=None):
             assert states==['accepted','accepted','uncertain'],states
             passed.append('reconnect_preserves_uncertain_uuid_and_no_duplicate_send')
             device.adb_run('shell','input','keyevent','4');ui.find('Android Fixture',kind='android.widget.Button');passed.append('native_back_chat_to_list')
-            package='com.riseon.cockdex.rust'
             if int(device.adb_run('shell','getprop','ro.build.version.sdk').strip())>=33:
                 device.adb_run('shell','pm','grant',package,'android.permission.POST_NOTIFICATIONS')
             ui.tap(ui.by_id('settings'))
@@ -279,7 +295,7 @@ def main(retained_device=None):
             services=device.adb_run('shell','dumpsys','activity','services',package)
             assert 'BackgroundNotifications' in services and 'isForeground=true' in services, 'Background notification service absent on Home'
             passed.append('opt_in_notification_service_survives_home')
-            device.adb_run('shell','am','start','-n',package+'/.MainActivity')
+            device.adb_run('shell','am','start','-n',activity)
             if not any('Nhận thông báo khi' in n.get('text','') for n in ui.snapshot().iter('node')):
                 ui.tap(ui.by_id('settings'))
             ui.click('Nhận thông báo khi ứng dụng ở nền')
