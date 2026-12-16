@@ -28,7 +28,7 @@ fn thread(call: Call<'_>, id: &str, resume: bool) -> Result<Value, String> {
     if resume
         && matches!(
             value["status"]["type"].as_str(),
-            Some("notLoaded" | "systemError" | "error" | "failed")
+            Some("notLoaded" | "error" | "failed")
         )
     {
         value =
@@ -119,6 +119,8 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
             "text",
             "images",
             "resume_goal",
+            "failed_turn_id",
+            "expected_goal",
         ]
     } else {
         &["epoch", "thread_id", "operation_id"]
@@ -193,13 +195,24 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
     if !frame_fits("turn/steer", &largest) {
         return Ok(rejected("combined_input_limit", false));
     }
+    let failed = body.get("failed_turn_id");
+    if failed.is_some() != body.get("expected_goal").is_some()
+        || failed.is_some_and(|v| !valid_id(v))
+    {
+        return Ok(rejected("invalid_recovery_guard", false));
+    }
     let metadata = match thread(call, id, true) {
         Ok(v) => v,
         Err(_) => return Ok(rejected("native_preflight_unavailable", false)),
     };
     let status = metadata["status"]["type"].as_str().unwrap_or("");
-    if !matches!(status, "idle" | "active") {
+    // A loaded app-server thread stays in systemError after a failed turn,
+    // even across thread/resume. It accepts turn/start directly in that state.
+    if !matches!(status, "idle" | "active" | "systemError") {
         return Ok(rejected("thread_not_ready", false));
+    }
+    if failed.is_some() && status == "active" {
+        return Ok(rejected("failed_turn_changed", false));
     }
     let method = if status == "active" {
         let turn = match active_turn(call, id) {
@@ -214,11 +227,49 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
     // Recovery is allowed only by the validated resume_goal action, retaining the
     // same goal identity/objective/budget. Paused/unknown goals always fail closed.
     let mut changed = false;
-    if resume_goal {
-        let goal = match call("thread/goal/get", json!({"threadId":id})) {
-            Ok(v) => v["goal"].clone(),
-            Err(_) => return Ok(rejected("goal_preflight_unavailable", false)),
+    let read_goal = || {
+        call("thread/goal/get", json!({"threadId":id}))
+            .ok()
+            .and_then(|v| v.get("goal").cloned())
+    };
+    let goal = if resume_goal || failed.is_some() {
+        let Some(g) = read_goal() else {
+            return Ok(rejected("goal_preflight_unavailable", false));
         };
+        g
+    } else {
+        Value::Null
+    };
+    let latest_turn = || {
+        let Ok(page) = call(
+            "thread/turns/list",
+            json!({"threadId":id,"limit":1,"sortDirection":"desc","itemsView":"summary"}),
+        ) else {
+            return None;
+        };
+        let turn = &page["data"][0];
+        valid_id(&turn["id"]).then(|| turn.clone())
+    };
+    if failed.is_some() {
+        let identity = if goal.is_null() {
+            Value::Null
+        } else {
+            if goal["threadId"] != id || !goal["createdAt"].is_i64() || !goal["updatedAt"].is_i64()
+            {
+                return Ok(rejected("goal_identity_changed", false));
+            }
+            json!([goal["createdAt"], goal["status"], goal["updatedAt"]])
+        };
+        if identity != body["expected_goal"]
+            || (!resume_goal && !goal.is_null() && goal["status"] != "complete")
+        {
+            return Ok(rejected("goal_identity_changed", false));
+        }
+        if !latest_turn().is_some_and(|t| t["status"] == "failed" && t.get("id") == failed) {
+            return Ok(rejected("failed_turn_changed", false));
+        }
+    }
+    if resume_goal {
         if !goal.is_object() || goal["threadId"] != id {
             return Ok(rejected("goal_identity_changed", false));
         }
@@ -229,7 +280,20 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
                     "thread/goal/set",
                     json!({"threadId":id,"status":"active","origin":"automatic"}),
                 ) {
-                    Ok(_) => changed = true,
+                    Ok(reply) => {
+                        changed = true;
+                        let same_active = |g: &Value| {
+                            g["status"] == "active"
+                                && ["threadId", "createdAt", "objective", "tokenBudget"]
+                                    .iter()
+                                    .all(|k| g[*k] == goal[*k])
+                        };
+                        if !same_active(&reply["goal"])
+                            || !read_goal().is_some_and(|g| same_active(&g))
+                        {
+                            return Ok(rejected("goal_not_confirmed", true));
+                        }
+                    }
                     Err(e) => {
                         return Ok(rejected(
                             if e == "native_rejected" {
@@ -243,6 +307,28 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
                 }
             }
             _ => return Ok(rejected("goal_not_resumable", false)),
+        }
+    }
+    if failed.is_some() {
+        if changed {
+            // A native goal activation schedules its own continuation. A second
+            // turn/start can race it, even if the first read still shows idle.
+            for delay in [0, 60, 180, 360] {
+                if delay > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                let Some(next) = latest_turn() else { break };
+                if next.get("id") != failed {
+                    return Ok(json!({"state":"accepted","accepted":true,
+                        "transport":"desktop-native","native_method":"thread/goal/set",
+                        "failed_turn_id":failed,"turn_id":next["id"],
+                        "reason":"goal_active_new_turn_observed"}));
+                }
+            }
+            return Ok(rejected("goal_active_continuation_unconfirmed", true));
+        }
+        if !thread(call, id, false).is_ok_and(|t| t["status"]["type"] == status) {
+            return Ok(rejected("failed_turn_changed", false));
         }
     }
     Ok(match call(method, params) {

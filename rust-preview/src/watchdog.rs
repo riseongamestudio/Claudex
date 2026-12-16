@@ -249,6 +249,7 @@ pub struct Preflight {
     pub pending_approval: bool,
     pub pending_tool_count: u64,
     pub manual_paused: bool,
+    pub guarded_retry: bool,
     pub goal: Option<Value>,
     pub model: Option<Value>,
     pub effort: Option<Value>,
@@ -277,7 +278,8 @@ pub fn recovery_request(
         || fresh.failed_turn_id != candidate.turn_id()
         || !fresh.desktop
         || fresh.is_subagent
-        || !["idle", "systemError", "error", "failed"].contains(&fresh.status.as_str())
+        || !(["idle", "systemError", "error", "failed"].contains(&fresh.status.as_str())
+            || (fresh.guarded_retry && fresh.status == "notLoaded"))
         || fresh.pending_approval
         || fresh.pending_tool_count != 0
         || fresh.manual_paused
@@ -310,13 +312,21 @@ pub fn recovery_request(
         }
     };
     let operation_id = operation.to_string();
-    Ok(RecoveryRequest {
-        candidate: candidate.clone(),
-        operation_id: operation_id.clone(),
-        body: json!({
+    let mut body = json!({
             "epoch":candidate.owner_id(), "thread_id":candidate.thread_id(), "operation_id":operation_id,
             "text":RESUME_TEXT, "resume_goal":resume_goal,
-        }),
+    });
+    if fresh.guarded_retry {
+        body["failed_turn_id"] = json!(candidate.turn_id());
+        body["expected_goal"] = match &fresh.goal {
+            Some(g) => json!([g["createdAt"], g["status"], g["updatedAt"]]),
+            None => Value::Null,
+        };
+    }
+    Ok(RecoveryRequest {
+        candidate: candidate.clone(),
+        operation_id,
+        body,
     })
 }
 
@@ -357,6 +367,8 @@ impl Watchdog {
               owner_id TEXT NOT NULL,thread_id TEXT NOT NULL,turn_id TEXT NOT NULL,ended_at REAL NOT NULL,
               due_at REAL NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,created_at REAL NOT NULL,
               updated_at REAL NOT NULL,reason TEXT NOT NULL DEFAULT '');
+            CREATE TABLE IF NOT EXISTS retry_turns(
+              thread_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, depth INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS alerts(event_key TEXT PRIMARY KEY,created_at REAL NOT NULL,payload_json TEXT NOT NULL DEFAULT '{}');
             INSERT OR IGNORE INTO settings VALUES('enabled','true');
             UPDATE operations SET state='uncertain',reason='process_restarted_after_submit' WHERE state='submitted';")
@@ -476,6 +488,24 @@ impl Watchdog {
             if candidate.ended() > now || now >= due + FRESH_SECONDS {
                 continue;
             }
+            // Only back off an exact turn started by this watchdog. Independent
+            // user turns retain immediate recovery even on the same thread.
+            let depth: u32 = self
+                .db
+                .query_row(
+                    "SELECT depth FROM retry_turns WHERE thread_id=? AND turn_id=?",
+                    params![candidate.thread_id(), candidate.turn_id()],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|_| "watchdog_ledger_unavailable")?
+                .unwrap_or(0);
+            let due = if depth == 0 {
+                due
+            } else {
+                let wait = (60_u32 << (depth - 1).min(4)).min(900);
+                due.max(candidate.ended() + f64::from(wait))
+            };
             let key = candidate.operation_key();
             self.db
                 .execute(
@@ -541,7 +571,21 @@ impl Watchdog {
                     self.finish(&key, "queued", "not_dispatched", now)?;
                     continue;
                 }
-                Ok(Ok(value)) => classify_receipt(&request, &value),
+                Ok(Ok(value)) => {
+                    let receipt = classify_receipt(&request, &value);
+                    if receipt.0 == "accepted"
+                        && let Some(next) = value["turn_id"].as_str()
+                        && !next.is_empty()
+                        && next.len() <= 256
+                        && next != candidate.turn_id()
+                    {
+                        self.db.execute(
+                            "INSERT OR REPLACE INTO retry_turns(thread_id,turn_id,depth) VALUES(?,?,?)",
+                            params![candidate.thread_id(), next, (depth + 1).min(5)]
+                        ).map_err(|_| "watchdog_ledger_unavailable")?;
+                    }
+                    receipt
+                }
                 _ => ("uncertain", "dispatch_exception".to_string()),
             };
             self.finish(&key, state, &reason, now)?;
@@ -633,6 +677,7 @@ mod tests {
             pending_approval: false,
             pending_tool_count: 0,
             manual_paused: false,
+            guarded_retry: true,
             goal: None,
             model: Some(json!("exact-model")),
             effort: Some(json!("exact-effort")),
@@ -659,7 +704,9 @@ mod tests {
             Ok(self.current.borrow().clone())
         }
         fn send(&self, r: &RecoveryRequest) -> Result<Value> {
-            if self.reply.borrow().is_null() {return Err("not_dispatched".into())}
+            if self.reply.borrow().is_null() {
+                return Err("not_dispatched".into());
+            }
             self.count.set(self.count.get() + 1);
             self.bodies.borrow_mut().push(r.body.clone());
             Ok(self.reply.borrow().clone())
@@ -723,6 +770,8 @@ mod tests {
         assert_eq!(w.tick(10001.0, &[row()], &a).unwrap().sent, 1);
         let b = &a.bodies.borrow()[0];
         assert_eq!(b["resume_goal"], true);
+        assert_eq!(b["failed_turn_id"], "failed");
+        assert_eq!(b["expected_goal"][1], "blocked");
         for key in [
             "model",
             "effort",
@@ -761,16 +810,18 @@ mod tests {
         let mut w = watchdog();
         let a = Fake::new();
         *a.reply.borrow_mut() = Value::Null;
-        let mut old=row();
-        old["owner_id"]=json!("previous");
-        a.current.borrow_mut().owner_id="previous".into();
-        assert_eq!(w.tick(10001.0,&[old],&a).unwrap().sent,0);
-        assert_eq!(w.status().unwrap().operations["queued"],1);
-        let previous:String=w.db.query_row("SELECT operation_id FROM operations",[],|r|r.get(0)).unwrap();
-        a.current.borrow_mut().owner_id="owner".into();
+        let mut old = row();
+        old["owner_id"] = json!("previous");
+        a.current.borrow_mut().owner_id = "previous".into();
+        assert_eq!(w.tick(10001.0, &[old], &a).unwrap().sent, 0);
+        assert_eq!(w.status().unwrap().operations["queued"], 1);
+        let previous: String =
+            w.db.query_row("SELECT operation_id FROM operations", [], |r| r.get(0))
+                .unwrap();
+        a.current.borrow_mut().owner_id = "owner".into();
         *a.reply.borrow_mut() = json!({"state":"rejected","may_have_sent":true});
         w.tick(10001.0, &[row()], &a).unwrap();
-        assert_eq!(a.bodies.borrow()[0]["operation_id"],previous);
+        assert_eq!(a.bodies.borrow()[0]["operation_id"], previous);
         w.tick(10002.0, &[row()], &a).unwrap();
         let mut r = row();
         r["owner_id"] = json!("new-owner");
@@ -812,5 +863,12 @@ mod tests {
         *a.reply.borrow_mut() = json!({"accepted":true,"turn_id":"new-native-turn","epoch":"owner","thread_id":"thread"});
         w.tick(10001.0, &[row()], &a).unwrap();
         assert_eq!(w.status().unwrap().operations["accepted"], 1);
+        let mut failed = row();
+        failed["turn_id"] = json!("new-native-turn");
+        failed["ended_at"] = json!(10005.0);
+        failed["last_activity_at"] = json!(10005.0);
+        a.current.borrow_mut().failed_turn_id = "new-native-turn".into();
+        assert_eq!(w.tick(10006.0, &[failed.clone()], &a).unwrap().sent, 0);
+        assert_eq!(w.tick(10065.0, &[failed], &a).unwrap().sent, 1);
     }
 }

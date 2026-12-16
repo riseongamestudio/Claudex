@@ -143,15 +143,28 @@ impl NativeAdapter {
         {
             return Err("failed_turn_changed".into());
         }
+        let binding = &candidate.raw["terminal_goal"];
+        if &observed.row["terminal_goal"] != binding {
+            return Err("goal_identity_changed".into());
+        }
+        if !binding.is_null() {
+            let current = &state["goal"];
+            if !controls || *binding != json!([chat.id, current["createdAt"], current["status"], current["updatedAt"]]) {
+                return Err("goal_identity_changed".into());
+            }
+        }
         let goal = (!state["goal"].is_null()).then(|| state["goal"].clone());
         // The model/effort fields are observed, never inserted into a recovery message.
+        let guarded_retry = features["guarded_retry"] == true && controls;
+        let native_status = state["status"]["type"].as_str().unwrap_or("unknown");
         let fresh = Preflight {
             owner_id: client.epoch,
             thread_id: chat.id,
             failed_turn_id: candidate.turn_id().into(),
             desktop: true,
             is_subagent: false,
-            status: state["status"]["type"].as_str().unwrap_or("unknown").into(),
+            status: native_status.into(),
+            guarded_retry,
             pending_approval: false,
             pending_tool_count: 0,
             manual_paused: goal.as_ref().is_some_and(|g| g["status"] == "paused"),
@@ -498,14 +511,30 @@ struct Turn {
     error: Value,
     pending: HashSet<String>,
     blocked_by_input: bool,
+    terminal_goal: Option<Value>,
 }
 impl Turn {
     fn feed(&mut self, item: &Value) {
         let Some(at) = timestamp(&item["timestamp"]) else {
             return;
         };
-        self.last = self.last.max(at);
         let p = &item["payload"];
+        // Desktop may persist the automatic goal transition after task_complete.
+        // This is metadata, not a newer user turn. Keep its identity for native
+        // readback, without caching the goal objective or budget.
+        if self.status == "failed" && item["type"] == "event_msg" && p["type"] == "thread_goal_updated" {
+            let goal = &p["goal"];
+            if matches!(goal["status"].as_str(), Some("blocked" | "usageLimited" | "usage_limited"))
+                && goal["threadId"] == p["threadId"]
+                && goal["createdAt"].as_i64().is_some_and(|t| t > 0 && t as f64 <= self.ended)
+                && goal["updatedAt"].is_i64()
+            {
+                self.terminal_goal = Some(json!([goal["threadId"], goal["createdAt"], goal["status"], goal["updatedAt"]]));
+                return;
+            }
+            self.blocked_by_input = true;
+        }
+        self.last = self.last.max(at);
         if item["type"] == "event_msg" {
             match p["type"].as_str().unwrap_or("") {
                 "task_started" => {
@@ -515,6 +544,7 @@ impl Turn {
                     self.ended = 0.0;
                     self.pending.clear();
                     self.blocked_by_input = false;
+                    self.terminal_goal = None;
                 }
                 "user_message" if self.status == "failed" => self.blocked_by_input = true,
                 "task_complete" | "task_failed" | "turn_failed" | "turn_aborted"
@@ -557,7 +587,7 @@ impl Turn {
             return None;
         }
         Some(
-            json!({"owner_id":epoch,"thread_id":id,"turn_id":turn,"source":"desktop","is_subagent":false,"pending_approval":false,"pending_tool_count":self.pending.len(),"status":self.status,"ended_at":self.ended,"last_activity_at":self.last,"error":self.error}),
+            json!({"terminal_goal":self.terminal_goal,"owner_id":epoch,"thread_id":id,"turn_id":turn,"source":"desktop","is_subagent":false,"pending_approval":false,"pending_tool_count":self.pending.len(),"status":self.status,"ended_at":self.ended,"last_activity_at":self.last,"error":self.error}),
         )
     }
 }
@@ -635,7 +665,15 @@ mod tests {
         let mut current_failed = event("task_failed", "b", 4);
         current_failed["payload"]["error"] = json!({"code":"serverOverloaded"});
         state.feed(&current_failed);
-        state.feed(&event("user_message", "b", 5));
+        let mut lifecycle = event("thread_goal_updated", "b", 5);
+        lifecycle["payload"]["threadId"] = json!("t");
+        lifecycle["payload"]["goal"] = json!({
+            "threadId":"t", "status":"blocked", "createdAt":100, "updatedAt":200
+        });
+        state.feed(&lifecycle);
+        assert_eq!(state.last, state.ended);
+        assert_eq!(state.terminal_goal, Some(json!(["t",100,"blocked",200])));
+        state.feed(&event("user_message", "b", 6));
         assert!(state.row("t", "o").is_none());
     }
     #[test]
