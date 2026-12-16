@@ -5,12 +5,12 @@ use std::{
     time::{Duration, Instant},
 };
 const CHECK: &str = "Không xác minh được Codex trong Applications. Không thay đổi cấu hình.";
-pub fn open_desktop() -> Result<(), &'static str> {
+pub fn open_desktop() -> Result<String, &'static str> {
     if crate::preferences::sandbox() {
         return Err(CHECK);
     }
-    if relay::status().is_ok() {
-        return Ok(());
+    if let Ok(status) = relay::status() {
+        return Ok(status);
     }
     let helper = std::env::current_exe()
         .map_err(|_| CHECK)?
@@ -65,8 +65,8 @@ pub fn open_desktop() -> Result<(), &'static str> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(25) {
         std::thread::sleep(Duration::from_millis(500));
-        if relay::status().is_ok() {
-            return Ok(());
+        if let Ok(status) = relay::status() {
+            return Ok(status);
         }
     }
     Err("Đã yêu cầu mở Codex nhưng chưa nhận được phản hồi từ relay.")

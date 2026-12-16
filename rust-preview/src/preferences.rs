@@ -247,18 +247,19 @@ pub fn Settings(
 }
 #[component]
 fn RelayStatus() -> Element {
-    let mut summary = use_signal(|| "Đang kiểm tra kết nối…".to_string());
+    let mut summary = use_context::<RelayProgress>().summary;
     use_future(move || async move {
         if sandbox() {
             summary.set("Chế độ kiểm thử".into());
             return;
         }
         loop {
+            let previous = summary.peek().clone();
             let text = tokio::task::spawn_blocking(relay::status)
                 .await
                 .unwrap_or_else(|_| Err("Không đọc được trạng thái kết nối".into()))
                 .unwrap_or_else(|e| e);
-            if *summary.peek() != text {
+            if *summary.peek() == previous && previous != text {
                 summary.set(text);
             }
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
@@ -268,6 +269,7 @@ fn RelayStatus() -> Element {
 }
 #[derive(Clone, Copy)]
 struct RelayProgress {
+    summary: Signal<String>,
     busy: Signal<bool>,
     note: Signal<String>,
     #[cfg(windows)]
@@ -276,6 +278,7 @@ struct RelayProgress {
 
 pub fn use_relay_progress() {
     use_context_provider(|| RelayProgress {
+        summary: Signal::new("Đang kiểm tra kết nối…".to_string()),
         busy: Signal::new(false),
         note: Signal::new(String::new()),
         #[cfg(windows)]
@@ -298,7 +301,7 @@ fn RelaySetup() -> Element {
                 dioxus::dioxus_core::spawn_forever(async move{
                     let result=tokio::task::spawn_blocking(crate::mac_setup::open_desktop).await;
                     note.set(match result {
-                        Ok(Ok(()))=>"Đã kết nối với Codex trên máy Mac.".into(),
+                        Ok(Ok(status))=>{let mut summary=progress.summary;summary.set(status);String::new()},
                         Ok(Err(e))=>e.into(),
                         Err(_)=>"Chưa xác nhận được kết nối.".into(),
                     });

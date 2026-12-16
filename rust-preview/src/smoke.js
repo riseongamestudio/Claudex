@@ -40,10 +40,14 @@ if(!await until(()=>one('.agentStream .diff .add')?.textContent==='+newChild'&&o
 one('.agentStream .historyPhoto').click();
 if(!await until(()=>one('.agentStream .zoom img')?.naturalWidth===3))return 'agent zoom';
 one('.agentStream .zoom').click();
-const childOffset=one('.agentStream .operation').getBoundingClientRect().top;
+if(!await until(()=>!one('.agentStream .zoom')&&one('.agentStream .historyPhoto img').naturalWidth===3))return 'agent zoom close';
+// Measure the same row relative to its own scroller. Both the sheet and
+// the operation inside the row have independent entrance transforms.
+const rowTop=()=>one('.agentStream .operation').closest('.toolBlock').getBoundingClientRect().top-child().getBoundingClientRect().top;
+const childOffset=rowTop();
 one('.agentStream .older').click();
 if(!await until(()=>child().textContent.includes('Parent note 0')&&!one('.agentStream .older')))return 'agent paging';
-if(!await until(()=>Math.abs(one('.agentStream .operation').getBoundingClientRect().top-childOffset)<=2))return 'agent scroll anchor';
+if(!await until(()=>Math.abs(rowTop()-childOffset)<=2))return 'agent scroll anchor '+childOffset+' → '+rowTop();
 if(!one('.agentStream .diff .add')||child().scrollWidth>child().clientWidth+1||document.querySelectorAll('.agentStream article').length!==87)return 'agent continuity';
 one('.requestStop').click();
 if(!await until(()=>one('.confirmStop')))return 'agent stop confirmation';
