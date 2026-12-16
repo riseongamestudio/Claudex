@@ -446,7 +446,7 @@ fn App() -> Element {
     if !preferences::sandbox(){tray::Tray{hide:prefs().tray} services::Background{prefs,chats,health}}
     if welcome(){preferences::Welcome{prefs,opened:welcome}}
     if accounts(){accounts::Accounts{open:accounts}}
-    if settings(){preferences::Settings{prefs,opened:settings,health,saving:saving_prefs,failure:prefs_error}}
+    if settings(){preferences::Settings{prefs,opened:settings,health,chats,saving:saving_prefs,failure:prefs_error}}
     if mini(){monitor::Panel{expanded:mini}}
     aside{
     header {span{class:"brand",Icon{name:"logo"}} strong{"Cockdex"} button{class:"icon shrink",title:"Cửa sổ nổi",aria_label:"Cửa sổ nổi",onclick:move|_|mini.set(true),Icon{name:"mini"}} button{class:"icon theme",title:"Đổi giao diện",aria_label:"Đổi giao diện",onclick:move|_|{let mode=match dark(){"auto"=>"dark","dark"=>"light",_=>"auto"};dark.set(mode)},Icon{name:"theme"}}}

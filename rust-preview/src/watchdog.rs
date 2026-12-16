@@ -367,9 +367,11 @@ impl Watchdog {
               owner_id TEXT NOT NULL,thread_id TEXT NOT NULL,turn_id TEXT NOT NULL,ended_at REAL NOT NULL,
               due_at REAL NOT NULL,kind TEXT NOT NULL,state TEXT NOT NULL,created_at REAL NOT NULL,
               updated_at REAL NOT NULL,reason TEXT NOT NULL DEFAULT '');
+            CREATE INDEX IF NOT EXISTS recovery_recent ON operations(updated_at DESC);
             CREATE TABLE IF NOT EXISTS retry_turns(
               thread_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, depth INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS alerts(event_key TEXT PRIMARY KEY,created_at REAL NOT NULL,payload_json TEXT NOT NULL DEFAULT '{}');
+            CREATE INDEX IF NOT EXISTS alerts_recent ON alerts(created_at DESC);
             INSERT OR IGNORE INTO settings VALUES('enabled','true');
             UPDATE operations SET state='uncertain',reason='process_restarted_after_submit' WHERE state='submitted';")
             .map_err(|_| "watchdog_ledger_unavailable")?;
@@ -559,7 +561,11 @@ impl Watchdog {
             });
             let request = match request {
                 Ok(v) => v,
-                Err(reason) if reason == "relay_preflight_unavailable" => continue,
+                // No bytes have been submitted. A changing rollout or a transient
+                // relay read must not permanently consume this turn's single retry.
+                Err(reason) if matches!(reason.as_str(),
+                    "relay_preflight_unavailable" | "source_changed" | "source_unavailable"
+                ) => continue,
                 Err(reason) => {
                     self.finish(&key, "rejected", safe_reason(&reason), now)?;
                     continue;
@@ -704,6 +710,9 @@ mod tests {
     }
     impl Adapter for Fake {
         fn preflight(&self, _: &Candidate) -> Result<Preflight> {
+            if self.current.borrow().status == "changing_file" {
+                return Err("source_changed".into());
+            }
             Ok(self.current.borrow().clone())
         }
         fn send(&self, r: &RecoveryRequest) -> Result<Value> {
@@ -829,6 +838,10 @@ mod tests {
             w.db.query_row("SELECT operation_id FROM operations", [], |r| r.get(0))
                 .unwrap();
         a.current.borrow_mut().owner_id = "owner".into();
+        a.current.borrow_mut().status = "changing_file".into();
+        w.tick(10000.5, &[row()], &a).unwrap();
+        assert_eq!(w.status().unwrap().operations["queued"], 1);
+        a.current.borrow_mut().status = "idle".into();
         *a.reply.borrow_mut() = json!({"state":"rejected","may_have_sent":true});
         w.tick(10001.0, &[row()], &a).unwrap();
         assert_eq!(a.bodies.borrow()[0]["operation_id"], previous);

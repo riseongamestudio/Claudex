@@ -61,10 +61,20 @@ with tempfile.TemporaryDirectory() as tmp:
         sample.execute(sql);sample.execute('INSERT INTO '+sql.split('(')[0].split()[-1]+' VALUES('+','.join('?'*len(args))+')',args);sample.commit();sample.close()
     db.commit()
     db.close()
+    # Read-only Settings must never turn an in-flight submission into uncertain.
+    (root/'rust-preview').mkdir(exist_ok=True)
+    audit=sqlite3.connect(root/'rust-preview/recovery.sqlite')
+    audit.executescript("CREATE TABLE operations(thread_id,updated_at,state,reason,due_at);CREATE TABLE alerts(created_at,payload_json);")
+    audit.execute("INSERT INTO operations VALUES(?,200,'submitted','',100)",(parent,))
+    audit.execute("INSERT INTO alerts VALUES(100,?)",(json.dumps(dict(thread_id=parent,kind='tool_stall')),))
+    audit.commit();audit.close()
     run=subprocess.run([str(Path(os.environ.get('COCKDEX_SMOKE_BINARY','target/release/cockdex-preview.exe')).resolve()), '--smoke'],
                    env={**os.environ,'CODEX_HOME':tmp,'COCKDEX_TEST_HOME':tmp},creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),capture_output=True,timeout=60)
     print(run.stderr.decode(errors="replace")[-700:])
     run.check_returncode()
+    audit=sqlite3.connect(root/'rust-preview/recovery.sqlite')
+    assert audit.execute('SELECT state FROM operations').fetchall()==[('submitted',)]
+    audit.close()
     server.shutdown()
     server.server_close()
     assert [i[1] for i in seen]==['goal_set','configure','/v1/message','/v1/interrupt','compact','/v1/message'], seen

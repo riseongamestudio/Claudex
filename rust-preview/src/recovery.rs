@@ -205,7 +205,9 @@ impl Adapter for NativeAdapter {
         });
         let checked = match checked {
             Ok(v) => v,
-            Err(reason) if reason == "relay_preflight_unavailable" => {
+            Err(reason) if matches!(reason.as_str(),
+                "relay_preflight_unavailable" | "source_changed" | "source_unavailable"
+            ) => {
                 return Err("not_dispatched".into());
             }
             Err(_) => {

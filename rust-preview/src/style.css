@@ -151,3 +151,8 @@ aside footer .pairing .pairing-toggle{padding-right:44px}
 .sheetBar .confirmStop{color:var(--minus)}
 
 .prefOpen.updateAvailable::after{content:"";position:absolute;right:2px;top:2px;width:8px;height:8px;border:2px solid var(--rail);background:var(--accent);border-radius:50%;pointer-events:none}
+
+.retryLog{margin:6px 8px;font-size:13px}.retryLog summary{cursor:pointer;color:var(--accent);padding:5px 0}
+.retryItem{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding:8px 0;border-top:1px solid var(--edge)}
+.retryItem strong{overflow-wrap:anywhere}.retryItem time,.retryItem span{color:var(--sub);font-size:12px}.retryItem span{grid-column:1/-1}
+.retryItem[data-state=accepted] span{color:var(--plus)}.retryItem:is([data-state=uncertain],[data-state=rejected]) span{color:var(--minus)}

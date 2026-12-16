@@ -178,6 +178,7 @@ pub fn Settings(
     mut prefs: Signal<Prefs>,
     mut opened: Signal<bool>,
     health: Signal<String>,
+    chats: Signal<crate::history::Res<Vec<crate::history::Chat>>>,
     mut saving: Signal<bool>,
     mut failure: Signal<String>,
 ) -> Element {
@@ -236,7 +237,7 @@ pub fn Settings(
     if i==4{div{class:"prefGroup","Khôi phục"}}
     if i==5{div{class:"prefGroup","Ứng dụng"}}
     button{class:"prefRow",role:"switch",aria_checked:value,disabled:saving()||(i>0&&i<4&&!p.notifications.enabled)||(i==6&&!p.startup.enabled),onclick:move|_|change.call(i),span{"{name}"}span{class:"switchTrack"}}
-    if i==4{small{"Giữ model và effort của phiên. Không tự tiếp tục khi bạn chủ động dừng."}}
+    if i==4{small{"Giữ model và effort của phiên. Không tự tiếp tục khi bạn chủ động dừng."} RecoveryLog{chats}}
     }
     if !update_first {UpdateSettings{}}
     if !health().is_empty(){p{role:"status","{health}"}}
@@ -245,6 +246,90 @@ pub fn Settings(
     }
     }
 }
+#[derive(Clone, PartialEq)]
+struct RecoveryEntry {
+    thread: String,
+    at: String,
+    state: String,
+    label: String,
+}
+
+// Opening Settings must never run Watchdog::initialize: it converts interrupted
+// submissions to uncertain and would race a live dispatch.
+fn recovery_entries() -> rusqlite::Result<Vec<RecoveryEntry>> {
+    let file = relay::base().map_err(|_| rusqlite::Error::InvalidPath("recovery".into()))?
+        .join("rust-preview/recovery.sqlite");
+    if matches!(file.try_exists(), Ok(false)) { return Ok(Vec::new()); }
+    let db = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_millis(180))?;
+    let mut q = db.prepare(
+        "SELECT thread_id,updated_at,state,reason,due_at FROM
+          (SELECT thread_id,updated_at,state,reason,due_at FROM operations ORDER BY updated_at DESC LIMIT 8)
+         UNION ALL SELECT json_extract(payload_json,'$.thread_id'),created_at,
+            json_extract(payload_json,'$.kind'),'',0 FROM
+          (SELECT payload_json,created_at FROM alerts ORDER BY created_at DESC LIMIT 8)
+          WHERE json_valid(payload_json) AND json_type(payload_json,'$.thread_id')='text'
+         ORDER BY 2 DESC LIMIT 8")?;
+    let rows = q.query_map([], |r| {
+        let state: String = r.get(2)?;
+        let reason: String = r.get(3)?;
+        let clock = |seconds: f64| chrono::DateTime::from_timestamp(seconds as i64,0)
+            .map(|t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string())
+            .unwrap_or_default();
+        let label = match state.as_str() {
+            "accepted" => "Codex đã nhận yêu cầu tiếp tục",
+            "submitted" => "Đang chờ biên nhận",
+            "uncertain" => "Chưa rõ kết quả · Không tự gửi lại",
+            "model_stall" => "Chưa có phản hồi từ model trong 40 phút",
+            "tool_stall" => "Công cụ chưa phản hồi trong 45 phút",
+            "queued" => "Đang chờ kiểm tra lại",
+            _ => match reason.as_str() {
+                "configuration_changed" => "Đã đổi model hoặc effort",
+                "retry_window_expired" => "Đã hết thời gian thử lại",
+                "pending_native_request" => "Đang chờ bạn trả lời",
+                "pending_uncertain_operation" => "Còn thao tác chưa rõ kết quả",
+                "goal_identity_changed" | "goal_not_resumable" => "Mục tiêu đã thay đổi hoặc tạm dừng",
+                "failed_turn_changed" => "Trạng thái chat đã thay đổi",
+                _ => "Không thể tiếp tục tự động",
+            }
+        };
+        let due: f64 = r.get(4)?;
+        let label = if state=="queued" && due > chrono::Utc::now().timestamp() as f64 {
+            format!("Chờ thử lại lúc {}",clock(due))
+        } else { label.to_owned() };
+        Ok(RecoveryEntry { thread:r.get(0)?, at:clock(r.get(1)?), state, label })
+    })?;
+    rows.collect()
+}
+
+#[component]
+fn RecoveryLog(chats: Signal<crate::history::Res<Vec<crate::history::Chat>>>) -> Element {
+    let mut entries = use_signal(|| None);
+    use_future(move || async move {
+        loop {
+            let snapshot = tokio::task::spawn_blocking(recovery_entries).await.ok().and_then(Result::ok);
+            if *entries.peek()!=Some(snapshot.clone()) { entries.set(Some(snapshot)); }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
+    let Some(snapshot) = entries() else { return rsx!{} };
+    let Some(rows) = snapshot else {return rsx!{small{"Chưa đọc được nhật ký khôi phục."}}};
+    if rows.is_empty(){return rsx!{}}
+    rsx! {
+        details {class:"retryLog",
+            summary {"Nhật ký khôi phục"}
+            for row in rows {
+                {
+                    let name=chats.read().as_ref().ok().and_then(|list|list.iter()
+                        .find(|chat|chat.id==row.thread).map(|chat|chat.name.clone()))
+                        .unwrap_or_else(||format!("Chat …{}",row.thread.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<String>()));
+                    rsx!{div{class:"retryItem","data-state":row.state,strong{"{name}"} time{"{row.at}"} span{"{row.label}"}}}
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn RelayStatus() -> Element {
     let mut summary = use_context::<RelayProgress>().summary;
