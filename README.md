@@ -1,6 +1,8 @@
 # Cockdex
 
-**[Cockdex Rust Preview](rust-preview/README.md)** · Mã nguồn Windows, macOS và Android đang phát triển. Bản thử nghiệm tách biệt với bản tải về bên dưới.
+**[Tải bản thử nghiệm 0.2.0](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.0)** · [Mã nguồn Rust và hướng dẫn](rust-preview/README.md) · [Kết quả kiểm thử](rust-preview/QA-20261216.md)
+
+Bản thử nghiệm có gói Windows x64, macOS Apple Silicon và Android. APK phát hành cài đè Cockdex trên Android và cần ghép nối lại. Nếu muốn tiếp tục dùng bản ổn định, hãy chọn bản phát hành không có nhãn Pre-release.
 
 Ứng dụng Windows theo dõi hội thoại Codex, quota và tác vụ, kèm ứng dụng Android để dùng từ điện thoại. Giao diện tối, đọc chat, gửi tin, trả lời câu hỏi và duyệt yêu cầu của các chat do Cockdex quản lý.
 
