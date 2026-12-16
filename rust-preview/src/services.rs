@@ -90,7 +90,8 @@ pub fn Background(
         loop {
             let mut delay = 2;
             let mut issue = String::new();
-            if prefs.peek().retry {
+            let before = prefs.peek().retry;
+            if before {
                 let old = ledger.take();
                 let result = tokio::task::spawn_blocking(move || {
                     let mut watchdog = match old {
@@ -117,7 +118,7 @@ pub fn Background(
             if issue != *retry_issue.peek() {
                 retry_issue.set(issue)
             }
-            let before = prefs.peek().retry;
+            if prefs.peek().retry != before {continue;}
             for _ in 0..delay {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if prefs.peek().retry != before {

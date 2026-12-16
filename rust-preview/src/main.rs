@@ -242,7 +242,10 @@ fn demo_msgs(idx: &str, q: &str) -> Vec<Arc<Msg>> {
 }
 #[component]
 fn App() -> Element {
-    updates::use_background_updates();
+    preferences::use_relay_progress();
+    let update_state = updates::use_background_updates();
+    let update_available = update_state.read().available.is_some();
+    let settings_label = if update_available { "Cài đặt · Có bản cập nhật" } else { "Cài đặt" };
     let demo = std::env::args().any(|a| a == "--demo" || a == "--demo-html");
     use_future(move || async move {
         if std::env::args().any(|a| a == "--smoke") {
@@ -274,6 +277,8 @@ fn App() -> Element {
     let prefs = use_signal(|| preferences::load().unwrap_or_default());
     let welcome=use_signal(preferences::first_launch);
     let mut settings = use_signal(|| false);
+    let saving_prefs = use_signal(|| false);
+    let prefs_error = use_signal(String::new);
     let health = use_signal(String::new);
     let mut accounts = use_signal(|| false);
     let mut inspector = use_signal(|| false);
@@ -426,7 +431,7 @@ fn App() -> Element {
     if !preferences::sandbox(){tray::Tray{hide:prefs().tray} services::Background{prefs,chats,health}}
     if welcome(){preferences::Welcome{prefs,opened:welcome}}
     if accounts(){accounts::Accounts{open:accounts}}
-    if settings(){preferences::Settings{prefs,opened:settings,health}}
+    if settings(){preferences::Settings{prefs,opened:settings,health,saving:saving_prefs,failure:prefs_error}}
     if mini(){monitor::Panel{expanded:mini}}
     aside{
     header {span{class:"brand",Icon{name:"logo"}} strong{"Cockdex"} button{class:"icon shrink",title:"Cửa sổ nổi",aria_label:"Cửa sổ nổi",onclick:move|_|mini.set(true),Icon{name:"mini"}} button{class:"icon theme",title:"Đổi giao diện",aria_label:"Đổi giao diện",onclick:move|_|{let mode=match dark(){"auto"=>"dark","dark"=>"light",_=>"auto"};dark.set(mode)},Icon{name:"theme"}}}
@@ -442,7 +447,7 @@ fn App() -> Element {
     }
     }
     }
-    footer{pairing::Pairing{} button{class:"icon prefOpen",aria_label:"Cài đặt",title:"Cài đặt",onclick:move|_|settings.set(true),Icon{name:"adjust"}}}
+    footer{pairing::Pairing{} button{class:"icon prefOpen",class:if update_available {"updateAvailable"},aria_label:settings_label,title:settings_label,onclick:move|_|settings.set(true),Icon{name:"adjust"}}}
     }
     section{
     header{button{class:"icon back",aria_label:"Quay lại",onclick:move|_|mobile.set(false),Icon{name:"back"}} strong{"{title}"}

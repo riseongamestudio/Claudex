@@ -24,6 +24,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub struct CheckState {
     pub busy: bool,
     pub available: Option<Update>,
+    pub verified: Option<VerifiedPackage>,
     pub message: String,
     last_attempt: Option<Instant>,
 }
@@ -32,6 +33,7 @@ impl Default for CheckState {
         Self {
             busy: false,
             available: None,
+            verified: None,
             message: "Tự kiểm tra cập nhật sau khi khởi động và mỗi 6 giờ.".into(),
             last_attempt: None,
         }
@@ -46,7 +48,7 @@ impl CheckState {
     }
 }
 /// Root-owned state survives closing Settings. Sandbox/SSR never performs network I/O.
-pub fn use_background_updates() {
+pub fn use_background_updates() -> Signal<CheckState> {
     let state = use_context_provider(|| Signal::new(CheckState::default()));
     use_future(move || async move {
         if crate::preferences::sandbox() {
@@ -64,6 +66,7 @@ pub fn use_background_updates() {
             tokio::time::sleep(delay.max(Duration::from_secs(1))).await;
         }
     });
+    state
 }
 /// Manual and scheduled checks share a single flight; package staging remains explicit.
 pub async fn refresh(mut state: Signal<CheckState>) {
@@ -77,6 +80,10 @@ pub async fn refresh(mut state: Signal<CheckState>) {
     let mut next = state.write();
     match result {
         Ok(Ok(status)) => {
+            // A release can be republished under the same tag with different bytes.
+            if next.available.as_ref().map(|u| &u.proof) != status.available.as_ref().map(|u| &u.proof) {
+                next.verified = None;
+            }
             next.available = status.available;
             next.message = status.message;
         }

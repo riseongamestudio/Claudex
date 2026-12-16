@@ -36,7 +36,16 @@ pub fn tick(watchdog: &mut Watchdog) -> Result<TickReport> {
     let mut rows = Vec::new();
     let now = clock()?;
     let mut budget = TICK_SCAN_BUDGET;
-    for chat in history::list(&adapter.home)?.into_iter().take(10000) {
+    let mut chats = history::list(&adapter.home)?;
+    chats.truncate(10000);
+    // Retire entries as the visible chat set rotates. A per-miss filesystem sweep
+    // at capacity would repeatedly stat thousands of unrelated rollouts.
+    {
+        let active: HashSet<&Path> = chats.iter().map(|c| c.path.as_path()).collect();
+        cache().lock().map_err(|_| "cache_unavailable")?
+            .retain(|path, _| active.contains(path.as_path()));
+    }
+    for chat in chats {
         if let Ok(Some(row)) = discover(&chat.path, &chat.id, &client.epoch, now, &mut budget) {
             // Opting in must not revive an old failure from before installation.
             if row["status"]=="failed" && row["ended_at"].as_f64().is_none_or(|t|t*1000.0 < prefs.retry_since_ms as f64){continue}
@@ -352,11 +361,8 @@ fn discover(
     let observed = observe_budget(path, id, epoch, budget)?;
     let row = observed.map(|o| o.row);
     let mut cache = cache().lock().map_err(|_| "cache_unavailable")?;
-    if cache.len() >= 10000 {
-        cache.retain(|p, _| p.exists());
-        if cache.len() >= 10000 {
-            return Ok(row);
-        }
+    if cache.len() >= 10000 && !cache.contains_key(path) {
+        return Ok(row);
     }
     cache.insert(
         path.to_path_buf(),

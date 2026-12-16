@@ -149,3 +149,5 @@ aside footer .pairing .pairing-toggle{padding-right:44px}
 .agentStream .incoming{max-width:90%}
 .agentStream .md pre,.agentStream .detail{max-width:100%}
 .sheetBar .confirmStop{color:var(--minus)}
+
+.prefOpen.updateAvailable::after{content:"";position:absolute;right:2px;top:2px;width:8px;height:8px;border:2px solid var(--rail);background:var(--accent);border-radius:50%;pointer-events:none}

@@ -178,9 +178,12 @@ pub fn Settings(
     mut prefs: Signal<Prefs>,
     mut opened: Signal<bool>,
     health: Signal<String>,
+    mut saving: Signal<bool>,
+    mut failure: Signal<String>,
 ) -> Element {
-    let mut saving = use_signal(|| false);
-    let mut failure = use_signal(String::new);
+    // Freeze section order for this opening so a background check cannot move a tap target.
+    let checks = use_context::<Signal<crate::updates::CheckState>>();
+    let update_first = use_hook(move || checks.peek().available.is_some());
     let p = prefs();
     let change = use_callback(move |i: usize| {
         if saving() {
@@ -203,7 +206,7 @@ pub fn Settings(
         }
         saving.set(true);
         failure.set(String::new());
-        spawn(async move {
+        dioxus::dioxus_core::spawn_forever(async move {
             match tokio::task::spawn_blocking(move || apply(p, next)).await {
                 Ok(Ok(())) => prefs.set(next),
                 Ok(Err(e)) => failure.set(e),
@@ -226,6 +229,7 @@ pub fn Settings(
     div{class:"prefShade",onclick:move|_|opened.set(false),onkeydown:move|e|if e.key()==Key::Escape{opened.set(false)},
     div{class:"prefDialog",role:"dialog",aria_modal:"true",aria_label:"Cài đặt",onclick:move|e|e.stop_propagation(),
     div{class:"prefHeader",strong{"Cài đặt"}button{class:"icon",aria_label:"Đóng",onmounted:move|e|async move{let _=e.set_focus(true).await;},onclick:move|_|opened.set(false),Icon{name:"close"}}}
+    if update_first {UpdateSettings{}}
     RelayStatus{}
     RelaySetup{}
     for (i,(name,value)) in rows.into_iter().enumerate(){
@@ -234,7 +238,7 @@ pub fn Settings(
     button{class:"prefRow",role:"switch",aria_checked:value,disabled:saving()||(i>0&&i<4&&!p.notifications.enabled)||(i==6&&!p.startup.enabled),onclick:move|_|change.call(i),span{"{name}"}span{class:"switchTrack"}}
     if i==4{small{"Giữ model và effort của phiên. Không tự tiếp tục khi bạn chủ động dừng."}}
     }
-    UpdateSettings{}
+    if !update_first {UpdateSettings{}}
     if !health().is_empty(){p{role:"status","{health}"}}
     if !failure().is_empty(){p{role:"alert","{failure}"}}
     }
@@ -262,18 +266,36 @@ fn RelayStatus() -> Element {
     });
     rsx! {small{role:"status","{summary}"}}
 }
+#[derive(Clone, Copy)]
+struct RelayProgress {
+    busy: Signal<bool>,
+    note: Signal<String>,
+    #[cfg(windows)]
+    state: Signal<Option<crate::relay_setup::Mode>>,
+}
+
+pub fn use_relay_progress() {
+    use_context_provider(|| RelayProgress {
+        busy: Signal::new(false),
+        note: Signal::new(String::new()),
+        #[cfg(windows)]
+        state: Signal::new(None),
+    });
+}
+
 #[component]
 fn RelaySetup() -> Element {
+    let progress = use_context::<RelayProgress>();
+    let mut busy = progress.busy;
+    let mut note = progress.note;
     #[cfg(target_os = "macos")]
     {
-        let mut busy = use_signal(|| false);
-        let mut note = use_signal(String::new);
         return rsx! {
             button{class:"prefRow",disabled:busy()||sandbox(),onclick:move|_|{
                 if busy() || sandbox(){return;}
                 busy.set(true);
                 note.set("Đang xác minh chữ ký Codex…".into());
-                spawn(async move{
+                dioxus::dioxus_core::spawn_forever(async move{
                     let result=tokio::task::spawn_blocking(crate::mac_setup::open_desktop).await;
                     note.set(match result {
                         Ok(Ok(()))=>"Đã kết nối với Codex trên máy Mac.".into(),
@@ -294,13 +316,12 @@ fn RelaySetup() -> Element {
     #[cfg(windows)]
     {
         use crate::relay_setup::{self, Mode};
-        let mut state = use_signal(|| None::<Mode>);
-        let mut note = use_signal(String::new);
-        let mut busy = use_signal(|| false);
+        let mut state = progress.state;
         use_future(move || async move {
-            if sandbox() {
+            if sandbox() || *busy.peek() {
                 return;
             }
+            state.set(None);
             match tokio::task::spawn_blocking(relay_setup::inspect).await {
                 Ok(Ok(mode)) => state.set(Some(mode)),
                 Ok(Err(e)) => note.set(e),
@@ -313,7 +334,7 @@ fn RelaySetup() -> Element {
             }
             busy.set(true);
             note.set("Đang xác minh kết nối…".into());
-            spawn(async move {
+            dioxus::dioxus_core::spawn_forever(async move {
                 match tokio::task::spawn_blocking(move || relay_setup::apply(mode)).await {
                     Ok(Ok(msg)) => {
                         state.set(Some(if mode == Mode::Restore {
@@ -350,72 +371,68 @@ fn RelaySetup() -> Element {
 }
 #[component]
 fn UpdateSettings() -> Element {
-    let mut busy = use_signal(|| false);
-    let mut message = use_signal(String::new);
-    let checks = use_context::<Signal<crate::updates::CheckState>>();
-    let mut verified = use_signal(|| None::<crate::updates::VerifiedPackage>);
-    let mut package_version = use_signal(|| None::<String>);
-    use_effect(move || {
-        let version = checks().available.map(|update| update.version);
-        if *package_version.peek() != version {
-            verified.set(None);
-            message.set(String::new());
-            package_version.set(version);
-        }
-    });
+    let mut checks = use_context::<Signal<crate::updates::CheckState>>();
     let sandbox = sandbox();
     let current = env!("CARGO_PKG_VERSION");
+    let state = checks();
     let check = move |_| {
-        if busy() || checks.peek().busy || sandbox {
+        if checks.peek().busy || sandbox {
             return;
         }
-        verified.set(None);
-        message.set(String::new());
+        dioxus::dioxus_core::spawn_forever(crate::updates::refresh(checks));
+    };
+    let transfer = move |_| {
+        if checks.peek().busy || sandbox {return}
+        let Some(update) = checks.peek().available.clone() else {return};
+        let package = checks.peek().verified.clone();
+        let opening = package.is_some();
+        {
+            let mut s = checks.write();
+            s.busy = true;
+            s.message = if opening {"Đang xác minh trước khi mở…"} else {"Đang tải và xác minh gói cập nhật…"}.into();
+        }
+        // The settings sheet may disappear while curl is still writing.
         dioxus::dioxus_core::spawn_forever(async move {
-            crate::updates::refresh(checks).await;
+            let result = tokio::task::spawn_blocking(move || {
+                if let Some(package) = package {
+                    crate::updates::open_verified(&package)?;
+                    Ok(package)
+                } else {
+                    let root = relay::base()?.join("rust-preview");
+                    crate::updates::stage(&update, &root)
+                }
+            }).await;
+            let mut s = checks.write();
+            match result {
+                Ok(Ok(package)) => {
+                    s.verified = Some(package);
+                    s.message = if opening {"Đã yêu cầu mở gói cập nhật."} else {"Đã tải và xác minh gói cập nhật."}.into();
+                }
+                failure => {
+                    s.verified = None;
+                    s.message = match failure {
+                        Ok(Err(e)) => e,
+                        _ => "Không thể xử lý gói cập nhật. Hãy thử lại.".into(),
+                    };
+                }
+            }
+            s.busy = false;
         });
     };
     rsx! {
         div{class:"prefGroup","Cập nhật Cockdex"}
         small{"Phiên bản hiện tại: {current}"}
         small{"Tự kiểm tra sau khi khởi động và mỗi 6 giờ. Chỉ tải gói khi bạn chọn."}
-        button{class:"prefRow",disabled:busy()||checks().busy||sandbox,onclick:check,span{"Kiểm tra cập nhật"}Icon{name:"find"}}
+        button{class:"prefRow",disabled:state.busy||sandbox,onclick:check,span{"Kiểm tra cập nhật"}Icon{name:"find"}}
         if sandbox{small{"Chế độ kiểm thử không tải hoặc mở gói cập nhật."}}
-        if message().is_empty(){p{role:"status","{checks().message}"}}else{p{role:"status","{message}"}}
-        if let Some(update)=checks().available{
+        p{role:"status","{state.message}"}
+        if let Some(update)=state.available{
             small{"Cockdex {update.version}"}
             small{style:"display:block;overflow-wrap:anywhere","{update.release_url}"}
-            if verified().is_none(){
-                button{class:"prefRow",disabled:busy()||sandbox,onclick:move |_|{
-                    if busy()||sandbox{return}
-                    let update=update.clone();busy.set(true);message.set("Đang tải và xác minh gói cập nhật…".into());
-                    spawn(async move{
-                        let result=tokio::task::spawn_blocking(move||{
-                            let root=relay::base()?.join("rust-preview");crate::updates::stage(&update,&root)
-                        }).await;
-                        match result{
-                            Ok(Ok(package))=>{verified.set(Some(package));message.set("Đã tải và xác minh. Mở gói khi bạn sẵn sàng cập nhật Cockdex.".into())},
-                            Ok(Err(e))=>message.set(e),
-                            Err(_)=>message.set("Không tải được gói cập nhật.".into()),
-                        }
-                        busy.set(false);
-                    });
-                },span{"Tải gói cập nhật"}Icon{name:"down"}}
+            button{class:"prefRow",disabled:state.busy||sandbox,onclick:transfer,
+                if state.verified.is_some(){span{"Mở gói đã xác minh"}Icon{name:"expand"}}
+                else{span{"Tải gói cập nhật"}Icon{name:"down"}}
             }
-        }
-        if let Some(package)=verified(){
-            button{class:"prefRow",disabled:busy()||sandbox,onclick:move |_|{
-                if busy()||sandbox{return}
-                let package=package.clone();busy.set(true);
-                spawn(async move{
-                    match tokio::task::spawn_blocking(move||crate::updates::open_verified(&package)).await{
-                        Ok(Ok(()))=>message.set("Đã yêu cầu mở gói cập nhật. Cockdex đang chạy vẫn được giữ nguyên.".into()),
-                        Ok(Err(e))=>message.set(e),
-                        Err(_)=>message.set("Chưa mở được gói cập nhật.".into()),
-                    }
-                    busy.set(false);
-                });
-            },span{"Mở gói đã xác minh"}Icon{name:"expand"}}
         }
     }
 }
