@@ -1,6 +1,6 @@
 # Cockdex
 
-**[Tải bản thử nghiệm 0.2.0](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.0)** · [Mã nguồn Rust và hướng dẫn](rust-preview/README.md) · [Kết quả kiểm thử](rust-preview/QA-20261216.md)
+**[Tải bản thử nghiệm 0.2.1](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.1)** · [Mã nguồn Rust và hướng dẫn](rust-preview/README.md) · [Kết quả kiểm thử](rust-preview/QA-20261216.md)
 
 Bản thử nghiệm có gói Windows x64, macOS Apple Silicon và Android. APK phát hành cài đè Cockdex trên Android và cần ghép nối lại. Nếu muốn tiếp tục dùng bản ổn định, hãy chọn bản phát hành không có nhãn Pre-release.
 

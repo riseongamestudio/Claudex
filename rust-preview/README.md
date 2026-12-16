@@ -1,6 +1,6 @@
 # Cockdex Rust Preview · Windows, macOS và Android
 
-[Bản thử nghiệm 0.2.0](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.0) dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trên macOS, Tokio và SQLite. Windows chạy từ thư mục giải nén. Chỉ bật một bộ tự thử lại cho mỗi phiên và kiểm tra thiết lập relay trước khi chuyển hẳn. APK phát hành dùng cùng ID với bản ổn định và cần ghép nối lại. Bản debug có ID riêng. Cần relay Cockdex đang chạy để điều khiển chat. Khi mất relay, lịch sử trên máy vẫn đọc được.
+[Bản thử nghiệm 0.2.1](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.1) dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trên macOS, Tokio và SQLite. Windows chạy từ thư mục giải nén. Chỉ bật một bộ tự thử lại cho mỗi phiên và kiểm tra thiết lập relay trước khi chuyển hẳn. APK phát hành dùng cùng ID với bản ổn định và cần ghép nối lại. Bản debug có ID riêng. Cần relay Cockdex đang chạy để điều khiển chat. Khi mất relay, lịch sử trên máy vẫn đọc được.
 
 ## Dùng thử
 
@@ -20,11 +20,11 @@ Mở mục ghép nối trên máy tính, chọn giao diện mạng riêng và b�
 
 LAN sử dụng Noise với khóa ghép riêng. Chế độ Internet tùy chọn sử dụng [PeerLink](https://github.com/riseongamestudio/PeerLink) qua Iroh và định danh riêng cho Cockdex. Bật chế độ này trên máy tính và dùng địa chỉ `auto` trên điện thoại. Dịch vụ tìm đường và chuyển tiếp công cộng có thể thấy địa chỉ mạng và định danh kết nối. Tốc độ thực tế thay đổi theo đường truyền. Không cần VPN hệ thống.
 
-### Relay macOS trên nhánh phát triển
+### Relay macOS
 
 Trong Cài đặt, chọn **Mở Codex kèm relay** khi Codex đã thoát. Cockdex kiểm tra chữ ký ứng dụng và chương trình Codex đi kèm trong thư mục Applications, sau đó đề nghị macOS mở ứng dụng ở nền. Đường dẫn relay chỉ áp dụng cho lần mở này. Khởi động Codex trực tiếp từ Finder sẽ dùng cấu hình thông thường. Nút này không thoát Codex, không đặt biến môi trường toàn máy và không lưu thông tin tài khoản.
 
-Chỉ khi Codex Desktop trực tiếp khởi chạy relay cho app-server qua stdio thì relay mới có thể đăng ký kết nối. Cockdex đợi phản hồi xác nhận, tối đa khoảng 25 giây. Cơ chế khởi chạy này chưa được kiểm tra với một phiên Desktop tương tác trên Mac và chưa có trong ZIP 0.2.0.
+Chỉ khi Codex Desktop trực tiếp khởi chạy relay cho app-server qua stdio thì relay mới có thể đăng ký kết nối. Cockdex đợi phản hồi xác nhận, tối đa khoảng 25 giây. Cơ chế khởi chạy này chưa được kiểm tra với một phiên Desktop tương tác trên Mac khi phát hành ZIP 0.2.1.
 
 ## Build và kiểm thử
 
