@@ -8,8 +8,8 @@ contact GitHub, sign, install, upload, or publish anything. Output matches
 
 Use a stable shared `X.Y.Z` version; Android only checks stable GitHub releases.
 The version must match `Cargo.toml`, every macOS bundle plist and the APK's
-compiled manifest. The current source Cargo/macOS package version is **0.1.0**;
-the default Android build is **0.1.0-preview**, package
+compiled manifest. The current source Cargo/macOS package version is **0.2.0**;
+the default Android build is **0.2.0-preview**, package
 `com.riseon.cockdex.rust`, signed with the debug key. That default APK is **not**
 eligible. `android/build.py --release` produces `Cockdex-android.apk` with
 package `com.riseon.cockdex`, explicit version/code and production signing.
@@ -17,7 +17,7 @@ package `com.riseon.cockdex`, explicit version/code and production signing.
 Example (PowerShell; use actual paths and your approved certificate digest):
 
 ```powershell
-python -B package-update-manifest.py --version 0.1.0 `
+python -B package-update-manifest.py --version 0.2.0 `
   --package windows-x64=target/packages/Cockdex-windows-x64.zip `
   --windows-exe target/release/cockdex-preview.exe `
   --package android=android/out/Cockdex-android.apk `
@@ -34,7 +34,7 @@ Filenames must exactly match the existing packaging scripts/updaters. Missing
 platforms are simply unavailable in that release. Add macOS assets via e.g.
 `--package macos-arm64=staging/Cockdex-macos-arm64.zip`.
 
-Windows packaging contains no embedded package-version receipt: this tool checks
+Windows packaging embeds file and product versions. This tool checks both,
 the Cargo source version and byte-compares the ZIP's PE to the explicitly supplied
 release executable and its companion `cockdex-desktop-relay.exe` from the same target directory. It cannot prove that executable was compiled from current
 Cargo source; keep the release build/provenance receipt alongside it. macOS CPU

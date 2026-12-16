@@ -49,6 +49,15 @@ def desktop(path, target, version, windows_exe):
             if not relay.is_file() or archive.read('desktop-relay/CodexDesktopRelay.exe') != relay.read_bytes():
                 raise ValueError('Windows relay does not match the companion release build')
             binary = archive.read('Cockdex.exe')
+            # The product version string table is emitted by build.rs, not the ZIP name.
+            for field in ('ProductVersion', 'FileVersion'):
+                key = (field + '\0').encode('utf-16le')
+                at = binary.find(key)
+                if at < 0 or binary.find(key, at + len(key)) >= 0:
+                    raise ValueError('Missing or duplicate Cockdex version resource')
+                value = (at + len(key) + 3) & ~3
+                if not binary.startswith((version + '\0').encode('utf-16le'), value):
+                    raise ValueError('Cockdex.exe version differs from manifest')
             pe = int.from_bytes(binary[60:64], 'little') if len(binary) >= 64 else -1
             if (binary[:2] != b'MZ' or pe < 64 or pe + 6 > len(binary)
                     or binary[pe:pe + 4] != b'PE\0\0'

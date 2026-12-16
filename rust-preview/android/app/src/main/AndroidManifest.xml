@@ -11,7 +11,7 @@
  <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
  <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
  <uses-feature android:name="android.hardware.camera.any" android:required="false"/>
- <application android:allowBackup="false" android:label="Cockdex" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
+ <application android:icon="@mipmap/ic_cockdex" android:roundIcon="@mipmap/ic_cockdex" android:allowBackup="false" android:label="Cockdex" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
  <provider android:name=".Gallery$CaptureProvider" android:authorities="com.riseon.cockdex.rust.gallery" android:exported="false" android:grantUriPermissions="true"/>
  <provider android:name=".NoticeSounds" android:authorities="com.riseon.cockdex.rust.sounds" android:exported="true" android:grantUriPermissions="true"/>
  <activity android:name=".QrScannerActivity" android:exported="false" android:screenOrientation="portrait"/>

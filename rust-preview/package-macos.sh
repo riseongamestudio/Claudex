@@ -20,7 +20,9 @@ chmod 755 "$app/Contents/MacOS/Cockdex" "$app/Contents/Helpers/CodexDesktopRelay
 codesign --force --sign - "$app/Contents/Helpers/CodexDesktopRelay"
 codesign --verify --strict "$app/Contents/Helpers/CodexDesktopRelay"
 cp ../LICENSE "$app/Contents/Resources/LICENSE.txt"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+version="$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)"
+printf '%s\n' "$version" | grep -Eq '^[0-9]+[.][0-9]+[.][0-9]+$' || exit 1
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -28,8 +30,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>Cockdex</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIdentifier</key><string>com.riseon.cockdex.rust</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
 <key>CFBundleExecutable</key><string>Cockdex</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Ghép nối với điện thoại của bạn trên mạng nội bộ.</string>

@@ -22,10 +22,10 @@ Set `COCKDEX_ANDROID_KS_PASS` and `COCKDEX_ANDROID_KEY_PASS` privately in the
 build environment, then use:
 
 ```powershell
-python android/build.py --release --version-code 123 --version-name 0.1.23 --keystore C:/private/cockdex-upload.jks --key-alias cockdex-upload
+python android/build.py --release --version-code 30 --version-name 0.2.0 --keystore C:/private/cockdex-upload.jks --key-alias cockdex-upload
 ```
 
-The version numbers above are examples: choose the real release version and a
+The version name must match the application Cargo.toml. Choose a
 monotonically increasing Android version code after checking published releases.
 Release mode requires all four arguments plus both password environment values;
 it refuses the default Android debug keystore/alias. Passwords are passed through

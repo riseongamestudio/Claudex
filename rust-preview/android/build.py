@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import urllib.request
 import zipfile
 
@@ -95,6 +96,9 @@ def package_manifest(src, out, release):
 
 def main(argv=None):
     args = parse_args(argv)
+    version = tomllib.loads((ROOT.parent / 'Cargo.toml').read_text('utf-8'))['package']['version']
+    if args.release and args.version_name != version:
+        raise ValueError('Android release version must match Cockdex desktop')
     out = ROOT / 'out'
     sdk = Path(os.environ.get('ANDROID_HOME') or Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk')
     jdk = Path(os.environ.get('JAVA_HOME') or Path(os.environ['ProgramFiles']) / 'Android/Android Studio/jbr') / 'bin'
@@ -112,8 +116,9 @@ def main(argv=None):
         os.pathsep.join(map(str, [api, zxing])), '-d', classes, *list((src / 'java').rglob('*.java')))
     run(jdk / 'java.exe', '-Xmx512m', '-cp', bt / 'lib/d8.jar', 'com.android.tools.r8.D8',
         '--lib', api, '--min-api', '26', '--output', out, zxing, *classes.rglob('*.class'))
+    run(bt / 'aapt2.exe', 'compile', '--dir', src / 'res', '-o', out / 'compiled-res.zip')
     run(bt / 'aapt2.exe', 'link', '-I', api, '--manifest', package_manifest(src / 'AndroidManifest.xml', out, args.release), '-A', src / 'assets',
-        '--version-code', str(args.version_code or 1), '--version-name', args.version_name or '0.1.0-preview',
+        '--version-code', str(args.version_code or 1), '--version-name', args.version_name or version+'-preview', out / 'compiled-res.zip',
         '-o', out / 'unsigned.apk')
     with zipfile.ZipFile(out / 'unsigned.apk', 'a', compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(out / 'classes.dex', 'classes.dex')
