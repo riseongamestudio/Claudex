@@ -179,6 +179,10 @@ pub fn check(current: &str) -> Result<Status> {
     let mut releases: Vec<Release> =
         serde_json::from_slice(&fetch(API, 4 * 1024 * 1024, deadline)?)
             .map_err(|_| "Phản hồi GitHub không hợp lệ")?;
+    // The shipped APK, PE and plist have numeric versions even for GitHub
+    // prereleases. Unknown builds stay on the stable channel.
+    let preview = !version.pre.is_empty() || releases.iter().any(|r|
+        !r.draft && r.prerelease && r.tag_name.strip_prefix('v') == Some(current));
     releases.sort_by(|a, b| {
         b.tag_name
             .strip_prefix('v')
@@ -188,13 +192,13 @@ pub fn check(current: &str) -> Result<Status> {
     let mut available: Option<Update> = None;
     let mut manifests = 0;
     for release in releases {
-        if release.draft || release.prerelease && version.pre.is_empty() {
+        if release.draft || release.prerelease && !preview {
             continue;
         }
         let Some(next) = release.tag_name.strip_prefix('v').and_then(Version::parse) else {
             continue;
         };
-        if next <= version {
+        if next <= version || (!preview && !next.pre.is_empty()) {
             continue;
         }
         let Some(manifest) = release.assets.iter().find(|a| a.name == MANIFEST) else {
@@ -218,12 +222,12 @@ pub fn check(current: &str) -> Result<Status> {
             break;
         }
     }
+    let channel = if preview { "thử nghiệm" } else { "ổn định" };
     let message = if available.is_some() {
-        "Có bản Cockdex mới"
+        format!("Có bản Cockdex mới · Kênh {channel}")
     } else {
-        "Chưa có bản cập nhật Cockdex cho nền tảng này"
-    }
-    .into();
+        format!("Chưa có bản mới cho nền tảng này · Kênh {channel}")
+    };
     Ok(Status {
         current: current.into(),
         available,

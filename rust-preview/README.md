@@ -12,6 +12,8 @@ Mở Cockdex.exe từ ZIP đã giải nén hoặc Cockdex.app trên macOS. Lần
 - Chat hiển thị Markdown, bảng và diff. Các thao tác liên tiếp có thể thu gọn. Kết quả công cụ được tìm khi mở theo mã gọi trong 64 MiB sau thao tác. Ảnh từ lịch sử chỉ lấy dữ liệu nhúng hợp lệ. Không tải ảnh từ địa chỉ bên ngoài.
 - Bản nháp nằm trong RAM theo từng phiên. Biên nhận trong %USERPROFILE%\.cockdex\rust-preview\operations.sqlite chỉ lưu mã thao tác, đích, loại, thời điểm và trạng thái. Sau khi mất phản hồi, kiểm tra trong Codex rồi mới xác nhận đã kiểm tra. Không tự phát lại.
 
+Từ 0.2.2, nếu phiên bản đã cài được đánh dấu thử nghiệm trên GitHub, ứng dụng nhận cả bản thử nghiệm mới và bản ổn định mới. Bản ổn định chỉ nhận bản ổn định. Với 0.2.0 và 0.2.1, hãy tải thủ công bản thử nghiệm mới từ GitHub Releases. Lệnh `--check-updates` chỉ kiểm tra và in kết quả.
+
 Ứng dụng tìm bản cập nhật sau khi mở 15 giây và mỗi 6 giờ, chỉ tải ZIP khi bạn chọn. Trong Cài đặt, trạng thái kết nối với Codex Desktop tự cập nhật sau mỗi 10 giây. Có thể kiểm tra từ dòng lệnh bằng `Cockdex.exe --relay-status`. Khi kết nối hỏng trước lúc gửi, bộ phục hồi kiểm tra lại đúng lượt lỗi trước khi thử tiếp. Sau khi bắt đầu gửi, nếu phản hồi bị cắt hoặc mất, ứng dụng giữ biên nhận chưa rõ kết quả và không tự gửi trùng.
 
 ## Ghép nối và dữ liệu

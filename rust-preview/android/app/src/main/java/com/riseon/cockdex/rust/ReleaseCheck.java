@@ -61,11 +61,44 @@ final class ReleaseCheck {
   }
   return current.contains("-");
  }
- static String find(String current)throws Exception{Update update=findUpdate(current);return update==null?null:update.url;}
- static Update findUpdate(String current)throws Exception{
-  JSONObject r=new JSONObject(new String(get("https://api.github.com/repos/"+REPO+"/releases/latest",2097152),"UTF-8"));
+ static final class Result {
+  final boolean preview;
+  final Update update;
+  Result(boolean preview,Update update){this.preview=preview;this.update=update;}
+ }
+ static Result check(String current)throws Exception{
+  byte[] payload=get("https://api.github.com/repos/"+REPO+"/releases?per_page=100",4194304);
+  return select(current,new JSONArray(new String(payload,"UTF-8")));
+ }
+ static Result select(String current,JSONArray releases)throws Exception{
+  boolean preview=current.contains("-");
+  java.util.ArrayList<JSONObject> candidates=new java.util.ArrayList<>();
+  for(int i=0;i<releases.length();i++){
+   JSONObject r=releases.getJSONObject(i);
+   if(r.getBoolean("draft"))continue;
+   String tag=r.getString("tag_name");
+   if(!tag.matches("v[0-9]{1,8}\\.[0-9]{1,8}\\.[0-9]{1,8}"))continue;
+   if(tag.equals("v"+current)&&r.getBoolean("prerelease"))preview=true;
+   if(!newer(tag.substring(1),current))continue;
+   int index=0;
+   while(index<candidates.size()&&!newer(tag.substring(1),candidates.get(index).getString("tag_name").substring(1)))index++;
+   candidates.add(index,r);
+  }
+  int manifests=0;
+  for(JSONObject r:candidates){
+   if(!preview&&r.getBoolean("prerelease"))continue;
+   JSONArray assets=r.getJSONArray("assets");
+   boolean hasManifest=false;
+   for(int i=0;i<assets.length();i++)if("Cockdex-update.json".equals(assets.getJSONObject(i).optString("name")))hasManifest=true;
+   if(!hasManifest)continue;
+   if(++manifests>8)throw new IOException("Too many incompatible releases");
+   Update update=readRelease(r);
+   if(update!=null)return new Result(preview,update);
+  }
+  return new Result(preview,null);
+ }
+ private static Update readRelease(JSONObject r)throws Exception{
   String tag=r.getString("tag_name");
-  if(r.getBoolean("draft")||r.getBoolean("prerelease")||!tag.matches("v[0-9]{1,8}\\.[0-9]{1,8}\\.[0-9]{1,8}")||!newer(tag.substring(1),current))return null;
   String base="https://github.com/"+REPO+"/releases/download/"+tag+"/";
   JSONArray assets=r.getJSONArray("assets");JSONObject manifest=null,apk=null;
   for(int i=0;i<assets.length();i++){

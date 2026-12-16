@@ -28,6 +28,11 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
  private String pendingQrPayload="";
  private MobileNotifications notifications;
  private AppUpdate updates;
+ private final Runnable updateTick=new Runnable(){
+  @Override public void run(){
+   if(resumed&&view!=null&&updates!=null&&!isDestroyed())view.postDelayed(this,updates.nextCheckDelay());
+  }
+ };
  private android.app.AlertDialog updateDialog;
  private final ExecutorService queue=Executors.newFixedThreadPool(3);
  private volatile String host="",credential="";
@@ -203,8 +208,12 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   if(resumed&&view!=null&&!isFinishing()&&!isDestroyed())
    view.evaluateJavascript("window.routeChanged?.()",null);
  }
- @Override protected void onResume(){super.onResume();resumed=true;if(updates!=null)updates.attach(this);NetworkChanges.refresh();if(notifications!=null)notifications.start(this);BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
- @Override protected void onPause(){resumed=false;if(notifications!=null&&!isInPictureInPictureMode())notifications.stop(this);super.onPause();}
+ @Override protected void onResume(){super.onResume();resumed=true;if(updates!=null)updates.attach(this);
+  if(view!=null&&"com.riseon.cockdex".equals(getPackageName())){
+   view.removeCallbacks(updateTick);view.postDelayed(updateTick,15000);
+  }
+  NetworkChanges.refresh();if(notifications!=null)notifications.start(this);BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
+ @Override protected void onPause(){resumed=false;if(view!=null)view.removeCallbacks(updateTick);if(notifications!=null&&!isInPictureInPictureMode())notifications.stop(this);super.onPause();}
  private void refreshNotificationSettings(){if(view!=null)view.evaluateJavascript("window.refreshPhoneNotificationSettings&&window.refreshPhoneNotificationSettings()",null);}
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);

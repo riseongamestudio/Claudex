@@ -61,15 +61,29 @@ final class AppUpdate {
  boolean isBusy(){return busy.get()||installerOpen;}
  boolean isReady(){return ready;}
  String version(){ReleaseCheck.Update selected=candidate;return selected==null?"":selected.version;}
+ private volatile long lastCheck;
+ long nextCheckDelay(){
+  final long interval=6L*60*60*1000;
+  long elapsed=android.os.SystemClock.elapsedRealtime();
+  if(lastCheck>0&&elapsed-lastCheck<interval)return interval-(elapsed-lastCheck);
+  if(isBusy()||ready)return 60000;
+  check();
+  return interval;
+ }
  void check(){
   if(installerOpen)return;
   if(!busy.compareAndSet(false,true))return;
+  lastCheck=android.os.SystemClock.elapsedRealtime();
   status("checking","Đang kiểm tra bản cập nhật…");
   io.execute(()->{try{
    String current=context.getPackageManager().getPackageInfo(context.getPackageName(),0).versionName;
-   ReleaseCheck.Update found=ReleaseCheck.findUpdate(current);
+   if(!"com.riseon.cockdex".equals(context.getPackageName())){
+    status("idle","Bản kiểm thử riêng không cài đè được gói phát hành.");return;
+   }
+   ReleaseCheck.Result result=ReleaseCheck.check(current);
+   ReleaseCheck.Update found=result.update;
    ReleaseCheck.Update previous=candidate;
-   if(found==null){discard();status("idle","Chưa có bản Rust mới hơn • "+current);}
+   if(found==null){discard();status("idle","Chưa có bản mới · "+current+" · Kênh "+(result.preview?"thử nghiệm":"ổn định"));}
    else{
     if(previous==null||!previous.sha256.equals(found.sha256)){discard();}
     candidate=found;persist();

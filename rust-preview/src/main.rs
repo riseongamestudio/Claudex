@@ -41,6 +41,13 @@ fn main() {
         if quota_notify::run(flag == "--quota5-inspect").is_err() { std::process::exit(1); }
         return;
     }
+    if args.get(1).map(String::as_str) == Some("--check-updates") {
+        match updates::check(env!("CARGO_PKG_VERSION")) {
+            Ok(result) => println!("{}", serde_json::json!(result)),
+            Err(e) => { eprintln!("{e}"); std::process::exit(1); }
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--metrics-check") {
         let s = monitor::sample();
         println!(

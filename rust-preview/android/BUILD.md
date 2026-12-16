@@ -47,7 +47,7 @@ No legacy preferences or pairing secrets are imported.
 
 ## In-app updates
 
-The app checks stable GitHub release metadata and the Rust manifest. On user
+Production-signed builds check GitHub releases and the Rust manifest after 15 seconds in the foreground and every six hours while foregrounded. Installed tags marked as prereleases can discover newer previews as well as stable builds. Unknown numeric tags default to stable. The separate debug package cannot install a production update. On user
 request it downloads the APK into private storage, compares length and SHA-256,
 and checks the installed application ID, current signing certificates, advertised
 version and increasing version code. It checks the staged file again before
