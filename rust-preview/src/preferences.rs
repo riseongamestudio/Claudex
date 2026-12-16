@@ -264,7 +264,30 @@ fn RelayStatus() -> Element {
 }
 #[component]
 fn RelaySetup() -> Element {
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let mut busy = use_signal(|| false);
+        let mut note = use_signal(String::new);
+        return rsx! {
+            button{class:"prefRow",disabled:busy()||sandbox(),onclick:move|_|{
+                if busy() || sandbox(){return;}
+                busy.set(true);
+                note.set("Đang xác minh chữ ký Codex…".into());
+                spawn(async move{
+                    let result=tokio::task::spawn_blocking(crate::mac_setup::open_desktop).await;
+                    note.set(match result {
+                        Ok(Ok(()))=>"Đã kết nối với Codex trên máy Mac.".into(),
+                        Ok(Err(e))=>e.into(),
+                        Err(_)=>"Chưa xác nhận được kết nối.".into(),
+                    });
+                    busy.set(false);
+                });
+            },span{"Mở Codex kèm relay"} Icon{name:"chevron"}}
+            small{"Chỉ áp dụng cho lần mở này. Nếu Codex đang chạy, hãy thoát khi công việc đã lưu."}
+            if !note().is_empty(){small{role:"status","{note}"}}
+        };
+    }
+    #[cfg(not(any(windows,target_os="macos")))]
     {
         rsx! {}
     }

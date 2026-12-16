@@ -53,6 +53,13 @@ codesign --force --sign - "$app"
 codesign --verify --strict --verbose=2 "$app"
 mkdir -p "$stage/smoke-home/.codex"
 HOME="$stage/smoke-home" CODEX_HOME="$stage/smoke-home/.codex" COCKDEX_TEST_HOME="$stage/smoke-home" "$app/Contents/MacOS/Cockdex" --metrics-check
+if [ -d /Applications/ChatGPT.app ] || [ -d /Applications/Codex.app ]; then
+  if "$app/Contents/Helpers/CodexDesktopRelay" --check-desktop; then
+    HOME="$stage/smoke-home" CODEX_HOME="$stage/smoke-home/.codex" "$app/Contents/Helpers/CodexDesktopRelay" --version
+  else
+    echo "No verified local Codex bundle for optional relay check" >&2
+  fi
+fi
 out="$target_dir/Cockdex-macos-$arch.zip"
 ditto -c -k --keepParent "$app" "$stage/package.zip"
 mv "$stage/package.zip" "$out"

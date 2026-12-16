@@ -1,5 +1,7 @@
 #[cfg(windows)]
 mod compat;
+#[cfg(target_os = "macos")]
+mod mac;
 mod controls;
 mod http;
 mod messages;
@@ -333,6 +335,15 @@ fn run() -> io::Result<i32> {
         println!("schema, initialize, loaded list, sandbox readiness, SHA256 PASS");
         return Ok(0);
     }
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some("--check-desktop".as_ref()) {
+        let (bundle, _) = mac::installed()?;
+        println!("{}", bundle.display());
+        return Ok(0);
+    }
+    #[cfg(all(target_os = "macos",not(feature="fixture")))]
+    let plan = mac::launch()?;
+    #[cfg(any(not(target_os = "macos"),feature="fixture"))]
     let plan = registry::launch()?;
     let mut cmd = Command::new(&plan.engine);
     cmd.args(&plan.args);

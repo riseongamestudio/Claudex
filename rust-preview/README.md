@@ -6,7 +6,7 @@
 
 Mở Cockdex.exe từ ZIP đã giải nén hoặc Cockdex.app trên macOS. Lần đầu mở gói, bạn có thể dùng thiết lập mặc định gồm khởi động vào khay, thông báo và tự thử lại các lỗi mới. Chọn Để sau để giữ các mục đó tắt. Bản này gửi tin thật khi bấm gửi. Chạy với --demo để chỉ xem dữ liệu mẫu. Ô bên trái lọc tên, ô bên phải tìm tin nhắn trong phiên đang chọn. Bỏ trống ô tìm kiếm để quay lại soạn tin.
 
-- Tìm không dấu, không phân biệt hoa thường, hiện tiến độ và kết quả từng phần. Chọn “Xem trong hội thoại” để đọc phần dẫn đến tin đã chọn. Trang mới nhất cập nhật mỗi 6 giây.
+- Tìm không dấu, không phân biệt hoa thường, hiện tiến độ và kết quả từng phần. Chọn “Xem trong hội thoại” để đọc cả tin trước và sau kết quả. Trang mới nhất cập nhật mỗi 6 giây.
 - Tin nhắn, ảnh và tệp có thể gửi khi chat nghỉ hoặc đang chạy. Nút gửi chuyển thành dừng khi đang chạy và ô nhập trống. Chọn Goal để xem, tạm dừng hoặc tiếp tục goal hiện có. Gõ / để xem gợi ý lệnh trong ô soạn tin. Chọn model và effort theo danh sách do relay cung cấp.
 - Nút ảnh nhúng ảnh, nút tệp gửi đường dẫn cục bộ đến tệp gốc. Ctrl+V hỗ trợ tệp Explorer và bitmap Windows. Gỡ từng tệp hoặc bấm ảnh để phóng to. Không giới hạn số lượng theo bộ đếm. Relay giới hạn 2 MiB cho từng ảnh và 8 MiB cho cả yêu cầu. Ảnh lớn được thu nhỏ, ảnh chọn từ đĩa vượt tổng dung lượng có thể chuyển sang đường dẫn gốc. Đừng di chuyển tệp trước khi Codex đọc.
 - Chat hiển thị Markdown, bảng và diff. Các thao tác liên tiếp có thể thu gọn. Kết quả công cụ được tìm khi mở theo mã gọi trong 64 MiB sau thao tác. Ảnh từ lịch sử chỉ lấy dữ liệu nhúng hợp lệ. Không tải ảnh từ địa chỉ bên ngoài.
@@ -19,6 +19,12 @@ Mở Cockdex.exe từ ZIP đã giải nén hoặc Cockdex.app trên macOS. Lần
 Mở mục ghép nối trên máy tính, chọn giao diện mạng riêng và bật kết nối. Trên Android, nhập địa chỉ và mã ghép nối. Chỉ chia sẻ mã với thiết bị tin cậy. Điện thoại được ghép có quyền xem lịch sử và gửi thao tác tới Codex. Khi mất thiết bị, thu hồi mã trên máy tính rồi ghép lại. Không ghi mã vào log hoặc ảnh chụp lỗi.
 
 LAN sử dụng Noise với khóa ghép riêng. Chế độ Internet tùy chọn sử dụng [PeerLink](https://github.com/riseongamestudio/PeerLink) qua Iroh và định danh riêng cho Cockdex. Bật chế độ này trên máy tính và dùng địa chỉ `auto` trên điện thoại. Dịch vụ tìm đường và chuyển tiếp công cộng có thể thấy địa chỉ mạng và định danh kết nối. Tốc độ thực tế thay đổi theo đường truyền. Không cần VPN hệ thống.
+
+### Relay macOS trên nhánh phát triển
+
+Trong Cài đặt, chọn **Mở Codex kèm relay** khi Codex đã thoát. Cockdex kiểm tra chữ ký ứng dụng và chương trình Codex đi kèm trong thư mục Applications, sau đó đề nghị macOS mở ứng dụng ở nền. Đường dẫn relay chỉ áp dụng cho lần mở này. Khởi động Codex trực tiếp từ Finder sẽ dùng cấu hình thông thường. Nút này không thoát Codex, không đặt biến môi trường toàn máy và không lưu thông tin tài khoản.
+
+Chỉ khi Codex Desktop trực tiếp khởi chạy relay cho app-server qua stdio thì relay mới có thể đăng ký kết nối. Cockdex đợi phản hồi xác nhận, tối đa khoảng 25 giây. Cơ chế khởi chạy này chưa được kiểm tra với một phiên Desktop tương tác trên Mac và chưa có trong ZIP 0.2.0.
 
 ## Build và kiểm thử
 

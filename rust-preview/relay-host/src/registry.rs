@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(any(not(target_os = "macos"), feature="fixture"))]
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
@@ -31,6 +32,7 @@ fn read(path: &Path) -> io::Result<Value> {
     }
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
+#[cfg(any(not(target_os = "macos"), feature="fixture"))]
 pub fn launch() -> io::Result<Plan> {
     let home = std::env::home_dir().ok_or_else(deny)?;
     let base = home.join(".cockdex/desktop-relay");

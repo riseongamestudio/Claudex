@@ -5,6 +5,8 @@ mod attachments;
 mod composer;
 mod history;
 mod incoming;
+#[cfg(target_os = "macos")]
+mod mac_setup;
 mod markup;
 mod monitor;
 mod mobile_notices;
