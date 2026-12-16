@@ -193,6 +193,12 @@ def main(retained_device=None):
             ui.shot('01-list')
             ui.click('Android Fixture');ui.find('Fixture message 669');passed.append('open_history_latest')
             ui.shot('02-chat')
+            device.adb_run('reverse','--remove',f'tcp:{port}')
+            ui.find('Đang kết nối',timeout=25)
+            device.adb_run('reverse',f'tcp:{port}',f'tcp:{port}')
+            ui.find('fixture · High',timeout=25)
+            assert not any(n.get('resource-id')=='connection' for n in ui.snapshot().iter('node'))
+            passed.append('open_chat_lost_route_and_recovered')
             ui.click('Tìm kiếm');ui.fill(ui.find(kind='android.widget.EditText'),'needle_android_unique')
             ui.find('needle_android_unique');time.sleep(1)
             texts=' '.join(n.get('text','') for n in ui.snapshot().iter('node'))
@@ -210,8 +216,12 @@ def main(retained_device=None):
             payload=run/'qa_fixture.bin';payload.write_bytes(b'ANDROID_FIXTURE_FILE\n'*50000)
             device.adb_run('push',str(payload),'/sdcard/Download/qa_fixture.bin')
             ui.click('Đính kèm tệp')
-            ui.click('Show roots')
-            ui.click('Downloads')
+            ui.find('Show roots')
+            if not any(n.get('text')=='qa_fixture.bin' for n in ui.snapshot().iter('node')):
+                ui.click('Show roots')
+                ui.find('Open from')
+                ui.click('Downloads',kind='android.widget.TextView')
+            ui.find('qa_fixture.bin',kind='android.widget.TextView')
             ui.shot('04-native-picker')
             ui.click('qa_fixture.bin',kind='android.widget.TextView')
             ui.find('Bỏ tệp qa_fixture.bin');passed.append('native_document_picker_arbitrary_file')
@@ -223,7 +233,7 @@ def main(retained_device=None):
             assert not seen,'Android keyboard Enter unexpectedly dispatched a message'
             passed.append('keyboard_enter_inserts_newline_without_send')
             ui.shot('04-compose-keyboard')
-            device.adb_run('shell','input','keyevent','4')
+            assert 'mInputShown=true' in device.adb_run('shell','dumpsys','input_method')
             ui.click('Gửi tin nhắn')
             deadline=time.monotonic()+15
             while not seen and time.monotonic()<deadline: time.sleep(.2)
@@ -231,10 +241,16 @@ def main(retained_device=None):
             ui.find('ANDROID_QA_SEND');passed.append('send_once_real_pc_relay_receipt');ui.shot('04-sent')
             assert 'qa_fixture.bin' in log.read_text(encoding='utf8'),'Selected file omitted from send'
             passed.append('native_file_chunk_upload_and_exact_host_bytes')
+            ui.tap(ui.by_id('model'))
+            ui.click('Medium',kind='android.widget.ToggleButton')
+            ui.find('fixture · Medium',timeout=25)
+            ui.shot('04b-configured')
+            assert [v[1] for v in seen]==['/v1/message','configure']
+            passed.append('configure_while_active')
             # The fixture intentionally loses the response after recording one dispatch.
             ui.fill(ui.by_id('draft'),'lost');device.adb_run('shell','input','keyevent','4')
             ui.click('Gửi tin nhắn');ui.find('Kiểm tra biên nhận',timeout=30)
-            assert len(seen)==2,'Uncertain response unexpectedly retried'
+            assert len(seen)==3,'Uncertain response unexpectedly retried'
             passed.append('uncertain_response_blocks_replay');ui.shot('05-uncertain')
             # Process death/relaunch must decrypt saved pairing and reconnect.
             device.adb_run('shell','am','force-stop','com.riseon.cockdex.rust')
@@ -242,10 +258,10 @@ def main(retained_device=None):
             ui.find('Android Fixture');passed.append('keystore_reconnect_after_process_death');ui.shot('06-reconnected')
             ui.click('Android Fixture');ui.find('ANDROID_QA_SEND')
             ui.find('Kiểm tra biên nhận',timeout=20)
-            assert len(seen)==2,'Reconnect duplicated send'
+            assert len(seen)==3,'Reconnect duplicated send'
             with sqlite3.connect(fixture/'rust-preview/operations.sqlite') as ledger:
                 states=[r[0] for r in ledger.execute('SELECT state FROM ops ORDER BY rowid')]
-            assert states==['accepted','uncertain'],states
+            assert states==['accepted','accepted','uncertain'],states
             passed.append('reconnect_preserves_uncertain_uuid_and_no_duplicate_send')
             device.adb_run('shell','input','keyevent','4');ui.find('Android Fixture',kind='android.widget.Button');passed.append('native_back_chat_to_list')
             package='com.riseon.cockdex.rust'

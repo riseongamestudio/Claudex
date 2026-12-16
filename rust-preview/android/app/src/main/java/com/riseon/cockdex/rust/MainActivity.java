@@ -197,6 +197,10 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
  private void deliverQrPayload(){if(view==null||pendingQrPayload.isEmpty())return;final String payload=pendingQrPayload;view.evaluateJavascript("window.CockdexQr?(window.CockdexQr.scanned("+JSONObject.quote(payload)+"),true):false",result->{if("true".equals(result)&&pendingQrPayload.equals(payload))pendingQrPayload="";});}
  @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);openNoticeTarget();}
  private boolean resumed;
+ void routeChanged(){
+  if(resumed&&view!=null&&!isFinishing()&&!isDestroyed())
+   view.evaluateJavascript("window.routeChanged?.()",null);
+ }
  @Override protected void onResume(){super.onResume();resumed=true;if(updates!=null)updates.attach(this);NetworkChanges.refresh();if(notifications!=null)notifications.start(this);BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
  @Override protected void onPause(){resumed=false;if(notifications!=null&&!isInPictureInPictureMode())notifications.stop(this);super.onPause();}
  private void refreshNotificationSettings(){if(view!=null)view.evaluateJavascript("window.refreshPhoneNotificationSettings&&window.refreshPhoneNotificationSettings()",null);}

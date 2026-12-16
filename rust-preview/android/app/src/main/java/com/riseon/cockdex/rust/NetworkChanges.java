@@ -18,7 +18,9 @@ final class NetworkChanges {
  private static ConnectivityManager manager;
  private static ConnectivityManager.NetworkCallback callback;
  private static int generation;
- private static final Runnable notify=()->{if(callback!=null)try{MainActivity.networkChanged();}catch(UnsatisfiedLinkError ignored){}};
+ private static final Runnable notify=()->{if(callback==null)return;
+  try{MainActivity.networkChanged();}catch(UnsatisfiedLinkError ignored){}
+  for(Object owner:owners)if(owner instanceof MainActivity)((MainActivity)owner).routeChanged();};
  private NetworkChanges(){}
  // Both Android lifecycle owners call these methods on the main thread.
  static void start(Context context,Object owner){
