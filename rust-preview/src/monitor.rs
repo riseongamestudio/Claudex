@@ -30,6 +30,19 @@ pub(crate) fn valid(a: &Value, k: &str, now: i64) -> Option<f64> {
         .as_f64()
         .filter(|n| (0.0..=100.0).contains(n))
 }
+pub(crate) fn quota_state(a: &Value, now: i64) -> (Option<bool>, Option<f64>, Option<f64>, bool) {
+    let auth = a["auth_error"].as_bool().filter(|_| a["auth_checked_at"]
+        .as_i64().is_some_and(|t| (0..=1200).contains(&now.saturating_sub(t))));
+    let week = valid(a, "weekly", now);
+    let h = if a["hourly_window_present"] == false {
+        week.map(|v| v * 7.)
+    } else {
+        valid(a, "hourly", now)
+    };
+    let available = auth == Some(false) && h.is_some_and(|v| v > 0.)
+        && (week.is_some_and(|v| v > 0.) || a["weekly_window_present"] == false);
+    (auth, h, week, available)
+}
 fn totals(ids: &[String], meta: &Value, now: i64) -> (Stats, HashSet<String>) {
     let mut s = Stats::default();
     let mut eligible = HashSet::new();
@@ -41,33 +54,24 @@ fn totals(ids: &[String], meta: &Value, now: i64) -> (Stats, HashSet<String>) {
         {
             s.waiting += 1;
         }
-        let known = a["auth_checked_at"]
-            .as_i64()
-            .is_some_and(|t| (0..=1200).contains(&(now - t)));
-        let auth = a["auth_error"].as_bool().filter(|_| known);
+        let (auth, h, week, available) = quota_state(a, now);
         if let Some(b) = auth {
             *s.auth.get_or_insert(0) += b as usize
         } else {
             s.partial = true
         }
-        let week = valid(a, "weekly", now);
         if let Some(n) = week {
             *s.week.get_or_insert(0.) += n
         } else if a["weekly_window_present"] != false {
             s.partial = true
         }
-        let h = if a["hourly_window_present"] == false {
-            week.map(|v| v * 7.)
-        } else {
-            valid(a, "hourly", now)
-        };
         if let Some(v) = h {
             if auth == Some(true) || week == Some(0.) {
                 s.hours.get_or_insert(0.);
             } else if auth == Some(false) && (week.is_some() || a["weekly_window_present"] == false)
             {
                 *s.hours.get_or_insert(0.) += v;
-                if v > 0. {
+                if available {
                     eligible.insert(id.clone());
                 }
             } else {
@@ -84,49 +88,60 @@ pub(crate) fn ro(path: &Path) -> Option<Connection> {
     c.busy_timeout(Duration::from_millis(150)).ok()?;
     Some(c)
 }
+pub(crate) struct Recent {
+    pub last: bool,
+    pub expires: i64,
+    pub last_until: i64,
+    samples: Vec<f64>,
+}
+impl Recent {
+    pub fn speed(&mut self) -> Option<f64> {
+        if self.samples.len() < 3 { return None; }
+        median(&mut self.samples)
+    }
+}
+fn median(values: &mut [f64]) -> Option<f64> {
+    let n = values.len();
+    if n == 0 { return None; }
+    values.sort_unstable_by(f64::total_cmp);
+    Some((values[n / 2] + values[(n - 1) / 2]) / 2.)
+}
+pub(crate) fn recent(c: &Connection, now: i64) -> rusqlite::Result<HashMap<String, Recent>> {
+    let mut st = c.prepare("SELECT account_id,success=1 AND http_status BETWEEN 200 AND 299 AND coalesce(error_category,'')='',output_tokens,output_generation_ms,timestamp FROM request_logs WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp DESC,id DESC LIMIT 3000")?;
+    // Include the complete current second, including a write that woke the monitor.
+    let mut rows = st.query([(now - 300) * 1000, now * 1000 + 999])?;
+    let mut rates = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let Ok(id) = row.get::<_, String>(0) else { continue };
+        let ok = row.get::<_, bool>(1).unwrap_or(false);
+        let expires = row.get::<_, i64>(4)? / 1000 + 301;
+        let rate = rates.entry(id).or_insert_with(|| Recent {
+            last: ok, expires, last_until: expires, samples: vec![],
+        });
+        if rate.last && ok {
+            if let (Ok(n), Ok(t)) = (row.get::<_, f64>(2), row.get::<_, f64>(3)) {
+                if n >= 200. && t > 0. {
+                    rate.expires = rate.expires.min(expires);
+                    rate.samples.push(n * 1000. / t);
+                }
+            }
+        }
+    }
+    Ok(rates)
+}
+fn aggregate(rates: HashMap<String, Recent>, eligible: &HashSet<String>, expires: &mut i64) -> Option<f64> {
+    let mut all = Vec::new();
+    for (id, rate) in rates {
+        if eligible.contains(&id) && rate.samples.len() >= 3 {
+            *expires = (*expires).min(rate.expires);
+            all.extend(rate.samples);
+        }
+    }
+    median(&mut all)
+}
 #[cfg(test)]
 fn speed(c: &Connection, eligible: &HashSet<String>, now: i64) -> Option<f64> {
-    recent(c, eligible, now, &mut i64::MAX.clone())
-}
-fn recent(c: &Connection, eligible: &HashSet<String>, now: i64, expires: &mut i64) -> Option<f64> {
-    let mut st=c.prepare("SELECT account_id,success=1 AND http_status BETWEEN 200 AND 299 AND coalesce(error_category,'')='',output_tokens,output_generation_ms,timestamp FROM request_logs WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp DESC,id DESC LIMIT 3000").ok()?;
-    let mut rows = st.query([(now - 300) * 1000, now * 1000]).ok()?;
-    let mut rates = HashMap::<String, Vec<f64>>::new();
-    let mut blocked = HashSet::new();
-    while let Some(row) = rows.next().ok()? {
-        let Ok(id) = row.get::<_, String>(0) else {
-            continue;
-        };
-        if !eligible.contains(&id) || blocked.contains(&id) {
-            continue;
-        }
-        if let Ok(ms) = row.get::<_, i64>(4) {
-            *expires = (*expires).min(ms / 1000 + 301);
-        }
-        if !row.get::<_, bool>(1).unwrap_or(false) {
-            if !rates.contains_key(&id) {
-                blocked.insert(id);
-            }
-            continue;
-        }
-        let v = rates.entry(id).or_default();
-        if let (Ok(n), Ok(t)) = (row.get::<_, f64>(2), row.get::<_, f64>(3)) {
-            if n >= 200. && t > 0. {
-                v.push(n * 1000. / t)
-            }
-        }
-    }
-    let mut all: Vec<_> = rates
-        .into_values()
-        .filter(|v| v.len() >= 3)
-        .flatten()
-        .collect();
-    if all.is_empty() {
-        return None;
-    }
-    all.sort_unstable_by(f64::total_cmp);
-    let n = all.len();
-    Some((all[n / 2] + all[(n - 1) / 2]) / 2.)
+    aggregate(recent(c, now).unwrap(), eligible, &mut i64::MAX.clone())
 }
 fn ids(home: &Path) -> Option<Vec<String>> {
     let dir = home.join(".cockpit_tools");
@@ -253,8 +268,15 @@ impl Monitor {
             self.stats.speed = if self.eligible.is_empty() {
                 None
             } else {
-                ro(&home.join(".cockpit_tools/codex_local_access_logs.sqlite"))
-                    .and_then(|db| recent(&db, &self.eligible, now, &mut self.next_rate))
+                match ro(&home.join(".cockpit_tools/codex_local_access_logs.sqlite"))
+                    .and_then(|db| recent(&db, now).ok())
+                {
+                    Some(rates) => aggregate(rates, &self.eligible, &mut self.next_rate),
+                    None => {
+                        self.next_rate = now + 15;
+                        None
+                    }
+                }
             };
         }
         if flags & CHAT != 0 {
@@ -569,8 +591,9 @@ mod tests {
         }
         assert_eq!(speed(&c, &set, 1001), Some(50.));
         assert_eq!(speed(&c, &set, 1301), None);
-        c.execute_batch("insert into request_logs values(null,'a',0,504,'timeout',0,0,1002000)")
+        c.execute_batch("insert into request_logs values(null,'a',0,504,'timeout',0,0,1002999)")
             .unwrap();
-        assert_eq!(speed(&c, &set, 1003), None);
+        assert_eq!(speed(&c, &set, 1002), None);
+        assert!(!recent(&c, 1002).unwrap()["a"].last);
     }
 }

@@ -1,6 +1,6 @@
 use crate::{
     history::{self, Res},
-    monitor::{inputs, ro, valid},
+    monitor::{inputs, ro, valid, quota_state, recent},
     ui::Icon,
 };
 use dioxus::prelude::*;
@@ -16,6 +16,8 @@ struct Account {
     speed: Option<f64>,
     last: Option<bool>,
     refresh_at: Option<i64>,
+    auth_until: Option<i64>,
+    last_until: Option<i64>,
 }
 #[derive(Clone,serde::Serialize)]
 struct Log {
@@ -38,23 +40,38 @@ fn read_accounts(home: &std::path::Path, selected: Option<String>, now: i64) -> 
     let logs = ro(&dir.join("codex_local_access_logs.sqlite"));
     if let Some(id) = selected {
         let logs = logs.ok_or("Chưa có nhật ký yêu cầu")?;
-        let names: HashMap<_, _> = history::list(&history::home())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|c| (c.id, c.name))
-            .collect();
+        // Query only sources actually present in the last 100 requests. Do not
+        // enumerate rollouts or use a CLI prompt as a display name.
+        let state = ro(&history::home().join("state_5.sqlite"));
+        let mut lookup = state.as_ref().and_then(|db| db.prepare(
+            "SELECT CASE WHEN thread_source='subagent' THEN coalesce(nullif(agent_nickname,''),nullif(name,'')) WHEN source='vscode' THEN coalesce(nullif(name,''),nullif(substr(title,1,90),'')) ELSE nullif(name,'') END,thread_source,source FROM threads WHERE id=?"
+        ).ok());
+        let mut names = HashMap::<String, String>::new();
         let mut q=logs.prepare("SELECT r.timestamp,d.client_thread_id,r.model_id,r.http_status,r.success,r.error_category,r.latency_ms FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE r.account_id=? ORDER BY r.timestamp DESC,r.id DESC LIMIT 100").map_err(|e|e.to_string())?;
         let rows = q
             .query_map([id], |r| {
                 let t = r.get::<_, i64>(0)?;
                 let thread = r.get::<_, String>(1).unwrap_or_default();
-                let chat = names.get(&thread).cloned().unwrap_or_else(|| {
-                    if thread.is_empty() {
-                        "Chưa xác định phiên".into()
-                    } else {
-                        format!("Phiên {}", thread.chars().take(8).collect::<String>())
-                    }
-                });
+                let chat = names.entry(thread.clone()).or_insert_with(|| {
+                    if thread.trim().is_empty() { return "Chưa xác định phiên".into(); }
+                    let short: String = thread.chars().take(8).collect();
+                    lookup.as_mut().and_then(|q| q.query_row([&thread], |r| {
+                        let kind = r.get::<_, String>(1).unwrap_or_default();
+                        let origin = r.get::<_, String>(2).unwrap_or_default();
+                        let name = r.get::<_, String>(0).unwrap_or_default();
+                        let name = name.trim();
+                        let label = if kind == "subagent" { "Agent" }
+                            else if origin == "exec" || origin == "cli" { "CLI" }
+                            else { "Phiên" };
+                        Ok(if name.is_empty() || name == "/root" || name.starts_with("/root/") {
+                            format!("{label} {short}")
+                        } else if label == "Phiên" {
+                            name.to_string()
+                        } else {
+                            format!("{label} · {name}")
+                        })
+                    }).ok()).unwrap_or_else(|| format!("Phiên {short}"))
+                }).clone();
                 let time = chrono::DateTime::from_timestamp_millis(t)
                     .map(|t| {
                         t.with_timezone(&chrono::Local)
@@ -95,59 +112,25 @@ fn read_accounts(home: &std::path::Path, selected: Option<String>, now: i64) -> 
         .ok_or("Chưa tìm thấy tài khoản Cockpit trên máy này.")?;
     let data = inputs(home).unwrap_or_default();
     let meta = data.get("accounts").unwrap_or(&data);
-    let mut recent: HashMap<String, (bool, Vec<f64>, i64)> = HashMap::new();
-    if let Some(db) = logs {
-        let mut q=db.prepare("SELECT account_id, success=1 AND http_status BETWEEN 200 AND 299 AND coalesce(error_category,'')='',output_tokens,output_generation_ms,timestamp FROM request_logs WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp DESC,id DESC LIMIT 3000").map_err(|e|e.to_string())?;
-        let mut rows = q
-            .query([(now - 300) * 1000, now * 1000 + 999])
-            .map_err(|e| e.to_string())?;
-        while let Some(r) = rows.next().map_err(|e| e.to_string())? {
-            let Ok(id) = r.get::<_, String>(0) else {
-                continue;
-            };
-            let ok = r.get::<_, bool>(1).unwrap_or(false);
-            // The query includes the entire second at the five-minute boundary.
-            let expires = r.get::<_, i64>(4).unwrap_or_default() / 1000 + 301;
-            let x = recent.entry(id).or_insert_with(|| (ok, vec![], expires));
-            if x.0 && ok {
-                if let (Ok(n), Ok(ms)) = (r.get::<_, f64>(2), r.get::<_, f64>(3)) {
-                    if n >= 200. && ms > 0. {
-                        x.2 = x.2.min(expires);
-                        x.1.push(n * 1000. / ms)
-                    }
-                }
-            }
-        }
-    }
+    let mut recent = logs.as_ref().map(|db| recent(db, now)).transpose()
+        .map_err(|e| e.to_string())?.unwrap_or_default();
     let mut q=db.prepare("SELECT account_id,coalesce(nullif(email,''),name),plan_type FROM summaries GROUP BY account_id ORDER BY min(position)").map_err(|e|e.to_string())?;
     let rows = q
         .query_map([], |r| {
             let id = r.get::<_, String>(0)?;
             let a = &meta[&id];
-            let auth = a["auth_error"].as_bool().filter(|_| {
-                a["auth_checked_at"]
-                    .as_i64()
-                    .is_some_and(|s| (0..=1200).contains(&(now - s)))
-            });
+            let (auth, _, _, available) = quota_state(a, now);
+            let auth_until = a["auth_checked_at"].as_i64().and_then(|t| t.checked_add(1201));
+            let last_until = recent.get(&id).map(|v| v.last_until);
             let quota = ["hourly", "weekly"].map(|k| valid(a, k, now));
             let reset = ["hourly_reset_time", "weekly_reset_time"]
                 .map(|k| a[k].as_i64().filter(|t| *t > 0));
-            let last = recent.get(&id).map(|v| v.0);
+            let last = recent.get(&id).map(|v| v.last);
             let refresh_at = reset.into_iter().flatten()
-                .chain(a["auth_checked_at"].as_i64().and_then(|t| t.checked_add(1201)))
-                .chain(recent.get(&id).map(|v| v.2))
+                .chain(auth_until)
+                .chain(recent.get(&id).map(|v| v.expires))
                 .filter(|t| *t > now).min();
-            let speed = recent.get_mut(&id).and_then(|(ok, v, _)| {
-                if !*ok
-                    || auth != Some(false)
-                    || v.len() < 3
-                    || quota.iter().any(|n| n.is_none_or(|n| n <= 0.))
-                {
-                    return None;
-                }
-                v.sort_unstable_by(f64::total_cmp);
-                Some((v[v.len() / 2] + v[(v.len() - 1) / 2]) / 2.)
-            });
+            let speed = recent.get_mut(&id).filter(|_| available).and_then(|r| r.speed());
             Ok(Account {
                 id,
                 name: r.get(1).unwrap_or_else(|_| "Tài khoản".into()),
@@ -158,6 +141,8 @@ fn read_accounts(home: &std::path::Path, selected: Option<String>, now: i64) -> 
                 speed,
                 last,
                 refresh_at,
+                auth_until,
+                last_until,
             })
         })
         .map_err(|e| e.to_string())?
@@ -248,7 +233,7 @@ pub fn Accounts(mut open: Signal<bool>) -> Element {
     div{class:"prefShade",onclick:move|_|open.set(false),onkeydown:move|e|if e.key()==Key::Escape{if selected().is_some(){selected.set(None)}else{open.set(false)}},
     div{class:"prefDialog accounts",role:"dialog",aria_label:"Tài khoản",onclick:move|e|e.stop_propagation(),
     div{class:"prefHeader",if selected().is_some(){button{class:"icon",aria_label:"Quay lại",onclick:move|_|selected.set(None),Icon{name:"back"}}}strong{"{title}"}button{class:"icon",aria_label:"Đóng",onclick:move|_|open.set(false),Icon{name:"close"}}}
-    if selected().is_none(){div{class:"acctSort",select{aria_label:"Sắp xếp tài khoản",value:"{sort}",onchange:move|e|sort.set(e.value().parse().unwrap_or(0)),for(i,label)in ["Thứ tự Cockpit","Còn lại 5h","Còn lại tuần","Đặt lại 5h","Đặt lại tuần","Token/s"].iter().enumerate(){option{value:"{i}","{label}"}}}
+    if selected().is_none(){div{class:"acctSort",select{aria_label:"Sắp xếp tài khoản",value:"{sort}",onchange:move|e|{let col=e.value().parse().unwrap_or(0); sort.set(col); reverse.set(matches!(col,1|2|5))},for(i,label)in ["Thứ tự Cockpit","Còn lại 5h","Còn lại tuần","Đặt lại 5h","Đặt lại tuần","Token/s"].iter().enumerate(){option{value:"{i}","{label}"}}}
     button{aria_label:"Đảo thứ tự",onclick:move|_|reverse.toggle(),if reverse(){"↓"}else{"↑"}}}}
     div{class:"acctList",
     match view{
@@ -260,9 +245,9 @@ pub fn Accounts(mut open: Signal<bool>) -> Element {
     if rows.is_empty()&&logs.is_empty(){p{"Chưa có dữ liệu."}}
     for a in rows{
     button{class:"acct",key:"{a.id}",onclick:move|_|selected.set(Some((a.id.clone(),a.name.clone()))),
-    strong{"{a.name}"} small{"{a.plan}" if a.auth==Some(true){" · Lỗi xác thực"}else if a.auth.is_none(){" · Chưa xác minh"} if a.last==Some(false){" · Yêu cầu lỗi"} if let Some(v)=a.speed{" · {v:.1} token/s"}}
+    strong{"{a.name}"} small{"{a.plan}" if a.auth==Some(true)&&a.auth_until.is_some_and(|t|t>now()){" · Lỗi xác thực"}else if a.auth.is_none()||a.auth_until.is_some_and(|t|t<=now()){" · Chưa xác minh"} if a.last==Some(false)&&a.last_until.is_some_and(|t|t>now()){" · Yêu cầu lỗi"} if let Some(v)=a.speed.filter(|_|a.refresh_at.is_none_or(|t|t>now())){" · {v:.1} token/s"}}
     div{class:"acctQuotas",for(i,label)in ["5h","Tuần"].iter().enumerate(){div{
-    span{"{label} " if let Some(v)=a.quota[i]{"{v:.0}%"}else{"—"}}
+    span{"{label} " if let Some(v)=a.quota[i].filter(|_|a.reset[i].is_none_or(|t|t>now())){"{v:.0}%"}else{"—"}}
     small{{left(a.reset[i],now())}}
     }}}
     }

@@ -596,7 +596,7 @@ function accountSheet(id,name,restore=0){
   order.hidden=accountOrder===0;order.setAttribute('aria-pressed',String(accountReverse));
   if(!snapshot)return;
   const top=manual?0:rehydrate?restore:sheet.scrollTop;
-  const anchor=top>0&&id?[...body.children].find(n=>n.getBoundingClientRect().bottom>nav.getBoundingClientRect().bottom):null;
+  const anchor=top>0&&!rehydrate?[...body.children].find(n=>n.getBoundingClientRect().bottom>nav.getBoundingClientRect().bottom):null;
   const anchorY=anchor?.getBoundingClientRect().top;
   rehydrate=false;rows=[];body.replaceChildren();
   if(id){
@@ -609,7 +609,7 @@ function accountSheet(id,name,restore=0){
    if(!snapshot.accounts.length)body.append(el('p','Chưa có tài khoản.'));
    for(const a of [...snapshot.accounts].sort((a,b)=>rank(a)==null?Number(rank(b)!=null):rank(b)==null?-1:sign*(rank(a)-rank(b)))){
     const n=el('button','','accountRow'),head=el('span','','accountName'),state=el('small');
-    head.append(el('b',a.name),el('span','›'));n.append(head);
+    n.dataset.account=a.id;head.append(el('b',a.name),el('span','›'));n.append(head);
     const quota=['5 giờ','Tuần'].map(label=>{
      const cell=el('span','','accountQuota'),value=el('b'),clock=el('small');
      cell.append(el('small',label),value,clock);n.append(cell);return {value,clock}
@@ -621,7 +621,7 @@ function accountSheet(id,name,restore=0){
   }
   sheet.scrollTop=top;
   if(anchor){
-   const match=[...body.children].find(n=>n.textContent===anchor.textContent);
+   const match=[...body.children].find(n=>id?n.textContent===anchor.textContent:n.dataset.account===anchor.dataset.account);
    if(match)sheet.scrollTop+=match.getBoundingClientRect().top-anchorY
   }
  }
@@ -637,7 +637,8 @@ function accountSheet(id,name,restore=0){
     if(value.textContent!==valueText)value.textContent=valueText;
     if(clock.textContent!==clockText)clock.textContent=clockText
    });
-   const label=a.auth?'Lỗi xác thực':a.last===false?'Yêu cầu gần nhất lỗi':a.auth==null?'Chưa xác minh':!stale&&a.speed!=null&&(!a.refresh_at||time<a.refresh_at)&&status.hidden?num(a.speed)+' token/s':'Xem yêu cầu';
+   const auth=a.auth_until&&time>=a.auth_until?null:a.auth,last=a.last_until&&time>=a.last_until?null:a.last;
+   const label=auth?'Lỗi xác thực':last===false?'Yêu cầu gần nhất lỗi':auth==null?'Chưa xác minh':!stale&&a.speed!=null&&(!a.refresh_at||time<a.refresh_at)&&status.hidden?num(a.speed)+' token/s':'Xem yêu cầu';
    if(state.textContent!==label)state.textContent=label
   }
  }
