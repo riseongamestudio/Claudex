@@ -34,9 +34,10 @@
  function install() {
   const setup=document.getElementById('setup');
   if(!setup||document.getElementById('scan-pairing-qr')||!window.Cockdex||typeof Cockdex.scanPairing!=='function')return;
-  const button=document.createElement('button');button.id='scan-pairing-qr';button.type='button';button.textContent='Quét mã QR trên PC';
+  const button=document.createElement('button');button.id='scan-pairing-qr';button.type='button';button.setAttribute('aria-label','Quét mã QR trên PC');
+  button.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h-3zM21 14v3M14 21h3M21 21h-1"/></svg>Quét QR';
   button.onclick=()=>{try{Cockdex.scanPairing();}catch(_){message('Chưa mở được camera. Bạn vẫn có thể nhập mã ghép nối.');}};
-  const connect=document.getElementById('connect');setup.insertBefore(button,connect);
+  setup.querySelector('.pairOptions').prepend(button);
  }
  window.CockdexQr=Object.freeze({scanned,install});
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{once:true});else install();
