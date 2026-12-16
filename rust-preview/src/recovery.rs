@@ -16,7 +16,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 const MAX_SCAN: u64 = 32 * 1024 * 1024;
-const MAX_LINE: usize = 2 * 1024 * 1024;
+const MAX_LINE: usize = 16 * 1024 * 1024;
 const MAX_AGE_SECONDS: f64 = 8.0 * 86400.0; // Covers the authoritative weekly reset window.
 const TICK_SCAN_BUDGET: u64 = 64 * 1024 * 1024;
 
@@ -24,7 +24,7 @@ const TICK_SCAN_BUDGET: u64 = 64 * 1024 * 1024;
 /// The old Python watchdog must be explicitly disabled; this module never changes it.
 pub fn tick(watchdog: &mut Watchdog) -> Result<TickReport> {
     let prefs=crate::preferences::load()?;
-    if !watchdog.status()?.enabled || !prefs.retry {
+    if !watchdog.enabled()? || !prefs.retry {
         return Ok(TickReport::default());
     }
     let adapter = NativeAdapter {
@@ -109,6 +109,8 @@ impl NativeAdapter {
             || observed.row["turn_id"] != candidate.turn_id()
             || observed.row["ended_at"] != candidate.raw["ended_at"]
             || observed.row["last_activity_at"] != candidate.raw["last_activity_at"]
+            || observed.row["model"] != candidate.raw["model"]
+            || observed.row["effort"] != candidate.raw["effort"]
             || observed.row["pending_tool_count"] != 0
         {
             return Err("failed_turn_changed".into());
@@ -424,6 +426,14 @@ fn observe_budget(
         if line.len() > MAX_LINE || line.last() != Some(&b'\n') {
             return Ok(None);
         }
+        // Validate compaction snapshots but skip their nested history without
+        // allocating a second copy of the conversation or inline images.
+        if line.len() > 256 * 1024 {
+            #[derive(serde::Deserialize)]
+            struct Header { r#type: String }
+            let header: Header = serde_json::from_slice(line).map_err(|_| "source_record_invalid")?;
+            if header.r#type == "compacted" { continue; }
+        }
         let item: Value = serde_json::from_slice(line).map_err(|_| "source_record_invalid")?;
         state.feed(&item);
     }
@@ -440,8 +450,13 @@ fn observe_budget(
 fn task_tail(file: &mut File, len: u64, budget: &mut u64) -> Result<Option<Vec<u8>>> {
     let minimum = len.saturating_sub(MAX_SCAN);
     let mut end = len;
-    let mut chunks: Vec<(u64, Vec<u8>)> = Vec::new();
-    let mut carry = Vec::new();
+    // Grow backwards in a single buffer. A long image or compaction line
+    // spanning many reads must not be copied again on every 64 KiB boundary.
+    let mut bytes = Vec::new();
+    let mut completed = 0;
+    let mut marker = *b"task_started";
+    marker.reverse();
+    let finder = memchr::memmem::Finder::new(&marker);
     while end > minimum {
         let start = end.saturating_sub(65536).max(minimum);
         let count = end - start;
@@ -451,47 +466,38 @@ fn task_tail(file: &mut File, len: u64, budget: &mut u64) -> Result<Option<Vec<u
         *budget -= count;
         file.seek(SeekFrom::Start(start))
             .map_err(|_| "source_unavailable")?;
-        let mut chunk = vec![0; count as usize];
-        file.read_exact(&mut chunk)
-            .map_err(|_| "source_unavailable")?;
-        if chunks.is_empty() && chunk.last() != Some(&b'\n') {
-            return Ok(None);
-        }
-        let mut joined = chunk.clone();
-        joined.extend_from_slice(&carry);
-        let first = joined
-            .iter()
-            .position(|b| *b == b'\n')
-            .map(|v| v + 1)
-            .unwrap_or(joined.len());
-        let mut offset = if start == 0 { 0 } else { first };
-        let mut found = None;
-        for line in joined[offset..].split_inclusive(|b| *b == b'\n') {
-            if line.len() <= MAX_LINE
-                && line.last() == Some(&b'\n')
-                && memchr::memmem::find(line, b"task_started").is_some()
-            {
-                if let Ok(item) = serde_json::from_slice::<Value>(line) {
-                    if item["type"] == "event_msg" && item["payload"]["type"] == "task_started" {
-                        found = Some(start + offset as u64);
-                    }
+        let old = bytes.len();
+        bytes.resize(old + count as usize, 0);
+        file.read_exact(&mut bytes[old..]).map_err(|_| "source_unavailable")?;
+        bytes[old..].reverse();
+        if bytes.first() != Some(&b'\n') { return Ok(None); }
+        // In reverse order each newline begins a record. Only examine
+        // complete records, retaining the unfinished prefix for the next read.
+        let mut cursor = old.max(1);
+        loop {
+            let boundary = match memchr::memchr(b'\n', &bytes[cursor..]) {
+                Some(at) => cursor + at,
+                None if start == 0 => bytes.len(),
+                None => break,
+            };
+            let line = &mut bytes[completed..boundary];
+            if line.len() > MAX_LINE { return Ok(None); }
+            if finder.find(line).is_some() {
+                line.reverse();
+                let found = serde_json::from_slice::<Value>(line).is_ok_and(|item|
+                    item["type"] == "event_msg" && item["payload"]["type"] == "task_started");
+                line.reverse();
+                if found {
+                    bytes.truncate(boundary);
+                    bytes.reverse();
+                    return Ok(Some(bytes));
                 }
             }
-            offset += line.len();
+            completed = boundary;
+            if boundary == bytes.len() { break; }
+            cursor = boundary + 1;
         }
-        chunks.push((start, chunk));
-        if let Some(found) = found {
-            let mut result = Vec::with_capacity((len - found) as usize);
-            for (at, chunk) in chunks.iter().rev() {
-                let skip = found.saturating_sub(*at).min(chunk.len() as u64) as usize;
-                result.extend_from_slice(&chunk[skip..]);
-            }
-            return Ok(Some(result));
-        }
-        if first > MAX_LINE {
-            return Ok(None);
-        }
-        carry = joined[..first].to_vec();
+        if bytes.len() - completed > MAX_LINE { return Ok(None); }
         end = start;
     }
     Ok(None)
@@ -518,6 +524,8 @@ struct Turn {
     pending: HashSet<String>,
     blocked_by_input: bool,
     terminal_goal: Option<Value>,
+    model: Option<String>,
+    effort: Option<String>,
 }
 impl Turn {
     fn feed(&mut self, item: &Value) {
@@ -525,6 +533,17 @@ impl Turn {
             return;
         };
         let p = &item["payload"];
+        // Only the failed turn's own context is evidence of its effective
+        // configuration. Never inherit a preceding turn or write these values.
+        if item["type"] == "turn_context" && self.status == "running"
+            && self.id.is_some() && p["turn_id"].as_str() == self.id.as_deref()
+        {
+            let field = |v: &Value| v.as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+                .map(str::to_owned);
+            self.model = field(&p["model"]);
+            self.effort = field(&p["effort"]);
+        }
         // Desktop may persist the automatic goal transition after task_complete.
         // This is metadata, not a newer user turn. Keep its identity for native
         // readback, without caching the goal objective or budget.
@@ -551,6 +570,8 @@ impl Turn {
                     self.pending.clear();
                     self.blocked_by_input = false;
                     self.terminal_goal = None;
+                    self.model = None;
+                    self.effort = None;
                 }
                 "user_message" if self.status == "failed" => self.blocked_by_input = true,
                 "task_complete" | "task_failed" | "turn_failed" | "turn_aborted"
@@ -592,9 +613,10 @@ impl Turn {
         if self.blocked_by_input || !["failed", "running"].contains(&self.status.as_str()) {
             return None;
         }
-        Some(
-            json!({"terminal_goal":self.terminal_goal,"owner_id":epoch,"thread_id":id,"turn_id":turn,"source":"desktop","is_subagent":false,"pending_approval":false,"pending_tool_count":self.pending.len(),"status":self.status,"ended_at":self.ended,"last_activity_at":self.last,"error":self.error}),
-        )
+        let mut row = json!({"terminal_goal":self.terminal_goal,"owner_id":epoch,"thread_id":id,"turn_id":turn,"source":"desktop","is_subagent":false,"pending_approval":false,"pending_tool_count":self.pending.len(),"status":self.status,"ended_at":self.ended,"last_activity_at":self.last,"error":self.error});
+        if let Some(model) = self.model { row["model"] = json!(model); }
+        if let Some(effort) = self.effort { row["effort"] = json!(effort); }
+        Some(row)
     }
 }
 fn terminal(p: &Value) -> (&'static str, Value) {
@@ -659,12 +681,21 @@ mod tests {
     fn new_turn_and_user_input_invalidate_old_failure() {
         let mut state = Turn::default();
         state.feed(&event("task_started", "a", 1));
+        let context = json!({"timestamp":"2026-12-16T10:00:01Z","type":"turn_context",
+            "payload":{"turn_id":"a","model":"chosen","effort":"xhigh"}});
+        state.feed(&context);
+        assert_eq!(state.model.as_deref(), Some("chosen"));
         let mut failed = event("task_failed", "a", 2);
         failed["payload"]["error"] = json!({"code":"serverOverloaded"});
         state.feed(&failed);
         state.feed(&event("task_complete", "a", 3));
         assert_eq!(state.status, "failed");
         state.feed(&event("task_started", "b", 4));
+        state.feed(&context);
+        assert!(state.model.is_none() && state.effort.is_none());
+        let mut same = context.clone();
+        same["payload"]["turn_id"] = json!("b");
+        state.feed(&same);
         state.feed(&failed);
         assert_eq!(state.id.as_deref(), Some("b"));
         assert_eq!(state.status, "running");
@@ -679,6 +710,29 @@ mod tests {
         state.feed(&lifecycle);
         assert_eq!(state.last, state.ended);
         assert_eq!(state.terminal_goal, Some(json!(["t",100,"blocked",200])));
+        // Cross the former 2 MiB cutoff and a chunk boundary. A nested
+        // task_started marker in compacted history is not a new turn.
+        let path = std::env::temp_dir().join(format!("watch-{}.jsonl", uuid::Uuid::new_v4()));
+        let snapshot = json!({"type":"compacted","payload":{"nested":event("task_started","x",3),
+            "padding":"x".repeat(2 * 1024 * 1024)}});
+        let header = json!({"type":"session_meta","payload":{"id":"t","source":"vscode","originator":"Codex Desktop"}});
+        let mut bytes = Vec::new();
+        for item in [header, event("task_started", "a", 1), event("task_started", "b", 1),
+                     same, snapshot, current_failed, lifecycle] {
+            serde_json::to_writer(&mut bytes, &item).unwrap();
+            bytes.push(b'\n');
+        }
+        std::fs::write(&path, &bytes).unwrap();
+        let observed = observe(&path, "t", "o").unwrap().unwrap().row;
+        assert_eq!(observed["turn_id"], "b");
+        assert_eq!(observed["terminal_goal"][2], "blocked");
+        assert!(Candidate::parse(&observed).is_some());
+        bytes.pop();
+        std::fs::write(&path, bytes).unwrap();
+        assert!(observe(&path, "t", "o").unwrap().is_none());
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(observed["model"], "chosen");
+        assert_eq!(observed["effort"], "xhigh");
         state.feed(&event("user_message", "b", 6));
         assert!(state.row("t", "o").is_none());
     }

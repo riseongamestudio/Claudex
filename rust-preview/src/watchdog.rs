@@ -3,7 +3,7 @@
 //! The caller supplies caught-up Desktop observations and an Adapter that freshly verifies
 //! the exact owner/failed turn immediately before native dispatch. This module never reads
 //! Codex data/configuration, calls a bridge, interrupts processes, or changes model/effort.
-use chrono::{DateTime, Duration, FixedOffset, Timelike};
+use chrono::{DateTime, Local, TimeZone, Timelike};
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -162,17 +162,17 @@ pub fn retry_at(ended: f64, error: &Value) -> Option<f64> {
                     0
                 };
             if let Some(local) = DateTime::from_timestamp(ended as i64, 0)
-                .map(|t| t.with_timezone(&FixedOffset::east_opt(7 * 3600).unwrap()))
+                .map(|t| t.with_timezone(&Local))
             {
-                if let Some(mut target) = local
-                    .with_hour(hour)
-                    .and_then(|t| t.with_minute(minute))
-                    .and_then(|t| t.with_second(0))
-                {
-                    if target.timestamp() as f64 <= ended {
-                        target += Duration::days(1);
-                    }
-                    return Some(target.timestamp() as f64 + 60.0);
+                // The provider displays minutes, not seconds. A failure at
+                // 10:18:03 with "10:18 AM" must not wait until tomorrow.
+                let mut date = local.date_naive();
+                if (hour, minute) < (local.hour(), local.minute()) {
+                    date = date.succ_opt()?;
+                }
+                let wall = date.and_hms_opt(hour, minute, 0)?;
+                if let Some(target) = Local.from_local_datetime(&wall).latest() {
+                    return Some(ended.max(target.timestamp() as f64) + 60.0);
                 }
             }
         }
@@ -406,14 +406,17 @@ impl Watchdog {
             .map_err(|_| "watchdog_ledger_unavailable")?;
         Ok(())
     }
-    pub fn status(&self) -> Result<Status> {
-        let enabled = self
+    pub(crate) fn enabled(&self) -> Result<bool> {
+        Ok(self
             .db
             .query_row("SELECT value FROM settings WHERE key='enabled'", [], |r| {
                 r.get::<_, String>(0)
             })
             .map_err(|_| "watchdog_ledger_unavailable")?
-            == "true";
+            == "true")
+    }
+    pub fn status(&self) -> Result<Status> {
+        let enabled = self.enabled()?;
         let mut query = self
             .db
             .prepare("SELECT state,COUNT(*) FROM operations GROUP BY state")
@@ -438,12 +441,12 @@ impl Watchdog {
             return Err("invalid_candidate_inventory".into());
         }
         let mut report = TickReport::default();
-        if !self.status()?.enabled {
+        if !self.enabled()? {
             return Ok(report);
         }
         self.db.execute("UPDATE operations SET state='rejected',reason='retry_window_expired',updated_at=? WHERE state='queued' AND due_at+?<=?", params![now,FRESH_SECONDS,now]).map_err(|_| "watchdog_ledger_unavailable")?;
         for raw in rows {
-            if !self.status()?.enabled {
+            if !self.enabled()? {
                 break;
             }
             let Some(candidate) = Candidate::parse(raw) else {
@@ -752,6 +755,12 @@ mod tests {
             retry_at(10000.0, &json!({"code":"usageLimit"})),
             Some(10600.0)
         );
+        let now = Local.with_ymd_and_hms(2026, 12, 17, 10, 18, 3).single().unwrap().timestamp() as f64;
+        let quota = |time: &str| json!({"code":"usageLimit","message":format!("Try again at {time}.")});
+        assert_eq!(retry_at(now, &quota("10:18 AM")), Some(now + 60.0));
+        assert_eq!(retry_at(now, &quota("10:19 AM")), Some(now + 117.0));
+        let midnight = Local.with_ymd_and_hms(2026, 12, 18, 0, 1, 0).single().unwrap();
+        assert_eq!(retry_at(now, &quota("12:01 AM")), Some(midnight.timestamp() as f64 + 60.0));
         let mut w = watchdog();
         let a = Fake::new();
         let mut r = row();
@@ -786,7 +795,7 @@ mod tests {
     }
     #[test]
     fn active_paused_approval_changed_owner_turn_and_config_never_send() {
-        for mutate in 0..7 {
+        for mutate in 0..8 {
             let mut w = watchdog();
             let a = Fake::new();
             {
@@ -798,6 +807,7 @@ mod tests {
                     3 => p.owner_id = "new".into(),
                     4 => p.failed_turn_id = "new".into(),
                     5 => p.model = Some(json!("changed")),
+                    6 => p.effort = Some(json!("changed")),
                     _ => p.manual_paused = true,
                 }
             }
