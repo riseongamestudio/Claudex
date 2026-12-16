@@ -58,6 +58,16 @@ pub fn visible_text(s: &str) -> String {
 }
 
 pub fn html_text(s: &str) -> String {
+    render(s, false)
+}
+
+#[allow(dead_code)]
+pub fn phone_html(s: &str) -> String {
+    render(s, true)
+}
+
+fn render(s: &str, phone: bool) -> String {
+    let mut link = false;
     let opts = options();
     let mut patch = None::<String>;
     let events = Parser::new_ext(s, opts).filter_map(|e| match e {
@@ -76,6 +86,13 @@ pub fn html_text(s: &str) -> String {
         }
         // Never let a transcript embed active HTML or load arbitrary remote/file URLs.
         Event::Html(t) | Event::InlineHtml(t) => Some(Event::Text(t)),
+        Event::Start(Tag::Link { dest_url, .. }) if phone => {
+            link = dest_url.starts_with("https://") || dest_url.starts_with("http://");
+            link.then(|| Event::Html(format!(r#"<a data-url="{}">"#, escape(&dest_url)).into()))
+        }
+        Event::End(TagEnd::Link) if phone && std::mem::take(&mut link) => {
+            Some(Event::Html("</a>".into()))
+        }
         Event::Start(Tag::Link { .. } | Tag::Image { .. })
         | Event::End(TagEnd::Link | TagEnd::Image) => None,
         other => Some(other),
@@ -98,5 +115,8 @@ mod tests {
     fn untrusted() {
         let s = html_text("<script>abc</script>\n\n![x](https://example.com) [y](javascript:evil)");
         assert!(!s.contains("<script") && !s.contains("href=") && !s.contains("src="));
+        let mobile = phone_html(r#"[web](https://example.com/) [bad](javascript:evil) <img src=x>"#);
+        assert!(mobile.contains(r#"<a data-url="https://example.com/">web</a>"#));
+        assert!(!mobile.contains("<img") && !mobile.contains("javascript:"));
     }
 }

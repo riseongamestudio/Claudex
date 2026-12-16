@@ -18,6 +18,7 @@ import org.json.JSONObject;
 
 public final class MainActivity extends Activity implements AppUpdate.Observer {
  static { System.loadLibrary("cockdex_phone"); }
+ static native String renderMarkdown(String text);
  static native String call(String address,String key,String body);
  static native void initRemote(android.content.Context context);
  static native void networkChanged();
@@ -82,6 +83,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
    runOnUiThread(()->confirmUpdate());
   }
   @JavascriptInterface public void galleryRequest(String action,String json){runOnUiThread(()->{if(gallery!=null)gallery.request(action,json);});}
+  @JavascriptInterface public String markdown(String text){return renderMarkdown(text);}
   @JavascriptInterface public String address(){return host;}
   @JavascriptInterface public String operation(){return java.util.UUID.randomUUID().toString();}
   @JavascriptInterface public void scanPairing(){runOnUiThread(()->{if(isFinishing()||isDestroyed())return;try{startActivityForResult(new Intent(MainActivity.this,QrScannerActivity.class),42);}catch(Exception ignored){reply(-1,"{\"error\":\"Chưa mở được máy quét QR. Bạn vẫn có thể nhập mã.\"}");}});}

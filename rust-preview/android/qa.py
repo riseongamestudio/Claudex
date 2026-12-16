@@ -141,7 +141,10 @@ def main(retained_device=None):
     with log.open('w',encoding='utf8') as out:
         for i in range(670):
             text='needle_android_unique' if i==2 else f'Fixture message {i}'
-            out.write(json.dumps(dict(type='response_item',timestamp='2026-12-16T00:00:00Z',payload=dict(type='message',role='user',content=[dict(type='input_text',text=text)])))+'\n')
+            assistant=i==668
+            if assistant:
+                text='**Kết quả** · ~~cũ~~\n\n| Mục | Trạng thái |\n| :--- | ---: |\n| A\\|B | **Đạt** |\n\n'+chr(96)*3+'diff\n-cũ\n+mới\n'+chr(96)*3
+            out.write(json.dumps(dict(type='response_item',timestamp='2026-12-16T00:00:00Z',payload=dict(type='message',role='assistant' if assistant else 'user',content=[dict(type='output_text' if assistant else 'input_text',text=text)])))+'\n')
     with sqlite3.connect(fixture/'state_5.sqlite') as db:
         db.execute('CREATE TABLE threads(id,name,title,rollout_path,updated_at,archived,source,originator,attached_thread_parent_id,thread_source,is_pinned)')
         db.execute('INSERT INTO threads VALUES(?,?,?,?,?,?,?,?,?,?,?)',(target,'Android Fixture','',str(log),20,0,'vscode','Codex Desktop',None,'user',0))
@@ -192,7 +195,7 @@ def main(retained_device=None):
             device.adb_run('shell','settings','put','secure','show_ime_with_hard_keyboard','1')
             ui.shot('01-list')
             ui.click('Android Fixture');ui.find('Fixture message 669');passed.append('open_history_latest')
-            ui.shot('02-chat')
+            ui.find('A|B');ui.find('+mới');ui.shot('02-chat')
             device.adb_run('reverse','--remove',f'tcp:{port}')
             ui.find('Đang kết nối',timeout=25)
             device.adb_run('reverse',f'tcp:{port}',f'tcp:{port}')

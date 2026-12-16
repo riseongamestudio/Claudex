@@ -110,3 +110,28 @@ pub extern "system" fn Java_com_riseon_cockdex_rust_MainActivity_call(
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }
+
+// Render the same Markdown dialect that the host indexes for search.
+// Only this local native result is inserted as markup, never a wire field.
+#[path = "../../src/markup.rs"]
+#[allow(dead_code)]
+mod markup;
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_riseon_cockdex_rust_MainActivity_renderMarkdown(
+    mut env: JNIEnv,
+    _: JClass,
+    text: JString,
+) -> jstring {
+    let html = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let source = String::from(env.get_string(&text).ok()?);
+        Some(markup::phone_html(&source))
+    }));
+    match html {
+        Ok(Some(s)) => env
+            .new_string(s)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        _ => std::ptr::null_mut(),
+    }
+}

@@ -30,6 +30,16 @@ main{height:var(--viewport,100dvh)}#compose{flex-shrink:0;margin-bottom:max(8px,
 #model span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #model .effort{color:var(--muted);font-size:12px}
 #connection{padding:6px 14px;font-size:13px;color:var(--muted);text-align:center;overflow-wrap:anywhere}
+.md{white-space:normal;overflow-wrap:anywhere;min-width:0}
+.md>:first-child{margin-top:4px}.md>:last-child{margin-bottom:0}
+.md pre.diff{padding:6px 0}.md .diff span{display:block;padding:1px 9px;white-space:pre-wrap;overflow-wrap:anywhere}
+.md .diff .file{color:var(--muted);font-weight:600}
+.md input[type=checkbox]{accent-color:var(--accent);vertical-align:middle;margin:0 5px 2px 0}
+.md hr{border:0;border-top:1px solid var(--edge);margin:14px 0}
+.md li+li{margin-top:4px}.md li>ul,.md li>ol{margin:4px 0}
+.agentHistory{max-height:min(58dvh,565px);overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;scrollbar-width:thin}
+.agentHistory>button{width:100%;font-size:14px;color:var(--muted)}
+#sheet .agentHistory .md p{white-space:normal;font-size:inherit;margin:8px 0}
 </style>
 <main><div id="shade" hidden></div><div id="viewer" hidden></div>
 <div id="setup"><h1>Cockdex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48126" autocapitalize="off" spellcheck="false"></label>
@@ -88,18 +98,25 @@ settings.onclick=phoneSettings;cancel.onclick=()=>{home();refresh()};mini.onclic
 function home(){clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;closeSheet();moremenu.hidden=true;version++;selected=null;state=null;savedChat=null;more=false;files=[];show();setup.hidden=true;$('header').hidden=dashboard.hidden=false;settings.hidden=list.hidden=false;back.hidden=query.hidden=compose.hidden=jump.hidden=stream.hidden=true;query.value='';$('strong').textContent='Cockdex';drawList();metrics()}
 function drawList(){const pos=list.scrollTop;list.replaceChildren();for(const c of all.filter(c=>c.name.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))){const b=el('button',c.name);b.append(el('small',new Date(c.updated*1000).toLocaleString('vi-VN')));b.onclick=()=>openChat(c);list.append(b)}list.scrollTop=pos}
 async function openChat(c){clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;moremenu.hidden=false;version++;selected=c;state=null;more=false;savedChat=null;stamp='';files=[];renderFiles();show();stream.replaceChildren();query.value='';dashboard.hidden=query.hidden=panel.hidden=list.hidden=settings.hidden=true;back.hidden=stream.hidden=compose.hidden=false;$('strong').textContent=c.name;draft.value=drafts.get(c.id)??Cockdex.draft(c.id);resizeDraft();buttons();await reconcile(c.id);await refresh()}
-function inline(text,into){const pattern=/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;let last=0;
- for(const m of text.matchAll(pattern)){into.append(document.createTextNode(text.slice(last,m.index)));const t=m[0];let n;if(t.startsWith('\x60'))n=el('code',t.slice(1,-1));else if(t.startsWith('**'))n=el('b',t.slice(2,-2));else if(t.startsWith('*'))n=el('em',t.slice(1,-1));else{const end=t.indexOf('](');n=el('a',t.slice(1,end));n.href=t.slice(end+2,-1);n.rel='noreferrer';n.onclick=e=>{e.preventDefault();show('Liên kết: '+n.href)}}into.append(n);last=m.index+t.length}into.append(document.createTextNode(text.slice(last)))}
-function markdown(text){const box=el('div','','md'),lines=String(text).replace(/\r/g,'').split('\n');let i=0;const cells=s=>s.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(v=>v.trim());
- while(i<lines.length){const line=lines[i];if(!line.trim()){i++;continue}
- if(/^\s*\x60\x60\x60/.test(line)){const pre=el('pre'),code=el('code');i++;const body=[];while(i<lines.length&&!/^\s*\x60\x60\x60/.test(lines[i]))body.push(lines[i++]);code.textContent=body.join('\n');pre.append(code);box.append(pre);i++;continue}
- if(i+1<lines.length&&line.includes('|')&&/^\s*\|?\s*:?-{3,}/.test(lines[i+1])){const wrap=el('div','','table-scroll'),table=el('table'),head=el('thead'),row=el('tr');for(const v of cells(line)){const c=el('th');inline(v,c);row.append(c)}head.append(row);table.append(head);const body=el('tbody');i+=2;while(i<lines.length&&lines[i].includes('|')&&lines[i].trim()){const r=el('tr');for(const v of cells(lines[i++])){const c=el('td');inline(v,c);r.append(c)}body.append(r)}table.append(body);wrap.append(table);box.append(wrap);continue}
- const h=line.match(/^(#{1,3})\s+(.+)$/);if(h){const n=el('h'+h[1].length);inline(h[2],n);box.append(n);i++;continue}
- const li=line.match(/^\s*(?:([-*+])|(\d+)\.)\s+(.+)$/);if(li){const ordered=!!li[2],ul=el(ordered?'ol':'ul');if(ordered)ul.start=Number(li[2]);while(i<lines.length){const m=lines[i].match(/^\s*(?:([-*+])|(\d+)\.)\s+(.+)$/);if(!m||!!m[2]!==ordered)break;const n=el('li');inline(m[3],n);ul.append(n);i++}box.append(ul);continue}
- const n=el(/^\s*>/.test(line)?'blockquote':'p');inline(line.replace(/^\s*>\s?/,''),n);box.append(n);i++}return box}
+function markdown(text){
+ const box=el('div','','md');
+ const html=Cockdex.markdown(String(text));
+ if(html==null){box.textContent=text;return box}
+ // Only native, escaped output can reach this sink. Never use an RPC HTML field.
+ const template=document.createElement('template');template.innerHTML=html;
+ for(const table of template.content.querySelectorAll('table')){
+  const wrap=el('div','','table-scroll');table.replaceWith(wrap);wrap.append(table);
+ }
+ for(const link of template.content.querySelectorAll('a[data-url]')){
+  link.setAttribute('role','link');link.tabIndex=0;
+  link.onclick=()=>show('Liên kết: '+link.dataset.url);
+  link.onkeydown=e=>{if(e.key==='Enter')link.click()};
+ }
+ box.append(template.content);return box
+}
 const expanded=new Set();
 function viewImage(src){const v=nodes.viewer,img=el('img'),close=el('button','×');img.src=src;img.alt='Xem ảnh';close.setAttribute('aria-label','Đóng ảnh');v.replaceChildren(img,close);v.hidden=false;v.onclick=()=>{v.hidden=true;v.replaceChildren()}}
-function peerRow(m,thread){const incoming=m.peer?!m.peer.out:m.tool!=='peer',a=el('article','',incoming?'peerRow in':'peerRow'),b=el('button'),indicator=el('span'),key=thread+':'+m.pos,lines=m.text.split('\n'),name=m.peer?m.peer.kind:incoming?m.who:lines.shift(),body=el('div',lines.join('\n'),'plain');b.append(indicator,el('span',name));const head=el('div','','peerHead');head.append(b);if(m.peer?.name){const link=el(m.peer.thread?'button':'span',m.peer.name,'peerName');if(m.peer.thread)link.onclick=()=>{const c=all.find(c=>c.id===m.peer.thread);if(c&&!working)openChat(c)};head.append(link)}if(m.peer?.warning)head.append(el('small',m.peer.warning,'del'));a.append(head,body);const apply=()=>{const open=!!query.value||expanded.has(key);indicator.textContent=open?'⌄':incoming?'‹':'›';body.classList.toggle('collapsed',!open);b.setAttribute('aria-expanded',String(open))};b.onclick=()=>{if(expanded.has(key))expanded.delete(key);else expanded.add(key);apply()};apply();return a}
+function peerRow(m,thread){const incoming=m.peer?!m.peer.out:m.tool!=='peer',a=el('article','',incoming?'peerRow in':'peerRow'),b=el('button'),indicator=el('span'),key=thread+':'+m.pos,lines=m.text.split('\n'),name=m.peer?m.peer.kind:incoming?m.who:lines.shift(),body=el('div',lines.join('\n'),'plain');b.append(indicator,el('span',name));const head=el('div','','peerHead');head.append(b);if(m.peer?.name){const link=el(m.peer.thread?'button':'span',m.peer.name,'peerName');if(m.peer.thread)link.onclick=()=>{const c=all.find(c=>c.id===m.peer.thread);if(c&&!working){closeSheet();openChat(c)}};head.append(link)}if(m.peer?.warning)head.append(el('small',m.peer.warning,'del'));a.append(head,body);const apply=()=>{const open=!!query.value||expanded.has(key);indicator.textContent=open?'⌄':incoming?'‹':'›';body.classList.toggle('collapsed',!open);b.setAttribute('aria-expanded',String(open))};b.onclick=()=>{if(expanded.has(key))expanded.delete(key);else expanded.add(key);apply()};apply();return a}
 const operationIcons={
  patch:'M4 16 16 4l4 4L8 20H4z M14 6l4 4',
  find:'M16 10a6 6 0 1 1-12 0 6 6 0 1 1 12 0M15 15l5 5',
@@ -110,7 +127,7 @@ const operationIcons={
  test:'M3 12l6 6L21 5',code:'M8 6l-6 6 6 6M16 6l6 6-6 6M14 3l-4 18',
  shell:'M4 6l6 6-6 6M12 18h8'
 };
-function toolCard(m,thread){
+function toolCard(m,thread,agent){
  const d=el('details','','tool'),s=el('summary'),label=el('span',m.text||'Thao tác');
  const ns='http://www.w3.org/2000/svg',icon=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
  icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');
@@ -120,7 +137,7 @@ function toolCard(m,thread){
  d.ontoggle=async()=>{
   if(!d.open||loaded)return;
   loaded=true;panel.replaceChildren(el('small','Đang tải chi tiết…'));
-  const r=await rpc({action:'detail',thread,pos:m.pos});
+  const r=await rpc({action:'detail',thread,agent,pos:m.pos});
   if(r.error){panel.replaceChildren(el('small',r.error));loaded=false;return}
   label.textContent=r.title||m.text||'Thao tác';panel.replaceChildren();
   if(r.kind==='patch'){
@@ -139,7 +156,30 @@ function toolCard(m,thread){
   if(!panel.childNodes.length)panel.append(el('small','Không có chi tiết bổ sung.'));
  };return d
 }
-function drawMessage(m,thread){if(m.peer||m.tool==='peer'||['Chat khác','Hẹn giờ','Agent'].includes(m.who))return peerRow(m,thread);if(m.tool&&m.tool!=='peer')return toolCard(m,thread);const a=el('article','',m.who==='Bạn'?'mine':'other');a.append(el('small',m.who+' · '+m.at));for(const name of m.files||[])a.append(el('div','↳ '+name,'file-label'));if(m.text)a.append(m.who==='Codex'?markdown(m.text):el('div',m.text,'plain'));if(m.images){const b=el('button','Xem ảnh đính kèm');b.onclick=async()=>{b.disabled=true;const r=await rpc({action:'photo',thread,pos:m.pos});if(r.error){b.disabled=false;return show(r.error)}for(const url of r.images||[]){if(!/^data:image\//.test(url))continue;const img=el('img');img.className='message-image';img.src=url;img.onclick=()=>viewImage(img.src);img.alt='Ảnh đính kèm';a.append(img)}b.remove()};a.append(b)}return a}
+function drawMessage(m,thread,agent){
+ if(m.peer||m.tool==='peer'||['Chat khác','Hẹn giờ','Agent'].includes(m.who))return peerRow(m,agent||thread);
+ if(m.tool)return toolCard(m,thread,agent);
+ const a=el('article','',m.who==='Bạn'?'mine':'other');
+ a.append(el('small',m.who+' · '+m.at));
+ for(const name of m.files||[])a.append(el('div','↳ '+name,'file-label'));
+ if(m.text)a.append(m.who==='Codex'?markdown(m.text):el('div',m.text,'plain'));
+ if(m.images){
+  const b=el('button','Xem ảnh đính kèm');
+  b.onclick=async()=>{
+   b.disabled=true;b.textContent='Đang tải ảnh…';
+   const r=await rpc({action:'photo',thread,agent,pos:m.pos});
+   const urls=Array.isArray(r.images)?r.images.filter(url=>/^data:image\//.test(url)):[];
+   if(r.error||!urls.length){b.disabled=false;b.textContent=(r.error||'Không đọc được ảnh')+' · Thử lại';return}
+   for(const url of urls){
+    const img=el('img');img.className='message-image';img.src=url;
+    img.onclick=()=>viewImage(img.src);img.alt='Ảnh đính kèm';a.append(img)
+   }
+   b.remove()
+  };
+  a.append(b)
+ }
+ return a
+}
 let savedChat=null,results=null,newer=false,loadingNewer=false;
 function savePage(){return {thread:selected.id,top:stream.scrollTop,stamp,more,nodes:[...stream.childNodes]}}
 function restoreResults(){
@@ -257,7 +297,36 @@ let sheetVersion=0;
 function closeSheet(){nodes.shade.hidden=true;sheetVersion++;sheet.hidden=true;sheet.replaceChildren()}
 function sheetHeader(title){nodes.shade.hidden=false;sheet.hidden=false;sheet.replaceChildren();const nav=el('nav');for(const [action,label] of [['agents','Agent'],['timers','Hẹn giờ'],['questions','Câu hỏi'],['requests','Yêu cầu'],['goal_info','Mục tiêu']]){const b=el('button',label);b.onclick=()=>sessionSheet(action);nav.append(b)}const close=el('button','Đóng');close.onclick=closeSheet;nav.append(close);sheet.append(nav,el('h2',title));}
 async function sessionSheet(action='agents'){if(!selected)return show('Mở một hội thoại để xem trạng thái phiên.');const thread=selected.id,gen=++sheetVersion;sheetHeader({agents:'Agent trong phiên',timers:'Hẹn giờ',questions:'Câu hỏi của Codex',requests:'Yêu cầu của phiên',goal_info:'Mục tiêu'}[action]);const body=el('div','Đang tải…');sheet.append(body);const r=await rpc({action,thread});if(gen!==sheetVersion||thread!==selected?.id)return;body.replaceChildren();if(r.error){body.textContent=r.error;return}if(action==='questions')return questionCards(body,r,thread,gen);if(!(r.rows||[]).length)body.append(el('p','Chưa có mục nào.'));for(const row of r.rows||[]){const section=el('section');section.append(el('h2',row.name||'Chưa đặt tên'),el('p',row.note||''));if(row.running)section.append(el('small','Đang chạy'));if(row.failed)section.append(el('small','Cần kiểm tra'));if(action==='agents'&&row.id){for(const [label,handler] of [['Xem hội thoại',()=>agentHistory(row,thread)],['Nhắn',()=>agentMessage(row,thread)]]){const b=el('button',label);b.onclick=handler;section.append(b)}if(row.running){const stop=el('button','Dừng agent');stop.onclick=async()=>{stop.disabled=true;await act('agent_stop',{agent:row.id});if(!uncertain.has(thread))sessionSheet('agents');else stop.disabled=false};section.append(stop)}}body.append(section)}}
-async function agentHistory(row,thread){const gen=++sheetVersion;sheetHeader(row.name||'Hội thoại agent');const body=el('div','Đang tải hội thoại…');sheet.append(body);const r=await rpc({action:'history',thread,agent:row.id,limit:100,query:''});if(gen!==sheetVersion||thread!==selected?.id)return;if(r.error){body.textContent=r.error;return}body.replaceChildren();for(const m of r.messages||[]){const a=el('article');a.append(el('small',(m.who||'Codex')+' · '+(m.at||'')),m.who==='Codex'&&!m.tool?markdown(m.text||''):el('div',m.text||'','plain'));body.append(a)}}
+async function agentHistory(row,thread){
+ const gen=++sheetVersion,agent=row.id;
+ sheetHeader(row.name||'Hội thoại agent');
+ const body=el('div','','agentHistory'),notice=el('button','Đang tải hội thoại…');
+ sheet.append(body);body.append(notice);
+ let before,more=true,busy=false;
+ const current=()=>gen===sheetVersion&&thread===selected?.id;
+ async function load(){
+  if(busy||!more||!current())return;
+  busy=true;notice.disabled=true;notice.hidden=before!=null;notice.textContent='Đang tải hội thoại…';
+  const r=await rpc({action:'history',thread,agent,before,limit:40,query:''});
+  if(!current())return;
+  busy=false;
+  if(r.error){notice.hidden=false;notice.disabled=false;notice.textContent=r.error+' · Thử lại';return}
+  const items=(r.messages||[]).filter(m=>before==null||m.pos<before);
+  notice.hidden=true;
+  const anchor=notice.nextElementSibling,offset=anchor?.getBoundingClientRect().top;
+  const page=document.createDocumentFragment();
+  for(const m of items)page.append(drawMessage(m,thread,agent));
+  notice.after(page);
+  if(!anchor&&!items.length){body.append(el('p','Agent chưa có tin nhắn.'));more=false;return}
+  more=!!r.more&&!!items.length;before=items[0]?.pos;
+  if(anchor)body.scrollTop+=anchor.getBoundingClientRect().top-offset;
+  else body.scrollTop=body.scrollHeight;
+  if(more&&body.scrollHeight<=body.clientHeight)requestAnimationFrame(load)
+ }
+ notice.onclick=load;
+ body.onscroll=()=>{if(body.scrollTop<80&&notice.hidden)load()};
+ await load()
+}
 function agentMessage(row,thread){sheetVersion++;sheetHeader('Nhắn cho '+(row.name||'agent'));const input=el('textarea');input.placeholder='Nội dung gửi agent';input.setAttribute('aria-label','Tin nhắn cho agent');const b=el('button','Gửi cho agent','primary');let ime=false;input.addEventListener('compositionstart',()=>{ime=true;b.disabled=true});input.addEventListener('compositionend',()=>{ime=false;b.disabled=false});b.onclick=async()=>{if(ime||!input.value.trim()||thread!==selected?.id||working)return;b.disabled=true;input.disabled=true;await act('agent_send',{agent:row.id,text:input.value});if(!uncertain.has(thread)&&!notice.textContent){closeSheet()}else{b.disabled=false;input.disabled=false}};sheet.append(input,b);input.focus()}
 function questionCards(body,r,thread,gen){
  if(!r.requests?.length)body.append(el('p','Không có câu hỏi đang chờ.'));
