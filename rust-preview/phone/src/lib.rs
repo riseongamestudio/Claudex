@@ -49,6 +49,26 @@ fn remote_key(code: &str) -> peerlink::Result<peerlink::PairKey> {
 fn disconnect(code: &str) {
     let _ = remote_key(code).and_then(|k| peerlink::forget(&k));
 }
+fn route_label(route: peerlink::Route) -> &'static str {
+    use peerlink::Route;
+    match route {
+        Route::Unknown => "unknown",
+        Route::Loopback => "loopback",
+        Route::PrivateIp => "private",
+        Route::SharedIp => "shared",
+        Route::OtherIp => "ip",
+        Route::Relay => "relay",
+    }
+}
+
+// Observed by this client, never supplied by the remote host.
+fn with_route(mut value: Value, opened: &str, received: &str) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("_transport".into(), json!([opened, received]));
+    }
+    value
+}
+
 fn rpc(addr: &str, code: &str, body: &str) -> Result<Value, &'static str> {
     if addr == "auto" {
         #[cfg(target_os = "android")]
@@ -74,7 +94,10 @@ fn rpc(addr: &str, code: &str, body: &str) -> Result<Value, &'static str> {
             disconnect(&old);
         }
         return remote_key(code)
-            .and_then(|k| peerlink::request(&k, &req))
+            .and_then(|k| peerlink::request_observed(&k, &req))
+            .map(|(value, path)| {
+                with_route(value, route_label(path.opened), route_label(path.received))
+            })
             .map_err(
                 |_| "Chưa xác nhận được kết nối từ xa. Kiểm tra biên nhận trước khi gửi lại.",
             );
@@ -86,7 +109,7 @@ fn rpc(addr: &str, code: &str, body: &str) -> Result<Value, &'static str> {
     let addr = addr.parse().map_err(|_| "Địa chỉ máy tính không hợp lệ")?;
     let key = Credential::parse(code)?;
     let req = serde_json::from_str(body).map_err(|_| "Yêu cầu không hợp lệ")?;
-    client(addr, &key, &req)
+    client(addr, &key, &req).map(|value| with_route(value, "socket", "socket"))
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_riseon_cockdex_rust_MainActivity_call(

@@ -132,8 +132,12 @@ pub fn dispatch(v: &Value) -> Res<Value> {
                 return Ok(json!({"images":images}));
             }
             let tool = row.tool.ok_or("Không có thao tác")?;
-            let (output, image) =
-                crate::activity::output(chat.path, pos, &tool.call).unwrap_or_else(|e| (e, None));
+            // As on desktop, these rows are complete in the input record.
+            let (output, image) = if matches!(tool.kind, "patch" | "peer") {
+                (String::new(), None)
+            } else {
+                crate::activity::output(chat.path, pos, &tool.call).unwrap_or_else(|e| (e, None))
+            };
             Ok(
                 json!({"kind":tool.kind,"title":tool.title,"detail":row.text,"output":output,"image":image}),
             )

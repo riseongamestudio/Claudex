@@ -81,7 +81,33 @@ let seq=0,stateFlight=null,version=0,selected=null,all=[],state=null,working=fal
 const pending=new Map(),drafts=new Map(),uncertain=new Map(),flight=new Map();
 try{for(const [operation,row] of Object.entries(JSON.parse(Cockdex.pendingOperations())))uncertain.set(row.thread,{...row,operation})}catch(e){}
 window.receive=(n,data)=>{const cb=pending.get(n);if(cb){pending.delete(n);cb(JSON.parse(data))}};
-function rpc(body){return new Promise(resolve=>{const id=++seq,timeout=setTimeout(()=>{pending.delete(id);resolve({error:'Kết nối quá hạn. Đang kiểm tra biên nhận.',timeout:true})},30000);pending.set(id,r=>{clearTimeout(timeout);resolve(r)});try{Cockdex.request(id,JSON.stringify(body))}catch(e){clearTimeout(timeout);pending.delete(id);resolve({error:'Không gọi được kết nối trên điện thoại.',notDispatched:true})}})}
+const transportNames=new Map([
+ ['socket','Địa chỉ đã ghép nối'],['loopback','IP nội bộ thiết bị'],['private','IP riêng'],
+ ['shared','IP dùng chung (100.64/10)'],['ip','Kết nối IP'],['relay','Máy chủ chuyển tiếp'],['unknown','Chưa xác định']
+]);
+let routeEpoch=0,routeSequence=0,lastPath='';
+function displayRoute(){
+ const label=$('#phoneRoute');
+ if(label)label.textContent=lastPath?'Đường truyền gần nhất · '+lastPath:'Đang xác định đường truyền…'
+}
+function resetRoute(){routeEpoch++;lastPath='';displayRoute()}
+function recordRoute(r,id,epoch){
+ const path=r._transport;delete r._transport;
+ if(epoch!==routeEpoch||id<routeSequence||!Array.isArray(path)||path.length!==2||!path.every(k=>transportNames.has(k)))return;
+ routeSequence=id;
+ const [a,b]=path.map(k=>transportNames.get(k));
+ lastPath=a===b?a:a+' → '+b;displayRoute()
+}
+function rpc(body){
+ if(body.action==='pair'||body.action==='forget')resetRoute();
+ const epoch=routeEpoch;
+ return new Promise(resolve=>{
+  const id=++seq,timeout=setTimeout(()=>{pending.delete(id);resolve({error:'Kết nối quá hạn. Đang kiểm tra biên nhận.',timeout:true})},30000);
+  pending.set(id,r=>{clearTimeout(timeout);if(r&&typeof r==='object')recordRoute(r,id,epoch);resolve(r)});
+  try{Cockdex.request(id,JSON.stringify(body))}
+  catch(e){clearTimeout(timeout);pending.delete(id);resolve({error:'Không gọi được kết nối trên điện thoại.',notDispatched:true})}
+ })
+}
 function show(text='',check=false){notice.replaceChildren(el('span',text));notice.hidden=!text;if(check){const b=el('button','Kiểm tra biên nhận');b.onclick=()=>reconcile(selected?.id);notice.append(b)}}
 const connection=document.getElementById('connection'),faults=new Map();
 function connectionState(lane,error){
@@ -106,7 +132,7 @@ function drawUpdates(){
 }
 window.updateDownloadState=phase=>{if(phase!==updatePhase){updatePhase=phase;drawUpdates()}};
 window.updateResult=(msg,available)=>{checkingUpdate=false;updateHint=msg;hasUpdate=available;drawUpdates()};drawUpdates();
-function phoneSettings(){if(typeof Cockdex.notificationSettings!=='function')return pair();sheetVersion++;nodes.shade.hidden=false;sheet.hidden=false;sheet.replaceChildren();const nav=el('nav'),pc=el('button','Ghép nối'),close=el('button','Đóng');pc.onclick=pair;close.onclick=closeSheet;nav.append(pc,close);sheet.append(nav,el('h2','Thông báo'));const wrap=el('div');wrap.id='noticeSettings';sheet.append(wrap);const values=JSON.parse(Cockdex.notificationSettings());
+function phoneSettings(){if(typeof Cockdex.notificationSettings!=='function')return pair();sheetVersion++;nodes.shade.hidden=false;sheet.hidden=false;sheet.replaceChildren();const nav=el('nav'),pc=el('button','Ghép nối'),close=el('button','Đóng');pc.onclick=pair;close.onclick=closeSheet;nav.append(pc,close);const route=el('p');route.id='phoneRoute';sheet.append(nav,route,el('h2','Thông báo'));displayRoute();const wrap=el('div');wrap.id='noticeSettings';sheet.append(wrap);const values=JSON.parse(Cockdex.notificationSettings());
  for(const [key,label] of [['enabled','Bật thông báo'],['background','Nhận thông báo khi ứng dụng ở nền'],['questions','Có câu hỏi'],['completions','Đã hoàn thành'],['muted','Tắt âm thanh']]){const l=el('label'),box=el('input');box.type='checkbox';box.dataset.notification=key;box.checked=!!values[key];box.onchange=()=>{const next=JSON.parse(Cockdex.configureNotifications(JSON.stringify({[key]:box.checked})));if(next.error){box.checked=!box.checked;show(next.error)}else{if(['enabled','background'].includes(key)&&box.checked&&next.enabled&&!next.permission)Cockdex.requestNotificationPermission();window.refreshPhoneNotificationSettings();setTimeout(window.refreshPhoneNotificationSettings,300);setTimeout(window.refreshPhoneNotificationSettings,1500)}};l.append(box,el('span',label));wrap.append(l)}
  wrap.append(el('p','Chế độ nền hiện một thông báo thường trực có nút tắt. Android có thể trì hoãn khi tiết kiệm pin; sau khi buộc dừng hoặc khởi động lại điện thoại, mở Cockdex để kết nối lại.'));const status=el('p');status.id='phoneNotificationStatus';status.setAttribute('role','status');wrap.prepend(status);
  const system=el('button','Cài đặt thông báo Android');system.onclick=()=>Cockdex.openNotificationSettings();wrap.append(system);const updates=el('div');updates.id='settingsUpdates';sheet.append(updates);drawUpdates();window.refreshPhoneNotificationSettings()}
@@ -517,7 +543,7 @@ async function metrics(){
   if(!statsVisible())return;
   if(Number.isFinite(r.refresh_in_ms))delay=Math.min(15000,Math.max(1000,r.refresh_in_ms));
   dashboard.replaceChildren();pip.replaceChildren();
-  if(r.error){for(const into of [dashboard,pip])into.append(el('div','Mất kết nối','pipActive'));return}
+  if(r.error){for(const into of [dashboard,pip])into.append(el('div','Chưa có số liệu tài khoản','pipActive'));return}
   const text=(v,unit='')=>typeof v==='number'?v.toLocaleString('vi-VN',{maximumFractionDigits:1})+unit:'—';
   const rows=[['5 giờ',text(r.hours,'%')],['Tuần',text(r.week,'%')],['Token/s',text(r.speed)],['Lỗi auth',text(r.auth)]];
   for(const [label,value] of rows){
@@ -549,7 +575,7 @@ async function syncVisible(wake=false){
   if(readAgain){readAgain=false;queueMicrotask(()=>syncVisible())}
  }
 }
-window.routeChanged=()=>{metrics();syncVisible(true)};
+window.routeChanged=()=>{resetRoute();metrics();syncVisible(true)};
 document.addEventListener('visibilitychange',()=>{metrics();if(!document.hidden)syncVisible(true)});
 setInterval(()=>syncVisible(),6000);
 new MutationObserver(metrics).observe(document.body,{attributes:true,attributeFilter:['class']});
