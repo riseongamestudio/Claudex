@@ -23,10 +23,13 @@ public final class MainActivity extends Activity {
  static native String call(String address,String key,String body);
  static native void initRemote(android.content.Context context);
  static native void networkChanged();
+ private Gallery gallery;
  private WebView view;
  private ValueCallback<Uri[]> chooser;
+ private String pendingQrPayload="";
  private ConnectivityManager connectivity;
  private ConnectivityManager.NetworkCallback networkCallback;
+ private MobileNotifications notifications;
  private final ExecutorService queue=Executors.newFixedThreadPool(3);
  private volatile String host="",credential="";
  private static final String ALIAS="cockdex.rust.pair.v1";
@@ -44,6 +47,7 @@ public final class MainActivity extends Activity {
   String enc=Base64.encodeToString(cipher.doFinal(secret.getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP);
   if(!getPreferences(0).edit().putString("address",addr).putString("token",iv+"."+enc).commit())throw new Exception();
   credential=secret;host=addr;
+  if(notifications!=null)notifications.connectionChanged();
  }
  private void restore(){
   try{
@@ -59,8 +63,15 @@ public final class MainActivity extends Activity {
   runOnUiThread(()->{if(!isDestroyed()&&view!=null)view.evaluateJavascript("window.receive("+seq+","+JSONObject.quote(response)+")",null);});
  }
  public final class Local {
+  @JavascriptInterface public void galleryRequest(String action,String json){runOnUiThread(()->{if(gallery!=null)gallery.request(action,json);});}
   @JavascriptInterface public String address(){return host;}
   @JavascriptInterface public String operation(){return java.util.UUID.randomUUID().toString();}
+  @JavascriptInterface public void scanPairing(){runOnUiThread(()->{if(isFinishing()||isDestroyed())return;try{startActivityForResult(new Intent(MainActivity.this,QrScannerActivity.class),42);}catch(Exception ignored){reply(-1,"{\"error\":\"Chưa mở được máy quét QR. Bạn vẫn có thể nhập mã.\"}");}});}
+  @JavascriptInterface public String notificationSettings(){return notifications.settings();}
+  @JavascriptInterface public String configureNotifications(String json){return notifications.configure(json);}
+  @JavascriptInterface public void requestNotificationPermission(){runOnUiThread(()->{if(android.os.Build.VERSION.SDK_INT>=33&&!isDestroyed())requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},72);});}
+  @JavascriptInterface public void openNotificationSettings(){runOnUiThread(()->{Intent intent=new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName());try{startActivity(intent);}catch(Exception ignored){}});}
+  @JavascriptInterface public String notificationTarget(){return getIntent().getStringExtra("noticeThread")==null?"":getIntent().getStringExtra("noticeThread");}
   @JavascriptInterface public String pendingOperations(){return getPreferences(0).getString("pendingOperations","{}");}
   @JavascriptInterface public String draft(String thread){return getPreferences(0).getString("draft."+thread,"");}
   @JavascriptInterface public void saveDraft(String thread,String text){getPreferences(0).edit().putString("draft."+thread,text).commit();}
@@ -79,7 +90,7 @@ public final class MainActivity extends Activity {
    final String selected=host,secret=credential;
    // Commit identity before dispatch. A lost response can only be reconciled by receipt.
    try{JSONObject q=new JSONObject(body);String op=q.optString("operation");
-    if(!op.isEmpty()&&java.util.Arrays.asList("send","stop","goal","compact","configure","agent_send","agent_stop").contains(q.optString("action")))synchronized(MainActivity.this){JSONObject ledger=new JSONObject(pendingOperations());
+    if(!op.isEmpty()&&java.util.Arrays.asList("send","stop","resume","goal","goal_update","goal_clear","compact","configure","agent_send","agent_stop").contains(q.optString("action")))synchronized(MainActivity.this){JSONObject ledger=new JSONObject(pendingOperations());
      ledger.put(op,new JSONObject().put("thread",q.getString("thread")).put("action",q.getString("action")).put("text",q.optString("text")));
      if(!getPreferences(0).edit().putString("pendingOperations",ledger.toString()).commit())throw new Exception();
     }
@@ -95,7 +106,7 @@ public final class MainActivity extends Activity {
       reply(seq,result);
      }else if("forget".equals(q.optString("action"))){
       if("auto".equals(selected)&&!secret.isEmpty())try{call("auto",secret,"{\"action\":\"__disconnect_remote\"}");}catch(UnsatisfiedLinkError ignored){}
-      getPreferences(0).edit().clear().commit();host="";credential="";reply(seq,"{}");
+      getPreferences(0).edit().clear().commit();host="";credential="";notifications.connectionChanged();reply(seq,"{}");
      }else reply(seq,call(selected,secret,body));
     }catch(Exception ex){reply(seq,"{\"error\":\"Không thể lưu hoặc đọc kết nối.\"}");}
    });
@@ -109,7 +120,12 @@ public final class MainActivity extends Activity {
    @Override public void onLost(Network network){try{networkChanged();}catch(UnsatisfiedLinkError ignored){}}
   };connectivity.registerDefaultNetworkCallback(networkCallback);}catch(Exception ignored){networkCallback=null;}
   restore();
+  notifications=new MobileNotifications(this,body->{String address=host,token=credential;if(address.isEmpty()||token.isEmpty())return "{\"error\":\"Chưa ghép nối\"}";return call(address,token,body);});
   view=new WebView(this);
+  gallery=new Gallery(this,new Gallery.Callback(){
+    public void emit(String json){if(view!=null)view.evaluateJavascript("window.CockdexGallery&&window.CockdexGallery.receive("+json+")",null);}
+    public void files(Uri[] uris){ValueCallback<Uri[]> cb=chooser;chooser=null;if(cb!=null)cb.onReceiveValue(uris);}
+  });
   view.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i.consumeSystemWindowInsets();});
   WebSettings settings=view.getSettings();
   settings.setJavaScriptEnabled(true);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
@@ -118,10 +134,12 @@ public final class MainActivity extends Activity {
   settings.setBlockNetworkLoads(true);settings.setDomStorageEnabled(false);settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
   view.setWebViewClient(new WebViewClient(){
     @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
+    @Override public void onPageFinished(WebView v,String url){gallery.install(v);openNoticeTarget();deliverQrPayload();}
   });
   view.setWebChromeClient(new WebChromeClient(){
    @Override public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> callback,FileChooserParams params){
     if(chooser!=null)chooser.onReceiveValue(null);chooser=callback;
+    for(String type:params.getAcceptTypes())if("image/*".equals(type)){gallery.open();return true;}
     Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
     intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
     try{startActivityForResult(intent,41);}catch(Exception e){chooser.onReceiveValue(null);chooser=null;}
@@ -134,17 +152,36 @@ public final class MainActivity extends Activity {
    java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
    byte[] buf=new byte[8192];int n;
    while((n=in.read(buf))>0)out.write(buf,0,n);
-   view.loadDataWithBaseURL("https://cockdex.invalid/",out.toString("UTF-8"),"text/html","UTF-8",null);
+   String html=out.toString("UTF-8");
+   // Trusted APK code only: the synthetic HTTPS origin cannot resolve a relative asset URL.
+   try(java.io.InputStream qr=getAssets().open("pairing-qr.js")){
+    java.io.ByteArrayOutputStream script=new java.io.ByteArrayOutputStream();while((n=qr.read(buf))>0)script.write(buf,0,n);
+    String inline="<script>"+script.toString("UTF-8").replace("</script","<\\/script")+"</script>";
+    String tag="<script src=\"pairing-qr.js\"></script>";
+    html=html.contains(tag)?html.replace(tag,inline):html+inline;
+   }
+   view.loadDataWithBaseURL("https://cockdex.invalid/",html,"text/html","UTF-8",null);
   }catch(Exception e){finish();}
  }
+ private void openNoticeTarget(){String thread=getIntent().getStringExtra("noticeThread");if(thread!=null&&view!=null)view.evaluateJavascript("window.openNoticeThread&&window.openNoticeThread("+JSONObject.quote(thread)+")",null);}
+ private void deliverQrPayload(){if(view==null||pendingQrPayload.isEmpty())return;final String payload=pendingQrPayload;view.evaluateJavascript("window.CockdexQr?(window.CockdexQr.scanned("+JSONObject.quote(payload)+"),true):false",result->{if("true".equals(result)&&pendingQrPayload.equals(payload))pendingQrPayload="";});}
+ @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);openNoticeTarget();}
+ @Override protected void onResume(){super.onResume();if(notifications!=null)notifications.start();}
+ @Override protected void onPause(){if(notifications!=null&&!isInPictureInPictureMode())notifications.stop();super.onPause();}
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
+  if(gallery!=null&&gallery.activityResult(request,result,data))return;
+  if(request==42&&result==RESULT_OK&&data!=null){String payload=data.getStringExtra(QrScannerActivity.EXTRA_PAYLOAD);if(payload!=null&&payload.length()<=4096){pendingQrPayload=payload;deliverQrPayload();}return;}
   if(request==41&&chooser!=null){Uri[] uris=null;
    if(result==RESULT_OK&&data!=null){if(data.getClipData()!=null){int n=data.getClipData().getItemCount();uris=new Uri[n];for(int i=0;i<n;i++)uris[i]=data.getClipData().getItemAt(i).getUri();}else if(data.getData()!=null)uris=new Uri[]{data.getData()};}
    chooser.onReceiveValue(uris);chooser=null;
   }
  }
- @Override public void onPictureInPictureModeChanged(boolean compact,android.content.res.Configuration configuration){super.onPictureInPictureModeChanged(compact,configuration);if(view!=null)view.evaluateJavascript("document.body.classList.toggle('compact',"+compact+")",null);}
+ @Override public void onPictureInPictureModeChanged(boolean compact,android.content.res.Configuration configuration){super.onPictureInPictureModeChanged(compact,configuration);if(notifications!=null){if(compact||hasWindowFocus())notifications.start();else notifications.stop();}if(view!=null)view.evaluateJavascript("document.body.classList.toggle('compact',"+compact+")",null);}
+ @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] grants){
+  super.onRequestPermissionsResult(code,permissions,grants);
+  if(gallery!=null)gallery.permissionResult(code,permissions,grants);
+ }
  @Override public void onBackPressed(){view.evaluateJavascript("window.goBack&&window.goBack()",res->{if(!"true".equals(res))finish();});}
- @Override protected void onDestroy(){if(connectivity!=null&&networkCallback!=null)try{connectivity.unregisterNetworkCallback(networkCallback);}catch(Exception ignored){}if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();view.removeJavascriptInterface("Cockdex");view.destroy();view=null;super.onDestroy();}
+ @Override protected void onDestroy(){if(gallery!=null)gallery.close();if(notifications!=null)notifications.close();if(connectivity!=null&&networkCallback!=null)try{connectivity.unregisterNetworkCallback(networkCallback);}catch(Exception ignored){}if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();view.removeJavascriptInterface("Cockdex");view.destroy();view=null;super.onDestroy();}
 }

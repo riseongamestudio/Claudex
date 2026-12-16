@@ -2,7 +2,17 @@
  <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
- <application android:allowBackup="false" android:label="Cockdex Rust" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ <uses-permission android:name="android.permission.CAMERA"/>
+ <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+ <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+ <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+ <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
+ <uses-feature android:name="android.hardware.camera.any" android:required="false"/>
+ <application android:allowBackup="false" android:label="Cockdex" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
+ <provider android:name=".Gallery$CaptureProvider" android:authorities="com.riseon.cockdex.rust.gallery" android:exported="false" android:grantUriPermissions="true"/>
+ <provider android:name=".NoticeSounds" android:authorities="com.riseon.cockdex.rust.sounds" android:exported="true" android:grantUriPermissions="true"/>
+ <activity android:name=".QrScannerActivity" android:exported="false" android:screenOrientation="portrait"/>
  <activity android:name=".MainActivity" android:exported="true" android:supportsPictureInPicture="true" android:resizeableActivity="true" android:windowSoftInputMode="adjustResize" android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout">
  <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
  </activity>

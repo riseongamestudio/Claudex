@@ -42,6 +42,9 @@ impl Credential {
     }
 }
 fn init(s: &mut TcpStream) -> Res<()> {
+    // Winsock inherits FIONBIO from the nonblocking listener. Frames below
+    // use blocking read_exact/write_all with deadlines, including the handshake.
+    s.set_nonblocking(false).map_err(|_| IO)?;
     s.set_nodelay(true).map_err(|_| IO)?;
     s.set_read_timeout(Some(Duration::from_secs(20)))
         .map_err(|_| IO)?;

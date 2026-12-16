@@ -617,7 +617,6 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clipboard-win",
- "peerlink",
  "cockdex-sync",
  "dioxus",
  "dioxus-ssr",
@@ -628,28 +627,20 @@ dependencies = [
  "notify",
  "objc2-app-kit",
  "objc2-foundation",
+ "peerlink",
  "pulldown-cmark",
+ "qrcode",
+ "regex",
  "rfd",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "unicode-normalization",
  "url",
  "uuid",
  "wry",
-]
-
-[[package]]
-name = "peerlink"
-version = "0.1.0"
-source = "git+https://github.com/riseongamestudio/PeerLink?rev=2d0d85a394e4df81d137000a1c9553c7527d6814#2d0d85a394e4df81d137000a1c9553c7527d6814"
-dependencies = [
- "base64 0.22.1",
- "blake3",
- "iroh",
- "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -4566,6 +4557,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
 
 [[package]]
+name = "peerlink"
+version = "0.1.0"
+source = "git+https://github.com/riseongamestudio/PeerLink?rev=2d0d85a394e4df81d137000a1c9553c7527d6814#2d0d85a394e4df81d137000a1c9553c7527d6814"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "iroh",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "pem-rfc7468"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5038,6 +5041,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5317,6 +5326,18 @@ checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]
@@ -6813,6 +6834,7 @@ checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 

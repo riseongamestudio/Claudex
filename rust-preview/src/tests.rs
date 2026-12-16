@@ -50,6 +50,15 @@ fn search_append_partial_and_context() {
     assert!(more);
     assert_eq!(rows[0].text, "dòng 74");
     assert_eq!(rows[1].text, "Đã kiểm thử");
+    for term in ["", "dòng"] {
+        let (older, more) = before_page(&path, term, 40, Some(tail[0].pos)).unwrap();
+        assert!(!more);
+        assert_eq!(older.len(), 15);
+        assert_eq!(older.last().unwrap().text, "dòng 14");
+    }
+    let (next, more) = after_page(&path, 2, rows[0].pos).unwrap();
+    assert!(!more);
+    assert_eq!(next.as_slice(), &rows[1..]);
     assert_eq!(messages(&path, "dong", 100).unwrap().0.len(), 75);
     f.set_len(0).unwrap();
     assert!(messages(&path, "dong", 100).unwrap().0.is_empty());

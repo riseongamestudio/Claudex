@@ -1,0 +1,41 @@
+# Android packaging
+
+From `rust-preview`, run `python android/build.py` for the existing debug-signed
+preview. This packages previously compiled JNI libraries; it does not compile
+Rust. Requires Windows, Android SDK build-tools 36.1.0/platform android-36 and
+JDK (`ANDROID_HOME`/`JAVA_HOME`, or the script's installed-tool defaults).
+Supply both `android/libs/{arm64-v8a,x86_64}/libcockdex_phone.so` from the matching
+source build and the existing `~/.android/debug.keystore` for debug mode.
+
+A clean checkout fetches ZXing core 3.5.4 from Maven Central over HTTPS **only if
+its JAR is absent**. It verifies pinned SHA-256
+`71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13`
+before publishing the download or invoking javac. An existing valid JAR needs no
+network. An existing corrupt JAR fails rather than silently replacing it; inspect
+it and explicitly remove it before retrying. The binary and temporary downloads
+are ignored by Git. License and attribution remain in APK assets; upstream
+coordinates and license details are in `deps/README.md`.
+
+## Explicit release signing
+
+Set `COCKDEX_ANDROID_KS_PASS` and `COCKDEX_ANDROID_KEY_PASS` privately in the
+build environment, then use:
+
+```powershell
+python android/build.py --release --version-code 123 --version-name 0.1.23 --keystore C:/private/cockdex-upload.jks --key-alias cockdex-upload
+```
+
+The version numbers above are examples: choose the real release version and a
+monotonically increasing Android version code after checking published releases.
+Release mode requires all four arguments plus both password environment values;
+it refuses the default Android debug keystore/alias. Passwords are passed through
+apksigner's `env:` mechanism, never in command arguments or build output. Keep
+keystores outside the checkout. The operator must supply and verify the intended
+production/upload certificate; the script cannot identify an arbitrary key's
+ownership. No key is created, rotated, or selected automatically.
+
+Outputs are `android/out/Cockdex-Rust-debug.apk` or
+`android/out/Cockdex-Rust-release.apk`. Both are zipaligned for 16 KiB and checked
+with apksigner. This script produces an APK, not an AAB, and does not install,
+upload, or publish it. Before distribution, independently inspect the version,
+certificate, merged manifest, packaged JNI provenance and actual device behavior.

@@ -30,8 +30,7 @@ Cần Visual Studio Build Tools x64, Windows SDK, WebView2 và Python 3.
 cargo test --locked
 cargo test --locked --manifest-path sync/Cargo.toml
 cargo test --locked --manifest-path pairing-tests/Cargo.toml
-cargo build --release --locked
-python -B smoke.py
+python -B package-windows.py
 ```
 
 Smoke chạy WebView2 ẩn với dữ liệu tổng hợp, thư mục tạm và relay giả trên loopback. Không gửi lệnh đến chat thật.
@@ -39,6 +38,8 @@ Smoke chạy WebView2 ẩn với dữ liệu tổng hợp, thư mục tạm và 
 ### macOS
 
 Cài Xcode Command Line Tools và Rust. Chạy `cargo test --locked`, rồi `sh package-macos.sh`. Gói trong target dùng chữ ký ad hoc để thử trên máy phát triển, chưa notarize. Chỉ có thể điều khiển chat khi có relay tương thích đang chạy.
+
+Script build đúng kiến trúc native của toolchain macOS, kiểm plist/chữ ký và chạy metrics headless với thư mục dữ liệu rỗng riêng, không mở GUI hay đọc Codex của người build. Cần giữ `../app/monitor.ico` và `../LICENSE` khi sao chép source. Có thể dùng `CARGO_TARGET_DIR=/đường/dẫn/riêng sh package-macos.sh` và `COCKDEX_BUILD_JOBS=2` để giới hạn công việc. Đầu ra là `Cockdex-macos-arm64.zip` hoặc `Cockdex-macos-x64.zip`, kèm `.sha256` trong thư mục target đã chọn. Bundle và dữ liệu smoke nằm dưới `bundle.*` để đối chiếu; script không cài vào Applications hoặc thay thiết lập macOS. Chưa có bằng chứng gói universal, Developer ID hay Gatekeeper/notarization; chữ ký ad hoc chỉ phù hợp thử phát triển.
 
 ### Android
 
@@ -50,7 +51,15 @@ cargo ndk -t x86_64 -t arm64-v8a --platform 26 -o android/libs build --release -
 python -B android/build.py
 ```
 
-APK thử nghiệm ở android/out. Để kiểm thử UI bằng Node, chạy `npm ci` ở thư mục gốc Cockdex, sau đó `node android/app/src/test/mobile_ui_test.cjs` từ rust-preview. Máy ảo QA dùng cổng riêng 5588 và ADB 5088.
+Trên Android, kéo lên để tải từng trang tin cũ. Mỗi trang dùng vị trí đầu trang trước làm mốc, kể cả khi chat có tin mới. Trong kết quả tìm kiếm, chọn “Xem trong hội thoại” để đọc các tin trước và sau, rồi chọn “Kết quả tìm kiếm” để trở lại đúng vị trí.
+
+Xem [hướng dẫn đóng gói Android](android/BUILD.md) để chuẩn bị thư viện QR và ký APK. APK thử nghiệm ở android/out. Để kiểm thử UI bằng Node, chạy `npm ci` ở thư mục gốc Cockdex, sau đó `node android/app/src/test/mobile_ui_test.cjs` từ rust-preview. Máy ảo QA dùng cổng riêng 5588 và ADB 5088.
+
+## Bộ báo quota tùy chọn
+
+Trình quan sát độc lập cung cấp state.json và outbox trong thư mục riêng. Đặt đường dẫn tuyệt đối của thư mục đó ở trường `root` và UUID chat ở trường `target` trong `~/.cockdex/quota5/config.json`. Giữ cấu hình và biên nhận trong tài khoản hệ điều hành của người dùng.
+
+Chạy `Cockdex.exe --quota5-inspect` để kiểm tra đường gửi mà không gửi tin. Tác vụ nền dùng `--quota5-notify` sau mỗi lần quan sát. Trạng thái nằm trong inspect.json và status.json tương ứng. Chỉ bật một bộ gửi cho cùng sổ biên nhận. Cảnh báo sớm dưới 400% chỉ chạy khi mức vẫn NORMAL và đã xác nhận qua hai lần quan sát. Chuyển mức thực có ưu tiên cao hơn. Khi chưa rõ kết quả giao, đối chiếu UUID trong chat đích trước khi can thiệp. Bộ gửi không đổi goal, model hay effort.
 
 ## Giới hạn bản thử nghiệm
 

@@ -1,4 +1,5 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod accounts;
 mod activity;
 mod attachments;
 mod composer;
@@ -6,9 +7,20 @@ mod history;
 mod incoming;
 mod markup;
 mod monitor;
+mod mobile_notices;
+mod notices;
+mod os_integration;
 mod pairing;
+mod preferences;
+mod questions;
+mod recovery;
+mod services;
+mod tray;
+mod updates;
 mod ui;
+mod watchdog;
 use ui::Icon;
+mod quota_notify;
 mod relay;
 mod status;
 mod sync_host;
@@ -21,6 +33,10 @@ use std::{
 const CSS: &str = include_str!("style.css");
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if let Some(flag @ ("--quota5-notify" | "--quota5-inspect")) = args.get(1).map(String::as_str) {
+        if quota_notify::run(flag == "--quota5-inspect").is_err() { std::process::exit(1); }
+        return;
+    }
     if args.iter().any(|a| a == "--metrics-check") {
         let s = monitor::sample();
         println!(
@@ -69,21 +85,22 @@ fn main() {
         return;
     }
     if args.len() > 1
-        && args
-            .iter()
-            .skip(1)
-            .any(|a| a.starts_with("--") && !matches!(a.as_str(), "--smoke" | "--demo"))
+        && args.iter().skip(1).any(|a| {
+            a.starts_with("--") && !matches!(a.as_str(), "--smoke" | "--demo" | "--background")
+        })
     {
         eprintln!("Unknown option");
         std::process::exit(2);
     }
-    let show = !args.iter().any(|a| a == "--smoke");
+    let smoke = args.iter().any(|a| a == "--smoke");
+    let show = !smoke
+        && !os_integration::start_hidden(&args, &preferences::load().unwrap_or_default().startup);
     let window = dioxus::desktop::WindowBuilder::new()
         .with_transparent(true)
         .with_visible(show)
         .with_focused(show)
-        .with_focusable(show)
-        .with_title("Cockdex · Rust Preview")
+        .with_focusable(!smoke)
+        .with_title("Cockdex")
         .with_inner_size(dioxus::desktop::LogicalSize::new(1050., 720.));
     dioxus::LaunchBuilder::desktop()
         .with_cfg(
@@ -189,6 +206,7 @@ fn demo_msgs(idx: &str, q: &str) -> Vec<Arc<Msg>> {
                 filenames: Vec::new(),
                 pos: i as u64,
                 tool: None,
+                peer: None,
                 who: if i % 2 == 0 { "Bạn" } else { "Codex" }.into(),
                 text: s.to_string(),
                 at: format!("09:0{i}"),
@@ -226,6 +244,10 @@ fn App() -> Element {
     let mut filter = use_signal(String::new);
     let mut q = use_signal(String::new);
     let mut limit = use_signal(|| 60usize);
+    let prefs = use_signal(|| preferences::load().unwrap_or_default());
+    let mut settings = use_signal(|| false);
+    let health = use_signal(String::new);
+    let mut accounts = use_signal(|| false);
     let mut inspector = use_signal(|| false);
     let mut search = use_signal(|| false);
     let mut dark = use_signal(|| "auto");
@@ -369,11 +391,14 @@ fn App() -> Element {
     rsx! {
     style {"{CSS}"}
     main {class:layout,"data-mode":dark(),"data-mini":if mini(){"yes"}else{"no"},
+    if !preferences::sandbox(){tray::Tray{hide:prefs().tray} services::Background{prefs,chats,health}}
+    if accounts(){accounts::Accounts{open:accounts}}
+    if settings(){preferences::Settings{prefs,opened:settings,health}}
     if mini(){monitor::Panel{expanded:mini}}
     aside{
     header {span{class:"brand",Icon{name:"logo"}} strong{"Cockdex"} button{class:"icon shrink",title:"Cửa sổ nổi",aria_label:"Cửa sổ nổi",onclick:move|_|mini.set(true),Icon{name:"mini"}} button{class:"icon theme",title:"Đổi giao diện",aria_label:"Đổi giao diện",onclick:move|_|{let mode=match dark(){"auto"=>"dark","dark"=>"light",_=>"auto"};dark.set(mode)},Icon{name:"theme"}}}
     div{class:"field",Icon{name:"find"} input{placeholder:"Tìm cuộc trò chuyện", value:filter, oninput:move|e|filter.set(e.value())}}
-    div{class:"eyebrow","Cuộc trò chuyện"} nav{
+    div{class:"eyebrow","Cuộc trò chuyện" button{class:"icon",aria_label:"Tài khoản",title:"Tài khoản",onclick:move|_|accounts.set(true),Icon{name:"account"}}} nav{
     match &*chats.read(){
     Err(e)=>rsx!{p{"Không đọc được danh sách. {e}"}},
     Ok(list)=>rsx!{
@@ -384,7 +409,7 @@ fn App() -> Element {
     }
     }
     }
-    footer{pairing::Pairing{}}
+    footer{pairing::Pairing{} button{class:"icon prefOpen",aria_label:"Cài đặt",title:"Cài đặt",onclick:move|_|settings.set(true),Icon{name:"adjust"}}}
     }
     section{
     header{button{class:"icon back",aria_label:"Quay lại",onclick:move|_|mobile.set(false),Icon{name:"back"}} strong{"{title}"}
@@ -402,7 +427,13 @@ fn App() -> Element {
     Some(Ok((rows,more)))=>rsx!{
     if rows.is_empty()&&progress.is_none(){p{if q().is_empty(){"Chưa có tin nhắn văn bản"}else{"Không tìm thấy kết quả"}}}
     for (group,pos,m) in ui::groups(rows,!q().is_empty()&&focus().is_none()).into_iter().rev().map(|g|{let m=g[0].clone();(g,m.pos,m)}){
-    if m.tool.is_some(){div{key:"{pos}",class:"toolBlock",ui::Steps{rows:group,path:path.clone()}
+    if let Some(peer)=history::peer_label(&m,chats.read().as_deref().unwrap_or(&[])){
+    ui::PeerMessage{key:"peer-{id}-{pos}",row:m.clone(),peer,expanded:!q().is_empty()||focus()==Some(pos),onopen:move|target:String|{
+        let next=chats.peek().as_ref().ok().and_then(|list|list.iter().find(|c|c.id==target)).cloned();
+        if !busy(){if let Some(c)=next{selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
+    }}
+    if focus().is_none()&&!q().is_empty(){button{class:"context",onclick:move|_|focus.set(Some(pos)),"Xem trong hội thoại →"}}
+    }else if m.tool.is_some(){div{key:"{pos}",class:"toolBlock",ui::Steps{rows:group,path:path.clone()}
     if focus().is_none()&&!q().is_empty(){button{class:"context",onclick:move|_|focus.set(Some(pos)),"Xem trong hội thoại →"}}}}else{article{key:"{m.pos}",class:if m.who=="Bạn"{"mine"}else if m.who=="Codex"{"other"}else{"incoming"},
     small{"{m.who} · {m.at}"}
     if m.images>0{attachments::Gallery{path:path.clone(),pos:m.pos}}
@@ -420,7 +451,7 @@ fn App() -> Element {
     }
     if away()&&!search(){div{class:"jumpWrap",button{class:"icon jump",aria_label:"Xuống cuối chat",onclick:move|_|{let _=document::eval("document.querySelector('.stream').scrollTo({top:0,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})");},Icon{name:"down"}}}}
     if demo{div{class:"composer demo","Nhắn cho Codex" div{class:"actions",Icon{name:"goal"} button{class:"models","GPT-6.3-Astra · High"} button{class:"send",disabled:true,Icon{name:"send"}}}}}
-    if !demo && !id.is_empty() && !search(){composer::Composer{key:"{id}",id:id.clone(),tick,drafts,busy,files}}
+    if !demo && !id.is_empty() && !search(){questions::Questions{key:"question-{id}",id:id.clone()}} if !demo && !id.is_empty() && !search(){composer::Composer{key:"{id}",id:id.clone(),tick,drafts,busy,files,inspector,search,settings}}
     }
     }
     }

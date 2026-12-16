@@ -4,7 +4,10 @@ name = "cockdex-preview"
 version = "0.1.0"
 edition = "2024"
 [dependencies]
-uuid={version="1",features=["v4"]}
+sha2="0.10"
+regex="1"
+qrcode={version="=0.14.1",default-features=false,features=["svg"]}
+uuid={version="1",features=["v4","v5"]}
 dioxus = {version="0.7", default-features=false, features=["lib","launch","desktop"]}
 dioxus-ssr = "0.7"
 memchr = "2"

@@ -1,0 +1,6 @@
+# Maven dependency is fetched and SHA-256 checked by build.py when absent.
+/deps/*.jar
+/deps/.zxing-*.tmp
+/out/
+/libs/
+/__pycache__/

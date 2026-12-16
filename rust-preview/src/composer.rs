@@ -9,6 +9,9 @@ use std::{collections::HashMap, time::Duration};
 pub fn Composer(
     id: String,
     mut tick: Signal<u64>,
+    mut inspector: Signal<bool>,
+    mut search: Signal<bool>,
+    mut settings: Signal<bool>,
     mut busy: Signal<bool>,
     mut files: Signal<DraftFiles>,
     mut drafts: Signal<HashMap<String, String>>,
@@ -18,6 +21,7 @@ pub fn Composer(
     let mut zoom = use_signal(|| None::<String>);
     let mut notice = use_signal(String::new);
     let mut menu = use_signal(|| false);
+    let mut context = use_signal(|| false);
     let mut goal = use_signal(|| false);
     use_future(move || async move {
         loop {
@@ -129,6 +133,27 @@ pub fn Composer(
     let empty = draft.trim().is_empty() && attached.is_empty();
     let remove_id = id.clone();
     let can_resume = matches!(st, "blocked" | "usage_limited" | "usageLimited" | "paused");
+    let interrupted = state["resume"]["available"] == true
+        && state["resume"]["epoch"] == state["epoch"]
+        && !active
+        && state["resume"]["turn_id"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty());
+    let turn = state["resume"]["turn_id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let usage = &state["observed"]["token_usage"];
+    let window = usage["model_context_window"].as_u64().filter(|v| *v > 0);
+    let used = usage["last"]["inputTokens"].as_u64();
+    let ratio = used
+        .zip(window)
+        .map(|(u, w)| ((u as f64 / w as f64) * 100.).round().min(100.) as u64);
+    let summary = match (used, window, ratio) {
+        (Some(u), Some(w), Some(r)) => format!("{u} / {w} token · đã dùng {r}%"),
+        _ => "Codex chưa báo lượng ngữ cảnh cho phiên này.".into(),
+    };
+    let percent = ratio.map(|p| format!("{p}%")).unwrap_or_else(|| "—".into());
     let waiting = pending.is_some();
     let locked = busy() || waiting;
     let input_id = id.clone();
@@ -136,7 +161,7 @@ pub fn Composer(
         "send"
     } else if active {
         "stop"
-    } else if can_resume {
+    } else if can_resume || interrupted {
         "play"
     } else {
         "send"
@@ -147,17 +172,60 @@ pub fn Composer(
         "Dừng"
     } else if can_resume {
         "Tiếp tục goal"
+    } else if interrupted {
+        "Tiếp tục lượt bị gián đoạn"
     } else {
         "Gửi"
     };
     let command = draft.clone();
     let cmd = command.trim();
     let hint = attached.is_empty() && cmd.starts_with('/') && !cmd.contains(char::is_whitespace);
-    let title = if active {
-        "Đang chạy"
-    } else {
-        "Sẵn sàng"
+    let options = [
+        ("/compact", "Thu gọn ngữ cảnh"),
+        ("/goal", "Mục tiêu"),
+        ("/model", "Chọn model và effort"),
+        ("/effort", "Mức suy luận"),
+        ("/context", "Cửa sổ ngữ cảnh"),
+        ("/agents", "Agent của phiên"),
+        ("/search", "Tìm trong chat"),
+        ("/settings", "Cài đặt"),
+        ("/stop", "Dừng lượt đang chạy"),
+        ("/resume", "Tiếp tục lượt hoặc goal"),
+    ];
+    let allowed = |name: &str| match name {
+        "/compact" => !active,
+        "/stop" => active,
+        "/resume" => !active && (interrupted || can_resume),
+        _ => true,
     };
+    let exact = options
+        .iter()
+        .any(|(name, _)| *name == cmd && allowed(name));
+    let command_id = id.clone();
+    let resume_turn = turn.clone();
+    let run = use_callback(move |name: &'static str| {
+        if locked {
+            return;
+        }
+        if name == "/compact" {
+            send.call(Action::Compact);
+            return;
+        }
+        drafts.write().remove(&command_id);
+        menu.set(matches!(name, "/model" | "/effort"));
+        goal.set(name == "/goal");
+        context.set(name == "/context");
+        match name {
+            "/agents" => inspector.set(true),
+            "/settings" => settings.set(true),
+            "/search" => search.set(true),
+            "/stop" if active => send.call(Action::Stop),
+            "/resume" if can_resume => send.call(Action::Goal(true)),
+            "/resume" if interrupted => send.call(Action::Resume(resume_turn.clone())),
+            _ => {}
+        }
+    });
+    let selected_command = options.iter().find(|(n, _)| *n == cmd).map(|(n, _)| *n);
     rsx! {
     div{class:"composer",
     if let Some(op)=pending.clone(){
@@ -168,6 +236,7 @@ pub fn Composer(
     div{class:"popover",
     strong{"Goal · {st}"} p{"{objective}"}
     if st=="active"||can_resume{button{class:"goalAction",disabled:locked,onclick:move|_|send.call(Action::Goal(can_resume)),if can_resume{"Tiếp tục goal"}else{"Tạm dừng goal"}}}
+    GoalEditor{state:state.clone(),locked,on_action:move|action|send.call(action)}
     }
     }
     if menu(){
@@ -188,11 +257,11 @@ pub fn Composer(
     }
     }
     }
+    if context(){div{class:"popover",strong{"Cửa sổ ngữ cảnh"}p{"{summary}"}}}
     if hint{
-    div{class:"hints",
-    if "/compact".starts_with(cmd){button{disabled:active||locked,onclick:move|_|send.call(Action::Compact),"/compact · Thu gọn ngữ cảnh"}}
-    if "/goal".starts_with(cmd){button{onclick:move|_|goal.set(true),"/goal · Xem mục tiêu"}}
-    }
+    div{class:"hints",for (name,desc) in options.into_iter().filter(|(n,_)|n.starts_with(cmd)){
+    button{disabled:locked||!allowed(name),onclick:move|_|run.call(name),strong{"{name}"}span{"{desc}"}}
+    }}
     }
     if !attached.is_empty(){div{class:"attachments",
     for file in attached.iter(){
@@ -206,6 +275,9 @@ pub fn Composer(
     }}
     if let Some(src)=zoom(){button{class:"photo zoom",aria_label:"Đóng ảnh",onclick:move|_|zoom.set(None),onkeydown:move|e|if e.key()==Key::Escape{zoom.set(None)},onmounted:move|e|async move{let _=e.set_focus(true).await;},img{src:"{src}",alt:"Ảnh đã gắn"}}}
     textarea{rows:2,onkeydown:move|e|{
+      if e.key()==Key::Escape{context.set(false);menu.set(false);goal.set(false)}
+      if e.key()==Key::Enter && !e.modifiers().contains(Modifiers::SHIFT)&&hint&&exact{e.prevent_default();if !e.is_auto_repeating(){if let Some(name)=selected_command{run.call(name)}}}
+
       if e.modifiers().contains(if cfg!(target_os="macos"){Modifiers::META}else{Modifiers::CONTROL})&&e.code()==Code::KeyV&&attachments::has_clip_files(){
           e.prevent_default();if !e.is_auto_repeating(){attach.call(Source::Paste)}
       }
@@ -213,18 +285,88 @@ pub fn Composer(
     div{class:"actions",
     button{class:"icon addImage",disabled:locked,title:"Chọn ảnh",aria_label:"Chọn ảnh",onclick:move|_|attach.call(Source::Images),Icon{name:"image"}}
     button{class:"icon addFile",disabled:locked,title:"Đính kèm tệp",aria_label:"Đính kèm tệp",onclick:move|_|attach.call(Source::Files),Icon{name:"file"}}
-    button{class:"goalToggle icon",title:"Goal",aria_label:"Goal",onclick:move|_|{goal.toggle();menu.set(false)},Icon{name:"goal"}}
-    small{"{title}"}
-    button{class:"models",onclick:move|_|{menu.toggle();goal.set(false)},"{model} · {effort}" Icon{name:"chevron"}}
-    button{class:"send",title:label,aria_label:label,disabled:locked||(empty&&!active&&!can_resume)||(hint&&cmd!="/compact"&&cmd!="/goal")||(cmd=="/compact"&&active),
+    button{class:"goalToggle icon",title:"Goal",aria_label:"Goal",onclick:move|_|{goal.toggle();menu.set(false);context.set(false)},Icon{name:"goal"}}
+    button{class:"contextUse",aria_label:"Cửa sổ ngữ cảnh",title:"{summary}",onclick:move|_|{context.toggle();goal.set(false);menu.set(false)},"{percent}"}
+    button{class:"models",onclick:move|_|{menu.toggle();goal.set(false);context.set(false)},"{model} · {effort}" Icon{name:"chevron"}}
+    button{class:"send",title:label,aria_label:label,disabled:locked||(empty&&!active&&!can_resume&&!interrupted)||(hint&&!exact),
     onclick:move|_|{
-    if attached.is_empty()&&draft.trim()=="/goal"{goal.set(true);menu.set(false)}
-    else if attached.is_empty()&&draft.trim()=="/compact"{send.call(Action::Compact)}
+    if hint{if let Some(name)=selected_command{run.call(name)}}
     else if !empty{send.call(Action::Send(draft.clone(),attached.clone()))}
     else if active{send.call(Action::Stop)}
-    else if can_resume{send.call(Action::Goal(true))}
+    else if can_resume{send.call(Action::Goal(true))}else if interrupted{send.call(Action::Resume(turn.clone()))}
     },Icon{name:button}}
     }
     }
+    }
+}
+
+#[component]
+fn GoalEditor(state: Value, locked: bool, on_action: EventHandler<Action>) -> Element {
+    let mut editing = use_signal(|| false);
+    let mut confirming = use_signal(|| false);
+    let mut baseline = use_signal(|| state.clone());
+    let mut objective = use_signal(String::new);
+    let mut budget = use_signal(String::new);
+    let mut selected_status = use_signal(String::new);
+    let mut error = use_signal(String::new);
+    let existing = state["goal"].is_object();
+    let edit_state = state.clone();
+    let clear_state = state.clone();
+    rsx! {
+
+        div { class:"goal-editor",
+            if confirming() {
+                strong { "Xóa goal này?" }
+                p { {baseline.read()["goal"]["objective"].as_str().unwrap_or("").to_owned()} }
+                p { "Mục tiêu sẽ được xóa khỏi phiên này." }
+                div { class:"goal-edit-actions",
+                    button { r#type:"button",disabled:locked,onclick:move |_|confirming.set(false),"Hủy" }
+                    button { r#type:"button",class:"goal-delete",disabled:locked,onclick:move |_|{
+                        on_action.call(Action::GoalClear{baseline:baseline(),confirmed:true});confirming.set(false);
+                    },"Xác nhận xóa goal" }
+                }
+            } else if editing() {
+                label { "Mục tiêu"
+                    textarea { rows:3,value:objective(),disabled:locked,oninput:move |e|{objective.set(e.value());error.set(String::new());} }
+                }
+                label { "Giới hạn token · để trống nếu không giới hạn"
+                    input { r#type:"text",inputmode:"numeric",value:budget(),disabled:locked,oninput:move |e|{budget.set(e.value());error.set(String::new());} }
+                }
+                label { "Trạng thái"
+                    select { value:selected_status(),disabled:locked,onchange:move |e|selected_status.set(e.value()),
+                        if existing { option { value:"","Giữ nguyên trạng thái hiện tại" } }
+                        option { value:"active","Đang thực hiện" }
+                        option { value:"paused","Tạm dừng" }
+                        option { value:"complete","Hoàn tất" }
+                    }
+                }
+                if !error().is_empty(){p{class:"warning",role:"status","{error}"}}
+                div { class:"goal-edit-actions",
+                    button { r#type:"button",disabled:locked,onclick:move |_|editing.set(false),"Hủy chỉnh sửa" }
+                    button { r#type:"button",class:"goal-save",disabled:locked||objective.read().trim().is_empty(),onclick:move |_|{
+                        let raw=budget();
+                        let limit=if raw.trim().is_empty(){Value::Null}else{
+                            match raw.trim().parse::<u64>().ok().filter(|n|*n>0&&*n<=1_000_000_000_000){Some(value)=>serde_json::json!(value),None=>{error.set("Giới hạn token phải là số nguyên dương, tối đa 10¹².".into());return}}
+                        };
+                        let mut changes=serde_json::json!({"objective":objective(),"token_budget":limit});
+                        if !selected_status.read().is_empty(){changes["status"]=serde_json::json!(selected_status());}
+                        on_action.call(Action::GoalSet{changes,baseline:baseline()});
+                    },if existing{"Lưu goal"}else{"Tạo goal"} }
+                }
+            } else {
+                div { class:"goal-edit-actions",
+                    button { r#type:"button",disabled:locked,onclick:move |_|{
+                        baseline.set(edit_state.clone());
+                        objective.set(edit_state["goal"]["objective"].as_str().unwrap_or("").into());
+                        budget.set(edit_state["goal"]["tokenBudget"].as_u64().map(|v|v.to_string()).unwrap_or_default());
+                        selected_status.set(if edit_state["goal"].is_null(){"active".into()}else{String::new()});
+                        error.set(String::new());editing.set(true);
+                    },if existing{"Chỉnh sửa mục tiêu và giới hạn"}else{"Tạo goal"} }
+                    if existing {
+                        button { r#type:"button",class:"goal-delete",disabled:locked,onclick:move |_|{baseline.set(clear_state.clone());confirming.set(true);},"Xóa goal…" }
+                    }
+                }
+            }
+        }
     }
 }

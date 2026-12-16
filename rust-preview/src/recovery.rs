@@ -1,0 +1,649 @@
+//! Supported native Desktop adapter for watchdog policy. No work happens on import.
+use crate::{
+    history, relay,
+    watchdog::{self, Adapter, Candidate, Preflight, RecoveryRequest, TickReport, Watchdog},
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{File, Metadata},
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+type Result<T> = std::result::Result<T, String>;
+const MAX_SCAN: u64 = 32 * 1024 * 1024;
+const MAX_LINE: usize = 2 * 1024 * 1024;
+const MAX_AGE_SECONDS: f64 = 8.0 * 86400.0; // Covers the authoritative weekly reset window.
+const TICK_SCAN_BUDGET: u64 = 64 * 1024 * 1024;
+
+/// Caller schedules this on an ordinary background thread and owns the ledger/UI preference.
+/// The old Python watchdog must be explicitly disabled; this module never changes it.
+pub fn tick(watchdog: &mut Watchdog) -> Result<TickReport> {
+    if !watchdog.status()?.enabled || !crate::preferences::load()?.retry {
+        return Ok(TickReport::default());
+    }
+    let adapter = NativeAdapter {
+        home: history::home(),
+    };
+    adapter.conflict_guard()?;
+    let client = relay::Client::open()?;
+    check_features(&client.call("/v1/status", None)?, &client.epoch)?;
+    let mut rows = Vec::new();
+    let now = clock()?;
+    let mut budget = TICK_SCAN_BUDGET;
+    for chat in history::list(&adapter.home)?.into_iter().take(10000) {
+        if let Ok(Some(row)) = discover(&chat.path, &chat.id, &client.epoch, now, &mut budget) {
+            rows.push(row);
+        }
+    }
+    watchdog.tick(clock()?, &rows, &adapter)
+}
+fn clock() -> Result<f64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "invalid_clock")?
+        .as_secs_f64())
+}
+
+struct NativeAdapter {
+    home: PathBuf,
+}
+impl NativeAdapter {
+    fn conflict_guard(&self) -> Result<()> {
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::home_dir().map(|h| h.join("AppData/Local")))
+            .ok_or("legacy_watchdog_state_unknown")?;
+        for name in ["Cockdex", "CodexPoolMonitor"] {
+            guard_old_ledger(&local.join(name).join("watchdog.sqlite"))?;
+        }
+        Ok(())
+    }
+    fn chat(&self, id: &str) -> Result<history::Chat> {
+        history::list(&self.home)?
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| "desktop_metadata_changed".into())
+    }
+    fn fresh(&self, candidate: &Candidate) -> Result<Preflight> {
+        if !crate::preferences::load()?.retry {
+            return Err("retry_disabled".into());
+        }
+        let now = clock()?;
+        let due = watchdog::retry_at(
+            candidate.raw["ended_at"]
+                .as_f64()
+                .ok_or("invalid_failure")?,
+            &candidate.raw["error"],
+        )
+        .ok_or("invalid_failure")?;
+        if now < due || now >= due + watchdog::FRESH_SECONDS {
+            return Err("retry_window_changed".into());
+        }
+        self.conflict_guard()?;
+        let client = relay::Client::open()?;
+        let features = client.call("/v1/status", None)?;
+        check_features(&features, candidate.owner_id())?;
+        let chat = self.chat(candidate.thread_id())?;
+        let observed =
+            observe(&chat.path, &chat.id, &client.epoch)?.ok_or("failed_turn_unproven")?;
+        if observed.row["status"] != "failed"
+            || observed.row["turn_id"] != candidate.turn_id()
+            || observed.row["ended_at"] != candidate.raw["ended_at"]
+            || observed.row["last_activity_at"] != candidate.raw["last_activity_at"]
+            || observed.row["pending_tool_count"] != 0
+        {
+            return Err("failed_turn_changed".into());
+        }
+        let pending = client.call("/v1/pending", None)?;
+        if pending["pending"]
+            .as_array()
+            .ok_or("pending_state_unavailable")?
+            .iter()
+            .any(|p| {
+                p["thread_id"] == candidate.thread_id()
+                    && p.get("state").is_none_or(|s| s == "pending")
+            })
+        {
+            return Err("pending_native_request".into());
+        }
+        // Never bypass an unresolved application send, even when the native pending list is empty.
+        if relay::pending(candidate.thread_id())?.is_some() {
+            return Err("pending_uncertain_operation".into());
+        }
+        let controls = features["native_chat_controls"] == true;
+        let state = if controls {
+            client.state(candidate.thread_id(), false)?
+        } else {
+            json!({"thread_id":candidate.thread_id(),"epoch":client.epoch,"status":{"type":"failed"},"goal":read_goal(&self.home,candidate.thread_id())?})
+        };
+        if state["thread_id"] != candidate.thread_id() || state["epoch"] != candidate.owner_id() {
+            return Err("owner_changed".into());
+        }
+        let same_turn = state["resume"]["turn_id"] == candidate.turn_id();
+        if controls
+            && !same_turn
+            && !matches!(
+                state["resume"]["reason"].as_str(),
+                Some("goal_active" | "not_loaded")
+            )
+        {
+            return Err("failed_turn_changed".into());
+        }
+        let goal = (!state["goal"].is_null()).then(|| state["goal"].clone());
+        // The model/effort fields are observed, never inserted into a recovery message.
+        let fresh = Preflight {
+            owner_id: client.epoch,
+            thread_id: chat.id,
+            failed_turn_id: candidate.turn_id().into(),
+            desktop: true,
+            is_subagent: false,
+            status: state["status"]["type"].as_str().unwrap_or("unknown").into(),
+            pending_approval: false,
+            pending_tool_count: 0,
+            manual_paused: goal.as_ref().is_some_and(|g| g["status"] == "paused"),
+            goal,
+            model: state.get("model").cloned(),
+            effort: state.get("effort").cloned(),
+        };
+        // Source still must be the exact caught-up file after all native/goal reads.
+        if stamp(&std::fs::metadata(&chat.path).map_err(|_| "source_changed")?) != observed.stamp {
+            return Err("source_changed".into());
+        }
+        Ok(fresh)
+    }
+}
+impl Adapter for NativeAdapter {
+    fn preflight(&self, candidate: &Candidate) -> Result<Preflight> {
+        self.fresh(candidate)
+    }
+    fn send(&self, request: &RecoveryRequest) -> Result<Value> {
+        // Core has persisted submitted. Recheck before opening the only supported send route.
+        let checked = self.fresh(&request.candidate).and_then(|fresh| {
+            watchdog::recovery_request(
+                &request.candidate,
+                &fresh,
+                uuid::Uuid::parse_str(&request.operation_id).map_err(|_| "invalid_operation")?,
+            )
+        });
+        let checked = match checked {
+            Ok(v) => v,
+            Err(_) => {
+                return Ok(
+                    json!({"state":"rejected","reason":"native_preflight_changed","may_have_sent":false}),
+                );
+            }
+        };
+        if checked.body != request.body {
+            return Ok(
+                json!({"state":"rejected","reason":"recovery_payload_changed","may_have_sent":false}),
+            );
+        }
+        let client = relay::Client::open()?;
+        if client.epoch != request.candidate.owner_id() {
+            return Ok(json!({"state":"rejected","reason":"owner_changed","may_have_sent":false}));
+        }
+        if !crate::preferences::load()?.retry {
+            return Ok(json!({"state":"rejected","reason":"retry_disabled","may_have_sent":false}));
+        }
+        let now = clock()?;
+        let due = watchdog::retry_at(
+            request.candidate.raw["ended_at"]
+                .as_f64()
+                .ok_or("invalid_failure")?,
+            &request.candidate.raw["error"],
+        )
+        .ok_or("invalid_failure")?;
+        if now < due || now >= due + watchdog::FRESH_SECONDS {
+            return Ok(
+                json!({"state":"rejected","reason":"retry_window_changed","may_have_sent":false}),
+            );
+        }
+        // No configure, goal_set(user_action), thread surgery, bridge, or alternate transport.
+        client.call("/v1/message", Some(checked.body))
+    }
+}
+fn check_features(features: &Value, epoch: &str) -> Result<()> {
+    if features["alive"] != true || features["human_messages"] != true || features["epoch"] != epoch
+    {
+        return Err("native_recovery_unavailable".into());
+    }
+    Ok(())
+}
+fn read_goal(home: &Path, id: &str) -> Result<Value> {
+    let db = Connection::open_with_flags(
+        home.join("goals_1.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|_| "goal_state_unavailable")?;
+    db.busy_timeout(Duration::from_millis(150))
+        .map_err(|_| "goal_state_unavailable")?;
+    let state: Option<String> = db
+        .query_row(
+            "SELECT status FROM thread_goals WHERE thread_id=?",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| "goal_state_unavailable")?;
+    Ok(state
+        .map(|status| json!({"threadId":id,"status":status}))
+        .unwrap_or(Value::Null))
+}
+fn guard_old_ledger(path: &Path) -> Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(v) => v,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("legacy_watchdog_state_unknown".into()),
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err("legacy_watchdog_state_unknown".into());
+    }
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|_| "legacy_watchdog_state_unknown")?;
+    db.busy_timeout(Duration::from_millis(150))
+        .map_err(|_| "legacy_watchdog_state_unknown")?;
+    let value: String = db
+        .query_row("SELECT value FROM settings WHERE key='enabled'", [], |r| {
+            r.get(0)
+        })
+        .map_err(|_| "legacy_watchdog_state_unknown")?;
+    old_enabled(&value)
+}
+fn old_enabled(value: &str) -> Result<()> {
+    match value {
+        "false" => Ok(()),
+        "true" => Err("legacy_watchdog_enabled".into()),
+        _ => Err("legacy_watchdog_state_unknown".into()),
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+}
+fn stamp(meta: &Metadata) -> Stamp {
+    Stamp {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        created: meta.created().ok(),
+    }
+}
+struct Observation {
+    row: Value,
+    stamp: Stamp,
+}
+struct Cached {
+    stamp: Stamp,
+    row: Option<Value>,
+}
+fn cache() -> &'static Mutex<HashMap<PathBuf, Cached>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+fn discover(
+    path: &Path,
+    id: &str,
+    epoch: &str,
+    now: f64,
+    budget: &mut u64,
+) -> Result<Option<Value>> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| "source_unavailable")?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Ok(None);
+    }
+    let current = stamp(&metadata);
+    if current
+        .modified
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .is_some_and(|t| now - t.as_secs_f64() > MAX_AGE_SECONDS)
+    {
+        return Ok(None);
+    }
+    if let Some(saved) = cache()
+        .lock()
+        .map_err(|_| "cache_unavailable")?
+        .get(path)
+        .filter(|v| v.stamp == current)
+    {
+        let mut row = saved.row.clone();
+        if let Some(row) = &mut row {
+            row["owner_id"] = json!(epoch)
+        }
+        return Ok(row);
+    }
+    if *budget < 65536 {
+        return Err("scan_budget_exhausted".into());
+    }
+    let observed = observe_budget(path, id, epoch, budget)?;
+    let row = observed.map(|o| o.row);
+    let mut cache = cache().lock().map_err(|_| "cache_unavailable")?;
+    if cache.len() >= 10000 {
+        cache.retain(|p, _| p.exists());
+        if cache.len() >= 10000 {
+            return Ok(row);
+        }
+    }
+    cache.insert(
+        path.to_path_buf(),
+        Cached {
+            stamp: current,
+            row: row.clone(),
+        },
+    );
+    Ok(row)
+}
+fn timestamp(value: &Value) -> Option<f64> {
+    chrono::DateTime::parse_from_rfc3339(value.as_str()?)
+        .ok()
+        .map(|t| t.timestamp_millis() as f64 / 1000.0)
+}
+fn observe(path: &Path, id: &str, epoch: &str) -> Result<Option<Observation>> {
+    observe_budget(path, id, epoch, &mut (MAX_SCAN + 262144))
+}
+fn observe_budget(
+    path: &Path,
+    id: &str,
+    epoch: &str,
+    budget: &mut u64,
+) -> Result<Option<Observation>> {
+    let before = std::fs::symlink_metadata(path).map_err(|_| "source_unavailable")?;
+    if !before.is_file() || before.file_type().is_symlink() {
+        return Err("source_unavailable".into());
+    }
+    let initial = stamp(&before);
+    let mut file = File::open(path).map_err(|_| "source_unavailable")?;
+    if stamp(&file.metadata().map_err(|_| "source_unavailable")?) != initial {
+        return Err("source_changed".into());
+    }
+    let mut header = Vec::new();
+    let header_len = initial.len.min(262144);
+    if *budget < header_len {
+        return Err("scan_budget_exhausted".into());
+    }
+    *budget -= header_len;
+    Read::by_ref(&mut file)
+        .take(header_len)
+        .read_to_end(&mut header)
+        .map_err(|_| "source_unavailable")?;
+    let trusted = header
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .find(|v| v["type"] == "session_meta" && v["payload"]["id"] == id);
+    let Some(meta) = trusted else { return Ok(None) };
+    if !desktop_header(&meta["payload"], id) {
+        return Ok(None);
+    }
+    // Read backwards in 64KiB chunks and stop at the newest complete task_started.
+    // Completed/negative observations are cached too, so unchanged histories are stat-only.
+    let Some(bytes) = task_tail(&mut file, initial.len, budget)? else {
+        return Ok(None);
+    };
+    let mut state = Turn::default();
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if line.len() > MAX_LINE || line.last() != Some(&b'\n') {
+            return Ok(None);
+        }
+        let item: Value = serde_json::from_slice(line).map_err(|_| "source_record_invalid")?;
+        state.feed(&item);
+    }
+    if stamp(&file.metadata().map_err(|_| "source_unavailable")?) != initial
+        || stamp(&std::fs::metadata(path).map_err(|_| "source_unavailable")?) != initial
+    {
+        return Err("source_changed".into());
+    }
+    Ok(state.row(id, epoch).map(|row| Observation {
+        row,
+        stamp: initial,
+    }))
+}
+fn task_tail(file: &mut File, len: u64, budget: &mut u64) -> Result<Option<Vec<u8>>> {
+    let minimum = len.saturating_sub(MAX_SCAN);
+    let mut end = len;
+    let mut chunks: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut carry = Vec::new();
+    while end > minimum {
+        let start = end.saturating_sub(65536).max(minimum);
+        let count = end - start;
+        if *budget < count {
+            return Err("scan_budget_exhausted".into());
+        }
+        *budget -= count;
+        file.seek(SeekFrom::Start(start))
+            .map_err(|_| "source_unavailable")?;
+        let mut chunk = vec![0; count as usize];
+        file.read_exact(&mut chunk)
+            .map_err(|_| "source_unavailable")?;
+        if chunks.is_empty() && chunk.last() != Some(&b'\n') {
+            return Ok(None);
+        }
+        let mut joined = chunk.clone();
+        joined.extend_from_slice(&carry);
+        let first = joined
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|v| v + 1)
+            .unwrap_or(joined.len());
+        let mut offset = if start == 0 { 0 } else { first };
+        let mut found = None;
+        for line in joined[offset..].split_inclusive(|b| *b == b'\n') {
+            if line.len() <= MAX_LINE
+                && line.last() == Some(&b'\n')
+                && memchr::memmem::find(line, b"task_started").is_some()
+            {
+                if let Ok(item) = serde_json::from_slice::<Value>(line) {
+                    if item["type"] == "event_msg" && item["payload"]["type"] == "task_started" {
+                        found = Some(start + offset as u64);
+                    }
+                }
+            }
+            offset += line.len();
+        }
+        chunks.push((start, chunk));
+        if let Some(found) = found {
+            let mut result = Vec::with_capacity((len - found) as usize);
+            for (at, chunk) in chunks.iter().rev() {
+                let skip = found.saturating_sub(*at).min(chunk.len() as u64) as usize;
+                result.extend_from_slice(&chunk[skip..]);
+            }
+            return Ok(Some(result));
+        }
+        if first > MAX_LINE {
+            return Ok(None);
+        }
+        carry = joined[..first].to_vec();
+        end = start;
+    }
+    Ok(None)
+}
+fn desktop_header(p: &Value, id: &str) -> bool {
+    p["id"] == id
+        && p["source"] == "vscode"
+        && p["originator"]
+            .as_str()
+            .is_some_and(|v| v.starts_with("Codex Desktop"))
+        && p.get("forked_from_id").is_none_or(Value::is_null)
+        && !matches!(
+            p["thread_source"].as_str(),
+            Some("agent_forked_thread" | "subagent")
+        )
+}
+#[derive(Default)]
+struct Turn {
+    id: Option<String>,
+    status: String,
+    ended: f64,
+    last: f64,
+    error: Value,
+    pending: HashSet<String>,
+    blocked_by_input: bool,
+}
+impl Turn {
+    fn feed(&mut self, item: &Value) {
+        let Some(at) = timestamp(&item["timestamp"]) else {
+            return;
+        };
+        self.last = self.last.max(at);
+        let p = &item["payload"];
+        if item["type"] == "event_msg" {
+            match p["type"].as_str().unwrap_or("") {
+                "task_started" => {
+                    self.id = p["turn_id"].as_str().map(str::to_string);
+                    self.status = "running".into();
+                    self.error = Value::Null;
+                    self.ended = 0.0;
+                    self.pending.clear();
+                    self.blocked_by_input = false;
+                }
+                "user_message" if self.status == "failed" => self.blocked_by_input = true,
+                "task_complete" | "task_failed" | "turn_failed" | "turn_aborted"
+                | "task_aborted" | "shutdown_complete" => {
+                    if p["turn_id"]
+                        .as_str()
+                        .is_some_and(|id| self.id.as_deref() != Some(id))
+                    {
+                        return;
+                    }
+                    let (status, error) = terminal(p);
+                    if ["failed", "cancelled", "blocked"].contains(&self.status.as_str())
+                        && status == "completed"
+                    {
+                        return;
+                    }
+                    self.status = status.into();
+                    self.error = error;
+                    self.ended = at;
+                }
+                _ => (),
+            }
+        } else if item["type"] == "response_item" {
+            if let Some(call) = p["call_id"].as_str() {
+                match p["type"].as_str() {
+                    Some("function_call" | "custom_tool_call") => {
+                        self.pending.insert(call.into());
+                    }
+                    Some("function_call_output" | "custom_tool_call_output") => {
+                        self.pending.remove(call);
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    fn row(self, id: &str, epoch: &str) -> Option<Value> {
+        let turn = self.id?;
+        if self.blocked_by_input || !["failed", "running"].contains(&self.status.as_str()) {
+            return None;
+        }
+        Some(
+            json!({"owner_id":epoch,"thread_id":id,"turn_id":turn,"source":"desktop","is_subagent":false,"pending_approval":false,"pending_tool_count":self.pending.len(),"status":self.status,"ended_at":self.ended,"last_activity_at":self.last,"error":self.error}),
+        )
+    }
+}
+fn terminal(p: &Value) -> (&'static str, Value) {
+    let event = p["type"].as_str().unwrap_or("");
+    let status = p["status"].as_str().unwrap_or("").to_ascii_lowercase();
+    // Explicit interruption wins even if a provider also attached a stale error.
+    if ["turn_aborted", "task_aborted"].contains(&event)
+        || ["cancelled", "canceled", "interrupted", "aborted"].contains(&status.as_str())
+    {
+        return ("cancelled", Value::Null);
+    }
+    if event == "shutdown_complete" {
+        return ("stopped", Value::Null);
+    }
+    if p.get("error")
+        .is_some_and(|e| !e.is_null() && e != &Value::Bool(false))
+    {
+        let error = &p["error"];
+        let code = error
+            .get("codex_error_info")
+            .or_else(|| error.get("codexErrorInfo"))
+            .or_else(|| error.get("code"))
+            .cloned()
+            .unwrap_or(json!("native_error"));
+        return (
+            "failed",
+            json!({"code":code,"message":error["message"].as_str().unwrap_or("Native turn failed."),"reset_at":error.get("reset_at").cloned().unwrap_or(Value::Null)}),
+        );
+    }
+    if ["failed", "error", "systemerror"].contains(&status.as_str())
+        || ["task_failed", "turn_failed"].contains(&event)
+    {
+        return (
+            "failed",
+            json!({"code":"native_error","message":"Native turn failed."}),
+        );
+    }
+    if status == "blocked" {
+        return ("blocked", json!({"code":"blocked"}));
+    }
+    if status.is_empty() || ["completed", "done", "success"].contains(&status.as_str()) {
+        return ("completed", Value::Null);
+    }
+    ("blocked", json!({"code":"unknown_terminal_status"}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn event(kind: &str, turn: &str, seconds: u32) -> Value {
+        json!({"type":"event_msg","timestamp":format!("2026-12-16T10:00:{seconds:02}Z"),"payload":{"type":kind,"turn_id":turn}})
+    }
+    #[test]
+    fn interruption_never_becomes_provider_failure() {
+        let mut p = json!({"type":"turn_aborted","error":{"code":"serverOverloaded"}});
+        assert_eq!(terminal(&p).0, "cancelled");
+        p["type"] = json!("task_complete");
+        p["status"] = json!("interrupted");
+        assert_eq!(terminal(&p).0, "cancelled");
+    }
+    #[test]
+    fn new_turn_and_user_input_invalidate_old_failure() {
+        let mut state = Turn::default();
+        state.feed(&event("task_started", "a", 1));
+        let mut failed = event("task_failed", "a", 2);
+        failed["payload"]["error"] = json!({"code":"serverOverloaded"});
+        state.feed(&failed);
+        state.feed(&event("task_complete", "a", 3));
+        assert_eq!(state.status, "failed");
+        state.feed(&event("task_started", "b", 4));
+        state.feed(&failed);
+        assert_eq!(state.id.as_deref(), Some("b"));
+        assert_eq!(state.status, "running");
+        let mut current_failed = event("task_failed", "b", 4);
+        current_failed["payload"]["error"] = json!({"code":"serverOverloaded"});
+        state.feed(&current_failed);
+        state.feed(&event("user_message", "b", 5));
+        assert!(state.row("t", "o").is_none());
+    }
+    #[test]
+    fn pending_tool_is_preserved_across_failure() {
+        let mut state = Turn::default();
+        state.feed(&event("task_started", "a", 1));
+        state.feed(&json!({"timestamp":"2026-12-16T10:00:02Z","type":"response_item","payload":{"type":"function_call","call_id":"native-job"}}));
+        let mut fail = event("task_failed", "a", 3);
+        fail["payload"]["error"] = json!({"code":"serverOverloaded"});
+        state.feed(&fail);
+        let row = state.row("t", "o").unwrap();
+        assert_eq!(row["pending_tool_count"], 1);
+        assert!(Candidate::parse(&row).is_none());
+    }
+    #[test]
+    fn old_config_and_subagent_are_fail_closed() {
+        assert!(old_enabled("false").is_ok());
+        assert_eq!(old_enabled("true").unwrap_err(), "legacy_watchdog_enabled");
+        assert!(old_enabled("unknown").is_err());
+        let p = json!({"id":"t","source":"vscode","originator":"Codex Desktop"});
+        assert!(desktop_header(&p, "t"));
+        let mut p = p;
+        p["source"] = json!({"subagent":{}});
+        assert!(!desktop_header(&p, "t"));
+    }
+}

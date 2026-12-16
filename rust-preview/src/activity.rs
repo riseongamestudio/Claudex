@@ -61,7 +61,7 @@ pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
         "send_message" | "send_message_to_thread" | "followup_task" => {
             let dest = a["target"]
                 .as_str()
-                .or(a["thread_id"].as_str())
+                .or(a["thread_id"].as_str()).or(a["threadId"].as_str())
                 .unwrap_or_default();
             let label = if name == "send_message_to_thread" {
                 "Chat"
@@ -69,7 +69,7 @@ pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
                 "Agent"
             };
             let target = dest.rsplit('/').next().unwrap_or("").replace('_', " ");
-            let msg = a["message"].as_str().or(a["input"].as_str()).unwrap_or("");
+            let msg = a["message"].as_str().or(a["input"].as_str()).or(a["prompt"].as_str()).unwrap_or("");
             ("peer", format!("{} · {}", label, target), msg.to_string())
         }
         "spawn_agent" => (
@@ -122,6 +122,7 @@ pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
         filenames: Vec::new(),
         pos,
         who: "Codex".into(),
+        peer: if kind=="peer"{a["target"].as_str().or(a["threadId"].as_str()).or(a["thread_id"].as_str()).map(str::to_owned)}else{None},
         text: detail,
         at: String::new(),
         tool: Some(Tool {

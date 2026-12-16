@@ -1,35 +1,53 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-[ "$(uname -s)" = Darwin ]
-cargo build --locked --release -j 2
-stage="$(mktemp -d "$PWD/target/bundle.XXXXXXXX")"
-app="$stage/Cockdex Rust.app"
+[ "$(uname -s)" = Darwin ] || { echo 'macOS packaging requires a macOS host.' >&2; exit 1; }
+target="$(rustc -vV | sed -n 's/^host: //p')"
+case "$target" in aarch64-apple-darwin) arch=arm64;; x86_64-apple-darwin) arch=x64;; *) echo 'A native macOS Rust toolchain is required.' >&2; exit 1;; esac
+# Resolve explicitly: Cargo config/environment may otherwise select another target.
+target_dir="${CARGO_TARGET_DIR:-$PWD/target}"
+mkdir -p "$target_dir"
+target_dir="$(cd "$target_dir" && pwd)"
+cargo build --locked --release --target "$target" --target-dir "$target_dir" -j "${COCKDEX_BUILD_JOBS:-2}"
+stage="$(mktemp -d "$target_dir/bundle.XXXXXXXX")"
+app="$stage/Cockdex.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp target/release/cockdex-preview "$app/Contents/MacOS/CockdexRust"
+cp "$target_dir/$target/release/cockdex-preview" "$app/Contents/MacOS/Cockdex"
+chmod 755 "$app/Contents/MacOS/Cockdex"
+cp ../LICENSE "$app/Contents/Resources/LICENSE.txt"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleName</key><string>Cockdex Rust</string>
-<key>CFBundleDisplayName</key><string>Cockdex Rust</string>
+<key>CFBundleName</key><string>Cockdex</string>
+<key>CFBundleDisplayName</key><string>Cockdex</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIdentifier</key><string>com.riseon.cockdex.rust</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
-<key>CFBundleExecutable</key><string>CockdexRust</string>
+<key>CFBundleExecutable</key><string>Cockdex</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Ghép nối với điện thoại của bạn trên mạng nội bộ.</string>
 </dict></plist>
 PLIST
 if [ -f ../app/monitor.ico ]; then
-  sips -s format icns ../app/monitor.ico --out "$app/Contents/Resources/Cockdex.icns" >/dev/null
+  iconset="$stage/Cockdex.iconset"
+  mkdir -p "$iconset"
+  for size in 16 32 128 256 512; do
+    sips -s format png -z "$size" "$size" ../app/monitor.ico --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -s format png -z "$double" "$double" ../app/monitor.ico --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$iconset" -o "$app/Contents/Resources/Cockdex.icns"
   plutil -insert CFBundleIconFile -string Cockdex.icns "$app/Contents/Info.plist"
 fi
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose=2 "$app"
-"$app/Contents/MacOS/CockdexRust" --metrics-check
-out="$PWD/target/Cockdex-Rust-$(uname -m).zip"
-ditto -c -k --keepParent "$app" "$out"
+mkdir -p "$stage/smoke-home/.codex"
+HOME="$stage/smoke-home" CODEX_HOME="$stage/smoke-home/.codex" COCKDEX_TEST_HOME="$stage/smoke-home" "$app/Contents/MacOS/Cockdex" --metrics-check
+out="$target_dir/Cockdex-macos-$arch.zip"
+ditto -c -k --keepParent "$app" "$stage/package.zip"
+mv "$stage/package.zip" "$out"
+shasum -a 256 "$out" > "$out.sha256"
 shasum -a 256 "$out"

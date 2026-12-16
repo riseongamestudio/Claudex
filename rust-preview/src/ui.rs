@@ -4,6 +4,9 @@ use std::{path::PathBuf, sync::Arc};
 #[component]
 pub fn Icon(name: &'static str) -> Element {
     let d = match name {
+        "account" => {
+            "M15.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0 M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"
+        }
         "adjust" => {
             "M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"
         }
@@ -64,5 +67,26 @@ pub fn Steps(rows: Vec<Arc<Msg>>, path: PathBuf) -> Element {
     div{class:"timeline",for row in rows.iter(){Activity{key:"{row.pos}",row:row.clone(),path:path.clone()}}}
     }
     }
+    }
+}
+
+#[component]
+pub fn PeerMessage(row:Arc<Msg>,peer:serde_json::Value,expanded:bool,onopen:EventHandler<String>)->Element{
+    let mut open=use_signal(||expanded);
+    let outgoing=peer["out"]==true;
+    let label=peer["kind"].as_str().unwrap_or("Chat");
+    let name=peer["name"].as_str().unwrap_or("");
+    let target=peer["thread"].as_str().map(str::to_owned);
+    rsx!{
+        article{class:if outgoing{"peerRow"}else{"peerRow in"},
+            div{class:"peerHead",
+                button{class:"peerFold",aria_expanded:open(),aria_label:if open(){"Thu gọn"}else{"Mở rộng"},onclick:move|_|open.toggle(),Icon{name:"chevron"}}
+                span{"{label}"}
+                if !name.is_empty(){span{"·"} if let Some(id)=target{button{class:"peerName",onclick:move|_|onopen.call(id.clone()),"{name}"}}else{span{"{name}"}}}
+                if let Some(warning)=peer["warning"].as_str(){span{class:"peerWarn","{warning}"}}
+                small{"{row.at}"}
+            }
+            div{class:if open(){"peerText"}else{"peerText folded"},"{row.text}"}
+        }
     }
 }

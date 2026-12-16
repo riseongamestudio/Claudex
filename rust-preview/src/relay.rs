@@ -19,13 +19,13 @@ pub(crate) fn base() -> Res<PathBuf> {
     }
     Ok(PathBuf::from(std::env::home_dir().ok_or(OFF)?).join(".cockdex"))
 }
-struct Client {
+pub(crate) struct Client {
     port: u16,
     token: String,
-    epoch: String,
+    pub(crate) epoch: String,
 }
 impl Client {
-    fn open() -> Res<Self> {
+    pub(crate) fn open() -> Res<Self> {
         let path = base()?.join("desktop-relay/active.json");
         let m = fs::symlink_metadata(&path).map_err(|_| OFF)?;
         if !m.is_file() || m.len() > 8192 {
@@ -53,7 +53,7 @@ impl Client {
             epoch: epoch.into(),
         })
     }
-    fn call(&self, path: &str, body: Option<Value>) -> Res<Value> {
+    pub(crate) fn call(&self, path: &str, body: Option<Value>) -> Res<Value> {
         let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
         let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|_| OFF)?;
         s.set_read_timeout(Some(Duration::from_secs(16)))
@@ -84,7 +84,7 @@ impl Client {
         }
         Ok(v)
     }
-    fn state(&self, id: &str, models: bool) -> Res<Value> {
+    pub(crate) fn state(&self, id: &str, models: bool) -> Res<Value> {
         Uuid::parse_str(id).map_err(|_| OFF)?;
         let body = json!({"epoch":self.epoch,"thread_id":id});
         let result = self.call(
@@ -109,8 +109,11 @@ pub enum Action {
     Send(String, Vec<std::sync::Arc<crate::attachments::Attached>>),
     Stop,
     Goal(bool),
+    GoalSet { changes: Value, baseline: Value },
+    GoalClear { baseline: Value, confirmed: bool },
     Configure(String, String),
     Compact,
+    Resume(String),
 }
 fn request(action: Action, state: &Value) -> Res<(&'static str, Value)> {
     let active = state["status"]["type"] == "active";
@@ -132,10 +135,38 @@ fn request(action: Action, state: &Value) -> Res<(&'static str, Value)> {
                 json!({"action":"goal_set","user_action":true,"status":if enable{"active"}else{"paused"}}),
             )
         }
+        Action::GoalSet { changes, .. } => {
+            if !goal.is_null() && goal["threadId"] != state["thread_id"] {
+                return Err("Goal không thuộc chat này.".into());
+            }
+            let mut body = goal_changes(&changes)?;
+            body["action"] = json!("goal_set");
+            body["user_action"] = json!(true);
+            ("/v1/chat-controls/action", body)
+        }
+        Action::GoalClear {
+            confirmed: true, ..
+        } if goal.is_object() && goal["threadId"] == state["thread_id"] => (
+            "/v1/chat-controls/action",
+            json!({"action":"goal_clear","user_action":true}),
+        ),
         Action::Configure(model, effort) => (
             "/v1/chat-controls/action",
             json!({"action":"configure","model":model,"effort":effort,"user_action":true}),
         ),
+        Action::Resume(turn)
+            if !active
+                && state["resume"]["available"] == true
+                && state["resume"]["turn_id"] == turn
+                && !turn.is_empty()
+                && turn.len() <= 256
+                && state["resume"]["epoch"] == state["epoch"] =>
+        {
+            (
+                "/v1/chat-controls/action",
+                json!({"action":"resume_interrupted","user_action":true,"expected_turn_id":turn}),
+            )
+        }
         Action::Compact if !active => (
             "/v1/chat-controls/action",
             json!({"action":"compact","user_action":true}),
@@ -175,6 +206,87 @@ pub fn acknowledge(id: &str, op: &str) -> Res<()> {
 pub fn perform(id: &str, expected: &Value, action: Action) -> Res<()> {
     perform_with_id(id, expected, action, Uuid::new_v4())
 }
+/// Explicit user edit/create. Omitted fields are preserved; token_budget:null clears the limit.
+pub fn goal_update(id: &str, expected: &Value, changes: &Value, operation: Uuid) -> Res<()> {
+    goal_changes(changes)?;
+    perform_with_id(
+        id,
+        expected,
+        Action::GoalSet {
+            changes: changes.clone(),
+            baseline: expected.clone(),
+        },
+        operation,
+    )
+}
+/// Requires a separate human confirmation from the caller; never an automatic recovery action.
+pub fn goal_clear(id: &str, expected: &Value, confirmed: bool, operation: Uuid) -> Res<()> {
+    if !confirmed {
+        return Err("Cần xác nhận xóa goal này.".into());
+    }
+    perform_with_id(
+        id,
+        expected,
+        Action::GoalClear {
+            baseline: expected.clone(),
+            confirmed,
+        },
+        operation,
+    )
+}
+fn goal_changes(changes: &Value) -> Res<Value> {
+    let fields = changes
+        .as_object()
+        .filter(|v| !v.is_empty())
+        .ok_or("Chưa chọn thay đổi goal.")?;
+    if fields
+        .keys()
+        .any(|k| !matches!(k.as_str(), "objective" | "status" | "token_budget"))
+    {
+        return Err("Tham số goal không hợp lệ.".into());
+    }
+    if let Some(value) = fields.get("objective") {
+        let text = value.as_str().ok_or("Mục tiêu phải là văn bản.")?;
+        if text.trim().is_empty() || text.chars().count() > 4000 || text.contains('\0') {
+            return Err("Mục tiêu phải có từ 1 đến 4000 ký tự.".into());
+        }
+    }
+    if fields
+        .get("status")
+        .is_some_and(|v| !matches!(v.as_str(), Some("active" | "paused" | "complete")))
+    {
+        return Err("Trạng thái goal không hợp lệ.".into());
+    }
+    if fields.get("token_budget").is_some_and(|v| {
+        !v.is_null() && !v.as_u64().is_some_and(|n| n > 0 && n <= 1_000_000_000_000)
+    }) {
+        return Err("Giới hạn token phải là số nguyên dương, tối đa 10¹².".into());
+    }
+    Ok(changes.clone())
+}
+fn goal_version(state: &Value) -> Value {
+    let goal = &state["goal"];
+    if goal.is_null() {
+        Value::Null
+    } else {
+        json!([
+            goal["threadId"],
+            goal["id"],
+            goal["objective"],
+            goal["status"],
+            goal["tokenBudget"]
+        ])
+    }
+}
+fn guard_goal(expected: &Value, current: &Value, id: &str) -> Res<()> {
+    if expected["thread_id"] != id
+        || expected["epoch"] != current["epoch"]
+        || goal_version(expected) != goal_version(current)
+    {
+        return Err("Goal đã thay đổi. Tải lại goal trước khi chỉnh sửa.".into());
+    }
+    Ok(())
+}
 pub fn receipt(id: &str, op: Uuid) -> Res<Option<String>> {
     use rusqlite::OptionalExtension;
     ledger()?
@@ -192,11 +304,12 @@ pub fn perform_with_id(id: &str, expected: &Value, action: Action, operation: Uu
     if state["epoch"] != expected["epoch"] || expected["thread_id"] != id {
         return Err("Kết nối đã thay đổi.".into());
     }
-    if matches!(action, Action::Goal(_))
-        && (expected["goal"]["objective"] != state["goal"]["objective"]
-            || expected["goal"]["status"] != state["goal"]["status"])
-    {
-        return Err("Goal đã thay đổi.".into());
+    match &action {
+        Action::Goal(_) => guard_goal(expected, &state, id)?,
+        Action::GoalSet { baseline, .. } | Action::GoalClear { baseline, .. } => {
+            guard_goal(baseline, &state, id)?
+        }
+        _ => (),
     }
     let (path, mut body) = request(action, &state)?;
     let op = operation.to_string();

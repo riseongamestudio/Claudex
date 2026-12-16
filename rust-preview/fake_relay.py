@@ -40,7 +40,7 @@ def launch(root, target, android=False):
                             assert Path(path).read_bytes()==b'ANDROID_FIXTURE_FILE\n'*50000
                         # Simulate the Desktop's durable echo, so phone history must
                         # converge from polling rather than an optimistic UI row.
-                        with (root/'sessions/android.jsonl').open('a',encoding='utf8') as log:
+                        with (root/'sessions'/f'rollout-{target}.jsonl').open('a',encoding='utf8') as log:
                             log.write(json.dumps(dict(type='response_item',timestamp='2026-12-16T00:00:00Z',payload=dict(type='message',role='user',content=[dict(type='input_text',text=body['text'])])))+'\n')
                     else:
                         assert body['text'].endswith('## My request:\nXin chào'), body.keys()

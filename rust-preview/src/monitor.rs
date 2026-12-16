@@ -18,7 +18,7 @@ pub struct Stats {
     pub waiting: usize,
     pub active: Option<Vec<String>>,
 }
-fn valid(a: &Value, k: &str, now: i64) -> Option<f64> {
+pub(crate) fn valid(a: &Value, k: &str, now: i64) -> Option<f64> {
     if a[format!("{k}_window_present")] == false
         || a[format!("{k}_reset_time")]
             .as_i64()
@@ -79,7 +79,7 @@ fn totals(ids: &[String], meta: &Value, now: i64) -> (Stats, HashSet<String>) {
     }
     (s, eligible)
 }
-fn ro(path: &Path) -> Option<Connection> {
+pub(crate) fn ro(path: &Path) -> Option<Connection> {
     let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     c.busy_timeout(Duration::from_millis(150)).ok()?;
     Some(c)
@@ -141,7 +141,7 @@ fn ids(home: &Path) -> Option<Vec<String>> {
         .ok()?;
     Some(ids)
 }
-fn inputs(home: &Path) -> Option<Value> {
+pub(crate) fn inputs(home: &Path) -> Option<Value> {
     let path = home.join(".cockpit-smart-reset/accounts_meta.json");
     if path.metadata().ok()?.len() > 4_194_304 {
         return None;
@@ -381,7 +381,7 @@ pub fn mobile() -> Stats {
     use std::sync::{Mutex, OnceLock};
     static MON: OnceLock<Mutex<Monitor>> = OnceLock::new();
     if std::env::args().any(|s| s == "--sync-fixture") {
-        return Stats::default();
+        return Stats { hours: Some(325.), week: Some(1580.), auth: Some(2), speed: Some(62.5), active: Some(vec!["Android Fixture".into(), "Long chat title for layout".into()]), ..Stats::default() };
     }
     let Ok(mut m) = MON.get_or_init(|| Mutex::new(Monitor::default())).lock() else {
         return Stats::default();

@@ -1,7 +1,23 @@
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dioxus::prelude::*;
 #[path = "pairing_backend.rs"]
 mod backend;
 use backend::{Command, Controller, View};
+
+fn pairing_qr(address: &str, code: &str) -> Result<String, String> {
+    // No URI is opened and the secret is never sent to an image/QR service.
+    let bytes = serde_json::to_vec(
+        &serde_json::json!({"v":1,"app":"cockdex","address":address,"code":code}),
+    )
+    .map_err(|_| "Không tạo được mã QR")?;
+    let payload = format!("cockdex-pair:1:{}", URL_SAFE_NO_PAD.encode(bytes));
+    let qr = qrcode::QrCode::with_error_correction_level(payload.as_bytes(), qrcode::EcLevel::M)
+        .map_err(|_| "Không tạo được mã QR")?;
+    Ok(qr
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(220, 220)
+        .build())
+}
 
 /// Sidebar footer. No vault access/listener in SSR, demo, or smoke mode.
 #[component]
@@ -70,6 +86,12 @@ pub fn Pairing() -> Element {
                                 if reveal() { "Ẩn mã ghép đôi" } else { "Hiện mã ghép đôi" }
                             }
                             if reveal() {
+                                if let Some(code)=current.code.as_deref(){
+                                    match pairing_qr(if current.remote&&current.online{"auto"}else{current.endpoint.as_deref().unwrap_or("auto")},code){
+                                        Ok(svg)=>rsx!{div{class:"pairing-qr",role:"img",aria_label:"Mã QR ghép nối riêng tư",dangerous_inner_html:svg}p{class:"pairing-qr-caption","Trên điện thoại chọn Quét mã QR. Chỉ quét bằng thiết bị của bạn."}},
+                                        Err(error)=>rsx!{p{class:"pairing-error","{error}"}}
+                                    }
+                                }
                                 label { "Mã riêng · chỉ chia sẻ với thiết bị của bạn"
                                     textarea { class: "pairing-code", readonly: true, rows: 3, value: current.code.clone().unwrap_or_default(), "aria-label": "Mã ghép đôi riêng" }
                                 }
