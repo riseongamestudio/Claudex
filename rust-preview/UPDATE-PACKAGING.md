@@ -8,8 +8,8 @@ contact GitHub, sign, install, upload, or publish anything. Output matches
 
 Use a stable shared `X.Y.Z` version; numeric tags can also be marked as GitHub prereleases. A release installation follows the preview channel only when its own tag is a published prerelease. Stable or unrecognized numeric installations skip previews. Both channels require a newer version and a matching Rust manifest.
 The version must match `Cargo.toml`, every macOS bundle plist and the APK's
-compiled manifest. The current source Cargo/macOS package version is **0.2.2**;
-the default Android build is **0.2.2-preview**, package
+compiled manifest. The current source Cargo/macOS package version is **0.2.3**;
+the default Android build is **0.2.3-preview**, package
 `com.riseon.cockdex.rust`, signed with the debug key. That default APK is **not**
 eligible. `android/build.py --release` produces `Cockdex-android.apk` with
 package `com.riseon.cockdex`, explicit version/code and production signing.
@@ -17,7 +17,7 @@ package `com.riseon.cockdex`, explicit version/code and production signing.
 Example (PowerShell; use actual paths and your approved certificate digest):
 
 ```powershell
-python -B package-update-manifest.py --version 0.2.2 `
+python -B package-update-manifest.py --version 0.2.3 `
   --package windows-x64=target/packages/Cockdex-windows-x64.zip `
   --windows-exe target/release/cockdex-preview.exe `
   --package android=android/out/Cockdex-android.apk `

@@ -53,6 +53,10 @@ if(!await until(()=>one('.diff .add')&&one('.diff .del')&&one('.photo img')&&one
 one('.older').click();
 if(!await until(()=>count()===83))return "older";
 if(!await until(()=>one('.offlineDraft')&&one('.composer textarea')))return 'offline composer';
+if(!await until(()=>one('.contextUse')?.textContent==='50%'&&!one('.contextUse').disabled))return 'saved context';
+one('.contextUse').click();
+if(!await until(()=>one('.composer .popover')?.textContent.includes('100000 / 200000')))return 'context snapshot';
+one('.contextUse').click();
 const offline=one('.composer textarea');
 offline.value='Offline note';offline.dispatchEvent(new Event('input',{bubbles:true}));
 if(!await until(()=>one('.send').disabled&&one('.models').disabled&&!offline.disabled))return 'offline controls';

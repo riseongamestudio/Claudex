@@ -498,7 +498,7 @@ fn App() -> Element {
     }
     if away()&&!search(){div{class:"jumpWrap",button{class:"icon jump",aria_label:"Xuống cuối chat",onclick:move|_|{let _=document::eval("document.querySelector('.stream').scrollTo({top:0,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})");},Icon{name:"down"}}}}
     if demo{div{class:"composer demo","Nhắn cho Codex" div{class:"actions",Icon{name:"goal"} button{class:"models","GPT-6.3-Astra · High"} button{class:"send",disabled:true,Icon{name:"send"}}}}}
-    if !demo && !id.is_empty() && !search(){questions::Questions{key:"question-{id}",id:id.clone()}} if !demo && !id.is_empty() && !search(){composer::Composer{key:"{id}",id:id.clone(),tick,drafts,busy,files,inspector,search,settings}}
+    if !demo && !id.is_empty() && !search(){questions::Questions{key:"question-{id}",id:id.clone()}} if !demo && !id.is_empty() && !search(){composer::Composer{key:"{id}",id:id.clone(),path:path.clone(),tick,drafts,busy,files,inspector,search,settings}}
     }
     }
     }

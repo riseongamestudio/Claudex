@@ -191,9 +191,13 @@ pub fn dispatch(v: &Value) -> Res<Value> {
             Ok(json!({"thread":id,"messages":out,"more":progress.is_none() && (more||truncated),"progress":progress}))
         }
         "state" => {
-            let state = relay::read(id, false)?;
+            let state = match relay::read(id, false) {
+                Ok(state) => state,
+                Err(error) => return Ok(json!({"thread":id,"error":error,
+                    "context":history::context_meter(&Value::Null, &chat.path)})),
+            };
             Ok(
-                json!({"thread":id,"epoch":state["epoch"],"status":state["status"]["type"],"model":state["model"],"effort":state["effort"],"goal":state["goal"],"context":{"used":state["observed"]["token_usage"]["last"]["inputTokens"],"window":state["observed"]["token_usage"]["model_context_window"]},"resume_turn":if state["resume"]["available"]==true && state["resume"]["epoch"]==state["epoch"] && state["status"]["type"]!="active"{state["resume"]["turn_id"].as_str()}else{None},"pending":relay::pending(id)?}),
+                json!({"thread":id,"epoch":state["epoch"],"status":state["status"]["type"],"model":state["model"],"effort":state["effort"],"goal":state["goal"],"context":history::context_meter(&state, &chat.path),"resume_turn":if state["resume"]["available"]==true && state["resume"]["epoch"]==state["epoch"] && state["status"]["type"]!="active"{state["resume"]["turn_id"].as_str()}else{None},"pending":relay::pending(id)?}),
             )
         }
         "models" => {

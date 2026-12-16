@@ -145,6 +145,9 @@ def main(retained_device=None):
             if assistant:
                 text='**Kết quả** · ~~cũ~~\n\n| Mục | Trạng thái |\n| :--- | ---: |\n| A\\|B | **Đạt** |\n\n'+chr(96)*3+'diff\n-cũ\n+mới\n'+chr(96)*3
             out.write(json.dumps(dict(type='response_item',timestamp='2026-12-16T00:00:00Z',payload=dict(type='message',role='assistant' if assistant else 'user',content=[dict(type='output_text' if assistant else 'input_text',text=text)])))+'\n')
+        out.write(json.dumps(dict(type='event_msg',timestamp='2026-12-16T00:00:01Z',payload=dict(
+            type='token_count',info=dict(model_context_window=258400,last_token_usage=dict(
+                input_tokens=0,total_tokens=104377),total_token_usage=dict(total_tokens=9000000)))))+'\n')
     child=str(uuid.uuid4())
     child_log=fixture/'sessions'/f'rollout-{child}.jsonl'
     patch='*** Begin Patch\n*** Update File: sample.rs\n@@\n-oldValue\n+newValue\n*** End Patch'
@@ -217,6 +220,10 @@ def main(retained_device=None):
             ui.find('Đang kết nối',timeout=25)
             device.adb_run('reverse',f'tcp:{port}',f'tcp:{port}')
             ui.find('fixture · High',timeout=25)
+            ui.tap(ui.by_id('contextMeter'))
+            ui.find('Lần ghi gần nhất trong lịch sử')
+            ui.find('40%')
+            ui.tap(ui.by_id('contextMeter'))
             assert not any(n.get('resource-id')=='connection' for n in ui.snapshot().iter('node'))
             passed.append('open_chat_lost_route_and_recovered')
             ui.click('Tìm kiếm');ui.fill(ui.find(kind='android.widget.EditText'),'needle_android_unique')

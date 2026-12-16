@@ -22,6 +22,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 print(json.dumps(dict(type='response_item', timestamp='2026-12-15T00:00:00Z',
                       payload=dict(type='message',role='user',content=[dict(type='input_text',text=value)]))), file=out)
             if n==0:
+                print(json.dumps(dict(type="event_msg",timestamp="2026-12-15T00:00:00Z",
+                    payload=dict(type="token_count",info=dict(model_context_window=200000,
+                    last_token_usage=dict(input_tokens=0,total_tokens=100000),
+                    total_token_usage=dict(total_tokens=9600000))))),file=out)
                 def event(item):
                     print(json.dumps(dict(type="response_item",timestamp="2026-12-15T00:00:00Z",payload=item)),file=out)
                 for i,name in enumerate(["exec_command","apply_patch","view_image"]):

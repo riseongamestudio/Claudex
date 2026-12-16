@@ -53,6 +53,57 @@ pub fn fold(s: &str) -> String {
     }
     out
 }
+/// Context is a snapshot, never cumulative billing or lifetime thread usage.
+pub fn context_meter(state: &Value, path: &Path) -> Value {
+    let usage = &state["observed"]["token_usage"];
+    let meter = |last: &Value, window: &Value, saved: bool| -> Option<Value> {
+        let width = window.as_u64().filter(|n| *n > 0)?;
+        let input = last[if saved { "input_tokens" } else { "inputTokens" }].as_u64();
+        let total = last[if saved { "total_tokens" } else { "totalTokens" }].as_u64();
+        // After compaction Codex can emit input=output=0 with a nonzero
+        // last.total. Preserve that measurement instead of displaying 0%.
+        let used = total.filter(|n| *n > 0).or(input)?;
+        Some(serde_json::json!({"used":used,"window":width,"saved":saved}))
+    };
+    if let Some(value) = meter(&usage["last"], &usage["model_context_window"], false) {
+        return value;
+    }
+    let Some(info) = saved_usage(path) else { return Value::Null };
+    meter(&info["last_token_usage"], &info["model_context_window"], true).unwrap_or(Value::Null)
+}
+
+fn saved_usage(path: &Path) -> Option<Value> {
+    use std::io::Read;
+    let mut file = File::open(path).ok()?;
+    let end = file.metadata().ok()?.len();
+    // Never search inside tool output, ignore an unfinished last record and
+    // never fall back across compaction. Usually one 64 KiB read is enough.
+    let mut span = 65536;
+    loop {
+        let start = end.saturating_sub(span);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut bytes = vec![0; (end - start) as usize];
+        file.read_exact(&mut bytes).ok()?;
+        let first = if start == 0 { 0 } else {
+            memchr::memchr(b'\n', &bytes).map_or(bytes.len(), |i| i + 1)
+        };
+        for line in bytes[first..].rsplit(|b| *b == b'\n').skip(1) {
+            let head = &line[..line.len().min(256)];
+            if memchr::memmem::find(head, b"\"compacted\"").is_none()
+                && memchr::memmem::find(head, b"\"token_count\"").is_none()
+            { continue; }
+            let item: Value = serde_json::from_slice(line).ok()?;
+            if item["type"] == "compacted" { return None; }
+            if item["type"] == "event_msg" && item["payload"]["type"] == "token_count" {
+                let info = &item["payload"]["info"];
+                if info.is_object() { return Some(info.clone()); }
+            }
+        }
+        if start == 0 || span >= 2 * 1024 * 1024 { return None; }
+        span *= 2;
+    }
+}
+
 pub fn home() -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)

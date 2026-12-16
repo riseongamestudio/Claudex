@@ -8,6 +8,7 @@ use std::{collections::HashMap, time::Duration};
 #[component]
 pub fn Composer(
     id: String,
+    path: std::path::PathBuf,
     mut tick: Signal<u64>,
     mut inspector: Signal<bool>,
     mut search: Signal<bool>,
@@ -34,15 +35,16 @@ pub fn Composer(
     let target = id.clone();
     let status = use_resource(move || {
         let id = target.clone();
+        let path = path.clone();
         let _ = version();
         async move {
             tokio::task::spawn_blocking(move || {
-                let state = relay::read(&id, false)?;
-                let pending = relay::pending(&id)?;
-                Ok::<_, String>((state, pending))
+                let state = relay::read(&id, false);
+                let meter = crate::history::context_meter(state.as_ref().unwrap_or(&Value::Null), &path);
+                (state.and_then(|s| relay::pending(&id).map(|pending| (s, pending))), meter)
             })
             .await
-            .unwrap_or_else(|_| Err("Không đọc được trạng thái".into()))
+            .unwrap_or_else(|_| (Err("Không đọc được trạng thái".into()), Value::Null))
         }
     });
     let target = id.clone();
@@ -58,7 +60,7 @@ pub fn Composer(
                 .unwrap_or_else(|_| Err("Không đọc được model".into()))
         }
     });
-    let snapshot_data = status.read().clone();
+    let (snapshot_data, meter) = status.read().clone().map(|(data, meter)| (Some(data), meter)).unwrap_or_default();
     let (state, pending) = snapshot_data
         .clone()
         .and_then(Result::ok)
@@ -145,9 +147,9 @@ pub fn Composer(
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    let usage = &state["observed"]["token_usage"];
-    let window = usage["model_context_window"].as_u64().filter(|v| *v > 0);
-    let used = usage["last"]["inputTokens"].as_u64();
+    let window = meter["window"].as_u64();
+    let used = meter["used"].as_u64();
+    let saved = meter["saved"] == true;
     let ratio = used
         .zip(window)
         .map(|(u, w)| ((u as f64 / w as f64) * 100.).round().min(100.) as u64);
@@ -263,7 +265,7 @@ pub fn Composer(
     }
     }
     }
-    if context()&&!disconnected{div{class:"popover",strong{"Cửa sổ ngữ cảnh"}p{"{summary}"}}}
+    if context(){div{class:"popover",strong{"Cửa sổ ngữ cảnh"}p{"{summary}"}if saved{small{"Lần ghi gần nhất trong lịch sử"}}}}
     if hint{
     div{class:"hints",for (name,desc) in options.into_iter().filter(|(n,_)|n.starts_with(cmd)){
     button{disabled:locked||!allowed(name),onclick:move|_|run.call(name),strong{"{name}"}span{"{desc}"}}
@@ -292,7 +294,7 @@ pub fn Composer(
     button{class:"icon addImage",disabled:locked,title:"Chọn ảnh",aria_label:"Chọn ảnh",onclick:move|_|attach.call(Source::Images),Icon{name:"image"}}
     button{class:"icon addFile",disabled:locked,title:"Đính kèm tệp",aria_label:"Đính kèm tệp",onclick:move|_|attach.call(Source::Files),Icon{name:"file"}}
     button{class:"goalToggle icon",disabled:controls_locked,title:"Goal",aria_label:"Goal",onclick:move|_|{goal.toggle();menu.set(false);context.set(false)},Icon{name:"goal"}}
-    button{class:"contextUse",disabled:controls_locked,aria_label:"Cửa sổ ngữ cảnh",title:"{summary}",onclick:move|_|{context.toggle();goal.set(false);menu.set(false)},"{percent}"}
+    button{class:"contextUse",disabled:busy(),aria_label:"Cửa sổ ngữ cảnh",title:"{summary}",onclick:move|_|{context.toggle();goal.set(false);menu.set(false)},"{percent}"}
     button{class:"models",disabled:controls_locked,onclick:move|_|{menu.toggle();goal.set(false);context.set(false)},"{model} · {effort_label}" Icon{name:"chevron"}}
     button{class:"send",title:label,aria_label:label,disabled:controls_locked||(empty&&!active&&!can_resume&&!interrupted)||(hint&&!exact),
     onclick:move|_|{
