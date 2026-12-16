@@ -555,7 +555,7 @@ fn execute(c: &mut Command) -> Submission {
         }
     }
 }
-fn powershell_output(code: &str) -> Result<String> {
+pub(crate) fn powershell_output(code: &str) -> Result<String> {
     capture(&mut powershell(code)).map_err(|(_, e)| e)
 }
 fn capture(c: &mut Command) -> std::result::Result<String, (bool, String)> {

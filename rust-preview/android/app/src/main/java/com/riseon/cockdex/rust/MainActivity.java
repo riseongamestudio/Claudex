@@ -3,8 +3,6 @@ import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.content.Intent;
 import android.net.Uri;
-import android.net.ConnectivityManager;
-import android.net.Network;
 import android.os.Bundle;
 import android.webkit.*;
 import android.view.View;
@@ -27,8 +25,6 @@ public final class MainActivity extends Activity {
  private WebView view;
  private ValueCallback<Uri[]> chooser;
  private String pendingQrPayload="";
- private ConnectivityManager connectivity;
- private ConnectivityManager.NetworkCallback networkCallback;
  private MobileNotifications notifications;
  private final ExecutorService queue=Executors.newFixedThreadPool(3);
  private volatile String host="",credential="";
@@ -148,10 +144,7 @@ public final class MainActivity extends Activity {
  @Override public void onCreate(Bundle saved){
   super.onCreate(saved);
   try{initRemote(getApplicationContext());}catch(UnsatisfiedLinkError ignored){}
-  try{connectivity=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);networkCallback=new ConnectivityManager.NetworkCallback(){
-   @Override public void onAvailable(Network network){try{networkChanged();}catch(UnsatisfiedLinkError ignored){}}
-   @Override public void onLost(Network network){try{networkChanged();}catch(UnsatisfiedLinkError ignored){}}
-  };connectivity.registerDefaultNetworkCallback(networkCallback);}catch(Exception ignored){networkCallback=null;}
+  NetworkChanges.start(this,this);
   restore();
   notifications=MobileNotifications.get(this);
   view=new WebView(this);
@@ -200,7 +193,7 @@ public final class MainActivity extends Activity {
  private void deliverQrPayload(){if(view==null||pendingQrPayload.isEmpty())return;final String payload=pendingQrPayload;view.evaluateJavascript("window.CockdexQr?(window.CockdexQr.scanned("+JSONObject.quote(payload)+"),true):false",result->{if("true".equals(result)&&pendingQrPayload.equals(payload))pendingQrPayload="";});}
  @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);openNoticeTarget();}
  private boolean resumed;
- @Override protected void onResume(){super.onResume();resumed=true;if(notifications!=null)notifications.start(this);BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
+ @Override protected void onResume(){super.onResume();resumed=true;NetworkChanges.refresh();if(notifications!=null)notifications.start(this);BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
  @Override protected void onPause(){resumed=false;if(notifications!=null&&!isInPictureInPictureMode())notifications.stop(this);super.onPause();}
  private void refreshNotificationSettings(){if(view!=null)view.evaluateJavascript("window.refreshPhoneNotificationSettings&&window.refreshPhoneNotificationSettings()",null);}
  @Override protected void onActivityResult(int request,int result,Intent data){
@@ -219,5 +212,5 @@ public final class MainActivity extends Activity {
   if(code==72&&resumed){BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
  }
  @Override public void onBackPressed(){view.evaluateJavascript("window.goBack&&window.goBack()",res->{if(!"true".equals(res))finish();});}
- @Override protected void onDestroy(){if(gallery!=null)gallery.close();if(notifications!=null)notifications.close(this);if(connectivity!=null&&networkCallback!=null)try{connectivity.unregisterNetworkCallback(networkCallback);}catch(Exception ignored){}if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();view.removeJavascriptInterface("Cockdex");view.destroy();view=null;super.onDestroy();}
+ @Override protected void onDestroy(){if(gallery!=null)gallery.close();if(notifications!=null)notifications.close(this);NetworkChanges.stop(this);if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();view.removeJavascriptInterface("Cockdex");view.destroy();view=null;super.onDestroy();}
 }

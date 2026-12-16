@@ -1,5 +1,6 @@
 //! Explicit, verified package downloads for the Rust engine. Never installs or replaces a live app.
 //! A generic Cockdex asset is eligible only when its release has a matching engine="rust" manifest.
+use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,6 +17,77 @@ const REPO: &str = "https://github.com/riseongamestudio/Cockdex";
 const API: &str = "https://api.github.com/repos/riseongamestudio/Cockdex/releases?per_page=100";
 const MANIFEST: &str = "Cockdex-update.json";
 const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
+const CHECK_BUDGET: Duration = Duration::from_secs(45);
+const POLL_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+
+#[derive(Clone)]
+pub struct CheckState {
+    pub busy: bool,
+    pub available: Option<Update>,
+    pub message: String,
+    last_attempt: Option<Instant>,
+}
+impl Default for CheckState {
+    fn default() -> Self {
+        Self {
+            busy: false,
+            available: None,
+            message: "Tự kiểm tra cập nhật sau khi khởi động và mỗi 6 giờ.".into(),
+            last_attempt: None,
+        }
+    }
+}
+impl CheckState {
+    fn due(&self, now: Instant) -> bool {
+        !self.busy
+            && self
+                .last_attempt
+                .is_none_or(|at| now.saturating_duration_since(at) >= POLL_INTERVAL)
+    }
+}
+/// Root-owned state survives closing Settings. Sandbox/SSR never performs network I/O.
+pub fn use_background_updates() {
+    let state = use_context_provider(|| Signal::new(CheckState::default()));
+    use_future(move || async move {
+        if crate::preferences::sandbox() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        loop {
+            let due = state.peek().due(Instant::now());
+            if due {
+                refresh(state).await;
+            }
+            let delay = state.peek().last_attempt.map_or(POLL_INTERVAL, |at| {
+                POLL_INTERVAL.saturating_sub(at.elapsed())
+            });
+            tokio::time::sleep(delay.max(Duration::from_secs(1))).await;
+        }
+    });
+}
+/// Manual and scheduled checks share a single flight; package staging remains explicit.
+pub async fn refresh(mut state: Signal<CheckState>) {
+    if state.peek().busy {
+        return;
+    }
+    state.write().busy = true;
+    state.write().last_attempt = Some(Instant::now());
+    state.write().message = "Đang kiểm tra cập nhật…".into();
+    let result = tokio::task::spawn_blocking(|| check(env!("CARGO_PKG_VERSION"))).await;
+    let mut next = state.write();
+    match result {
+        Ok(Ok(status)) => {
+            next.available = status.available;
+            next.message = status.message;
+        }
+        Ok(Err(reason)) => {
+            next.message =
+                format!("Chưa kiểm tra được cập nhật: {reason}. Có thể thử lại thủ công.")
+        }
+        Err(_) => next.message = "Chưa kiểm tra được cập nhật. Có thể thử lại thủ công.".into(),
+    }
+    next.busy = false;
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
@@ -103,9 +175,18 @@ fn asset_name(target: &str) -> Option<&'static str> {
 pub fn check(current: &str) -> Result<Status> {
     let version = Version::parse(current).ok_or("Phiên bản hiện tại không hợp lệ")?;
     let target = current_target().ok_or("Nền tảng này chưa có gói cập nhật")?;
-    let releases: Vec<Release> = serde_json::from_slice(&fetch(API, 4 * 1024 * 1024)?)
-        .map_err(|_| "Phản hồi GitHub không hợp lệ")?;
+    let deadline = Instant::now() + CHECK_BUDGET;
+    let mut releases: Vec<Release> =
+        serde_json::from_slice(&fetch(API, 4 * 1024 * 1024, deadline)?)
+            .map_err(|_| "Phản hồi GitHub không hợp lệ")?;
+    releases.sort_by(|a, b| {
+        b.tag_name
+            .strip_prefix('v')
+            .and_then(Version::parse)
+            .cmp(&a.tag_name.strip_prefix('v').and_then(Version::parse))
+    });
     let mut available: Option<Update> = None;
+    let mut manifests = 0;
     for release in releases {
         if release.draft || release.prerelease && version.pre.is_empty() {
             continue;
@@ -119,8 +200,12 @@ pub fn check(current: &str) -> Result<Status> {
         let Some(manifest) = release.assets.iter().find(|a| a.name == MANIFEST) else {
             continue;
         };
+        if manifests == 8 {
+            return Err("Chưa kiểm tra hết danh sách gói tương thích".into());
+        }
+        manifests += 1;
         validate_asset(&release.tag_name, manifest, 128 * 1024)?;
-        let bytes = fetch(&manifest.browser_download_url, 128 * 1024)?;
+        let bytes = fetch(&manifest.browser_download_url, 128 * 1024, deadline)?;
         verify_bytes(&bytes, manifest.size, &asset_digest(manifest)?)?;
         if let Some(candidate) = select(&release, &bytes, target)? {
             if available
@@ -129,6 +214,8 @@ pub fn check(current: &str) -> Result<Status> {
             {
                 available = Some(candidate)
             }
+            // Descending semantic versions: the first eligible Rust package is the newest.
+            break;
         }
     }
     let message = if available.is_some() {
@@ -375,6 +462,7 @@ fn curl(url: &str, max: u64, seconds: u64) -> Command {
     let binary = "/usr/bin/curl";
     let mut c = Command::new(binary);
     c.args([
+        "--disable", // Ignore user curlrc options on scheduled background requests.
         "--fail",
         "--silent",
         "--show-error",
@@ -433,8 +521,13 @@ fn run(c: &mut Command, timeout: Duration) -> Result<()> {
         }
     }
 }
-fn fetch(url: &str, max: usize) -> Result<Vec<u8>> {
-    let mut c = curl(url, max as u64, 25);
+fn fetch(url: &str, max: usize, check_deadline: Instant) -> Result<Vec<u8>> {
+    let remaining = check_deadline.saturating_duration_since(Instant::now());
+    if remaining < Duration::from_secs(1) {
+        return Err("Kiểm tra cập nhật quá hạn".into());
+    }
+    let seconds = remaining.as_secs().min(25);
+    let mut c = curl(url, max as u64, seconds);
     c.stdout(Stdio::piped());
     let mut child = c
         .spawn()
@@ -449,7 +542,7 @@ fn fetch(url: &str, max: usize) -> Result<Vec<u8>> {
             .map(|_| bytes);
         let _ = tx.send(result);
     });
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = check_deadline.min(Instant::now() + Duration::from_secs(seconds + 1));
     loop {
         match child.try_wait() {
             Ok(Some(s)) => {
@@ -564,6 +657,23 @@ impl PartialOrd for Version {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scheduled_check_respects_shared_manual_attempt_and_interval() {
+        let now = Instant::now();
+        let mut state = CheckState::default();
+        assert!(state.due(now));
+        state.last_attempt = Some(now);
+        assert!(!state.due(now + Duration::from_secs(15)));
+        assert!(!state.due(now + POLL_INTERVAL - Duration::from_secs(1)));
+        assert!(state.due(now + POLL_INTERVAL));
+        state.busy = true;
+        assert!(!state.due(now + POLL_INTERVAL));
+    }
+    #[test]
+    fn expired_check_budget_never_starts_a_request() {
+        let result = fetch("not-a-network-url", 128, Instant::now());
+        assert_eq!(result.unwrap_err(), "Kiểm tra cập nhật quá hạn");
+    }
     #[test]
     fn old_python_asset_is_never_eligible() {
         let r = Release {

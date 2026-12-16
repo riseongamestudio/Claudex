@@ -13,6 +13,7 @@ pub struct Prefs {
     pub notifications: NotificationPreferences,
     pub startup: StartupSettings,
     pub retry: bool,
+    pub retry_since_ms: i64,
     pub tray: bool,
 }
 impl Default for Prefs {
@@ -27,6 +28,7 @@ impl Default for Prefs {
                 show_window: false,
             },
             retry: false,
+            retry_since_ms: 0,
             tray: true,
         }
     }
@@ -80,9 +82,16 @@ fn apply(old: Prefs, new: Prefs) -> Result<(), String> {
     }
     let root = relay::base()?.join("rust-preview");
     if old.startup != new.startup {
+        let before = os_integration::startup_registration(&old.startup)?;
+        if before.enabled && !before.command_matches {
+            return Err(
+                "Đã có mục khởi động từ vị trí khác. Hãy mở đúng bản Cockdex đã đăng ký.".into(),
+            );
+        }
         os_integration::apply_startup(&new.startup)?;
-        let actual = os_integration::startup_registration(&new.startup)?;
-        if actual.enabled != new.startup.enabled || (actual.enabled && !actual.command_matches) {
+        let actual = os_integration::startup_registration(&new.startup);
+        if !actual.is_ok_and(|v| v.enabled == new.startup.enabled && v.command_matches) {
+            let _ = os_integration::apply_startup(&old.startup);
             return Err("Không xác nhận được cài đặt khởi động.".into());
         }
     }
@@ -93,6 +102,76 @@ fn apply(old: Prefs, new: Prefs) -> Result<(), String> {
         return Err(e);
     }
     Ok(())
+}
+pub fn first_launch() -> bool {
+    if std::env::args_os().any(|a| a == "--smoke") {
+        return true;
+    }
+    if sandbox() || std::env::args_os().len() != 1 {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    if !matches!(
+        exe.file_name().and_then(|s| s.to_str()),
+        Some("Cockdex.exe" | "Cockdex")
+    ) {
+        return false;
+    }
+    relay::base().is_ok_and(|base| {
+        matches!(
+            base.join("rust-preview/preferences.sqlite").try_exists(),
+            Ok(false)
+        )
+    })
+}
+#[component]
+pub fn Welcome(mut prefs: Signal<Prefs>, mut opened: Signal<bool>) -> Element {
+    let startup = use_signal(|| true);
+    let retry = use_signal(|| true);
+    let notices = use_signal(|| true);
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(String::new);
+    let finish = use_callback(move |enable: bool| {
+        if saving() {
+            return;
+        }
+        let old = prefs();
+        let mut next = old;
+        next.startup.enabled = enable && startup();
+        next.startup.show_window = false;
+        next.retry = enable && retry();
+        next.retry_since_ms = chrono::Utc::now().timestamp_millis();
+        next.notifications.enabled = enable && notices();
+        saving.set(true);
+        spawn(async move {
+            let result = tokio::task::spawn_blocking(move || apply(old, next)).await;
+            match result {
+                Ok(Ok(())) => {
+                    prefs.set(next);
+                    opened.set(false)
+                }
+                Ok(Err(e)) => error.set(e),
+                Err(_) => error.set("Chưa lưu được lựa chọn.".into()),
+            }
+            saving.set(false);
+        });
+    });
+    rsx! {
+        div{class:"prefShade",onclick:move|_|finish.call(false),onkeydown:move|e|if e.key()==Key::Escape{finish.call(false)},
+            div{class:"prefDialog",role:"dialog",aria_modal:"true",aria_label:"Thiết lập Cockdex",onclick:move|e|e.stop_propagation(),
+                div{class:"prefHeader",strong{"Thiết lập Cockdex"}button{class:"icon",disabled:saving(),aria_label:"Để sau",onclick:move|_|finish.call(false),Icon{name:"close"}}}
+                for (name,mut value) in [("Khởi động ở khay khi đăng nhập",startup),("Báo câu hỏi và kết quả",notices),("Thử lại khi chat gặp lỗi",retry)]{
+                    button{class:"prefRow",role:"switch",aria_checked:value(),disabled:saving(),onclick:move|_|value.toggle(),span{"{name}"}span{class:"switchTrack"}}
+                }
+                small{"Chỉ thử lại lỗi mới. Giữ nguyên model, effort và các phiên bạn đã chủ động dừng."}
+                if !error().is_empty(){p{role:"alert","{error}"}}
+                div{class:"setupActions",button{disabled:saving(),onclick:move|_|finish.call(false),"Để sau"}
+                    button{disabled:saving(),onclick:move|_|finish.call(true),"Bắt đầu"}}
+            }
+        }
+    }
 }
 #[component]
 pub fn Settings(
@@ -119,6 +198,9 @@ pub fn Settings(
             _ => &mut next.tray,
         };
         *value = !*value;
+        if i == 4 && next.retry {
+            next.retry_since_ms = chrono::Utc::now().timestamp_millis();
+        }
         saving.set(true);
         failure.set(String::new());
         spawn(async move {
@@ -145,6 +227,7 @@ pub fn Settings(
     div{class:"prefDialog",role:"dialog",aria_modal:"true",aria_label:"Cài đặt",onclick:move|e|e.stop_propagation(),
     div{class:"prefHeader",strong{"Cài đặt"}button{class:"icon",aria_label:"Đóng",onmounted:move|e|async move{let _=e.set_focus(true).await;},onclick:move|_|opened.set(false),Icon{name:"close"}}}
     RelayStatus{}
+    RelaySetup{}
     for (i,(name,value)) in rows.into_iter().enumerate(){
     if i==4{div{class:"prefGroup","Khôi phục"}}
     if i==5{div{class:"prefGroup","Ứng dụng"}}
@@ -160,56 +243,123 @@ pub fn Settings(
 }
 #[component]
 fn RelayStatus() -> Element {
-    let mut summary=use_signal(||"Đang kiểm tra kết nối…".to_string());
-    use_future(move||async move{
-        if sandbox(){summary.set("Chế độ kiểm thử".into());return}
-        loop{
-            let text=tokio::task::spawn_blocking(relay::status).await
-                .unwrap_or_else(|_|Err("Không đọc được trạng thái kết nối".into()))
-                .unwrap_or_else(|e|e);
-            if *summary.peek()!=text {summary.set(text);}
+    let mut summary = use_signal(|| "Đang kiểm tra kết nối…".to_string());
+    use_future(move || async move {
+        if sandbox() {
+            summary.set("Chế độ kiểm thử".into());
+            return;
+        }
+        loop {
+            let text = tokio::task::spawn_blocking(relay::status)
+                .await
+                .unwrap_or_else(|_| Err("Không đọc được trạng thái kết nối".into()))
+                .unwrap_or_else(|e| e);
+            if *summary.peek() != text {
+                summary.set(text);
+            }
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         }
     });
-    rsx!{small{role:"status","{summary}"}}
+    rsx! {small{role:"status","{summary}"}}
+}
+#[component]
+fn RelaySetup() -> Element {
+    #[cfg(not(windows))]
+    {
+        rsx! {}
+    }
+    #[cfg(windows)]
+    {
+        use crate::relay_setup::{self, Mode};
+        let mut state = use_signal(|| None::<Mode>);
+        let mut note = use_signal(String::new);
+        let mut busy = use_signal(|| false);
+        use_future(move || async move {
+            if sandbox() {
+                return;
+            }
+            match tokio::task::spawn_blocking(relay_setup::inspect).await {
+                Ok(Ok(mode)) => state.set(Some(mode)),
+                Ok(Err(e)) => note.set(e),
+                Err(_) => note.set("Không đọc được cấu hình kết nối.".into()),
+            }
+        });
+        let run = use_callback(move |mode: Mode| {
+            if busy() || sandbox() {
+                return;
+            }
+            busy.set(true);
+            note.set("Đang xác minh kết nối…".into());
+            spawn(async move {
+                match tokio::task::spawn_blocking(move || relay_setup::apply(mode)).await {
+                    Ok(Ok(msg)) => {
+                        state.set(Some(if mode == Mode::Restore {
+                            Mode::Enable
+                        } else {
+                            Mode::Restore
+                        }));
+                        note.set(msg)
+                    }
+                    Ok(Err(e)) => note.set(e),
+                    Err(_) => note.set("Chưa xác nhận được cấu hình kết nối.".into()),
+                }
+                busy.set(false);
+            });
+        });
+        rsx! {
+            if let Some(mode)=state(){
+                if mode!=Mode::Restore{
+                    button{class:"prefRow",disabled:busy(),onclick:move|_|run.call(mode),
+                        span{if mode==Mode::Upgrade{"Cập nhật relay Codex"}else{"Dùng relay đi kèm Cockdex"}}
+                        Icon{name:"chevron"}
+                    }
+                    small{"Thay đường dẫn kết nối cho lần mở Codex tiếp theo. Có thể hoàn tác."}
+                }
+                if mode!=Mode::Enable{
+                    button{class:"prefRow",disabled:busy(),onclick:move|_|run.call(Mode::Restore),
+                        span{"Khôi phục đường dẫn trước đây"}Icon{name:"back"}
+                    }
+                }
+            }
+            if !note().is_empty(){small{role:"status","{note}"}}
+        }
+    }
 }
 #[component]
 fn UpdateSettings() -> Element {
     let mut busy = use_signal(|| false);
-    let mut message = use_signal(|| "Chưa kiểm tra cập nhật.".to_string());
-    let mut available = use_signal(|| None::<crate::updates::Update>);
+    let mut message = use_signal(String::new);
+    let checks = use_context::<Signal<crate::updates::CheckState>>();
     let mut verified = use_signal(|| None::<crate::updates::VerifiedPackage>);
+    let mut package_version = use_signal(|| None::<String>);
+    use_effect(move || {
+        let version = checks().available.map(|update| update.version);
+        if *package_version.peek() != version {
+            verified.set(None);
+            message.set(String::new());
+            package_version.set(version);
+        }
+    });
     let sandbox = sandbox();
     let current = env!("CARGO_PKG_VERSION");
     let check = move |_| {
-        if busy() || sandbox {
+        if busy() || checks.peek().busy || sandbox {
             return;
         }
-        busy.set(true);
-        available.set(None);
         verified.set(None);
-        message.set("Đang kiểm tra…".into());
-        spawn(async move {
-            match tokio::task::spawn_blocking(|| crate::updates::check(env!("CARGO_PKG_VERSION")))
-                .await
-            {
-                Ok(Ok(status)) => {
-                    message.set(status.message);
-                    available.set(status.available)
-                }
-                Ok(Err(e)) => message.set(e),
-                Err(_) => message.set("Không kiểm tra được cập nhật. Hãy thử lại sau.".into()),
-            }
-            busy.set(false);
+        message.set(String::new());
+        dioxus::dioxus_core::spawn_forever(async move {
+            crate::updates::refresh(checks).await;
         });
     };
     rsx! {
         div{class:"prefGroup","Cập nhật Cockdex"}
         small{"Phiên bản hiện tại: {current}"}
-        button{class:"prefRow",disabled:busy()||sandbox,onclick:check,span{"Kiểm tra cập nhật"}Icon{name:"find"}}
+        small{"Tự kiểm tra sau khi khởi động và mỗi 6 giờ. Chỉ tải gói khi bạn chọn."}
+        button{class:"prefRow",disabled:busy()||checks().busy||sandbox,onclick:check,span{"Kiểm tra cập nhật"}Icon{name:"find"}}
         if sandbox{small{"Chế độ kiểm thử không tải hoặc mở gói cập nhật."}}
-        p{role:"status","{message}"}
-        if let Some(update)=available(){
+        if message().is_empty(){p{role:"status","{checks().message}"}}else{p{role:"status","{message}"}}
+        if let Some(update)=checks().available{
             small{"Cockdex {update.version}"}
             small{style:"display:block;overflow-wrap:anywhere","{update.release_url}"}
             if verified().is_none(){

@@ -23,7 +23,8 @@ const TICK_SCAN_BUDGET: u64 = 64 * 1024 * 1024;
 /// Caller schedules this on an ordinary background thread and owns the ledger/UI preference.
 /// The old Python watchdog must be explicitly disabled; this module never changes it.
 pub fn tick(watchdog: &mut Watchdog) -> Result<TickReport> {
-    if !watchdog.status()?.enabled || !crate::preferences::load()?.retry {
+    let prefs=crate::preferences::load()?;
+    if !watchdog.status()?.enabled || !prefs.retry {
         return Ok(TickReport::default());
     }
     let adapter = NativeAdapter {
@@ -37,6 +38,8 @@ pub fn tick(watchdog: &mut Watchdog) -> Result<TickReport> {
     let mut budget = TICK_SCAN_BUDGET;
     for chat in history::list(&adapter.home)?.into_iter().take(10000) {
         if let Ok(Some(row)) = discover(&chat.path, &chat.id, &client.epoch, now, &mut budget) {
+            // Opting in must not revive an old failure from before installation.
+            if row["status"]=="failed" && row["ended_at"].as_f64().is_none_or(|t|t*1000.0 < prefs.retry_since_ms as f64){continue}
             rows.push(row);
         }
     }

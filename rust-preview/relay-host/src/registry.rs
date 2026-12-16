@@ -258,6 +258,10 @@ pub fn claim(path: PathBuf, owner: Value) -> io::Result<Guard> {
     })
 }
 #[cfg(windows)]
+pub fn installed_desktop() -> io::Result<PathBuf> {
+    win::installed_desktop()
+}
+#[cfg(windows)]
 mod win {
     use super::*;
     use windows_sys::Win32::{
@@ -364,6 +368,46 @@ mod win {
                 return None;
             }
             Some(app.join("resources/codex.exe"))
+        }
+    }
+    pub fn installed_desktop() -> io::Result<PathBuf> {
+        unsafe {
+            let raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if raw == INVALID_HANDLE_VALUE {
+                return Err(deny());
+            }
+            let snap = Handle(raw);
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of_val(&entry) as u32;
+            let mut found = None;
+            let mut ok = Process32FirstW(snap.0, &mut entry);
+            while ok != 0 {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|c| *c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                if String::from_utf16_lossy(&entry.szExeFile[..end])
+                    .eq_ignore_ascii_case("ChatGPT.exe")
+                {
+                    let raw = OpenProcess(0x101000, 0, entry.th32ProcessID);
+                    if !raw.is_null() {
+                        let h = Handle(raw);
+                        if h.alive()
+                            && let Some(engine) = package(&h)
+                        {
+                            if found.as_ref().is_some_and(|prior| prior != &engine) {
+                                return Err(io::Error::other(
+                                    "multiple installed Desktop packages are running",
+                                ));
+                            }
+                            found = Some(engine);
+                        }
+                    }
+                }
+                ok = Process32NextW(snap.0, &mut entry);
+            }
+            found.ok_or_else(|| io::Error::other("no live OS-verified Codex Desktop package"))
         }
     }
     pub fn owner() -> Option<(PathBuf, Handle)> {

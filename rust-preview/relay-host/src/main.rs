@@ -5,6 +5,8 @@ mod http;
 mod messages;
 mod questions;
 mod registry;
+#[cfg(windows)]
+mod setup;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -95,7 +97,7 @@ impl Host {
         let Some(b) = body else {
             return match path {
                 "/v1/status" => Ok(
-                    json!({"epoch":self.epoch,"alive":alive,"transport":"desktop-relay","human_messages":alive,"image_input":alive,"native_interrupt":alive,"native_chat_controls":alive,"async_questions":alive,"supports_lossless_async_questions":alive}),
+                    json!({"epoch":self.epoch,"alive":alive,"transport":"desktop-relay","rust_host":true,"human_messages":alive,"image_input":alive,"native_interrupt":alive,"native_chat_controls":alive,"async_questions":alive,"supports_lossless_async_questions":alive}),
                 ),
                 "/v1/pending" => {
                     let mut v = self.questions.lock().unwrap().snapshot(None);
@@ -262,6 +264,29 @@ fn pump(reader: impl Read, host: &Host, from_engine: bool) -> io::Result<()> {
     }
 }
 fn run() -> io::Result<i32> {
+    #[cfg(windows)]
+    if let Some(mode) = std::env::args_os().nth(1)
+        && (mode == "--check-desktop" || mode == "--prepare-desktop")
+    {
+        if std::env::args_os().count() != 2 {
+            return Err(io::Error::other(
+                "Desktop preparation accepts no extra arguments",
+            ));
+        }
+        return match setup::inspect(mode == "--prepare-desktop") {
+            Ok(result) => {
+                println!("{result}");
+                Ok(0)
+            }
+            Err(error) => {
+                println!(
+                    "{}",
+                    json!({"state":"blocked","error":error.to_string(),"activated":false,"environment_changed":false})
+                );
+                Ok(1)
+            }
+        };
+    }
     #[cfg(all(windows, feature = "fixture"))]
     if let Some(dir) = std::env::args_os()
         .nth(1)

@@ -178,7 +178,7 @@ pub fn status() -> Res<String> {
         }
     }
     Ok(if missing.is_empty() {
-        "Đã kết nối với Codex Desktop".into()
+        if f["rust_host"] == true { "Đã kết nối với Codex Desktop · Rust".into() } else { "Đã kết nối với Codex Desktop".into() }
     } else {
         format!("Đã kết nối · Chưa hỗ trợ {}", missing.join(", "))
     })

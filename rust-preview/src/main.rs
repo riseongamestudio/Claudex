@@ -22,6 +22,8 @@ mod watchdog;
 use ui::Icon;
 mod quota_notify;
 mod relay;
+#[cfg(windows)]
+mod relay_setup;
 mod status;
 mod sync_host;
 use dioxus::prelude::*;
@@ -223,6 +225,7 @@ fn demo_msgs(idx: &str, q: &str) -> Vec<Arc<Msg>> {
 }
 #[component]
 fn App() -> Element {
+    updates::use_background_updates();
     let demo = std::env::args().any(|a| a == "--demo" || a == "--demo-html");
     use_future(move || async move {
         if std::env::args().any(|a| a == "--smoke") {
@@ -252,6 +255,7 @@ fn App() -> Element {
     let mut q = use_signal(String::new);
     let mut limit = use_signal(|| 60usize);
     let prefs = use_signal(|| preferences::load().unwrap_or_default());
+    let welcome=use_signal(preferences::first_launch);
     let mut settings = use_signal(|| false);
     let health = use_signal(String::new);
     let mut accounts = use_signal(|| false);
@@ -399,6 +403,7 @@ fn App() -> Element {
     style {"{CSS}"}
     main {class:layout,"data-mode":dark(),"data-mini":if mini(){"yes"}else{"no"},
     if !preferences::sandbox(){tray::Tray{hide:prefs().tray} services::Background{prefs,chats,health}}
+    if welcome(){preferences::Welcome{prefs,opened:welcome}}
     if accounts(){accounts::Accounts{open:accounts}}
     if settings(){preferences::Settings{prefs,opened:settings,health}}
     if mini(){monitor::Panel{expanded:mini}}

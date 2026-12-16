@@ -3,8 +3,6 @@ package com.riseon.cockdex.rust;
 import android.app.*;
 import android.content.*;
 import android.content.pm.ServiceInfo;
-import android.net.ConnectivityManager;
-import android.net.Network;
 import android.os.*;
 
 /** User-enabled cross-device message delivery; never started from boot or a background receiver. */
@@ -14,8 +12,6 @@ public final class BackgroundNotifications extends Service {
  private static volatile boolean running;
  private static volatile String error="";
  private MobileNotifications notifications;
- private ConnectivityManager connectivity;
- private ConnectivityManager.NetworkCallback networkCallback;
  private final SharedPreferences.OnSharedPreferenceChangeListener listener=(prefs,key)->{
   if(!"cursor".equals(key)&&notifications!=null&&!notifications.backgroundRequested())stopSelf();
  };
@@ -48,14 +44,11 @@ public final class BackgroundNotifications extends Service {
     .addAction(new Notification.Action.Builder(null,"Tắt thông báo nền",stop).build()).build();
    if(Build.VERSION.SDK_INT>=34)startForeground(ID,notice,ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING);else startForeground(ID,notice);
    MainActivity.initRemote(getApplicationContext());
-   if(networkCallback==null)try{connectivity=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);networkCallback=new ConnectivityManager.NetworkCallback(){
-    @Override public void onAvailable(Network network){MainActivity.networkChanged();}
-    @Override public void onLost(Network network){MainActivity.networkChanged();}
-   };connectivity.registerDefaultNetworkCallback(networkCallback);}catch(RuntimeException unavailable){networkCallback=null;}
+   NetworkChanges.start(this,this);
    running=true;error="";notifications.background(true);return START_STICKY;
   }catch(RuntimeException denied){error="Android đã dừng thông báo nền. Kiểm tra quyền và mở lại ứng dụng để thử lại.";stopSelf();return START_NOT_STICKY;}
  }
- @Override public void onDestroy(){running=false;if(notifications!=null)notifications.background(false);if(connectivity!=null&&networkCallback!=null)try{connectivity.unregisterNetworkCallback(networkCallback);}catch(RuntimeException ignored){}getSharedPreferences("native-notifications-v1",0).unregisterOnSharedPreferenceChangeListener(listener);stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
+ @Override public void onDestroy(){running=false;if(notifications!=null)notifications.background(false);NetworkChanges.stop(this);getSharedPreferences("native-notifications-v1",0).unregisterOnSharedPreferenceChangeListener(listener);stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();}
  @Override public void onTimeout(int startId,int type){stopSelf();}
  @Override public IBinder onBind(Intent intent){return null;}
 }

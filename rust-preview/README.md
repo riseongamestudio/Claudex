@@ -4,7 +4,7 @@ Bản chạy riêng dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trê
 
 ## Dùng thử
 
-Mở cockdex-preview.exe để đọc phiên thật. Bản này gửi tin thật khi bấm gửi. Chạy với --demo để chỉ xem dữ liệu mẫu. Ô bên trái lọc tên, ô bên phải tìm tin nhắn trong phiên đang chọn. Bỏ trống ô tìm kiếm để quay lại soạn tin.
+Mở Cockdex.exe từ ZIP đã giải nén hoặc Cockdex.app trên macOS. Lần đầu mở gói, bạn có thể dùng thiết lập mặc định gồm khởi động vào khay, thông báo và tự thử lại các lỗi mới. Chọn Để sau để giữ các mục đó tắt. Bản này gửi tin thật khi bấm gửi. Chạy với --demo để chỉ xem dữ liệu mẫu. Ô bên trái lọc tên, ô bên phải tìm tin nhắn trong phiên đang chọn. Bỏ trống ô tìm kiếm để quay lại soạn tin.
 
 - Tìm không dấu, không phân biệt hoa thường, hiện tiến độ và kết quả từng phần. Chọn “Xem trong hội thoại” để đọc phần dẫn đến tin đã chọn. Trang mới nhất cập nhật mỗi 6 giây.
 - Tin nhắn, ảnh và tệp có thể gửi khi chat nghỉ hoặc đang chạy. Nút gửi chuyển thành dừng khi đang chạy và ô nhập trống. Chọn Goal để xem, tạm dừng hoặc tiếp tục goal hiện có. Có gợi ý /goal và /compact. Chọn model và effort theo danh sách do relay cung cấp.
@@ -12,7 +12,7 @@ Mở cockdex-preview.exe để đọc phiên thật. Bản này gửi tin thật
 - Chat hiển thị Markdown, bảng và diff. Các thao tác liên tiếp có thể thu gọn. Kết quả công cụ được tìm khi mở theo mã gọi trong 64 MiB sau thao tác. Ảnh từ lịch sử chỉ lấy dữ liệu nhúng hợp lệ. Không tải ảnh từ địa chỉ bên ngoài.
 - Bản nháp nằm trong RAM theo từng phiên. Biên nhận trong %USERPROFILE%\.cockdex\rust-preview\operations.sqlite chỉ lưu mã thao tác, đích, loại, thời điểm và trạng thái. Sau khi mất phản hồi, kiểm tra trong Codex rồi mới xác nhận đã kiểm tra. Không tự phát lại.
 
-Trong Cài đặt, trạng thái kết nối với Codex Desktop tự cập nhật sau mỗi 10 giây. Có thể kiểm tra từ dòng lệnh bằng `Cockdex.exe --relay-status`. Khi kết nối hỏng trước lúc gửi, bộ phục hồi kiểm tra lại đúng lượt lỗi trước khi thử tiếp. Sau khi bắt đầu gửi, nếu phản hồi bị cắt hoặc mất, ứng dụng giữ biên nhận chưa rõ kết quả và không tự gửi trùng.
+Ứng dụng tìm bản cập nhật sau khi mở 15 giây và mỗi 6 giờ, chỉ tải ZIP khi bạn chọn. Trong Cài đặt, trạng thái kết nối với Codex Desktop tự cập nhật sau mỗi 10 giây. Có thể kiểm tra từ dòng lệnh bằng `Cockdex.exe --relay-status`. Khi kết nối hỏng trước lúc gửi, bộ phục hồi kiểm tra lại đúng lượt lỗi trước khi thử tiếp. Sau khi bắt đầu gửi, nếu phản hồi bị cắt hoặc mất, ứng dụng giữ biên nhận chưa rõ kết quả và không tự gửi trùng.
 
 ## Ghép nối và dữ liệu
 
@@ -80,3 +80,5 @@ Trang đầu có thể ít hơn 60 tin nếu 16 MiB cuối chứa nhiều dữ l
 Gói Windows chứa `desktop-relay/CodexDesktopRelay.exe`, macOS chứa helper trong `Contents/Helpers`.
 Giải nén không thay đổi cấu hình Codex hay tự giành quyền điều khiển từ một relay khác.
 Dùng `--relay-status` để kiểm tra kết nối hiện hành. Xem [cơ chế kiểm tra và kích hoạt](https://github.com/riseongamestudio/Cockdex/blob/main/rust-preview/relay-host/README.md).
+
+Trên Windows, mở Codex bằng lối tắt thông thường. Trong Cockdex, vào Cài đặt → Dùng relay đi kèm Cockdex. Cockdex kiểm tra gói đang chạy trước khi đăng ký đường dẫn riêng cho tài khoản Windows. Thay đổi có hiệu lực từ lần mở lại Codex, không tự đóng các phiên. Dòng “Đã kết nối với Codex Desktop · Rust” xác nhận đúng relay. Có thể hoàn tác trong cùng mục. Đường dẫn tùy chỉnh của ứng dụng khác được giữ nguyên. Không xóa thư mục chứa bản cũ nếu muốn khôi phục đường dẫn đó.
