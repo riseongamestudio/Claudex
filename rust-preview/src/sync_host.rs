@@ -1,0 +1,239 @@
+use crate::{
+    history::{self, Res},
+    relay,
+};
+use cockdex_sync::{Credential, serve};
+use serde_json::{Value, json};
+use std::{
+    net::{SocketAddr, TcpListener},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+use uuid::Uuid;
+
+pub struct Host {
+    pub addr: SocketAddr,
+    pub code: String,
+    stop: Arc<AtomicBool>,
+}
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+struct Slot(Arc<AtomicUsize>);
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+pub fn start(addr: SocketAddr, key: Credential) -> Res<Host> {
+    let sock = TcpListener::bind(addr).map_err(|e| e.to_string())?;
+    let addr = sock.local_addr().map_err(|e| e.to_string())?;
+    sock.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let result = Host {
+        addr,
+        code: key.code(),
+        stop: stop.clone(),
+    };
+    let busy = Arc::new(AtomicUsize::new(0));
+    thread::spawn(move || {
+        while !stop.load(Ordering::Acquire) {
+            let (stream, _) = match sock.accept() {
+                Ok(v) => v,
+                Err(_) => {
+                    thread::sleep(Duration::from_millis(30));
+                    continue;
+                }
+            };
+            if busy.load(Ordering::SeqCst) >= 6 {
+                continue;
+            }
+            busy.fetch_add(1, Ordering::SeqCst);
+            let slot = Slot(busy.clone());
+            let key = key.clone();
+            let stop = stop.clone();
+            thread::spawn(move || {
+                let _slot = slot;
+                let _ = serve(
+                    stream,
+                    |id| if id == key.id { Some(key) } else { None },
+                    |v| {
+                        if stop.load(Ordering::Acquire) {
+                            return json!({"error":"Đã ngắt kết nối"});
+                        }
+                        answer(&v)
+                    },
+                );
+            });
+        }
+    });
+    Ok(result)
+}
+pub fn answer(v: &Value) -> Value {
+    dispatch(v).unwrap_or_else(|e| {
+        let rejected = match (v["thread"].as_str(), operation(v)) {
+            (Some(id), Ok(op)) => relay::receipt(id, op)
+                .is_ok_and(|s| matches!(s.as_deref(), None | Some("rejected"))),
+            _ => false,
+        };
+        json!({"error":e,"rejected":rejected})
+    })
+}
+pub fn dispatch(v: &Value) -> Res<Value> {
+    let op = v["action"].as_str().ok_or("Thiếu thao tác")?;
+    if op == "metrics" {
+        return Ok(json!(crate::monitor::mobile()));
+    }
+    let chats = history::list(&history::home())?;
+    if op == "list" {
+        return Ok(
+            json!({"chats":chats.iter().map(|c|json!({"id":c.id,"name":c.name,"updated":c.updated})).collect::<Vec<_>>()}),
+        );
+    }
+    let id = v["thread"].as_str().ok_or("Thiếu phiên")?;
+    let chat = chats
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or("Phiên không còn khả dụng")?;
+    let chat = if let Some(agent) = v["agent"]
+        .as_str()
+        .filter(|_| matches!(op, "history" | "photo" | "detail"))
+    {
+        crate::status::child(id, agent)?
+    } else {
+        chat
+    };
+    match op {
+        "agents" | "timers" | "requests" | "goal_info" => Ok(
+            json!({"rows":crate::status::report(id,match op{"agents"=>0,"timers"=>1,"requests"=>2,_=>3})?}),
+        ),
+        "upload" => crate::incoming::upload(id, v),
+        "photo" | "detail" => {
+            let pos = v["pos"].as_u64().ok_or("Thiếu vị trí")?;
+            let row = history::at(&chat.path, pos)?;
+            if op == "photo" && row.images > 0 {
+                let images = crate::attachments::read_images(chat.path, pos)?;
+                if images.iter().map(|s| s.len()).sum::<usize>() > 9 * 1024 * 1024 {
+                    return Err("Ảnh vượt dung lượng truyền".into());
+                }
+                return Ok(json!({"images":images}));
+            }
+            let tool = row.tool.ok_or("Không có thao tác")?;
+            let (output, image) =
+                crate::activity::output(chat.path, pos, &tool.call).unwrap_or_else(|e| (e, None));
+            Ok(
+                json!({"kind":tool.kind,"title":tool.title,"detail":row.text,"output":output,"image":image}),
+            )
+        }
+        "history" => {
+            let query = v["query"].as_str().unwrap_or("");
+            if query.len() > 1200 {
+                return Err("Từ khóa quá dài".into());
+            }
+            let count = v["limit"].as_u64().unwrap_or(40).clamp(1, 500) as usize;
+            let (rows, more) = history::messages(&chat.path, query, count)?;
+            let mut out = vec![];
+            let mut bytes = 0;
+            let mut truncated = false;
+            for m in rows.iter().rev() {
+                let text = if let Some(tool) = &m.tool {
+                    if tool.kind == "peer" {
+                        format!("{}\n{}", tool.title, m.text)
+                    } else {
+                        tool.title.clone()
+                    }
+                } else {
+                    m.text.clone()
+                };
+                bytes += text.len();
+                if bytes > 4 * 1024 * 1024 {
+                    truncated = true;
+                    break;
+                }
+                out.push(json!({"pos":m.pos,"who":m.who,"at":m.at,"text":text,"files":m.filenames,"images":m.images,"tool":m.tool.as_ref().map(|t|t.kind)}));
+            }
+            out.reverse();
+            Ok(json!({"thread":id,"messages":out,"more":more||truncated}))
+        }
+        "state" => {
+            let state = relay::read(id, false)?;
+            Ok(
+                json!({"thread":id,"epoch":state["epoch"],"status":state["status"]["type"],"model":state["model"],"effort":state["effort"],"goal":state["goal"],"pending":relay::pending(id)?}),
+            )
+        }
+        "models" => {
+            let data = relay::read(id, true)?;
+            Ok(json!({"thread":id,"models":data["models"]}))
+        }
+        "receipt" => {
+            let uuid = operation(v)?;
+            Ok(json!({"thread":id,"operation":uuid.to_string(),"receipt":relay::receipt(id,uuid)?}))
+        }
+        "send" | "stop" | "goal" | "compact" | "configure" | "agent_send" | "agent_stop" => {
+            let uuid = operation(v)?;
+            if let Some(receipt) = relay::receipt(id, uuid)? {
+                return Ok(json!({"thread":id,"operation":uuid.to_string(),"receipt":receipt}));
+            }
+            let action = match op {
+                "agent_send" | "agent_stop" => relay::Action::Send(
+                    crate::status::route(
+                        id,
+                        v["agent"].as_str().ok_or("Thiếu agent")?,
+                        v["text"].as_str().unwrap_or_default(),
+                        op == "agent_stop",
+                    )?,
+                    vec![],
+                ),
+                "send" => relay::Action::Send(
+                    v["text"].as_str().unwrap_or_default().into(),
+                    crate::incoming::files(id, &v["files"])?,
+                ),
+                "stop" => relay::Action::Stop,
+                "goal" => relay::Action::Goal(v["enabled"].as_bool().ok_or("Thiếu trạng thái")?),
+                "compact" => relay::Action::Compact,
+                "configure" => relay::Action::Configure(
+                    v["model"].as_str().ok_or("Thiếu model")?.into(),
+                    v["effort"].as_str().ok_or("Thiếu effort")?.into(),
+                ),
+                _ => unreachable!(),
+            };
+            let epoch = v["epoch"].as_str().ok_or("Cần tải lại phiên")?;
+            let expected = json!({"thread_id":id,"epoch":epoch,"goal":v["goal"]});
+            relay::perform_with_id(id, &expected, action, uuid)?;
+            Ok(json!({"thread":id,"operation":uuid.to_string(),"receipt":"accepted"}))
+        }
+        _ => Err("Không hỗ trợ thao tác này".into()),
+    }
+}
+fn operation(v: &Value) -> Res<Uuid> {
+    let id = Uuid::parse_str(v["operation"].as_str().unwrap_or(""))
+        .map_err(|_| "Mã thao tác không hợp lệ")?;
+    if id.get_version_num() != 4 {
+        return Err("Cần mã UUID v4".into());
+    }
+    Ok(id)
+}
+pub fn fixture() -> Res<()> {
+    let home = std::env::var_os("COCKDEX_TEST_HOME").ok_or("Test home required")?;
+    if Some(&home) != std::env::var_os("CODEX_HOME").as_ref()
+        || !std::path::Path::new(&home).join("fixture-only").is_file()
+    {
+        return Err("Fixture required".into());
+    }
+    let host = start("127.0.0.1:0".parse().unwrap(), Credential::new()?)?;
+    let mut args = String::new();
+    use std::io::Write;
+    println!("{} {}", host.addr, host.code);
+    std::io::stdout().flush().map_err(|e| e.to_string())?;
+    std::io::stdin()
+        .read_line(&mut args)
+        .map_err(|e| e.to_string())?;
+    drop(host);
+    Ok(())
+}

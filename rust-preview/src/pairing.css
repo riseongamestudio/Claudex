@@ -1,0 +1,15 @@
+.pairing{border-top:1px solid var(--edge);padding:8px 10px;flex:none;font-size:13px;min-width:0}
+.pairing .pairing-toggle{width:100%;padding:9px 8px;gap:9px;font-size:13px;color:var(--sub)}
+.pairing-dot{height:7px;width:7px;background:var(--sub);border-radius:50%;flex:none;opacity:.55}
+.pairing-dot.on{background:var(--plus);opacity:1}.pairing-chevron{margin-left:auto}
+.pairing-panel{padding:2px 8px 9px;max-height:54vh;overflow:auto;overflow-wrap:anywhere}
+.pairing-panel p{margin:7px 0;color:var(--sub);line-height:1.5}
+.pairing-panel label{display:block;font-size:12px;color:var(--sub);margin:9px 0}
+.pairing-panel input,.pairing-panel select,.pairing-panel textarea{display:block;width:100%;margin-top:5px;padding:7px 9px;border:1px solid var(--edge);border-radius:8px;background:var(--paper);color:var(--fg);font:inherit;min-width:0}
+.pairing-panel select{font-size:12px}.pairing-panel textarea.pairing-code{font:12px/1.6 "Cascadia Mono",monospace;resize:none;overflow-wrap:anywhere;word-break:break-all}
+.pairing-panel button{font-size:12px;padding:7px 9px;white-space:normal}
+.pairing .pairing-enable{background:var(--wash);color:var(--accent);margin-top:9px;width:100%;justify-content:center}
+.pairing-actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:9px}.pairing .pairing-revoke{color:var(--minus)}
+.pairing .pairing-error{color:var(--minus)}.pairing .pairing-note{font-size:11px;opacity:.85;margin-top:11px}
+
+.pairing .remoteSwitch{display:flex;align-items:center;gap:8px}.pairing .remoteSwitch input{width:18px;height:18px;accent-color:var(--accent)}

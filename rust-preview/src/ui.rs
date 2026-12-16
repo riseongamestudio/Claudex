@@ -1,0 +1,68 @@
+use crate::{activity::Activity, history::Msg};
+use dioxus::prelude::*;
+use std::{path::PathBuf, sync::Arc};
+#[component]
+pub fn Icon(name: &'static str) -> Element {
+    let d = match name {
+        "adjust" => {
+            "M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"
+        }
+        "mini" => "M3 4h18v16H3zM12 12h7v6h-7z",
+        "expand" => "M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5",
+        "logo" => "M19 7 12 3 4 7.5v9L12 21l7-4 M16 10l-4-2-3.5 2v4l3.5 2 4-2",
+        "chat" => {
+            "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z M8 9h8 M8 13h5"
+        }
+        "find" => "M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15.5 15.5 21 21",
+        "image" => {
+            "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M3 17l5-5 4 4 4-5 5 6 M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0"
+        }
+        "file" => "M20 11 11 20a6 6 0 0 1-8-8L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9",
+        "close" => "M6 6l12 12M6 18 18 6",
+        "back" => "M14 5l-7 7 7 7",
+        "down" => "M12 4v16m-7-7 7 7 7-7",
+        "send" => "M12 20V4m-7 7 7-7 7 7",
+        "stop" => "M6 6h12v12H6z",
+        "play" => "M7 4l12 8-12 8z",
+        "goal" => "M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12 21 3M17 3v4h4",
+        "theme" => "M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z",
+        "steps" => "M4 6h2m4 0h10M4 12h2m4 0h10M4 18h2m4 0h10",
+        "more" => "M5 12h.2M12 12h.2M19 12h.2",
+        _ => "M6 9l6 6 6-6",
+    };
+    rsx! {svg{width:20,height:20,view_box:"0 0 24 24",stroke:"currentColor",stroke_width:if name=="more"{"3.5"}else{"1.75"},fill:if matches!(name,"stop"|"play"){"currentColor"}else{"none"},stroke_linecap:"round",stroke_linejoin:"round","aria-hidden":"true",path{d}}}
+}
+pub fn groups(rows: Vec<Arc<Msg>>, search: bool) -> Vec<Vec<Arc<Msg>>> {
+    let mut all: Vec<Vec<Arc<Msg>>> = vec![];
+    for m in rows {
+        let operation = |v: &Msg| v.tool.as_ref().is_some_and(|t| t.kind != "peer");
+        if !search && operation(&m) && all.last().is_some_and(|g| operation(&g[0])) {
+            all.last_mut().unwrap().push(m);
+        } else {
+            all.push(vec![m])
+        }
+    }
+    all
+}
+#[component]
+pub fn Steps(rows: Vec<Arc<Msg>>, path: PathBuf) -> Element {
+    let mut expanded = use_signal(|| false);
+    let n = rows.len();
+    let patches = rows
+        .iter()
+        .filter(|m| m.tool.as_ref().is_some_and(|t| t.kind == "patch"))
+        .count();
+    let last = &rows[n - 1].tool.as_ref().unwrap().title;
+    rsx! {
+    div{class:"steps",
+    if n>2{
+    button{class:"groupToggle",aria_expanded:expanded(),onclick:move|_|expanded.toggle(),
+    Icon{name:"steps"} b{"{n} thao tác"} if patches>0{span{class:"patchCount","{patches} lần sửa"}}
+    if !expanded(){span{class:"last","{last}"}} Icon{name:"chevron"}}
+    }
+    if n<=2||expanded(){
+    div{class:"timeline",for row in rows.iter(){Activity{key:"{row.pos}",row:row.clone(),path:path.clone()}}}
+    }
+    }
+    }
+}

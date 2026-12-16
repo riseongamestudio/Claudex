@@ -1,0 +1,11 @@
+/target/
+!Cargo.lock
+/__pycache__/
+target/
+/android/out/
+/android/libs/
+/remote/
+*.keystore
+*.jks
+*.p12
+*.pem

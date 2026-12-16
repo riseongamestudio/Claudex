@@ -1,0 +1,10 @@
+[package]
+license = "MIT"
+name="cockdex-sync"
+version="0.1.0"
+edition="2024"
+[dependencies]
+snow="0.9.6"
+base64="0.22"
+getrandom="0.2"
+serde_json="1"

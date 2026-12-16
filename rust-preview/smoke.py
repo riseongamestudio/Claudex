@@ -1,0 +1,62 @@
+"""Drive only the preview's own test window, using disposable data."""
+import json, os, sqlite3, subprocess, tempfile, uuid
+from pathlib import Path
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / 'sessions').mkdir()
+    db = sqlite3.connect(root / 'state_5.sqlite')
+    db.execute('CREATE TABLE threads(id,name,title,rollout_path,updated_at,archived,source,originator,attached_thread_parent_id,thread_source,is_pinned)')
+    import base64,struct,zlib
+    def chunk(k,v):
+        return struct.pack(">I",len(v))+k+v+struct.pack(">I",zlib.crc32(k+v))
+    picture=bytes.fromhex("89504e470d0a1a0a")+chunk(b"IHDR",struct.pack(">IIBBBBB",3,2,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(bytes(20)))+chunk(b"IEND",b"")
+    for n, source in enumerate(['vscode', 'vscode', 'exec', 'vscode']):
+        uid = str(uuid.uuid4())
+        path = root / 'sessions' / f'rollout-{uid}.jsonl'
+        db.execute('INSERT INTO threads VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                   (uid, f'Chat {n}', '', str(path), 10-n, int(n==3), source, 'Codex Desktop', None, 'user', 0))
+        with path.open('w', encoding='utf8') as out:
+            for i in range(80 if n==0 else 1):
+                value = 'second'+'x'*500 if n else ('Đường đến' if i==5 else f'Tin {i}')
+                print(json.dumps(dict(type='response_item', timestamp='2026-12-15T00:00:00Z',
+                      payload=dict(type='message',role='user',content=[dict(type='input_text',text=value)]))), file=out)
+            if n==0:
+                def event(item):
+                    print(json.dumps(dict(type="response_item",timestamp="2026-12-15T00:00:00Z",payload=item)),file=out)
+                for i,name in enumerate(["exec_command","apply_patch","view_image"]):
+                    call_id="call_"+str(i)
+                    event(dict(type="custom_tool_call" if i==1 else "function_call",name=name,call_id=call_id,
+                               arguments="*** Update File: src/x.rs\n-old\n+new" if i==1 else json.dumps(dict(cmd="rg test",path="cover.png"))))
+                    out_data="result-ok" if i!=2 else [dict(type="input_image",image_url="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDvDZwAAAABJRU5ErkJggg==")]
+                    event(dict(type="function_call_output",call_id=call_id,output=out_data))
+                event(dict(type="message",role="assistant",content=[dict(type="output_text",text="| Tên | Giá trị |\n|---|---|\n| Mẫu | 42 |")]))
+                event(dict(type="message",role="user",content=[dict(type="input_image",image_url="data:image/png;base64,"+base64.b64encode(picture).decode())]))
+                event(dict(type="message",role="user",content=[dict(type="input_text",text="# Files mentioned by the user:\n\n## Hello.txt: C:/fixture/Hello.txt\n\n## My request:\n")]))
+                event(dict(type="message",role="assistant",channel="analysis",content=[dict(type="output_text",text="PRIVATE_TEST")]))
+    (root/"demo.png").write_bytes(picture)
+    (root/"Ghi chú.txt").write_text("QA",encoding="utf8")
+    from fake_relay import launch
+    server,seen=launch(root,db.execute("SELECT id FROM threads WHERE name='Chat 1'").fetchone()[0])
+    parent=db.execute("SELECT id FROM threads WHERE name='Chat 0'").fetchone()[0]
+    db.execute("ALTER TABLE threads ADD COLUMN agent_nickname TEXT")
+    db.execute("CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id,status)")
+    child=str(uuid.uuid4())
+    file=root/'sessions'/f'rollout-{child}.jsonl'
+    file.write_text(json.dumps(dict(type='response_item',timestamp="2026-12-15T00:00:00Z",payload=dict(type='message',role='user',content=[dict(type='input_text',text='Parent note')])) )+'\n',encoding='utf8')
+    db.execute("INSERT INTO threads VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",(child,'','',''+str(file),10,0,'agent','Codex Desktop',None,'subagent',0,'Ada'))
+    db.execute("INSERT INTO thread_spawn_edges VALUES(?,?,?)",(parent,child,'open'))
+    for path,sql,args in [('sqlite/codex-dev.db','CREATE TABLE automations(name,status,next_run_at,target_thread_id)',('Daily','ACTIVE',1797409729000,parent)),('goals_1.sqlite','CREATE TABLE thread_goals(objective,status,updated_at_ms,tokens_used,token_budget,thread_id)',('Goal fixture','active',1797409729000,352,None,parent)),('logs.sqlite','CREATE TABLE request_display_summaries(client_thread_id,timestamp,data_json)',(parent,1797409729000,json.dumps(dict(model='Fixture model',httpStatus=504,success=False,errorCategory='time_out'))))]:
+        (root/path).parent.mkdir(exist_ok=True)
+        sample=sqlite3.connect(root/path)
+        sample.execute(sql);sample.execute('INSERT INTO '+sql.split('(')[0].split()[-1]+' VALUES('+','.join('?'*len(args))+')',args);sample.commit();sample.close()
+    db.commit()
+    db.close()
+    run=subprocess.run([str(Path(os.environ.get('COCKDEX_SMOKE_BINARY','target/release/cockdex-preview.exe')).resolve()), '--smoke'],
+                   env={**os.environ,'CODEX_HOME':tmp,'COCKDEX_TEST_HOME':tmp},creationflags=subprocess.CREATE_NO_WINDOW,capture_output=True,timeout=60)
+    print(run.stderr.decode(errors="replace")[-700:])
+    run.check_returncode()
+    server.shutdown()
+    server.server_close()
+    assert [i[1] for i in seen]==['goal_set','configure','/v1/message','/v1/interrupt','compact','/v1/message'], seen
+    print("PASS desktop WebView2")

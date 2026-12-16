@@ -1,0 +1,450 @@
+use rusqlite::{Connection, OpenFlags};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock},
+    time::SystemTime,
+};
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+pub type Res<T> = Result<T, String>;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chat {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub updated: i64,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Msg {
+    pub pos: u64,
+    pub images: usize,
+    pub filenames: Vec<String>,
+    pub who: String,
+    pub text: String,
+    pub at: String,
+    pub tool: Option<crate::activity::Tool>,
+}
+pub fn fold(s: &str) -> String {
+    s.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == 'đ' { 'd' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+pub fn home() -> PathBuf {
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::home_dir().unwrap_or_default()).join(".codex"))
+}
+pub fn list(home: &Path) -> Res<Vec<Chat>> {
+    let root = home
+        .join("sessions")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let db = Connection::open_with_flags(
+        home.join("state_5.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(|e| e.to_string())?;
+    db.busy_timeout(std::time::Duration::from_millis(350))
+        .map_err(|e| e.to_string())?;
+    let mut stmt=db.prepare("SELECT id,coalesce(nullif(name,''),nullif(substr(title,1,90),''),'Cuộc trò chuyện'),rollout_path,updated_at,coalesce(originator,'') FROM threads WHERE archived=0 AND source='vscode' AND (originator LIKE 'Codex Desktop%' OR coalesce(originator,'')='') AND coalesce(attached_thread_parent_id,'')='' AND coalesce(thread_source,'') IN ('','user','agent_created_thread','agent_forked_thread') ORDER BY is_pinned DESC,updated_at DESC").map_err(|e|e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(4)?.is_empty(),
+                Chat {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    path: PathBuf::from(r.get::<_, String>(2)?),
+                    updated: r.get(3)?,
+                },
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        let (missing_origin, mut c) = r.map_err(|e| e.to_string())?;
+        let Ok(path) = c.path.canonicalize() else {
+            continue;
+        };
+        if c.id.len() == 36
+            && path.starts_with(&root)
+            && path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.ends_with(&format!("-{}.jsonl", c.id)))
+        {
+            if missing_origin {
+                let Ok(file) = File::open(&path) else {
+                    continue;
+                };
+                let mut line = String::new();
+                if BufReader::new(std::io::Read::take(file, 262144))
+                    .read_line(&mut line)
+                    .is_err()
+                {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                if v["type"] != "session_meta"
+                    || v["payload"]["id"] != c.id
+                    || !v["payload"]["originator"]
+                        .as_str()
+                        .is_some_and(|x| x.starts_with("Codex Desktop"))
+                {
+                    continue;
+                }
+            }
+            c.path = path;
+            out.push(c)
+        }
+    }
+    Ok(out)
+}
+#[derive(Deserialize)]
+struct Entry {
+    r#type: String,
+    payload: Value,
+    timestamp: String,
+}
+pub fn at(path: &Path, pos: u64) -> Res<Msg> {
+    use std::io::Read;
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    if pos > 0 {
+        f.seek(SeekFrom::Start(pos - 1))
+            .map_err(|e| e.to_string())?;
+        let mut prev = [0];
+        f.read_exact(&mut prev).map_err(|_| "Vị trí không hợp lệ")?;
+        if prev[0] != b'\n' {
+            return Err("Vị trí không hợp lệ".into());
+        }
+    }
+    let mut line = Vec::new();
+    BufReader::new(f.take(16 * 1024 * 1024))
+        .read_until(b'\n', &mut line)
+        .map_err(|e| e.to_string())?;
+    extract(&line, pos).ok_or("Không còn tìm thấy thao tác".into())
+}
+fn extract(line: &[u8], pos: u64) -> Option<Msg> {
+    // Exclude all tool arguments, reasoning, developer/system messages and transport metadata.
+    let r: Entry = serde_json::from_slice(line).ok()?;
+    let p = &r.payload;
+    if r.r#type != "response_item" || p["channel"] == "analysis" {
+        return None;
+    }
+    if matches!(
+        p["type"].as_str(),
+        Some("function_call" | "custom_tool_call")
+    ) {
+        return crate::activity::parse(p, pos);
+    }
+    if p["type"] != "message" {
+        return None;
+    }
+    let (who, kind) = match p["role"].as_str()? {
+        "user" => ("Bạn", "input_text"),
+        "assistant" => ("Codex", "output_text"),
+        _ => return None,
+    };
+    let mut text = p["content"]
+        .as_array()?
+        .iter()
+        .filter(|v| v["type"] == kind)
+        .filter_map(|v| v["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut filenames = vec![];
+    let images = if who == "Bạn" {
+        p["content"]
+            .as_array()?
+            .iter()
+            .filter(|part| crate::attachments::inline_url(part).is_some())
+            .count()
+    } else {
+        0
+    };
+    let mut label = who.to_owned();
+    if who == "Bạn" {
+        if text.starts_with("<environment_context>")
+            || text.starts_with("# AGENTS.md instructions")
+            || text.starts_with("<permissions instructions>")
+        {
+            return None;
+        }
+        if text.starts_with("# Files mentioned by the user:") {
+            if let Some((header, s)) = text.split_once("## My request:") {
+                filenames = header
+                    .lines()
+                    .filter_map(|l| {
+                        l.strip_prefix("## ")?
+                            .split_once(": ")
+                            .map(|(name, _)| name.chars().take(256).collect::<String>())
+                    })
+                    .collect();
+                text = s.trim().to_owned()
+            }
+        }
+        if text.starts_with("# Response annotations:") {
+            if let Some((_, s)) = text.split_once("<response-annotations>") {
+                if let Some((j, rest)) = s.split_once("</response-annotations>") {
+                    if let Ok(rows) = serde_json::from_str::<Vec<Value>>(j) {
+                        text = rows
+                            .iter()
+                            .filter_map(|v| v["annotation"].as_str())
+                            .chain(std::iter::once(
+                                rest.trim().trim_start_matches("## My request:").trim(),
+                            ))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                }
+            }
+        }
+        if text.starts_with("<codex_delegation>") {
+            label = "Chat khác".into();
+            text = text
+                .split_once("<input>")?
+                .1
+                .rsplit_once("</input>")?
+                .0
+                .to_string()
+        }
+        if text.starts_with("<external_automation_run>") {
+            label = "Hẹn giờ".into();
+            text = text
+                .split_once("<instructions>")?
+                .1
+                .rsplit_once("</instructions>")?
+                .0
+                .to_string()
+        }
+    }
+    if text.trim().is_empty() && filenames.is_empty() && images == 0 {
+        return None;
+    }
+    let at = chrono::DateTime::parse_from_rfc3339(&r.timestamp)
+        .map(|v| {
+            v.with_timezone(&chrono::Local)
+                .format("%d/%m · %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default();
+    Some(Msg {
+        pos,
+        who: label,
+        images,
+        filenames,
+        tool: None,
+        text,
+        at,
+    })
+}
+pub fn scan(path: &Path, from: u64, end: u64) -> Res<(Vec<Msg>, u64)> {
+    let mut result = Vec::new();
+    let offset = scan_batches(path, from, end, |_, batch| {
+        result.extend(batch);
+        Ok(())
+    })?;
+    Ok((result, offset))
+}
+fn scan_batches(
+    path: &Path,
+    from: u64,
+    end: u64,
+    mut consume: impl FnMut(u64, Vec<Msg>) -> Res<()>,
+) -> Res<u64> {
+    use std::io::Read;
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let start = from.saturating_sub(1);
+    f.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+    let mut reader = BufReader::with_capacity(128 * 1024, f.take(end.saturating_sub(start)));
+    let mut offset = start;
+    if from > 0 {
+        offset += reader.skip_until(b'\n').map_err(|e| e.to_string())? as u64;
+    }
+    let mut items = Vec::new();
+    let mut buf = Vec::new();
+    let mut boundary = offset + 8 * 1024 * 1024;
+    while offset < end {
+        if offset >= boundary {
+            consume(offset, std::mem::take(&mut items))?;
+            boundary = offset + 8 * 1024 * 1024;
+        }
+        buf.clear();
+        let n = reader
+            .by_ref()
+            .take(16 * 1024 * 1024)
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if buf.last() != Some(&b'\n') {
+            if offset + n as u64 >= end {
+                break;
+            }
+            offset += n as u64 + reader.skip_until(b'\n').map_err(|e| e.to_string())? as u64;
+            continue;
+        }
+        let prefix = &buf[..buf.len().min(256)];
+        if memchr::memmem::find(prefix, b"\"response_item\"").is_some()
+            && ["\"message\"", "\"function_call\"", "\"custom_tool_call\""]
+                .iter()
+                .any(|k| memchr::memmem::find(prefix, k.as_bytes()).is_some())
+        {
+            if let Some(row) = extract(&buf, offset) {
+                items.push(row)
+            }
+        }
+        offset += n as u64;
+    }
+    consume(offset, items)?;
+    Ok(offset)
+}
+struct Cache {
+    path: PathBuf,
+    mtime: SystemTime,
+    length: u64,
+    next: u64,
+    rows: Vec<(Arc<Msg>, String)>,
+}
+static INDEX: OnceLock<Mutex<Option<Cache>>> = OnceLock::new();
+pub fn messages(path: &Path, q: &str, limit: usize) -> Res<(Vec<Arc<Msg>>, bool)> {
+    read_page(path, q, limit, None)
+}
+pub fn read_page(
+    path: &Path,
+    q: &str,
+    limit: usize,
+    anchor: Option<u64>,
+) -> Res<(Vec<Arc<Msg>>, bool)> {
+    progressive(path, q, limit, anchor, |_, _| true)
+}
+pub fn progressive(
+    path: &Path,
+    q: &str,
+    limit: usize,
+    anchor: Option<u64>,
+    mut report: impl FnMut(u64, Vec<Arc<Msg>>) -> bool,
+) -> Res<(Vec<Arc<Msg>>, bool)> {
+    let meta = path.metadata().map_err(|e| e.to_string())?;
+    let end = meta.len();
+    let query = fold(q);
+    if anchor.is_none() && query.is_empty() && limit <= 60 {
+        let mut span = 512 * 1024;
+        loop {
+            let start = end.saturating_sub(span);
+            let (mut v, _) = scan(path, start, end)?;
+            if v.len() >= limit || start == 0 || span >= 16 * 1024 * 1024 && !v.is_empty() {
+                let more = v.len() > limit || start > 0;
+                v.drain(..v.len().saturating_sub(limit));
+                return Ok((v.into_iter().map(Arc::new).collect(), more));
+            }
+            span *= 2;
+        }
+    }
+    let mut lock = INDEX
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .map_err(|_| "Chỉ mục đang bận")?;
+    let mtime = meta.modified().map_err(|e| e.to_string())?;
+    if lock
+        .as_ref()
+        .is_none_or(|c| c.path != path || c.length > end || (c.length == end && c.mtime != mtime))
+    {
+        *lock = Some(Cache {
+            path: path.into(),
+            mtime,
+            length: 0,
+            next: 0,
+            rows: Vec::new(),
+        })
+    }
+    let cache = lock.as_mut().unwrap();
+    // Resume at a complete JSONL boundary. A cancelled query leaves a reusable prefix.
+    if cache.length != end {
+        let mut last_report = std::time::Instant::now();
+        let mut preview = std::collections::VecDeque::new();
+        if !query.is_empty() {
+            for (m, _) in cache
+                .rows
+                .iter()
+                .rev()
+                .filter(|(_, k)| k.contains(&query))
+                .take(limit)
+            {
+                preview.push_front(m.clone());
+            }
+        }
+        let mut shown = false;
+        scan_batches(path, cache.next, end, |next, batch| {
+            for v in batch {
+                let key = if let Some(t) = &v.tool {
+                    fold(&format!("{} {}", t.title, v.text))
+                } else {
+                    fold(&format!("{} {}", v.text, v.filenames.join(" ")))
+                };
+                let row = Arc::new(v);
+                if !query.is_empty() && key.contains(&query) {
+                    preview.push_back(row.clone());
+                    if preview.len() > limit {
+                        preview.pop_front();
+                    }
+                }
+                cache.rows.push((row, key));
+            }
+            cache.next = next;
+            cache.length = next;
+            cache.mtime = mtime;
+            if next < end
+                && ((!shown && !preview.is_empty()) || last_report.elapsed().as_millis() >= 80)
+            {
+                shown |= !preview.is_empty();
+                if !report(next * 100 / end, preview.iter().cloned().collect()) {
+                    return Err("Đã chuyển truy vấn".into());
+                }
+                last_report = std::time::Instant::now();
+            }
+            Ok(())
+        })?;
+        cache.length = end;
+    }
+    if let Some(pos) = anchor {
+        let i = cache
+            .rows
+            .binary_search_by_key(&pos, |(m, _)| m.pos)
+            .map_err(|_| "Tin nhắn đã thay đổi")?;
+        return Ok((
+            cache.rows[i.saturating_sub(limit - 1)..=i]
+                .iter()
+                .map(|(m, _)| m.clone())
+                .collect(),
+            i >= limit,
+        ));
+    }
+    let mut hits: Vec<_> = cache
+        .rows
+        .iter()
+        .rev()
+        .filter(|(_, k)| k.contains(&query))
+        .take(limit + 1)
+        .map(|(m, _)| m.clone())
+        .collect();
+    let more = hits.len() > limit;
+    hits.truncate(limit);
+    hits.reverse();
+    Ok((hits, more))
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

@@ -15,3 +15,4 @@
 *.ico binary
 *.jar binary
 licenses/* whitespace=-blank-at-eol
+*.sh text eol=lf

@@ -1,0 +1,16 @@
+[package]
+license = "MIT"
+name = "cockdex-pairing-isolated-tests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[dependencies]
+cockdex-sync = { path = "../sync" }
+serde = {version="1",features=["derive"]}
+serde_json = "1"
+uuid = {version="1",features=["v4"]}
+if-addrs = "0.14"
+keyring = {version="3",features=["windows-native","apple-native"]}
+[profile.dev]
+debug = 0
+incremental = false

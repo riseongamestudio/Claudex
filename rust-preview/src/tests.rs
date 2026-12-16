@@ -1,0 +1,92 @@
+use super::*;
+use std::io::Write;
+fn entry(role: &str, text: &str) -> String {
+    format!(
+        "{}\n",
+        serde_json::json!({"type":"response_item","timestamp":"2026-12-15T00:00:00Z","payload":{"type":"message","role":role,"content":[{"type":if role=="assistant"{"output_text"}else{"input_text"},"text":text}]}})
+    )
+}
+#[test]
+fn accents() {
+    assert_eq!(fold("  ĐƯỜNG\n Đến   Hà Nội "), "duong den ha noi");
+}
+#[test]
+fn roles() {
+    for r in ["system", "developer", "tool"] {
+        assert!(extract(entry(r, "private").as_bytes(), 0).is_none())
+    }
+    assert!(extract(entry("user", "<environment_context>abc").as_bytes(), 0).is_none());
+    assert_eq!(
+        extract(entry("assistant", "xin chào").as_bytes(), 0)
+            .unwrap()
+            .text,
+        "xin chào"
+    )
+}
+#[test]
+fn search_append_partial_and_context() {
+    let path = std::env::temp_dir().join(format!(
+        "cockdex-rust-test-{}-{}.jsonl",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap()
+    ));
+    let mut f = File::create_new(&path).unwrap();
+    for i in 0..75 {
+        f.write_all(entry("user", &format!("dòng {i}")).as_bytes())
+            .unwrap()
+    }
+    let last = entry("assistant", "Đã kiểm thử");
+    f.write_all(&last.as_bytes()[..27]).unwrap();
+    assert!(messages(&path, "kiem thu", 60).unwrap().0.is_empty());
+    let (tail, more) = messages(&path, "", 60).unwrap();
+    assert!(more);
+    assert_eq!(tail.len(), 60);
+    assert_eq!(tail[0].text, "dòng 15");
+    f.write_all(&last.as_bytes()[27..]).unwrap();
+    let (hits, more) = messages(&path, "DA KIEM thu", 60).unwrap();
+    assert!(!more);
+    assert_eq!(hits.len(), 1);
+    let (rows, more) = read_page(&path, "kiem thu", 2, Some(hits[0].pos)).unwrap();
+    assert!(more);
+    assert_eq!(rows[0].text, "dòng 74");
+    assert_eq!(rows[1].text, "Đã kiểm thử");
+    assert_eq!(messages(&path, "dong", 100).unwrap().0.len(), 75);
+    f.set_len(0).unwrap();
+    assert!(messages(&path, "dong", 100).unwrap().0.is_empty());
+    drop(f);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn cancellation_reuses_complete_prefix() {
+    let path = std::env::temp_dir().join(format!("rust-preview-{}.jsonl", uuid::Uuid::new_v4()));
+    let mut f = File::create_new(&path).unwrap();
+    f.write_all(entry("user", "Đường cũ").as_bytes()).unwrap();
+    let filler = vec![b' '; 8 * 1024 * 1024];
+    f.write_all(&filler).unwrap();
+    f.write_all(b"\n").unwrap();
+    f.write_all(entry("assistant", "Đường mới").as_bytes())
+        .unwrap();
+    let result = progressive(&path, "duong", 60, None, |_, batch| {
+        assert_eq!(batch.len(), 1);
+        false
+    });
+    assert!(result.is_err());
+    let rows = messages(&path, "duong", 60).unwrap().0;
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].pos < rows[1].pos);
+    drop(f);
+    std::fs::remove_file(path).unwrap()
+}
+
+#[test]
+fn attachment_only_history_is_searchable() {
+    let path = std::env::temp_dir().join(format!("history-{}.jsonl", uuid::Uuid::new_v4()));
+    let text = "# Files mentioned by the user:\n\n## Ghi chú.txt: C:/fixture/Ghi chú.txt\n\n## My request:\n";
+    std::fs::write(&path, entry("user", text)).unwrap();
+    let hits = messages(&path, "ghi chu.txt", 60).unwrap().0;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].filenames, ["Ghi chú.txt"]);
+    assert!(hits[0].text.is_empty());
+    std::fs::remove_file(path).unwrap();
+}

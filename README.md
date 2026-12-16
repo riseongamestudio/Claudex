@@ -1,5 +1,7 @@
 # Cockdex
 
+**[Cockdex Rust Preview](rust-preview/README.md)** · Mã nguồn Windows, macOS và Android đang phát triển. Bản thử nghiệm tách biệt với bản tải về bên dưới.
+
 Ứng dụng Windows theo dõi hội thoại Codex, quota và tác vụ, kèm ứng dụng Android để dùng từ điện thoại. Giao diện tối, đọc chat, gửi tin, trả lời câu hỏi và duyệt yêu cầu của các chat do Cockdex quản lý.
 
 ## Tải về và dùng
@@ -87,3 +89,8 @@ phạm vi phiên bản, mốc thời gian và cách giữ biên nhận.
 Source: `.build-env/Scripts/python.exe app/main.py`; backend: thêm `--backend --port 8765`. Tests Python nằm trong `tests/`; UI: `npm ci`, `npm test`. Android: xem [android/README.md](android/README.md), khóa ký giữ ngoài repository.
 
 Third-party notices nằm trong thư mục `_internal/licenses` của bản Windows. WebView2 và Codex là sản phẩm riêng. Đây là dự án độc lập của RiseOn, không phải ứng dụng chính thức của OpenAI.
+
+
+## Giấy phép
+
+Mã nguồn gốc của Cockdex, bao gồm bản Rust, được phát hành theo [MIT](LICENSE). Giấy phép này không bao gồm tài sản đồ họa, nhãn hiệu, dịch vụ bên ngoài hay mã do bên thứ ba cung cấp. Xem [thông báo bên thứ ba](licenses/README.md) và [nguồn hình ảnh](app/pets/ChoDiLen/ATTRIBUTION.md). Không đưa dữ liệu chat, khóa ghép nối, thông tin tài khoản hay khóa ký vào issue hoặc pull request.
