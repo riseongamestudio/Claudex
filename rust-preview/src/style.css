@@ -143,3 +143,9 @@ aside footer .pairing .pairing-toggle{padding-right:44px}
 .setupActions{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:18px 0 0}
 .setupActions button{border-radius:12px;padding:10px 16px;color:var(--sub);font-weight:600}
 .setupActions button:last-child{background:var(--accent);color:white}
+
+.agentStream{display:flex;flex-direction:column-reverse;gap:18px;padding:10px 6px;overscroll-behavior:contain;overflow-wrap:anywhere}
+.agentStream>*{flex:none;min-width:0;max-width:100%}
+.agentStream .incoming{max-width:90%}
+.agentStream .md pre,.agentStream .detail{max-width:100%}
+.sheetBar .confirmStop{color:var(--minus)}

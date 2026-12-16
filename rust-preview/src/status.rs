@@ -124,10 +124,118 @@ pub fn route(parent: &str, id: &str, text: &str, stop: bool) -> Res<String> {
         c.id
     ))
 }
+#[derive(Clone)]
+struct ChildPage {
+    chat: history::Chat,
+    messages: Vec<std::sync::Arc<history::Msg>>,
+    more: bool,
+    stamp: (u64, Option<std::time::SystemTime>),
+}
+
+fn read_child_page(parent: &str, key: &str, before: Option<u64>, previous: Option<(u64, Option<std::time::SystemTime>)>) -> Res<Option<ChildPage>> {
+    let chat = child(parent, key)?;
+    let meta = chat.path.metadata().map_err(|e| e.to_string())?;
+    let stamp = (meta.len(), meta.modified().ok());
+    if previous == Some(stamp) {
+        return Ok(None);
+    }
+    let (messages, more) = history::before_page(&chat.path, "", 60, before)?;
+    Ok(Some(ChildPage { chat, messages, more, stamp }))
+}
+
 #[component]
-pub fn Inspector(id: String, mut visible: Signal<bool>) -> Element {
+fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, onopen: EventHandler<String>) -> Element {
+    let mut page = use_signal(|| None::<ChildPage>);
+    let mut error = use_signal(String::new);
+    let mut loading = use_signal(|| false);
+    let mut away = use_signal(|| false);
+    let fetch = use_callback(move |older: bool| {
+        if loading() { return }
+        let Some((before, stamp)) = (match page.peek().as_ref() {
+            Some(p) if older && p.more => p.messages.first().map(|m| (Some(m.pos), None)),
+            Some(_) if older => None,
+            Some(p) => Some((None, Some(p.stamp))),
+            None => Some((None, None)),
+        }) else { return };
+        let parent = parent.clone();
+        let key = agent_id.clone();
+        loading.set(true);
+        spawn(async move {
+            let response = tokio::task::spawn_blocking(move || read_child_page(&parent, &key, before, stamp))
+                .await.unwrap_or_else(|_| Err("Không đọc được hội thoại agent".into()));
+            match response {
+                Ok(result) => {
+                    if !error.peek().is_empty() { error.set(String::new()); }
+                    if let Some(mut next) = result.filter(|_| before.is_some() || !*away.peek()) {
+                        if let Some(old) = page.peek().as_ref() {
+                            if next.chat.path == old.chat.path && next.stamp.0 >= old.stamp.0 {
+                                if before.is_some() {
+                                    next.more &= !next.messages.is_empty();
+                                    next.messages.extend_from_slice(&old.messages);
+                                    // Let the next tail read pick up writes during pagination.
+                                    next.stamp = old.stamp;
+                                } else if next.stamp.0 > old.stamp.0 {
+                                    if let Some(first) = next.messages.first() {
+                                        if let Ok(i) = old.messages.binary_search_by_key(&first.pos, |m| m.pos) {
+                                            // Preserve manually loaded pages without retaining every
+                                            // future message in a long-running, unattended session.
+                                            let keep = old.messages.len().max(60).saturating_sub(next.messages.len());
+                                            let start = i.saturating_sub(keep);
+                                            next.messages.splice(..0, old.messages[start..i].iter().cloned());
+                                            next.more = old.more || start > 0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        page.set(Some(next));
+                    }
+                }
+                Err(e) => error.set(e),
+            }
+            loading.set(false);
+        });
+    });
+    use_future(move || async move {
+        loop {
+            if !*away.peek() { fetch.call(false); }
+            tokio::time::sleep(Duration::from_secs(6)).await;
+        }
+    });
+    let snapshot = page.read();
+    rsx! {
+        div { class:"sheetRows agentStream", onscroll:move |e| {
+            let far=e.scroll_top().abs()>90.;
+            if far!=away() { away.set(far); if !far { fetch.call(false); } }
+        },
+        if !error().is_empty() { small{role:"status","{error}"} }
+        if let Some(p)=snapshot.as_ref() {
+            if p.messages.is_empty(){small{"Agent chưa có tin nhắn."}}
+            for (group, m) in crate::ui::groups(p.messages.clone(), false).into_iter().rev().map(|g| { let m=g[0].clone(); (g,m) }) {
+                if let Some(peer)=history::peer_label(&m,&chats) {
+                    crate::ui::PeerMessage{key:"peer-{m.pos}",row:m.clone(),peer,expanded:false,onopen}
+                } else if m.tool.is_some() {
+                    div{key:"tool-{m.pos}",class:"toolBlock",crate::ui::Steps{rows:group,path:p.chat.path.clone(),located:false}}
+                } else {
+                    article{key:"msg-{m.pos}",class:if m.who=="Codex"{"other"}else{"incoming"},
+                        small{if m.who=="Bạn"{"Chat cha"}else{"{m.who}"} if !m.at.is_empty(){" · {m.at}"}}
+                        if m.images>0{crate::attachments::Gallery{path:p.chat.path.clone(),pos:m.pos}}
+                        for filename in m.filenames.iter(){span{class:"historyFile",Icon{name:"file"} "{filename}"}}
+                        if m.who=="Codex"{div{class:"md",dangerous_inner_html:crate::markup::html_text(&m.text)}}else if !m.text.is_empty(){div{"{m.text}"}}
+                    }
+                }
+            }
+            if p.more {button{class:"older",disabled:loading(),onclick:move |_|fetch.call(true),"Xem tin cũ hơn"}}
+        } else if error().is_empty(){small{"Đang đọc hội thoại…"}}
+        }
+    }
+}
+
+#[component]
+pub fn Inspector(id: String, mut visible: Signal<bool>, chats: Vec<history::Chat>, onopen: EventHandler<String>) -> Element {
     let mut tab = use_signal(|| 0usize);
-    let mut by_name = use_signal(|| false);
+    let mut order = use_signal(|| 0usize);
+    let mut confirm_stop = use_signal(|| false);
     let mut agent = use_signal(|| None::<(String, String)>);
     let mut body = use_signal(String::new);
     let mut note = use_signal(String::new);
@@ -136,23 +244,18 @@ pub fn Inspector(id: String, mut visible: Signal<bool>) -> Element {
     let rows = use_resource(move || {
         let parent = target.clone();
         let selected = tab();
-        let current = agent();
         async move {
-            tokio::task::spawn_blocking(move||{
- if let Some((key,_))=current{
- let c=child(&parent,&key)?;let (msgs,_)=history::messages(&c.path,"",80)?;
- return Ok(msgs.iter().map(|m|json!({"name":m.tool.as_ref().map(|t|t.title.as_str()).unwrap_or(&m.text),"note":if m.who=="Bạn"{"Chat cha"}else{&m.who}})).collect())
- }
- report(&parent,selected)
- }).await.unwrap_or_else(|_|Err("Không đọc được dữ liệu".into()))
+            tokio::task::spawn_blocking(move || report(&parent, selected))
+                .await.unwrap_or_else(|_| Err("Không đọc được dữ liệu".into()))
         }
     });
+    let dispatch_parent = id.clone();
     let dispatch = use_callback(move |stop: bool| {
         if sending() {
             return;
         }
         let Some((key, _)) = agent() else { return };
-        let parent = id.clone();
+        let parent = dispatch_parent.clone();
         let text = body();
         sending.set(true);
         note.set(String::new());
@@ -180,23 +283,36 @@ pub fn Inspector(id: String, mut visible: Signal<bool>) -> Element {
     rsx! {div{class:"sheetShade",onclick:move|_|if !sending(){visible.set(false)},
     div{class:"sheet",role:"dialog",aria_label:"Trạng thái chat",onclick:move|e|e.stop_propagation(),
     div{class:"sheetBar",
-    if let Some((_,name))=agent(){button{class:"icon",disabled:sending(),aria_label:"Quay lại",onclick:move|_|{agent.set(None);body.set(String::new());note.set(String::new())},Icon{name:"back"}} strong{"{name}"}}
+    if let Some((_,name))=agent(){button{class:"icon",disabled:sending(),aria_label:"Quay lại",onclick:move|_|{confirm_stop.set(false);agent.set(None);body.set(String::new());note.set(String::new())},Icon{name:"back"}} strong{"{name}"}}
     else{strong{"Trạng thái chat"}}
     button{class:"icon",disabled:sending(),aria_label:"Đóng",onclick:move|_|visible.set(false),Icon{name:"close"}}}
     if agent().is_none(){div{class:"sheetTabs",for (i,label) in choices.iter().enumerate(){button{class:if tab()==i{"chosen"}else{""},onclick:move|_|tab.set(i),"{label}"}}}
-    if tab()==0{button{class:"sortAgents",onclick:move|_|by_name.toggle(),if by_name(){"Tên · A–Z"}else{"Gần đây"}}}}
+    if tab()==0{button{class:"sortAgents",aria_label:"Sắp xếp agent",onclick:move|_|order.set((order()+1)%3),{["Gần đây","Tên · A–Z","Đang chạy trước"][order()]}}}}
+    if let Some((key,_))=agent(){
+        AgentHistory{key:"{key}",parent:id.clone(),agent_id:key,chats,onopen:move |target|if !sending(){onopen.call(target)}}
+    }else{
     div{class:"sheetRows",match rows.read().as_ref(){
     None=>rsx!{small{"Đang đọc…"}},Some(Err(e))=>rsx!{small{"{e}"}},Some(Ok(list))=>{
-    let mut list=list.clone();if tab()==0&&by_name()&&agent().is_none(){list.sort_by_key(|v|history::fold(v["name"].as_str().unwrap_or_default()))}
+    let mut list=list.clone();if tab()==0&&order()==1{list.sort_by_key(|v|history::fold(v["name"].as_str().unwrap_or_default()))}
+    if tab()==0&&order()==2{list.sort_by_key(|v|v["running"]!=true)}
     rsx!{if list.is_empty(){small{"Chưa có dữ liệu"}}for v in list{
     if let (Some(key),Some(name))=(v["id"].as_str(),v["name"].as_str()){
     button{class:"sheetRow",onclick:{let dest=(key.to_owned(),name.to_owned());move|_|agent.set(Some(dest.clone()))},strong{"{name}"} small{if v["running"]==true{"Đang chạy · "}{v["note"].as_str().unwrap_or_default()}}}
     }else{div{class:if v["failed"]==true{"sheetRow failed"}else{"sheetRow"},small{{v["note"].as_str().unwrap_or_default()}}div{{v["name"].as_str().unwrap_or_default()}}}}
     }}
     }}}
+    }
     if agent().is_some(){
     if !note().is_empty(){small{role:"status","{note}"}}
     textarea{disabled:sending(),placeholder:"Nhắn qua chat cha",value:body,oninput:move|e|body.set(e.value())}
-    div{class:"sheetBar",button{disabled:sending(),onclick:move|_|dispatch.call(true),"Yêu cầu dừng"}button{disabled:sending()||body().trim().is_empty(),onclick:move|_|dispatch.call(false),"Gửi"}}}
+    div{class:"sheetBar",
+        if confirm_stop(){
+            button{class:"cancelStop",onclick:move|_|confirm_stop.set(false),"Hủy"}
+            button{class:"confirmStop",disabled:sending(),onclick:move|_|{confirm_stop.set(false);dispatch.call(true)},"Xác nhận dừng agent"}
+        }else{
+            button{class:"requestStop",disabled:sending(),onclick:move|_|confirm_stop.set(true),"Yêu cầu dừng"}
+            button{disabled:sending()||body().trim().is_empty(),onclick:move|_|dispatch.call(false),"Gửi"}
+        }
+    }}
     }}}
 }

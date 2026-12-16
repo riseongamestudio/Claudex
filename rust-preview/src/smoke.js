@@ -17,7 +17,23 @@ one('.prefShade').click();if(!await until(()=>!one('.prefShade')))return 'settin
 one('.inspect').click();
 if(!await until(()=>one('.sheetRow')?.textContent.includes('Ada')))return 'agent name';
 one('.sheetRow').click();
-if(!await until(()=>one('.sheetRow')?.textContent.includes('Parent note')&&one('.sheetRow')?.textContent.includes('Chat cha')))return 'agent history';
+const child=()=>one('.agentStream');
+if(!await until(()=>child()?.textContent.includes('Parent note 84')&&child().textContent.includes('Chat cha')&&one('.agentStream .historyPhoto')))return 'agent history';
+if(one('.agentStream strong')?.textContent!=='Child'||child().textContent.includes('Parent note 0'))return 'agent tail';
+one('.agentStream .operation').click();
+if(!await until(()=>one('.agentStream .diff .add')?.textContent==='+newChild'&&one('.agentStream .diff .del')?.textContent==='-oldChild'))return 'agent patch';
+one('.agentStream .historyPhoto').click();
+if(!await until(()=>one('.agentStream .zoom img')?.naturalWidth===3))return 'agent zoom';
+one('.agentStream .zoom').click();
+const childOffset=one('.agentStream .operation').getBoundingClientRect().top;
+one('.agentStream .older').click();
+if(!await until(()=>child().textContent.includes('Parent note 0')&&!one('.agentStream .older')))return 'agent paging';
+if(Math.abs(one('.agentStream .operation').getBoundingClientRect().top-childOffset)>2)return 'agent scroll anchor';
+if(!one('.agentStream .diff .add')||child().scrollWidth>child().clientWidth+1||document.querySelectorAll('.agentStream article').length!==87)return 'agent continuity';
+one('.requestStop').click();
+if(!await until(()=>one('.confirmStop')))return 'agent stop confirmation';
+one('.cancelStop').click();
+if(!await until(()=>one('.requestStop')))return 'agent stop cancel';
 one('.sheetBar button').click();if(!await until(()=>one('.sheetTabs')))return 'agent back';
 for(const [i,value] of [[1,'Daily'],[2,'504'],[3,'Goal fixture']]){
 document.querySelectorAll('.sheetTabs button')[i].click();

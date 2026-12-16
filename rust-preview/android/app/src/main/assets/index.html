@@ -40,6 +40,23 @@ main{height:var(--viewport,100dvh)}#compose{flex-shrink:0;margin-bottom:max(8px,
 .agentHistory{max-height:min(58dvh,565px);overflow-y:auto;overflow-anchor:none;overscroll-behavior:contain;scrollbar-width:thin}
 .agentHistory>button{width:100%;font-size:14px;color:var(--muted)}
 #sheet .agentHistory .md p{white-space:normal;font-size:inherit;margin:8px 0}
+#sheet nav.sessionTabs,#sheet nav.childBar{display:flex;flex-wrap:nowrap;align-items:center;gap:3px;justify-content:space-between}
+#sheet nav.sessionTabs button,#sheet nav.childBar button{background:transparent;padding:0;display:grid;place-items:center;color:var(--muted);border-radius:12px;flex:1 0 44px}
+#sheet nav.sessionTabs button[aria-pressed=true]{background:var(--tint);color:var(--accent)}
+#sheet nav.childBar button{flex-grow:0}
+#sheet nav.childBar h2{flex:1;min-width:0;overflow-wrap:anywhere;margin:0 4px}
+#sheet .sheetTitle{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#sheet .sheetTitle select{min-height:44px;font-size:14px;font-weight:500;max-width:100%}
+#sheet .agentRow{display:flex;align-items:center;gap:4px;padding:8px 0;flex-wrap:wrap}
+#sheet .agentRow button{margin:0;display:grid;place-items:center;padding:0;width:44px;min-height:44px}
+#sheet .agentRow .agentOpen{flex:1;min-width:0;justify-items:start;text-align:left;gap:3px;background:none;font-size:16px}
+.agentOpen strong,.agentOpen small{overflow-wrap:anywhere;max-width:100%;white-space:normal}
+.agentOpen small{color:var(--muted);font-size:13px}
+#sheet .stopConfirm{display:flex;gap:6px;align-items:center;flex-basis:100%}
+#sheet .stopConfirm span{flex:1;min-width:0}
+#sheet .stopConfirm button{width:auto;padding:0 10px}
+#sheet .stopConfirm button:last-child{color:#c03641}
+@media(prefers-color-scheme:dark){#sheet .stopConfirm button:last-child{color:#ffa5aa}}
 </style>
 <main><div id="shade" hidden></div><div id="viewer" hidden></div>
 <div id="setup"><h1>Cockdex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48126" autocapitalize="off" spellcheck="false"></label>
@@ -295,8 +312,94 @@ async function act(action,extra={},baseline=state){if(working||composing||!selec
 
 let sheetVersion=0;
 function closeSheet(){nodes.shade.hidden=true;sheetVersion++;sheet.hidden=true;sheet.replaceChildren()}
-function sheetHeader(title){nodes.shade.hidden=false;sheet.hidden=false;sheet.replaceChildren();const nav=el('nav');for(const [action,label] of [['agents','Agent'],['timers','Hẹn giờ'],['questions','Câu hỏi'],['requests','Yêu cầu'],['goal_info','Mục tiêu']]){const b=el('button',label);b.onclick=()=>sessionSheet(action);nav.append(b)}const close=el('button','Đóng');close.onclick=closeSheet;nav.append(close);sheet.append(nav,el('h2',title));}
-async function sessionSheet(action='agents'){if(!selected)return show('Mở một hội thoại để xem trạng thái phiên.');const thread=selected.id,gen=++sheetVersion;sheetHeader({agents:'Agent trong phiên',timers:'Hẹn giờ',questions:'Câu hỏi của Codex',requests:'Yêu cầu của phiên',goal_info:'Mục tiêu'}[action]);const body=el('div','Đang tải…');sheet.append(body);const r=await rpc({action,thread});if(gen!==sheetVersion||thread!==selected?.id)return;body.replaceChildren();if(r.error){body.textContent=r.error;return}if(action==='questions')return questionCards(body,r,thread,gen);if(!(r.rows||[]).length)body.append(el('p','Chưa có mục nào.'));for(const row of r.rows||[]){const section=el('section');section.append(el('h2',row.name||'Chưa đặt tên'),el('p',row.note||''));if(row.running)section.append(el('small','Đang chạy'));if(row.failed)section.append(el('small','Cần kiểm tra'));if(action==='agents'&&row.id){for(const [label,handler] of [['Xem hội thoại',()=>agentHistory(row,thread)],['Nhắn',()=>agentMessage(row,thread)]]){const b=el('button',label);b.onclick=handler;section.append(b)}if(row.running){const stop=el('button','Dừng agent');stop.onclick=async()=>{stop.disabled=true;await act('agent_stop',{agent:row.id});if(!uncertain.has(thread))sessionSheet('agents');else stop.disabled=false};section.append(stop)}}body.append(section)}}
+const sessionTabs=[
+ ['agents','Agent',operationIcons.agent],
+ ['timers','Hẹn giờ',operationIcons.wait],
+ ['questions','Câu hỏi','M4 4h16v13H9l-5 4z M10 9a2 2 0 1 1 3 1.7q-1 .6-1 1.3 M12 14h.01'],
+ ['requests','Yêu cầu','M2 12h5l3-8 4 16 3-8h5'],
+ ['goal_info','Mục tiêu','M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M12 12h.01']
+];
+function sheetIcon(label,d,handler){
+ const button=el('button'),ns='http://www.w3.org/2000/svg';
+ const icon=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+ button.title=label;button.setAttribute('aria-label',label);button.onclick=handler;
+ icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');path.setAttribute('d',d);
+ icon.append(path);button.append(icon);return button
+}
+let agentOrder='recent';
+function sheetHeader(title,active){
+ nodes.shade.hidden=false;sheet.hidden=false;sheet.replaceChildren();sheet.scrollTop=0;
+ const nav=el('nav','',active?'sessionTabs':'childBar');
+ if(active){
+  nav.setAttribute('aria-label','Trạng thái phiên');
+  for(const [action,label,d] of sessionTabs){
+   const b=sheetIcon(label,d,()=>sessionSheet(action));b.setAttribute('aria-pressed',String(action===active));nav.append(b)
+  }
+ }else{
+  nav.append(sheetIcon('Quay lại danh sách agent','M15 5l-7 7 7 7',()=>sessionSheet('agents')),el('h2',title))
+ }
+ nav.append(sheetIcon('Đóng','M6 6l12 12M18 6L6 18',closeSheet));sheet.append(nav);
+ if(active)sheet.append(el('h2',title,'sheetTitle'))
+}
+function agentSort(body){
+ const choice=el('select');choice.setAttribute('aria-label','Sắp xếp agent');
+ for(const [value,label] of [['recent','Gần đây'],['name','Tên A–Z'],['active','Đang chạy trước']]){
+  const opt=el('option',label);opt.value=value;choice.append(opt)
+ }
+ choice.value=agentOrder;
+ const rows=[...body.children],collator=new Intl.Collator('vi',{numeric:true,sensitivity:'base'});
+ function sort(){
+  agentOrder=choice.value;
+  const ordered=rows.slice();
+  if(agentOrder==='name')ordered.sort((a,b)=>collator.compare(a.dataset.name||'',b.dataset.name||''));
+  if(agentOrder==='active')ordered.sort((a,b)=>Number(b.dataset.running)-Number(a.dataset.running));
+  body.replaceChildren(...ordered)
+ }
+ choice.onchange=sort;sheet.querySelector('.sheetTitle').append(choice);sort()
+}
+function agentRow(row,thread,gen){
+ const item=el('section','','agentRow'),name=row.name||'Agent';
+ item.dataset.running=row.running?'1':'0';item.dataset.name=name;
+ const open=el('button','','agentOpen');open.setAttribute('aria-label','Xem hội thoại '+name);
+ open.append(el('strong',name),el('small',[row.running?'Đang chạy':'',row.note].filter(Boolean).join(' · ')));
+ open.onclick=()=>agentHistory(row,thread);
+ item.append(open,sheetIcon('Nhắn cho '+name,'M4 4h16v13H9l-5 4z M8 9h8 M8 13h5',()=>agentMessage(row,thread)));
+ if(row.running){
+  const stop=sheetIcon('Dừng agent '+name,'M6 6h12v12H6z',()=>{
+   const confirm=el('div','','stopConfirm'),yes=el('button','Dừng agent'),no=el('button','Hủy');
+   stop.disabled=true;confirm.append(el('span','Dừng '+name+'?'),no,yes);item.append(confirm);
+   no.onclick=()=>{confirm.remove();stop.disabled=false};
+   yes.onclick=async()=>{
+    if(gen!==sheetVersion||thread!==selected?.id||working||uncertain.has(thread))return;
+    yes.disabled=no.disabled=true;await act('agent_stop',{agent:row.id});
+    if(gen!==sheetVersion||thread!==selected?.id)return;
+    if(!uncertain.has(thread))sessionSheet('agents');
+    else{confirm.textContent='Chưa xác nhận. Kiểm tra biên nhận trong chat.'}
+   }
+  });item.append(stop)
+ }
+ return item
+}
+async function sessionSheet(action='agents'){
+ if(!selected)return show('Mở một hội thoại để xem trạng thái phiên.');
+ const thread=selected.id,gen=++sheetVersion;
+ sheetHeader({agents:'Agent',timers:'Hẹn giờ',questions:'Câu hỏi của Codex',requests:'Yêu cầu của phiên',goal_info:'Mục tiêu'}[action],action);
+ const body=el('div','Đang tải…');sheet.append(body);
+ const r=await rpc({action,thread});
+ if(gen!==sheetVersion||thread!==selected?.id)return;
+ body.replaceChildren();
+ if(r.error){body.textContent=r.error;return}
+ if(action==='questions')return questionCards(body,r,thread,gen);
+ if(!r.rows?.length){body.append(el('p','Chưa có mục nào.'));return}
+ for(const row of r.rows){
+  if(action==='agents'&&row.id){body.append(agentRow(row,thread,gen));continue}
+  const section=el('section');section.append(el('h2',row.name||'Chưa đặt tên'),el('p',row.note||''));
+  if(row.running)section.append(el('small','Đang chạy'));
+  if(row.failed)section.append(el('small','Cần kiểm tra'));
+  body.append(section)
+ }
+ if(action==='agents'&&r.rows.length>1)agentSort(body)
+}
 async function agentHistory(row,thread){
  const gen=++sheetVersion,agent=row.id;
  sheetHeader(row.name||'Hội thoại agent');

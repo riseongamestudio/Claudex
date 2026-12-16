@@ -43,7 +43,12 @@ with tempfile.TemporaryDirectory() as tmp:
     db.execute("CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id,status)")
     child=str(uuid.uuid4())
     file=root/'sessions'/f'rollout-{child}.jsonl'
-    file.write_text(json.dumps(dict(type='response_item',timestamp="2026-12-15T00:00:00Z",payload=dict(type='message',role='user',content=[dict(type='input_text',text='Parent note')])) )+'\n',encoding='utf8')
+    with file.open('w',encoding='utf8') as out:
+        for i in range(85):
+            event(dict(type='message',role='user',content=[dict(type='input_text',text=f'Parent note {i}')]))
+        event(dict(type='message',role='assistant',content=[dict(type='output_text',text='**Child** history')]))
+        event(dict(type='custom_tool_call',name='apply_patch',call_id='child-patch',input='*** Update File: child.rs\n-oldChild\n+newChild'))
+        event(dict(type='message',role='user',content=[dict(type='input_image',image_url='data:image/png;base64,'+base64.b64encode(picture).decode())]))
     db.execute("INSERT INTO threads VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",(child,'','',''+str(file),10,0,'agent','Codex Desktop',None,'subagent',0,'Ada'))
     db.execute("INSERT INTO thread_spawn_edges VALUES(?,?,?)",(parent,child,'open'))
     for path,sql,args in [('sqlite/codex-dev.db','CREATE TABLE automations(name,status,next_run_at,target_thread_id)',('Daily','ACTIVE',1797409729000,parent)),('goals_1.sqlite','CREATE TABLE thread_goals(objective,status,updated_at_ms,tokens_used,token_budget,thread_id)',('Goal fixture','active',1797409729000,352,None,parent)),('logs.sqlite','CREATE TABLE request_display_summaries(client_thread_id,timestamp,data_json)',(parent,1797409729000,json.dumps(dict(model='Fixture model',httpStatus=504,success=False,errorCategory='time_out'))))]:
