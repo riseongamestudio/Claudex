@@ -120,14 +120,29 @@ fn main() {
         .with_focusable(!smoke)
         .with_title("Cockdex")
         .with_inner_size(dioxus::desktop::LogicalSize::new(1050., 720.));
-    dioxus::LaunchBuilder::desktop()
-        .with_cfg(
-            dioxus::desktop::Config::new()
-                .with_background_color((0, 0, 0, 0))
-                .with_window(window)
-                .with_menu(None),
-        )
-        .launch(App)
+    let config = dioxus::desktop::Config::new()
+        .with_background_color((0, 0, 0, 0))
+        .with_window(window)
+        .with_menu(None);
+    #[cfg(target_os = "macos")]
+    let config = if !show {
+        use dioxus::desktop::tao::{
+            event_loop::EventLoopBuilder,
+            platform::macos::{ActivationPolicy, EventLoopExtMacOS},
+        };
+        // Hiding a window alone does not stop AppKit from activating the app.
+        let mut events = EventLoopBuilder::with_user_event().build();
+        events.set_activate_ignoring_other_apps(false);
+        events.set_activation_policy(if smoke {
+            ActivationPolicy::Prohibited
+        } else {
+            ActivationPolicy::Accessory
+        });
+        config.with_event_loop(events)
+    } else {
+        config
+    };
+    dioxus::LaunchBuilder::desktop().with_cfg(config).launch(App)
 }
 fn check() -> Res<()> {
     let start = Instant::now();
@@ -471,7 +486,16 @@ fn App() -> Element {
     for (group,pos,m) in ui::groups(rows,!q().is_empty()).into_iter().rev().map(|g|{let m=g[0].clone();(g,m.pos,m)}){
     if focus()==Some(pos){
         div{key:"locator-{pos}",class:"locator",aria_label:"Vị trí kết quả",onmounted:move|_|{
-            let _=document::eval("requestAnimationFrame(()=>{const m=document.querySelector('.stream>.locator')?.nextElementSibling;if(m)m.scrollIntoView({block:m.offsetHeight>m.parentElement.clientHeight?'start':'center',behavior:'instant'})})");
+            // A hidden WebKit window may suspend animation frames indefinitely.
+            // Mount has committed the siblings. Scroll only the conversation.
+            let _=document::eval(r#"{
+                const hit=document.querySelector('.stream>.locator')?.nextElementSibling;
+                if(hit){
+                    const pane=hit.parentElement, box=hit.getBoundingClientRect();
+                    const offset=box.top-pane.getBoundingClientRect().top-pane.clientTop;
+                    pane.scrollTop += offset-Math.max(0,(pane.clientHeight-box.height)/2);
+                }
+            }"#);
         }}
     }
     if let Some(peer)=history::peer_label(&m,chats.read().as_deref().unwrap_or(&[])){

@@ -62,10 +62,10 @@ with tempfile.TemporaryDirectory() as tmp:
     db.commit()
     db.close()
     run=subprocess.run([str(Path(os.environ.get('COCKDEX_SMOKE_BINARY','target/release/cockdex-preview.exe')).resolve()), '--smoke'],
-                   env={**os.environ,'CODEX_HOME':tmp,'COCKDEX_TEST_HOME':tmp},creationflags=subprocess.CREATE_NO_WINDOW,capture_output=True,timeout=60)
+                   env={**os.environ,'CODEX_HOME':tmp,'COCKDEX_TEST_HOME':tmp},creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),capture_output=True,timeout=60)
     print(run.stderr.decode(errors="replace")[-700:])
     run.check_returncode()
     server.shutdown()
     server.server_close()
     assert [i[1] for i in seen]==['goal_set','configure','/v1/message','/v1/interrupt','compact','/v1/message'], seen
-    print("PASS desktop WebView2")
+    print("PASS desktop", "WebView2" if os.name=="nt" else "WebKit")

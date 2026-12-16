@@ -1,5 +1,17 @@
 const one=s=>document.querySelector(s);
-const until=async f=>{for(let i=0;i<100;i++){if(f())return true;await new Promise(r=>setTimeout(r,40))}return false};
+// Hidden WebKit windows throttle timers. React to DOM changes immediately,
+// and keep a bounded fallback for image decoding and property-only updates.
+const until=async f=>{
+  if(f())return true;
+  return new Promise((resolve,reject)=>{
+    const done=(value,error)=>{observer.disconnect();clearInterval(poll);clearTimeout(limit);document.removeEventListener('load',check,true);if(error)reject(error);else resolve(value)};
+    const check=()=>{try{if(f())done(true)}catch(error){done(false,error)}};
+    const observer=new MutationObserver(check);
+    observer.observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true});
+    document.addEventListener('load',check,true);
+    const poll=setInterval(check,80),limit=setTimeout(()=>done(false),6000);
+  });
+};
 const count=()=>document.querySelectorAll('article').length;
 if(!await until(()=>count()===57))return "tail";
 if(document.querySelectorAll("nav button").length!==2)return "filter";
@@ -9,13 +21,13 @@ if(document.querySelectorAll('.prefDialog [role=switch][aria-checked=true]').len
 one('.setupActions button').click();
 if(!await until(()=>!one('.setupActions')))return 'portable first launch';
 one('.prefOpen').click();
-if(!await until(()=>one('.prefRow')))return 'settings';
-if(one('.prefRow').getAttribute('aria-checked')!=='false')return 'desktop default';
-one('.prefRow').click();
+if(!await until(()=>one('.prefRow[role=switch]')))return 'settings';
+if(one('.prefRow[role=switch]').getAttribute('aria-checked')!=='false')return 'desktop default';
+one('.prefRow[role=switch]').click();
 one('.prefShade').click();
 if(!await until(()=>!one('.prefShade')))return 'dismiss during settings save';
 one('.prefOpen').click();
-if(!await until(()=>one('.prefRow')?.getAttribute('aria-checked')==='true'))return 'settings change';
+if(!await until(()=>one('.prefRow[role=switch]')?.getAttribute('aria-checked')==='true'))return 'settings change';
 one('.prefShade').click();if(!await until(()=>!one('.prefShade')))return 'settings backdrop';
 one('.inspect').click();
 if(!await until(()=>one('.sheetRow')?.textContent.includes('Ada')))return 'agent name';
@@ -31,7 +43,7 @@ one('.agentStream .zoom').click();
 const childOffset=one('.agentStream .operation').getBoundingClientRect().top;
 one('.agentStream .older').click();
 if(!await until(()=>child().textContent.includes('Parent note 0')&&!one('.agentStream .older')))return 'agent paging';
-if(Math.abs(one('.agentStream .operation').getBoundingClientRect().top-childOffset)>2)return 'agent scroll anchor';
+if(!await until(()=>Math.abs(one('.agentStream .operation').getBoundingClientRect().top-childOffset)<=2))return 'agent scroll anchor';
 if(!one('.agentStream .diff .add')||child().scrollWidth>child().clientWidth+1||document.querySelectorAll('.agentStream article').length!==87)return 'agent continuity';
 one('.requestStop').click();
 if(!await until(()=>one('.confirmStop')))return 'agent stop confirmation';
@@ -70,7 +82,7 @@ if(!await until(()=>{
  if(!hit?.textContent.includes('Đường đến')||count()!==36||!one('.stream>.older'))return false;
  const rect=hit.getBoundingClientRect();
  return rect.top>=area.top&&rect.bottom<=area.bottom&&one('.stream').textContent.includes('Tin 6');
-}))return "context";
+}))return "context "+JSON.stringify([count(),one(".locator+article")?.getBoundingClientRect(),one(".stream").getBoundingClientRect(),one(".stream").scrollTop]);
 one('section>.older').click();
 if(!await until(()=>one('.context')&&count()===1))return "back";
 search.value="no match";search.dispatchEvent(new Event("input",{bubbles:true}));
@@ -104,7 +116,8 @@ one('nav button:last-child').click();
 if(!await until(()=>one('.filename')))return 'draft restore';
 one('.remove').click();
 if(!await until(()=>!one('.attachment')))return 'remove file';
-one('textarea').dispatchEvent(new KeyboardEvent('keydown',{ctrlKey:true,key:'v',code:'KeyV',bubbles:true,cancelable:true}));
+const mac=/Mac/.test(navigator.platform);
+one('textarea').dispatchEvent(new KeyboardEvent('keydown',{ctrlKey:!mac,metaKey:mac,key:'v',code:'KeyV',bubbles:true,cancelable:true}));
 if(!await until(()=>document.querySelectorAll('.attachment').length===2&&!one('.send').disabled))return 'paste files';
 const chip=one('.remove').getBoundingClientRect(),tray=one('.attachments').getBoundingClientRect();
 if(chip.top<tray.top||chip.right>tray.right)return 'clipped remove';
