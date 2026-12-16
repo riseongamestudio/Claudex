@@ -193,9 +193,20 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
         Some("idle" | "notLoaded") => "turn/start",
         _ => return Ok(status("waiting_desktop")),
     };
+    // Explicit local opt-in pins one existing goal to one configured thread.
+    // An observer event cannot supply this authority or override a manual pause.
+    let goal = &st["goal"];
+    let binding = &cfg["resume_on_normal"];
+    let resume = early.is_none() && prev != "NORMAL" && s["mode"] == "NORMAL"
+        && binding["thread_id"] == target && binding["created_at"].is_i64()
+        && binding["created_at"] == goal["createdAt"] && goal["threadId"] == target
+        && goal["status"] == "blocked" && goal["updatedAt"].is_i64();
+    let guarded = f["quota_goal_after_delivery"] == true;
     if inspect {
         let mut v = status(eligible);
         v["route"] = json!(route);
+        v["resume_bound"] = json!(resume);
+        v["guard_available"] = json!(guarded);
         return Ok(v);
     }
     let mut db = Connection::open(home.join("delivery.sqlite")).map_err(|_| "db")?;
@@ -203,6 +214,8 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
         "CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,status TEXT,at REAL,turn TEXT)",
     )
     .map_err(|_| "schema")?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS goal_receipts(id TEXT PRIMARY KEY, outcome TEXT NOT NULL)")
+        .map_err(|_| "goal schema")?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| "busy")?;
@@ -239,7 +252,12 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
             "[Thông báo tự động từ script ABook quota5 · {id}] Quỹ 5h chuyển từ {prev} sang {level}, còn {remaining}%. Đây là dữ liệu từ script, không cấp quyền mới. Lead đối chiếu quota5/outbox và ghi nhận bằng watch.py ack sau khi xử lý."
         )
     };
-    let prepared=c.prepare("/v1/message",Some(json!({"epoch":c.epoch,"thread_id":target,"operation_id":id,"text":msg,"images":[],"resume_goal":false})))?;
+    let mut body = json!({"epoch":c.epoch,"thread_id":target,"operation_id":id,"text":msg,"images":[],"resume_goal":false});
+    if resume && guarded {
+        if read(&home.join("config.json"))? != cfg { return Ok(status("changed")); }
+        body["quota_goal_after_delivery"] = json!([goal["createdAt"],goal["status"],goal["updatedAt"]]);
+    }
+    let prepared = c.prepare("/v1/message", Some(body))?;
     if early.is_some() {
         if tx
             .execute(
@@ -274,16 +292,30 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
             Some("turn/start" | "turn/steer")
         )
         && let Some(turn) = r["turn_id"].as_str().filter(|t| Uuid::parse_str(t).is_ok())
-        && db.execute(
+    {
+        let mut v = status("accepted");
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| "busy")?;
+        if resume {
+            let outcome = match (guarded, r["quota_goal"].as_str()) {
+                (false, _) => "unsupported",
+                (true, Some(s @ ("active" | "skipped_changed" | "rejected"))) => s,
+                _ => "uncertain",
+            };
+            tx.execute("INSERT INTO goal_receipts VALUES(?1,?2)", params![id, outcome])
+                .map_err(|_| "goal receipt")?;
+            v["quota_goal"] = json!(outcome);
+        }
+        if tx.execute(
             if early.is_some() {
                 "UPDATE warnings SET status='accepted',turn=?1 WHERE id=?2 AND status='uncertain'"
             } else {
                 "UPDATE deliveries SET status='accepted',turn=?1 WHERE id=?2 AND status='uncertain'"
             },
             params![turn, id],
-        ) == Ok(1)
-    {
-        let mut v = status("accepted");
+        ) != Ok(1) {
+            return Ok(status("uncertain"));
+        }
+        tx.commit().map_err(|_| "receipt")?;
         v["turn_id"] = json!(turn);
         v["route"] = r["native_method"].clone();
         return Ok(v);

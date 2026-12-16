@@ -358,6 +358,8 @@ fn goal_version(state: &Value) -> Value {
         json!([
             goal["threadId"],
             goal["id"],
+            goal["createdAt"],
+            goal["updatedAt"],
             goal["objective"],
             goal["status"],
             goal["tokenBudget"]

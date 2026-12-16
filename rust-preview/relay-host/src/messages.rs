@@ -121,6 +121,7 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
             "resume_goal",
             "failed_turn_id",
             "expected_goal",
+            "quota_goal_after_delivery",
         ]
     } else {
         &["epoch", "thread_id", "operation_id"]
@@ -201,6 +202,17 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
     {
         return Ok(rejected("invalid_recovery_guard", false));
     }
+    // A quota notice is an ordinary delivery first. Activating before delivery
+    // can schedule a competing native continuation and lose the notice.
+    let quota = body.get("quota_goal_after_delivery");
+    if let Some(version) = quota {
+        if failed.is_some() || resume_goal || !version.is_array()
+            || !version[0].is_i64() || version[1] != "blocked" || !version[2].is_i64()
+            || version.as_array().unwrap().len() != 3
+        {
+            return Ok(rejected("invalid_quota_guard", false));
+        }
+    }
     let metadata = match thread(call, id, true) {
         Ok(v) => v,
         Err(_) => return Ok(rejected("native_preflight_unavailable", false)),
@@ -232,7 +244,7 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
             .ok()
             .and_then(|v| v.get("goal").cloned())
     };
-    let goal = if resume_goal || failed.is_some() {
+    let goal = if resume_goal || failed.is_some() || quota.is_some() {
         let Some(g) = read_goal() else {
             return Ok(rejected("goal_preflight_unavailable", false));
         };
@@ -240,6 +252,9 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
     } else {
         Value::Null
     };
+    let quota_matches = |g: &Value| g["threadId"] == id && quota.is_some_and(|expected|
+        *expected == json!([g["createdAt"], g["status"], g["updatedAt"]]));
+    let quota_eligible = quota_matches(&goal);
     let latest_turn = || {
         let Ok(page) = call(
             "thread/turns/list",
@@ -347,8 +362,29 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
             if turn.is_null() {
                 return Ok(rejected("missing_native_turn_receipt", true));
             }
-            json!({"state":"accepted","accepted":true,"transport":"desktop-native",
-                "native_method":method,"turn_id":turn})
+            let mut receipt = json!({"state":"accepted","accepted":true,"transport":"desktop-native",
+                "native_method":method,"turn_id":turn});
+            if quota.is_some() {
+                // Never replay an accepted notice, even if the goal write is uncertain.
+                let outcome = if !quota_eligible || !read_goal().is_some_and(|g|
+                    quota_matches(&g) && g["objective"] == goal["objective"]
+                        && g["tokenBudget"] == goal["tokenBudget"]) {
+                    "skipped_changed"
+                } else {
+                    let update = call("thread/goal/set",
+                        json!({"threadId":id,"status":"active","origin":"automatic"}));
+                    if read_goal().is_some_and(|g| g["status"] == "active" &&
+                        ["threadId","createdAt","objective","tokenBudget"].iter().all(|k| g[*k] == goal[*k])) {
+                        "active"
+                    } else if update.as_ref().is_err_and(|e| e == "native_rejected") {
+                        "rejected"
+                    } else {
+                        "uncertain"
+                    }
+                };
+                receipt["quota_goal"] = json!(outcome);
+            }
+            receipt
         }
         Err(e) => rejected(
             if e == "native_rejected" {
@@ -359,4 +395,50 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
             changed || e != "native_rejected",
         ),
     })
+}
+
+#[test]
+fn quota_notice_precedes_conditional_goal_recovery() {
+    use std::cell::Cell;
+    for scenario in ["ok", "paused", "replaced", "lost_notice", "lost_goal"] {
+        let delivered = Cell::new(false);
+        let activated = Cell::new(false);
+        let body = json!({"thread_id":"t","operation_id":"op","text":"notice",
+            "quota_goal_after_delivery":[10,"blocked",20]});
+        let result = handle("/v1/message", &body, &|method, params| {
+            assert_eq!(params["threadId"], "t");
+            match method {
+                "thread/read" => Ok(json!({"thread":{"id":"t","status":{"type":"idle"}}})),
+                "thread/goal/get" => {
+                    let mut g = json!({"threadId":"t","createdAt":10,"updatedAt":20,
+                        "status":"blocked","objective":"work","tokenBudget":123});
+                    if delivered.get() {
+                        match scenario {
+                            "paused" => g["status"] = json!("paused"),
+                            "replaced" => g["createdAt"] = json!(11),
+                            _ if activated.get() => g["status"] = json!("active"),
+                            _ => (),
+                        }
+                    }
+                    Ok(json!({"goal":g}))
+                }
+                "turn/start" => {
+                    assert!(!delivered.replace(true));
+                    if scenario == "lost_notice" { return Err("uncertain".into()); }
+                    Ok(json!({"turn":{"id":"turn"}}))
+                }
+                "thread/goal/set" => {
+                    assert!(delivered.get() && !activated.replace(true));
+                    assert_eq!(params,json!({"threadId":"t","origin":"automatic","status":"active"}));
+                    if scenario == "lost_goal" { return Err("uncertain".into()); }
+                    Ok(json!({}))
+                }
+                _ => panic!("unexpected dispatch"),
+            }
+        }).unwrap();
+        let resumed = matches!(scenario, "ok" | "lost_goal");
+        assert_eq!(activated.get(), resumed);
+        assert_eq!(result["accepted"], scenario != "lost_notice");
+        assert_eq!(result["quota_goal"] == "active", resumed);
+    }
 }
