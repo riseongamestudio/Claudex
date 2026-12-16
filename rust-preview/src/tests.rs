@@ -35,7 +35,9 @@ fn search_append_partial_and_context() {
         f.write_all(entry("user", &format!("dòng {i}")).as_bytes())
             .unwrap()
     }
-    let last = entry("assistant", "Đã **kiểm** [thử](https://example.org)");
+    // Content may precede the type tag when another writer serializes this record.
+    let last = entry("assistant", "Đã **kiểm** [thử](https://example.org)")
+        .replacen('{', &format!(r#"{{"metadata":"{}","#, "x".repeat(320)), 1);
     f.write_all(&last.as_bytes()[..27]).unwrap();
     assert!(messages(&path, "kiem thu", 60).unwrap().0.is_empty());
     let (tail, more) = messages(&path, "", 60).unwrap();

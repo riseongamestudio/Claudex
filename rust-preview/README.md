@@ -75,7 +75,7 @@ Chạy `Cockdex.exe --quota5-inspect` để kiểm tra đường gửi mà khôn
 
 Bản này chưa thay thế đầy đủ Cockdex hiện hành. Chưa xác nhận toàn bộ vòng đời qua thay đổi mạng di động, đã kiểm tra đổi model, tiếp tục lượt và kích hoạt lại mục tiêu bằng Codex app-server trong môi trường tách biệt. Không chạy đồng thời hai bộ tự động retry cho cùng một phiên. Tránh dùng dữ liệu nhạy cảm khi thử nghiệm.
 
-Trang đầu có thể ít hơn 60 tin nếu 16 MiB cuối chứa nhiều dữ liệu khác. Chỉ mục tìm kiếm giữ một phiên trong RAM, đọc nối tiếp khi tệp tăng. Bỏ qua dòng JSONL lớn hơn 16 MiB, dòng lỗi và dòng cuối chưa ghi xong. Mở lại để đọc mới nếu tệp bị thay thế bên ngoài. Bài kiểm thử dùng ảnh và tệp mẫu thay cho hộp chọn và clipboard Windows thật để không chiếm focus hay thay đổi dữ liệu người dùng.
+Trang đầu có thể ít hơn 60 tin nếu 16 MiB cuối chứa nhiều dữ liệu khác. Mỗi phiên có chỉ mục tìm kiếm riêng, đọc nối tiếp khi tệp tăng. Sau khi quét, ứng dụng giữ tối đa bốn chỉ mục gần đây với ngân sách ước tính 64 MiB. Nếu riêng chỉ mục mới nhất đã vượt mức này, ứng dụng giữ lại nó để tránh quét lại khi chuyển trang. Các lần quét đang chạy có thể dùng thêm RAM. Bỏ qua dòng JSONL lớn hơn 16 MiB, dòng lỗi và dòng cuối chưa ghi xong. Mở lại để đọc mới nếu tệp bị thay thế bên ngoài. Bài kiểm thử dùng ảnh và tệp mẫu thay cho hộp chọn và clipboard Windows thật để không chiếm focus hay thay đổi dữ liệu người dùng.
 
 ## Giấy phép
 

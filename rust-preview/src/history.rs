@@ -302,6 +302,16 @@ fn scan_batches(
     }
     let mut items = Vec::new();
     let mut buf = Vec::new();
+    // Compaction snapshots contain entire nested conversations. Reject
+    // known non-display records by their top-level canonical header before
+    // searching the body. Alternate JSON layouts still take the full path.
+    static SKIP: OnceLock<regex::bytes::Regex> = OnceLock::new();
+    let skip = SKIP.get_or_init(|| regex::bytes::Regex::new(
+        r#"^\{"timestamp":"[0-9TZ.:+\-]+",(?:"ordinal":[0-9]+,)?"type":(?:"(?:compacted|token_usage_record|world_state|turn_context)"|"response_item","payload":\{"type":"(?:custom_tool_call_output|reasoning)"|"event_msg","payload":\{"type":"(?:token_count|agent_message|user_message)")"#
+    ).expect("static rollout header pattern"));
+    let markers = [r#""message""#, r#""function_call""#, r#""custom_tool_call""#,
+                   r#""agent_message""#, r#""send_message_to_thread""#]
+        .map(|kind| memchr::memmem::Finder::new(kind.as_bytes()));
     let mut boundary = offset + 8 * 1024 * 1024;
     while offset < end {
         if offset >= boundary {
@@ -324,13 +334,9 @@ fn scan_batches(
             offset += n as u64 + reader.skip_until(b'\n').map_err(|e| e.to_string())? as u64;
             continue;
         }
-        let prefix = &buf[..buf.len().min(256)];
-        if (memchr::memmem::find(prefix, b"\"response_item\"").is_some()
-            && ["\"message\"", "\"function_call\"", "\"custom_tool_call\"", "\"agent_message\""]
-                .iter()
-                .any(|k| memchr::memmem::find(prefix, k.as_bytes()).is_some()))
-            || (memchr::memmem::find(prefix,b"\"function_call_output\"").is_some() || memchr::memmem::find(prefix,b"\"item_completed\"").is_some()) && memchr::memmem::find(&buf,b"send_message_to_thread").is_some()
-        {
+        // Field order is not part of the JSONL contract. In particular,
+        // attachments and long metadata may precede payload.type.
+        if !skip.is_match(&buf[..buf.len().min(256)]) && markers.iter().any(|marker| marker.find(&buf).is_some()) {
             if let Some(row) = extract(&buf, offset) {
                 items.push(row)
             }
@@ -341,13 +347,78 @@ fn scan_batches(
     Ok(offset)
 }
 struct Cache {
-    path: PathBuf,
+    created: Option<SystemTime>,
     mtime: SystemTime,
     length: u64,
     next: u64,
     rows: Vec<(Arc<Msg>, String)>,
+    heap_bytes: usize,
 }
-static INDEX: OnceLock<Mutex<Option<Cache>>> = OnceLock::new();
+
+impl Cache {
+    fn push(&mut self, msg: Arc<Msg>, key: String) {
+        self.heap_bytes += std::mem::size_of::<Msg>() + 2 * std::mem::size_of::<usize>()
+            + msg.text.capacity() + msg.who.capacity() + msg.at.capacity()
+            + msg.peer.as_ref().map_or(0, String::capacity)
+            + msg.filenames.capacity() * std::mem::size_of::<String>()
+            + msg.filenames.iter().map(String::capacity).sum::<usize>()
+            + msg.tool.as_ref().map_or(0, |t| t.call.capacity() + t.title.capacity())
+            + key.capacity();
+        self.rows.push((msg, key));
+    }
+
+    fn bytes(&self) -> usize {
+        self.heap_bytes + self.rows.capacity() * std::mem::size_of::<(Arc<Msg>, String)>()
+    }
+}
+
+// Only bookkeeping takes the shared lock. File reads and progress callbacks
+// run under the individual rollout's lock, including searches from a phone.
+type Slot = Arc<Mutex<Option<Cache>>>;
+type Pool = std::collections::VecDeque<(PathBuf, Slot)>;
+static INDEX: OnceLock<Mutex<Pool>> = OnceLock::new();
+
+struct Lease(Slot);
+impl Lease {
+    fn acquire(path: &Path) -> Res<Self> {
+        let mut pool = INDEX.get_or_init(Default::default).lock().map_err(|_| "Chỉ mục đang bận")?;
+        let entry = pool.iter().position(|(p, _)| p == path)
+            .and_then(|i| pool.remove(i))
+            .unwrap_or_else(|| (path.to_owned(), Slot::default()));
+        let lease = Self(entry.1.clone());
+        pool.push_back(entry);
+        Ok(lease)
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // Called after releasing the per-file lock. Never evict in-flight
+        // scans or wait on one while holding the pool lock. Free outside it.
+        let mut retired = Vec::new();
+        let Ok(mut pool) = INDEX.get().unwrap().lock() else { return };
+        let mut kept = 0;
+        let mut bytes = 0;
+        for i in (0..pool.len()).rev() {
+            let (_, slot) = &pool[i];
+            let own = usize::from(Arc::ptr_eq(slot, &self.0));
+            if Arc::strong_count(slot) > 1 + own { continue }
+            let size = match slot.try_lock() {
+                Ok(c) => c.as_ref().map_or(0, Cache::bytes),
+                Err(_) => usize::MAX / 2
+            };
+            // Always keep the most recent index, even for an unusually
+            // large chat, so paging through its results never re-scans it.
+            if kept > 0 && (kept >= 4 || bytes + size > 64 * 1024 * 1024) {
+                retired.push(pool.remove(i).unwrap());
+            } else {
+                bytes += size;
+                kept += 1;
+            }
+        }
+        drop(pool);
+    }
+}
 pub fn messages(path: &Path, q: &str, limit: usize) -> Res<(Vec<Arc<Msg>>, bool)> {
     read_page(path, q, limit, None)
 }
@@ -389,11 +460,10 @@ fn page(
     context_newer: Option<&mut bool>,
     mut report: impl FnMut(u64, Vec<Arc<Msg>>) -> bool,
 ) -> Res<(Vec<Arc<Msg>>, bool)> {
-    let meta = path.metadata().map_err(|e| e.to_string())?;
-    let end = meta.len();
     let query = fold(q);
     let finder = memchr::memmem::Finder::new(query.as_bytes());
     if anchor.is_none() && after.is_none() && query.is_empty() && limit <= 60 {
+        let end = path.metadata().map_err(|e| e.to_string())?.len();
         let end = before.unwrap_or(end).min(end);
         let mut span = 512 * 1024;
         loop {
@@ -407,17 +477,20 @@ fn page(
             span *= 2;
         }
     }
-    let mut lock = INDEX
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .map_err(|_| "Chỉ mục đang bận")?;
+    let lease = Lease::acquire(path)?;
+    let mut lock = lease.0.lock().map_err(|_| "Chỉ mục đang bận")?;
+    // Another reader may have appended rows while this request was waiting.
+    let meta = path.metadata().map_err(|e| e.to_string())?;
+    let end = meta.len();
     let mtime = meta.modified().map_err(|e| e.to_string())?;
+    let created = meta.created().ok();
     if lock
         .as_ref()
-        .is_none_or(|c| c.path != path || c.length > end || (c.length == end && c.mtime != mtime))
+        .is_none_or(|c| c.created != created || c.length > end || (c.length == end && c.mtime != mtime))
     {
         *lock = Some(Cache {
-            path: path.into(),
+            created,
+            heap_bytes: 0,
             mtime,
             length: 0,
             next: 0,
@@ -466,7 +539,7 @@ fn page(
                         preview.pop_front();
                     }
                 }
-                cache.rows.push((row, key));
+                cache.push(row, key);
             }
             cache.next = next;
             cache.length = next;
