@@ -26,6 +26,8 @@ LAN sử dụng Noise với khóa ghép riêng. Chế độ Internet tùy chọn
 
 Trên Android, có thể dán ảnh vào ô soạn bằng bàn phím hỗ trợ gửi nội dung ảnh. PNG, JPEG, WebP và GIF tối đa 32 MiB mỗi ảnh qua bàn phím. Với ảnh lớn hơn hãy chọn từ thư viện. Bấm ảnh để xem, bấm × để gỡ. Ảnh chỉ được gửi khi bấm nút gửi.
 
+Khi chuyển tệp từ Android, nếu mất phản hồi giữa chừng, điện thoại hỏi lại số byte máy tính đã lưu và tiếp tục từ đó. Nếu vẫn mất mạng, giữ nguyên tệp trong ô soạn và bấm gửi khi mạng trở lại. Cách này cần cả hai thiết bị hỗ trợ `upload_status` và ứng dụng vẫn giữ bản nháp. Nếu tin nhắn đã rời điện thoại mà chưa có xác nhận, hãy kiểm tra biên nhận trước. Cockdex không tự gửi lại tin nhắn đó.
+
 ### Relay macOS
 
 Trong Cài đặt, chọn **Mở Codex kèm relay** khi Codex đã thoát. Cockdex kiểm tra chữ ký ứng dụng và chương trình Codex đi kèm trong thư mục Applications, sau đó đề nghị macOS mở ứng dụng ở nền. Đường dẫn relay chỉ áp dụng cho lần mở này. Khởi động Codex trực tiếp từ Finder sẽ dùng cấu hình thông thường. Nút này không thoát Codex, không đặt biến môi trường toàn máy và không lưu thông tin tài khoản.

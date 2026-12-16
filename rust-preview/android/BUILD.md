@@ -54,3 +54,13 @@ version and increasing version code. It checks the staged file again before
 granting the Android installer read access to that file. The system handles
 permission and installation. A cancelled install can be retried without a new
 download. No legacy preferences or pairing keys are imported.
+
+## Interrupted transfer check
+
+To exercise the existing Android acceptance flow with lost upload responses,
+set `COCKDEX_QA_DROP_UPLOAD_ACK=1` for `python -B android/qa.py` only.
+The loopback byte-counting proxy discards the replies for both large file
+requests after they reach the isolated Rust host. The original fixture still
+requires one chat send and exact bytes. It additionally verifies that the
+two chunks were the only large requests, with a single ready file and no
+partial file. This mode exercises the socket transport, not WAN performance.

@@ -22,6 +22,8 @@ class WireTrace:
     """Optional transparent fixture-only byte counts; never records payload."""
     def __init__(self,upstream,root):
         self.upstream=upstream;self.root=root;self.done=False;self.connections=[]
+        self.drop_upload=os.environ.get('COCKDEX_QA_DROP_UPLOAD_ACK')=='1'
+        self.sent={};self.dropped=[]
         self.listener=socket.socket();self.listener.bind(('127.0.0.1',0));self.listener.listen()
         self.listener.settimeout(.2);self.port=self.listener.getsockname()[1]
         threading.Thread(target=self.accept,daemon=True).start()
@@ -44,6 +46,15 @@ class WireTrace:
             while not self.done:
                 data=source.recv(65536)
                 if not data:self.record(identity,direction,'eof');break
+                if self.drop_upload:
+                    if direction=='phone_to_pc':
+                        self.sent[identity]=self.sent.get(identity,0)+len(data)
+                    elif self.sent.get(identity,0)>256*1024 and len(self.dropped)<2:
+                        # Two large encrypted requests in this fixture: first and
+                        # final file chunks. Drop only their returning replies.
+                        self.dropped.append(identity)
+                        self.record(identity,direction,'drop_ack',len(data))
+                        break
                 self.record(identity,direction,'forward',len(data));dest.sendall(data)
         except OSError:self.record(identity,direction,'io_error')
         finally:
@@ -167,8 +178,10 @@ def main(retained_device=None):
     activity=package+'/com.riseon.cockdex.rust.MainActivity'
     apk=run/('Cockdex-android.apk' if signed else 'Cockdex-Rust-debug.apk')
     shutil.copy2(ROOT/'android/out'/apk.name,apk)
-    pc=subprocess.Popen([str(exe),'--sync-fixture'],env={**os.environ,'CODEX_HOME':str(fixture),'COCKDEX_TEST_HOME':str(fixture)},
-        stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,creationflags=HIDDEN)
+    # Do not leave a finite stderr pipe unread during a long device run.
+    with (run/'pc-stderr.log').open('wb') as diagnostics:
+        pc=subprocess.Popen([str(exe),'--sync-fixture'],env={**os.environ,'CODEX_HOME':str(fixture),'COCKDEX_TEST_HOME':str(fixture)},
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=diagnostics,text=True,creationflags=HIDDEN)
     passed=Evidence()
     receipt=dict(fixture_only=True,pc_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),apk_sha256=hashlib.sha256(apk.read_bytes()).hexdigest(),tests=passed)
     trace=None
@@ -176,7 +189,7 @@ def main(retained_device=None):
         # Host emits one private pairing line, retained in memory only.
         address,code=pc.stdout.readline().strip().split()
         port=address.rsplit(':',1)[1]
-        if os.environ.get('COCKDEX_QA_TRACE')=='1':
+        if os.environ.get('COCKDEX_QA_TRACE')=='1' or os.environ.get('COCKDEX_QA_DROP_UPLOAD_ACK')=='1':
             trace=WireTrace(('127.0.0.1',int(port)),run);port=str(trace.port)
         with (nullcontext(retained_device) if retained_device else PrivateEmulator(run)) as device:
             receipt['avd']=device.name; receipt['serial']=device.serial;receipt['adb_port']=5088
@@ -272,6 +285,15 @@ def main(retained_device=None):
             assert len(seen)==1 and seen[0][1]=='/v1/message',seen
             ui.find('ANDROID_QA_SEND');passed.append('send_once_real_pc_relay_receipt');ui.shot('04-sent')
             assert 'qa_fixture.bin' in log.read_text(encoding='utf8'),'Selected file omitted from send'
+            if trace and trace.drop_upload:
+                large=[n for n in trace.sent.values() if n>256*1024]
+                stored=fixture/'rust-preview'/'received'/target
+                ready=list(stored.glob('*.ready'))
+                assert len(trace.dropped)==len(large)==2, (len(trace.dropped),large)
+                assert len(ready)==1 and not list(stored.glob('*.part'))
+                assert ready[0].read_bytes()==payload.read_bytes()
+                receipt['lost_upload_replies']=len(trace.dropped)
+                receipt['large_requests']=large
             passed.append('native_file_chunk_upload_and_exact_host_bytes')
             ui.tap(ui.by_id('model'))
             ui.click('Medium',kind='android.widget.ToggleButton')
@@ -330,8 +352,7 @@ def main(retained_device=None):
         server.shutdown();server.server_close()
         if pc.poll() is None:
             try:
-                _,stderr=pc.communicate('\n',timeout=10)
-                (run/'pc-stderr.log').write_text(stderr,encoding='utf8')
+                pc.communicate('\n',timeout=10)
             except subprocess.TimeoutExpired: pc.terminate();pc.wait(timeout=10)
         receipt['pc_exit']=pc.returncode
         (run/'receipt.json').write_text(json.dumps(receipt,indent=2),encoding='utf8')

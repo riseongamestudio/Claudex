@@ -125,6 +125,7 @@ pub fn dispatch(v: &Value) -> Res<Value> {
         "questions" => crate::questions::mobile_read(id),
         "answer" => crate::questions::mobile_answer(id,v["signature"].as_str().ok_or("Thiếu mã câu hỏi")?,&v["response"]),
         "upload" => crate::incoming::upload(id, v),
+        "upload_status" => crate::incoming::upload_status(id, v),
         "photo" | "detail" => {
             let pos = v["pos"].as_u64().ok_or("Thiếu vị trí")?;
             let row = history::at(&chat.path, pos)?;

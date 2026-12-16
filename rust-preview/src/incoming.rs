@@ -74,6 +74,24 @@ fn write_chunk(dir: &Path, v: &Value) -> Res<Value> {
     }
     Ok(json!({"offset":end,"upload":id,"final":last}))
 }
+// Use the writer lock so a probe never observes the gap between sync and
+// rename. A lost reply can mean either a partial write or a completed file.
+fn progress(dir: &Path, id: &str) -> Res<Value> {
+    let _lock = WRITER.lock().map_err(|_| "Kho tệp đang bận")?;
+    for (extension, complete) in [("ready", true), ("part", false)] {
+        match dir.join(format!("{id}.{extension}")).symlink_metadata() {
+            Ok(m) if m.is_file() && m.len() <= MAX_FILE => {
+                return Ok(json!({"upload":id,"offset":m.len(),"final":complete}));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return Err("Không kiểm tra được tệp đã nhận.".into()),
+        }
+    }
+    Ok(json!({"upload":id,"offset":0,"final":false,"missing":true}))
+}
+pub fn upload_status(thread: &str, v: &Value) -> Res<Value> {
+    progress(&root(thread)?, &key(&v["upload"])?)
+}
 pub fn upload(id: &str, v: &Value) -> Res<Value> {
     write_chunk(&root(id)?, v)
 }
@@ -165,13 +183,18 @@ mod tests {
         let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
         let id = Uuid::new_v4().to_string();
         let mut v = json!({"upload":id,"data":"YWJj","offset":0,"final":false});
-        assert_eq!(write_chunk(&dir, &v).unwrap()["offset"], 3);
+        assert_eq!(progress(&dir, &id).unwrap()["missing"], true);
+        let first = write_chunk(&dir, &v).unwrap();
+        assert_eq!(first["offset"], 3);
+        assert_eq!(progress(&dir, &id).unwrap(), first);
         assert!(write_chunk(&dir, &v).is_err());
         let f = json!({"upload":id,"name":"Ghi chú.txt"});
         assert!(materialize(&dir, &[f.clone()]).is_err());
         v["offset"] = 3.into();
         v["final"] = true.into();
-        write_chunk(&dir, &v).unwrap();
+        let last = write_chunk(&dir, &v).unwrap();
+        assert_eq!(progress(&dir, &id).unwrap(), last);
+        assert_eq!(progress(&dir.join("other"), &id).unwrap()["missing"], true);
         assert!(write_chunk(&dir, &v).is_err());
         assert!(materialize(&dir.join("other"), &[f.clone()]).is_err());
         let batch = materialize(&dir, &[f, json!({"name":"a.bin","data":"AAE="})]).unwrap();

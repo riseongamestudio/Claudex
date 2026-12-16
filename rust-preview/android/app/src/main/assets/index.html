@@ -369,7 +369,55 @@ function buttons(){commandMenu();const {used,window:w}=state?.context||savedCont
  }
  model.disabled=goal.disabled=working||!state;attach.disabled=working||uncertain.has(selected?.id);back.disabled=find.disabled=settings.disabled=moremenu.disabled=working;draft.disabled=working;if(uncertain.has(selected?.id))show('Chưa xác nhận kết quả. Kiểm tra biên nhận trước khi gửi tiếp.',true)}
 function blobBase64(blob){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('Không đọc được tệp đã chọn.'));reader.readAsDataURL(blob)})}
-async function uploadFiles(thread){const out=[];for(const file of files){const upload=Cockdex.operation();let offset=0;do{const end=Math.min(offset+768*1024,file.size);show('Đang chuyển '+file.name+' · '+Math.round((file.size?offset/file.size:1)*100)+'%');const data=await blobBase64(file.slice(offset,end)),r=await rpc({action:'upload',thread,upload,offset,data,final:end===file.size});if(r.error||r.offset!==end)throw Error(r.error||'Biên nhận tệp không khớp. Chưa gửi tin nhắn.');offset=end}while(offset<file.size);out.push({name:file.name,image:file.type.startsWith('image/'),upload})}return out}
+// A File is an immutable picker snapshot. Never key by name, size or timestamp.
+const transfers=new WeakMap();
+async function uploadFiles(thread){
+ const out=[];
+ for(const file of files){
+  let t=transfers.get(file);
+  if(!t||t.thread!==thread||t.generation!==pairingGeneration){
+   t={thread,generation:pairingGeneration,upload:Cockdex.operation(),offset:0,final:false,probe:false};
+   transfers.set(file,t)
+  }
+  let retries=0;
+  while(!t.final||t.probe){
+   const {upload,offset}=t;
+   const end=Math.min(offset+768*1024,file.size);
+   if(t.probe){
+    show('Đang kiểm tra phần đã nhận · '+file.name);
+    const p=await rpc({action:'upload_status',thread,upload});
+    if(p.error){
+     if(p.rejected!==undefined)transfers.delete(file);
+     throw Error('Chưa xác nhận được tệp. Bấm gửi để tiếp tục khi có mạng.')
+    }
+    if(p.upload!==upload||!Number.isSafeInteger(p.offset)||p.offset<offset||p.offset>end||
+       typeof p.final!=='boolean'||(p.final&&p.offset!==file.size)||(p.missing&&p.offset!==0)){
+     transfers.delete(file);throw Error('Tệp trên máy tính đã thay đổi. Chưa gửi tin nhắn.')
+    }
+    t.offset=p.offset;t.final=p.final;t.probe=false;
+    // A failed first write may have created an empty .part at offset zero.
+    if(!p.final&&p.offset===0&&!p.missing)t.upload=Cockdex.operation();
+    continue
+   }
+   show('Đang chuyển '+file.name+' · '+Math.round((file.size?offset/file.size:1)*100)+'%');
+   const data=await blobBase64(file.slice(offset,end)),final=end===file.size;
+   t.probe=true;
+   const r=await rpc({action:'upload',thread,upload,offset,data,final});
+   if(r.error){
+    if(r.rejected!==undefined)throw Error(r.error);
+    if(++retries>3)throw Error('Mất kết nối khi chuyển tệp. Bấm gửi để tiếp tục.');
+    await new Promise(resolve=>setTimeout(resolve,400*retries));continue
+   }
+   if(r.upload!==upload||r.offset!==end||r.final!==final)throw Error('Biên nhận tệp không khớp. Chưa gửi tin nhắn.');
+   t.offset=end;t.final=final;t.probe=false;retries=0
+  }
+  out.push({name:file.name,image:file.type.startsWith('image/'),upload:t.upload});
+  // On a later explicit send (e.g. after another file failed), verify this
+  // file still exists before referencing it. Never repeat the send RPC.
+  t.probe=true
+ }
+ return out
+}
 async function act(action,extra={},baseline=state){if(incomingImage||working||composing||!selected||!state||uncertain.has(selected.id))return;working=true;version++;buttons();show();const thread=selected.id,snapshot=baseline,operation=Cockdex.operation();
  try{const refs=action==='send'?await uploadFiles(thread):[];uncertain.set(thread,{operation,thread,action,text:extra.text||'',sentFiles:action==='send'?files:null});const r=await rpc({action,thread,epoch:snapshot.epoch,operation,goal:snapshot.goal,...extra,...(action==='send'?{files:refs}:{})});
  if(r.receipt==='accepted'){Cockdex.resolveOperation(operation,action==='send'||action==='compact');uncertain.delete(thread);if(action==='send'||action==='compact'){draft.value='';drafts.delete(thread);if(action==='send')storeFiles(thread,[]);resizeDraft()}panel.hidden=true;show()}
