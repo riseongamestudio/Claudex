@@ -85,7 +85,7 @@ main{height:var(--viewport,100dvh)}#compose{flex-shrink:0;margin-bottom:max(8px,
 .accountQuota+.accountQuota{padding-left:12px;border-left:1px solid var(--edge)}
 </style>
 <main><div id="shade" hidden></div><div id="viewer" hidden></div>
-<div id="setup"><h1>Cockdex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48126" autocapitalize="off" spellcheck="false"></label>
+<div id="setup"><h1>Cockdex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48192" autocapitalize="off" spellcheck="false"></label>
 <label>Mã ghép nối<input id="key" type="password" autocomplete="off" placeholder="Nhập mã trên máy tính"></label><div class="pairOptions"><button id="autoaddr" aria-label="Tự tìm máy tính đã ghép nối"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>Tự tìm PC</button></div>
 <div id="hint">Đã ghép nối? Khi PC đổi địa chỉ, bạn có thể để trống ô mã.</div>
 <button class="primary" id="connect">Kết nối</button><button id="cancel" hidden>Quay lại</button><button id="forget" hidden>Quên máy tính</button><div id="setupUpdates"></div></div>
@@ -108,7 +108,8 @@ let savedContext=null,seq=0,stateFlight=null,version=0,selected=null,all=[],stat
 const fileDrafts=new Map(),pickerOwners=new WeakMap();
 let pairingGeneration=0;
 const pending=new Map(),drafts=new Map(),uncertain=new Map(),flight=new Map();
-try{for(const [operation,row] of Object.entries(JSON.parse(Cockdex.pendingOperations())))uncertain.set(row.thread,{...row,operation})}catch(e){}
+function loadReceipts(){uncertain.clear();try{for(const [operation,row] of Object.entries(JSON.parse(Cockdex.pendingOperations())))uncertain.set(row.thread,{...row,operation})}catch(e){}}
+loadReceipts();
 window.receive=(n,data)=>{const cb=pending.get(n);if(cb){pending.delete(n);cb(JSON.parse(data))}};
 const transportNames=new Map([
  ['socket','Địa chỉ đã ghép nối'],['loopback','IP nội bộ thiết bị'],['private','IP riêng'],
@@ -131,7 +132,9 @@ function rpc(body){
  if(body.action==='pair'||body.action==='forget')resetRoute();
  const epoch=routeEpoch;
  return new Promise(resolve=>{
-  const id=++seq,timeout=setTimeout(()=>{pending.delete(id);resolve({error:body.action==='history'?'Đọc lịch sử quá hạn. Đang kết nối lại…':'Kết nối quá hạn. Đang kiểm tra biên nhận.',timeout:true})},30000);
+  const id=++seq,timeout=setTimeout(()=>{
+   if((body.action==='pair'||body.action==='forget')&&typeof Cockdex.expirePair==='function'&&!Cockdex.expirePair(id))return;
+   pending.delete(id);resolve({error:body.action==='history'?'Đọc lịch sử quá hạn. Đang kết nối lại…':'Kết nối quá hạn. Đang kiểm tra biên nhận.',timeout:true})},30000);
   pending.set(id,r=>{clearTimeout(timeout);if(r&&typeof r==='object')recordRoute(r,id,epoch);resolve(r)});
   try{Cockdex.request(id,JSON.stringify(body))}
   catch(e){clearTimeout(timeout);pending.delete(id);resolve({error:'Không gọi được kết nối trên điện thoại.',notDispatched:true})}
@@ -146,8 +149,33 @@ function connectionState(lane,error){
 }
 function clearConnection(){faults.clear();connection.hidden=true;connection.textContent=''}
 function pair(){draft.blur();clearConnection();closeSheet();setup.hidden=false;$('header').hidden=list.hidden=stream.hidden=query.hidden=compose.hidden=jump.hidden=true;dashboard.hidden=true;addr.value=Cockdex.address();key.value='';cancel.hidden=forget.hidden=!addr.value;version++;show()}
-connect.onclick=async()=>{connect.disabled=true;show('Đang kết nối…');const r=await rpc({action:'pair',address:addr.value,code:key.value});connect.disabled=false;if(r.error)return show(r.error);if(key.value)resetFileDrafts();key.value='';all=r.chats||[];home();refresh()};
-forget.onclick=async()=>{await rpc({action:'forget'});all=[];drafts.clear();uncertain.clear();resetFileDrafts();list.replaceChildren();stream.replaceChildren();pair()};
+let pairingBusy=false;
+function pairingLock(on){
+ pairingBusy=on;
+ for(const control of setup.querySelectorAll('input,button:not(#setupUpdates button)'))control.disabled=on
+}
+function clearPeer(){
+ resetFileDrafts();drafts.clear();uncertain.clear();pendingNotice='';draft.value='';all=[];
+ list.replaceChildren();stream.replaceChildren();dashboard.replaceChildren();$('#pipStats').replaceChildren();
+}
+connect.onclick=async()=>{
+ if(pairingBusy)return;
+ pairingLock(true);show('Đang kết nối…');
+ try{
+  const r=await rpc({action:'pair',address:addr.value,code:key.value});
+  if(r.error)return show(r.timeout?'Kết nối quá hạn. Hãy kiểm tra địa chỉ máy tính.':r.error);
+  if(r.peerChanged??!!key.value){clearPeer();loadReceipts()}
+  key.value='';all=r.chats||[];home();refresh()
+ }finally{pairingLock(false)}
+};
+forget.onclick=async()=>{
+ if(pairingBusy)return;
+ pairingLock(true);
+ try{
+  const r=await rpc({action:'forget'});if(r.error)return show(r.error);
+  clearPeer();pair()
+ }finally{pairingLock(false)}
+};
 let checkingUpdate=false,updateHint='',hasUpdate=false,updatePhase='idle';
 function drawUpdates(){
  settings.classList.toggle('hasUpdate',hasUpdate);
@@ -345,7 +373,7 @@ async function refresh(){const gen=version,thread=selected?.id;if(!setup.hidden|
  }else if(q&&notice.textContent.startsWith('Đang tìm…'))show();
  }finally{if(flight.get(lane)===gen)flight.delete(lane)}}
 async function reconcile(thread,known){const row=uncertain.get(thread);if(!row||row.checking)return;row.checking=true;
- try{const r=known||await rpc({action:'receipt',thread,operation:row.operation});if(r.receipt==='rejected'){Cockdex.resolveOperation(row.operation,false);uncertain.delete(thread);if(selected?.id===thread)show(r.error||'Codex đã từ chối thao tác.')}else if(r.receipt==='accepted'||r.receipt==='inspected'){const same=(row.action==='send'||row.action==='compact')&&!!row.text&&Cockdex.draft(thread)===row.text;if(r.receipt==='accepted'){
+ try{const r=known||await rpc({action:'receipt',thread,operation:row.operation});if(uncertain.get(thread)!==row)return;if(r.receipt==='rejected'){Cockdex.resolveOperation(row.operation,false);uncertain.delete(thread);if(selected?.id===thread)show(r.error||'Codex đã từ chối thao tác.')}else if(r.receipt==='accepted'||r.receipt==='inspected'){const same=(row.action==='send'||row.action==='compact')&&!!row.text&&Cockdex.draft(thread)===row.text;if(r.receipt==='accepted'){
   if(row.sentFiles&&fileDrafts.get(thread)===row.sentFiles)storeFiles(thread,[]);
   if(same){drafts.delete(thread);if(selected?.id===thread){draft.value='';resizeDraft()}}
  }Cockdex.resolveOperation(row.operation,r.receipt==='accepted'&&same);uncertain.delete(thread);if(selected?.id===thread)show(r.receipt==='accepted'?'Đã nhận biên nhận gửi thành công.':'Đã kiểm tra trên PC. Hãy xem hội thoại trước khi gửi tiếp.')}else if(selected?.id===thread)show('Chưa xác nhận kết quả. Không tự gửi lại; kiểm tra trên PC.',true);
@@ -784,7 +812,7 @@ new ResizeObserver(()=>{
  jumpState()
 }).observe(stream);
 stream.onscroll=()=>{jumpState();if(stream.scrollTop<90)older();else if(stream.scrollHeight-stream.scrollTop-stream.clientHeight<100)loadNewer()};
-window.goBack=()=>{if(window.CockdexGallery?.back())return true;if(!nodes.viewer.hidden){nodes.viewer.click();return true}if(working)return true;if(!sheet.hidden){if(accountView)accountView.back();else closeSheet();return true}if(!setup.hidden&&Cockdex.address()){home();refresh();return true}if(!query.hidden){find.click();return true}if(selected){if(!panel.hidden)panel.hidden=true;else home();return true}return false};back.onclick=window.goBack;
+window.goBack=()=>{if(window.CockdexGallery?.back())return true;if(!nodes.viewer.hidden){nodes.viewer.click();return true}if(working||pairingBusy)return true;if(!sheet.hidden){if(accountView)accountView.back();else closeSheet();return true}if(!setup.hidden&&Cockdex.address()){home();refresh();return true}if(!query.hidden){find.click();return true}if(selected){if(!panel.hidden)panel.hidden=true;else home();return true}return false};back.onclick=window.goBack;
 let metricTimer;
 function statsVisible(){return !document.hidden&&setup.hidden&&(!dashboard.hidden||document.body.classList.contains('compact'))}
 async function metrics(){
@@ -793,9 +821,9 @@ async function metrics(){
  let delay=15000;
  metricsBusy=true;
  try{
-  const watched=document.body.classList.contains('compact')?null:accountView;
+  const generation=pairingGeneration,watched=document.body.classList.contains('compact')?null:accountView;
   const r=await rpc({action:'metrics',watch_accounts:!!watched}),pip=$('#pipStats');
-  if(!statsVisible())return;
+  if(!statsVisible()||generation!==pairingGeneration)return;
   if(watched&&watched===accountView)watched.changed(r.account_revision,r.error);
   if(Number.isFinite(r.refresh_in_ms))delay=Math.min(15000,Math.max(1000,r.refresh_in_ms));
   dashboard.replaceChildren();pip.replaceChildren();
@@ -815,7 +843,7 @@ async function metrics(){
 }
 function viewport(){if(window.visualViewport)document.documentElement.style.setProperty('--viewport',window.visualViewport.height+'px')}
 window.visualViewport?.addEventListener('resize',viewport);viewport();
-let pendingNotice='';window.openNoticeThread=id=>{if(!id||working)return;const target=all.find(c=>c.id===id);if(target){pendingNotice='';closeSheet();openChat(target)}else pendingNotice=id};
+let pendingNotice='';window.openNoticeThread=id=>{if(!id||working||!setup.hidden||pairingBusy)return;const target=all.find(c=>c.id===id);if(target){pendingNotice='';closeSheet();openChat(target)}else pendingNotice=id};
 if(Cockdex.address()){home();refresh();if(typeof Cockdex.notificationTarget==='function')window.openNoticeThread(Cockdex.notificationTarget())}else pair();
 let readAgain=false;
 async function syncVisible(wake=false){

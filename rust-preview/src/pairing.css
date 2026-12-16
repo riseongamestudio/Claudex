@@ -14,3 +14,7 @@
 
 .pairing .remoteSwitch{display:flex;align-items:center;gap:8px}.pairing .remoteSwitch input{width:18px;height:18px;accent-color:var(--accent)}
 .pairing-qr{background:white;color:black;padding:10px;border-radius:12px;margin:12px auto 4px;width:fit-content;max-width:100%;line-height:0}.pairing-qr svg{display:block;width:100%;height:auto;max-width:260px;min-width:180px;shape-rendering:crispEdges}.pairing .pairing-qr-caption{font-size:12px;line-height:1.5;margin:7px 0 10px}
+
+.pairing-modes{display:flex;gap:3px;padding:3px;background:var(--wash);border-radius:10px}
+.pairing-modes button{flex:1;min-width:0;justify-content:center;color:var(--sub);border-radius:8px}
+.pairing-modes button[aria-pressed=true]{background:var(--paper);color:var(--accent);font-weight:600;box-shadow:0 1px 3px #0001}

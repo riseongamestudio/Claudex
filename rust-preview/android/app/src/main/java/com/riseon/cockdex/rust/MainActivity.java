@@ -35,7 +35,12 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
  };
  private android.app.AlertDialog updateDialog;
  private final ExecutorService queue=Executors.newFixedThreadPool(3);
- private volatile String host="",credential="";
+ private volatile String host="",credential="",scope="";
+ private int pairingRequest;
+ private static String scopeFor(String secret)throws Exception{
+  byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(secret.getBytes(StandardCharsets.UTF_8));
+  return "peer."+Base64.encodeToString(digest,Base64.NO_WRAP|Base64.URL_SAFE)+".";
+ }
  private static final String ALIAS="cockdex.rust.pair.v1";
  private static SecretKey key() throws Exception {
   KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
@@ -50,7 +55,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   String iv=Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP);
   String enc=Base64.encodeToString(cipher.doFinal(secret.getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP);
   if(!getPreferences(0).edit().putString("address",addr).putString("token",iv+"."+enc).commit())throw new Exception();
-  credential=secret;host=addr;
+  scope=scopeFor(secret);credential=secret;host=addr;
   if(notifications!=null){notifications.connectionChanged();runOnUiThread(()->{if(resumed)BackgroundNotifications.reconcile(this);});}
  }
  private void restore(){
@@ -60,6 +65,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
    Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
    cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(parts[0],Base64.NO_WRAP)));
    credential=new String(cipher.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),StandardCharsets.UTF_8);
+   scope=scopeFor(credential);
    host=getPreferences(0).getString("address","");
   }catch(Exception ignored){credential="";host="";}
  }
@@ -98,29 +104,39 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   @JavascriptInterface public void requestNotificationPermission(){runOnUiThread(()->{if(android.os.Build.VERSION.SDK_INT>=33&&!isDestroyed())requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},72);});}
   @JavascriptInterface public void openNotificationSettings(){runOnUiThread(()->{Intent intent=new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName());try{startActivity(intent);}catch(Exception ignored){}});}
   @JavascriptInterface public String notificationTarget(){return getIntent().getStringExtra("noticeThread")==null?"":getIntent().getStringExtra("noticeThread");}
-  @JavascriptInterface public String pendingOperations(){return getPreferences(0).getString("pendingOperations","{}");}
-  @JavascriptInterface public String draft(String thread){return getPreferences(0).getString("draft."+thread,"");}
-  @JavascriptInterface public void saveDraft(String thread,String text){getPreferences(0).edit().putString("draft."+thread,text).apply();}
+  @JavascriptInterface public String pendingOperations(){return getPreferences(0).getString(scope+"pendingOperations","{}");}
+  @JavascriptInterface public String draft(String thread){return getPreferences(0).getString(scope+"draft."+thread,"");}
+  @JavascriptInterface public void saveDraft(String thread,String text){getPreferences(0).edit().putString(scope+"draft."+thread,text).apply();}
   @JavascriptInterface public void resolveOperation(String operation,boolean clearDraft){
    synchronized(MainActivity.this){try{
     JSONObject ledger=new JSONObject(pendingOperations());JSONObject row=ledger.optJSONObject(operation);
     if(row==null)return;ledger.remove(operation);
-    android.content.SharedPreferences.Editor edit=getPreferences(0).edit().putString("pendingOperations",ledger.toString());
-    if(clearDraft)edit.remove("draft."+row.getString("thread"));edit.commit();
+    android.content.SharedPreferences.Editor edit=getPreferences(0).edit().putString(scope+"pendingOperations",ledger.toString());
+    if(clearDraft)edit.remove(scope+"draft."+row.getString("thread"));edit.commit();
    }catch(Exception ignored){}}
   }
   @JavascriptInterface public void compact(){runOnUiThread(()->{try{
    if(android.os.Build.VERSION.SDK_INT>=26)enterPictureInPictureMode(new PictureInPictureParams.Builder().setAspectRatio(new Rational(4,3)).build());
   }catch(Exception ignored){reply(-1,"{\"error\":\"Máy này không hỗ trợ cửa sổ thu nhỏ.\"}");}});}
+  @JavascriptInterface public boolean expirePair(int seq){
+   synchronized(MainActivity.this){
+    if(pairingRequest!=seq)return false;
+    pairingRequest=0;return true;
+   }
+  }
   @JavascriptInterface public void request(int seq,String body){
-   final String selected=host,secret=credential;
+   final String selected,secret;
+   synchronized(MainActivity.this){
+    selected=host;secret=credential;
    // Commit identity before dispatch. A lost response can only be reconciled by receipt.
    try{JSONObject q=new JSONObject(body);String op=q.optString("operation");
+    if("pair".equals(q.optString("action"))||"forget".equals(q.optString("action")))pairingRequest=seq;
     if(!op.isEmpty()&&java.util.Arrays.asList("send","stop","resume","goal","goal_update","goal_clear","compact","configure","agent_send","agent_stop").contains(q.optString("action")))synchronized(MainActivity.this){JSONObject ledger=new JSONObject(pendingOperations());
      ledger.put(op,new JSONObject().put("thread",q.getString("thread")).put("action",q.getString("action")).put("text",q.optString("text")));
-     if(!getPreferences(0).edit().putString("pendingOperations",ledger.toString()).commit())throw new Exception();
+     if(!getPreferences(0).edit().putString(scope+"pendingOperations",ledger.toString()).commit())throw new Exception();
     }
    }catch(Exception ex){reply(seq,"{\"error\":\"Không thể lưu biên nhận trước khi gửi.\",\"notDispatched\":true}");return;}
+   }
    queue.execute(()->{
     try{
      JSONObject q=new JSONObject(body);
@@ -128,11 +144,24 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
       String addr=q.getString("address").trim(),code=q.optString("code").trim();
       if(code.isEmpty())code=secret;
       String result=call(addr,code,"{\"action\":\"list\"}");
-      if(new JSONObject(result).has("chats"))save(addr,code);
-      reply(seq,result);
+      JSONObject response=new JSONObject(result);
+      synchronized(MainActivity.this){
+       if(pairingRequest!=seq||isDestroyed()||isFinishing())return;
+       if(response.optJSONArray("chats")!=null&&!response.has("error")){
+        save(addr,code);response.put("peerChanged",!secret.equals(code));
+       }else if(!response.has("error"))response.put("error","Chưa xác nhận được máy tính.");
+       reply(seq,response.toString());pairingRequest=0;
+      }
      }else if("forget".equals(q.optString("action"))){
+      synchronized(MainActivity.this){
+       if(pairingRequest!=seq||isDestroyed()||isFinishing())return;
+       android.content.SharedPreferences prefs=getPreferences(0);
+       android.content.SharedPreferences.Editor edit=prefs.edit().remove("address").remove("token");
+       for(String k:prefs.getAll().keySet())if((!scope.isEmpty()&&k.startsWith(scope))||k.startsWith("draft.")||k.equals("pendingOperations"))edit.remove(k);
+       if(!edit.commit())throw new Exception();
+       host="";credential="";scope="";notifications.connectionChanged();BackgroundNotifications.stop(MainActivity.this);reply(seq,"{}");pairingRequest=0;
+      }
       if("auto".equals(selected)&&!secret.isEmpty())try{call("auto",secret,"{\"action\":\"__disconnect_remote\"}");}catch(UnsatisfiedLinkError ignored){}
-      getPreferences(0).edit().clear().commit();host="";credential="";notifications.connectionChanged();BackgroundNotifications.stop(MainActivity.this);reply(seq,"{}");
      }else reply(seq,call(selected,secret,body));
     }catch(Exception ex){reply(seq,"{\"error\":\"Không thể lưu hoặc đọc kết nối.\"}");}
    });
@@ -233,5 +262,5 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   if(code==72&&resumed){BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
  }
  @Override public void onBackPressed(){view.evaluateJavascript("window.goBack&&window.goBack()",res->{if(!"true".equals(res))finish();});}
- @Override protected void onDestroy(){resumed=false;if(updateDialog!=null){updateDialog.setOnDismissListener(null);updateDialog.dismiss();updateDialog=null;}if(updates!=null)updates.detach(this);if(gallery!=null)gallery.close();if(notifications!=null)notifications.close(this);NetworkChanges.stop(this);if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();if(view!=null){view.removeJavascriptInterface("Cockdex");view.destroy();view=null;}super.onDestroy();}
+ @Override protected void onDestroy(){synchronized(this){pairingRequest=0;}resumed=false;if(updateDialog!=null){updateDialog.setOnDismissListener(null);updateDialog.dismiss();updateDialog=null;}if(updates!=null)updates.detach(this);if(gallery!=null)gallery.close();if(notifications!=null)notifications.close(this);NetworkChanges.stop(this);if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();if(view!=null){view.removeJavascriptInterface("Cockdex");view.destroy();view=null;}super.onDestroy();}
 }

@@ -35,6 +35,8 @@ pub fn Pairing() -> Element {
     let mut view = use_signal(View::default);
     let mut expanded = use_signal(|| false);
     let mut reveal = use_signal(|| false);
+    let mut show_lan = use_signal(|| false);
+    let mut reveal_deadline = use_signal(|| None::<std::time::Instant>);
     let mut selected = use_signal(String::new);
     let poller = controller.clone();
     use_future(move || {
@@ -42,6 +44,10 @@ pub fn Pairing() -> Element {
         async move {
             if let Some(controller) = poller {
                 loop {
+                    if reveal_deadline.peek().is_some_and(|end| end <= std::time::Instant::now()) {
+                        reveal.set(false);
+                        reveal_deadline.set(None);
+                    }
                     let next = controller.snapshot();
                     if *view.peek() != next {
                         view.set(next);
@@ -58,6 +64,8 @@ pub fn Pairing() -> Element {
         selected.read().clone()
     };
     let ready = current.endpoint.is_some() || current.online;
+    let auto = current.remote && current.online && (!show_lan() || current.endpoint.is_none());
+    let destination = if auto { Some("auto".to_owned()) } else { current.endpoint.clone() };
     let remote = controller.clone();
     let enable = controller.clone();
     let disable = controller.clone();
@@ -76,19 +84,29 @@ pub fn Pairing() -> Element {
                 div { class: "pairing-panel",
                     p { "Chỉ mở khi bạn bật. Thiết bị có mã ghép đôi có thể xem và điều khiển các phiên trên PC." }
                     if current.enabled {
-                        label{class:"remoteSwitch",input{r#type:"checkbox",checked:current.remote,onchange:move|e|if let Some(c)=&remote{c.send(Command::Remote(e.checked()))}} "Kết nối khác mạng"}
-                        if current.remote{p{if current.online{"Trên điện thoại chọn Tự động. Đã khởi tạo kết nối, chờ thiết bị."}else{"Đang khởi tạo…"}}}
+                        label{class:"remoteSwitch",input{r#type:"checkbox",checked:current.remote,onchange:move|e|{reveal.set(false);show_lan.set(false);if let Some(c)=&remote{c.send(Command::Remote(e.checked()))}}} "Kết nối khác mạng"}
+                        if current.remote{p{if current.online{"Đã bật tìm máy qua Internet."}else{"Đang khởi tạo kết nối Internet…"}}}
                         else{p{"Tùy chọn Internet dùng Iroh để tìm thiết bị và chuyển tiếp dữ liệu mã hóa khi cần."}}
-                        if let Some(endpoint) = current.endpoint.clone().or_else(||current.online.then(||"auto".to_string())) {
-                            label { "Địa chỉ PC" input { readonly: true, value: endpoint, "aria-label": "Địa chỉ PC" } }
+                        if current.online && current.endpoint.is_some() {
+                            div { class:"pairing-modes", role:"group", aria_label:"Cách ghép nối",
+                                button { r#type:"button", aria_pressed:auto, onclick:move |_|show_lan.set(false), "Tự tìm PC" }
+                                button { r#type:"button", aria_pressed:!auto, onclick:move |_|show_lan.set(true), "Mạng riêng" }
+                            }
+                        }
+                        if let Some(endpoint) = destination {
+                            label { "Địa chỉ PC" input { readonly: true, value: endpoint.clone(), "aria-label": "Địa chỉ PC" } }
                             button { r#type: "button", class: "pairing-secondary", "aria-expanded": reveal(),
-                                onclick: move |_| reveal.toggle(),
+                                onclick: move |_| {
+                                    let showing = !reveal();
+                                    reveal.set(showing);
+                                    reveal_deadline.set(showing.then(||std::time::Instant::now()+std::time::Duration::from_secs(120)));
+                                },
                                 if reveal() { "Ẩn mã ghép đôi" } else { "Hiện mã ghép đôi" }
                             }
                             if reveal() {
                                 if let Some(code)=current.code.as_deref(){
-                                    match pairing_qr(if current.remote&&current.online{"auto"}else{current.endpoint.as_deref().unwrap_or("auto")},code){
-                                        Ok(svg)=>rsx!{div{class:"pairing-qr",role:"img",aria_label:"Mã QR ghép nối riêng tư",dangerous_inner_html:svg}p{class:"pairing-qr-caption","Trên điện thoại chọn Quét mã QR. Chỉ quét bằng thiết bị của bạn."}},
+                                    match pairing_qr(&endpoint,code){
+                                        Ok(svg)=>rsx!{div{class:"pairing-qr",role:"img",aria_label:"Mã QR ghép nối riêng tư",dangerous_inner_html:svg}p{class:"pairing-qr-caption","Trên điện thoại chọn Quét QR rồi Kết nối. Mã tự ẩn sau 2 phút."}},
                                         Err(error)=>rsx!{p{class:"pairing-error","{error}"}}
                                     }
                                 }
