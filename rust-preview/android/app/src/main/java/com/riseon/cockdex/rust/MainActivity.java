@@ -54,9 +54,37 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key());
   String iv=Base64.encodeToString(cipher.getIV(),Base64.NO_WRAP);
   String enc=Base64.encodeToString(cipher.doFinal(secret.getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP);
-  if(!getPreferences(0).edit().putString("address",addr).putString("token",iv+"."+enc).commit())throw new Exception();
+  if(!getPreferences(0).edit().putString("address",addr).putString("token",iv+"."+enc).putBoolean("peerScoped",true).commit())throw new Exception();
   scope=scopeFor(secret);credential=secret;host=addr;
   if(notifications!=null){notifications.connectionChanged();runOnUiThread(()->{if(resumed)BackgroundNotifications.reconcile(this);});}
+ }
+ // Pre-0.2.4 Rust builds stored the open peer's drafts and delivery locks
+ // without a prefix. Bind them only after decrypting that saved pairing,
+ // never on save() of a newly scanned key.
+ private void bindSavedPeer(String prefix)throws Exception{
+  android.content.SharedPreferences prefs=getPreferences(0);
+  if(prefs.getBoolean("peerScoped",false))return;
+  android.content.SharedPreferences.Editor edit=prefs.edit();
+  for(java.util.Map.Entry<String,?> entry:prefs.getAll().entrySet()){
+   String k=entry.getKey();
+   if(!(k.equals("pendingOperations")||k.startsWith("draft.")))continue;
+   if(!(entry.getValue() instanceof String))continue;
+   String value=(String)entry.getValue();
+   if(!prefs.contains(prefix+k))edit.putString(prefix+k,value);
+   else if(k.equals("pendingOperations")){
+    // 0.2.4 may already have recorded newer operations, even an empty
+    // ledger after a successful send. Preserve every unresolved UUID.
+    JSONObject current=new JSONObject(prefs.getString(prefix+k,"{}"));
+    JSONObject older=new JSONObject(value);
+    for(java.util.Iterator<String> ids=older.keys();ids.hasNext();){
+     String id=ids.next();
+     if(!current.has(id))current.put(id,older.get(id));
+    }
+    edit.putString(prefix+k,current.toString());
+   }
+   edit.remove(k);
+  }
+  if(!edit.putBoolean("peerScoped",true).commit())throw new Exception();
  }
  private void restore(){
   try{
@@ -66,6 +94,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
    cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(parts[0],Base64.NO_WRAP)));
    credential=new String(cipher.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),StandardCharsets.UTF_8);
    scope=scopeFor(credential);
+   bindSavedPeer(scope);
    host=getPreferences(0).getString("address","");
   }catch(Exception ignored){credential="";host="";}
  }

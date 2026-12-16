@@ -108,7 +108,17 @@ let savedContext=null,seq=0,stateFlight=null,version=0,selected=null,all=[],stat
 const fileDrafts=new Map(),pickerOwners=new WeakMap();
 let pairingGeneration=0;
 const pending=new Map(),drafts=new Map(),uncertain=new Map(),flight=new Map();
-function loadReceipts(){uncertain.clear();try{for(const [operation,row] of Object.entries(JSON.parse(Cockdex.pendingOperations())))uncertain.set(row.thread,{...row,operation})}catch(e){}}
+function loadReceipts(thread){
+ if(thread===undefined)uncertain.clear();
+ try{for(const [operation,row] of Object.entries(JSON.parse(Cockdex.pendingOperations()))){
+  if((thread===undefined||row.thread===thread)&&!uncertain.has(row.thread))uncertain.set(row.thread,{...row,operation})
+ }}catch(e){}
+}
+function finishReceipt(thread,operation,clear){
+ Cockdex.resolveOperation(operation,clear);
+ uncertain.delete(thread);
+ loadReceipts(thread);
+}
 loadReceipts();
 window.receive=(n,data)=>{const cb=pending.get(n);if(cb){pending.delete(n);cb(JSON.parse(data))}};
 const transportNames=new Map([
@@ -373,10 +383,10 @@ async function refresh(){const gen=version,thread=selected?.id;if(!setup.hidden|
  }else if(q&&notice.textContent.startsWith('Đang tìm…'))show();
  }finally{if(flight.get(lane)===gen)flight.delete(lane)}}
 async function reconcile(thread,known){const row=uncertain.get(thread);if(!row||row.checking)return;row.checking=true;
- try{const r=known||await rpc({action:'receipt',thread,operation:row.operation});if(uncertain.get(thread)!==row)return;if(r.receipt==='rejected'){Cockdex.resolveOperation(row.operation,false);uncertain.delete(thread);if(selected?.id===thread)show(r.error||'Codex đã từ chối thao tác.')}else if(r.receipt==='accepted'||r.receipt==='inspected'){const same=(row.action==='send'||row.action==='compact')&&!!row.text&&Cockdex.draft(thread)===row.text;if(r.receipt==='accepted'){
+ try{const r=known||await rpc({action:'receipt',thread,operation:row.operation});if(uncertain.get(thread)!==row)return;if(r.receipt==='rejected'){finishReceipt(thread,row.operation,false);if(selected?.id===thread)show(r.error||'Codex đã từ chối thao tác.')}else if(r.receipt==='accepted'||r.receipt==='inspected'){const same=(row.action==='send'||row.action==='compact')&&!!row.text&&Cockdex.draft(thread)===row.text;if(r.receipt==='accepted'){
   if(row.sentFiles&&fileDrafts.get(thread)===row.sentFiles)storeFiles(thread,[]);
   if(same){drafts.delete(thread);if(selected?.id===thread){draft.value='';resizeDraft()}}
- }Cockdex.resolveOperation(row.operation,r.receipt==='accepted'&&same);uncertain.delete(thread);if(selected?.id===thread)show(r.receipt==='accepted'?'Đã nhận biên nhận gửi thành công.':'Đã kiểm tra trên PC. Hãy xem hội thoại trước khi gửi tiếp.')}else if(selected?.id===thread)show('Chưa xác nhận kết quả. Không tự gửi lại; kiểm tra trên PC.',true);
+ }finishReceipt(thread,row.operation,r.receipt==='accepted'&&same);if(selected?.id===thread)show(r.receipt==='accepted'?'Đã nhận biên nhận gửi thành công.':'Đã kiểm tra trên PC. Hãy xem hội thoại trước khi gửi tiếp.')}else if(selected?.id===thread)show('Chưa xác nhận kết quả. Không tự gửi lại; kiểm tra trên PC.',true);
  }finally{row.checking=false;if(selected?.id===thread)buttons()}}
 const commands=[['/compact','Thu gọn ngữ cảnh'],['/goal','Mục tiêu'],['/model','Chọn model'],['/effort','Mức suy luận'],['/context','Cửa sổ ngữ cảnh'],['/agents','Agent'],['/search','Tìm trong chat'],['/stop','Dừng tác vụ'],['/resume','Tiếp tục']];
 function commandAllowed(c){return c==='/stop'?state?.status==='active':c==='/compact'?state?.status!=='active':c==='/resume'?state?.status!=='active'&&!!(state?.resume_turn||canGoal()):true}
