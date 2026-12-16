@@ -186,6 +186,7 @@ struct Monitor {
     stamps: [Option<(std::time::SystemTime, u64)>; 5],
     next_quota: i64,
     next_rate: i64,
+    next_mobile_chats: i64,
     eligible: HashSet<String>,
     stats: Stats,
 }
@@ -377,19 +378,29 @@ fn active(now: i64) -> Option<Vec<String>> {
             .collect(),
     )
 }
-pub fn mobile() -> Stats {
+pub fn mobile() -> Value {
     use std::sync::{Mutex, OnceLock};
     static MON: OnceLock<Mutex<Monitor>> = OnceLock::new();
     if std::env::args().any(|s| s == "--sync-fixture") {
-        return Stats { hours: Some(325.), week: Some(1580.), auth: Some(2), speed: Some(62.5), active: Some(vec!["Android Fixture".into(), "Long chat title for layout".into()]), ..Stats::default() };
+        return serde_json::json!(Stats { hours: Some(325.), week: Some(1580.), auth: Some(2), speed: Some(62.5), active: Some(vec!["Android Fixture".into(), "Long chat title for layout".into()]), ..Stats::default() });
     }
     let Ok(mut m) = MON.get_or_init(|| Mutex::new(Monitor::default())).lock() else {
-        return Stats::default();
+        return serde_json::json!(Stats::default());
     };
+    let now = chrono::Utc::now().timestamp();
     if let Some(home) = std::env::home_dir() {
-        m.refresh(&home, ALL, chrono::Utc::now().timestamp())
+        // Share the expensive activity scan across phones and PiP refreshes.
+        let mut flags = QUOTA | RATE;
+        if now >= m.next_mobile_chats || m.next_mobile_chats > now + 15 {
+            flags |= CHAT;
+            m.next_mobile_chats = now + 15;
+        }
+        m.refresh(&home, flags, now);
     }
-    m.stats.clone()
+    let mut result = serde_json::json!(&m.stats);
+    let next = m.next_quota.min(m.next_rate).min(m.next_mobile_chats);
+    result["refresh_in_ms"] = ((next - now).clamp(1, 15) * 1000).into();
+    result
 }
 pub fn sample() -> Stats {
     let mut m = Monitor::default();

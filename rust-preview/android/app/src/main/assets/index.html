@@ -64,7 +64,7 @@ function connectionState(lane,error){
 }
 function clearConnection(){faults.clear();connection.hidden=true;connection.textContent=''}
 function pair(){clearConnection();closeSheet();setup.hidden=false;$('header').hidden=list.hidden=stream.hidden=query.hidden=compose.hidden=jump.hidden=true;dashboard.hidden=true;addr.value=Cockdex.address();key.value='';cancel.hidden=forget.hidden=!addr.value;version++;show()}
-connect.onclick=async()=>{connect.disabled=true;show('Đang kết nối…');const r=await rpc({action:'pair',address:addr.value,code:key.value});connect.disabled=false;if(r.error)return show(r.error);key.value='';all=r.chats||[];home();refresh();metrics()};
+connect.onclick=async()=>{connect.disabled=true;show('Đang kết nối…');const r=await rpc({action:'pair',address:addr.value,code:key.value});connect.disabled=false;if(r.error)return show(r.error);key.value='';all=r.chats||[];home();refresh()};
 forget.onclick=async()=>{await rpc({action:'forget'});all=[];drafts.clear();uncertain.clear();files=[];list.replaceChildren();stream.replaceChildren();pair()};
 let checkingUpdate=false,updateHint='',hasUpdate=false,updatePhase='idle';
 function drawUpdates(){
@@ -84,8 +84,8 @@ function phoneSettings(){if(typeof Cockdex.notificationSettings!=='function')ret
  wrap.append(el('p','Chế độ nền hiện một thông báo thường trực có nút tắt. Android có thể trì hoãn khi tiết kiệm pin; sau khi buộc dừng hoặc khởi động lại điện thoại, mở Cockdex để kết nối lại.'));const status=el('p');status.id='phoneNotificationStatus';status.setAttribute('role','status');wrap.prepend(status);
  const system=el('button','Cài đặt thông báo Android');system.onclick=()=>Cockdex.openNotificationSettings();wrap.append(system);const updates=el('div');updates.id='settingsUpdates';sheet.append(updates);drawUpdates();window.refreshPhoneNotificationSettings()}
 window.refreshPhoneNotificationSettings=()=>{const status=$('#phoneNotificationStatus');if(!status||sheet.hidden)return;try{const values=JSON.parse(Cockdex.notificationSettings());for(const box of document.querySelectorAll('[data-notification]'))box.checked=!!values[box.dataset.notification];status.textContent=!values.enabled?'Thông báo đang tắt.':!values.permission?'Android chưa cho phép thông báo.':values.backgroundError||(!values.background?'Chỉ nhận khi ứng dụng mở hoặc thu nhỏ PiP.':values.backgroundRunning?'Đang nhận thông báo cả khi ở nền.':'Chưa chạy nền. Hãy kiểm tra ghép nối và mở lại ứng dụng.')}catch{status.textContent='Không đọc được trạng thái thông báo.'}};
-settings.onclick=phoneSettings;cancel.onclick=()=>{home();refresh()};mini.onclick=()=>{metrics();Cockdex.compact()};autoaddr.onclick=()=>{addr.value='auto';show('Đã chọn tự tìm. Giữ nguyên mã của máy đã ghép nối, rồi nhấn Kết nối.')};
-function home(){clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;closeSheet();moremenu.hidden=true;version++;selected=null;state=null;savedChat=null;more=false;files=[];show();setup.hidden=true;$('header').hidden=dashboard.hidden=false;settings.hidden=list.hidden=false;back.hidden=query.hidden=compose.hidden=jump.hidden=stream.hidden=true;query.value='';$('strong').textContent='Cockdex';drawList()}
+settings.onclick=phoneSettings;cancel.onclick=()=>{home();refresh()};mini.onclick=()=>Cockdex.compact();autoaddr.onclick=()=>{addr.value='auto';show('Đã chọn tự tìm. Giữ nguyên mã của máy đã ghép nối, rồi nhấn Kết nối.')};
+function home(){clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;closeSheet();moremenu.hidden=true;version++;selected=null;state=null;savedChat=null;more=false;files=[];show();setup.hidden=true;$('header').hidden=dashboard.hidden=false;settings.hidden=list.hidden=false;back.hidden=query.hidden=compose.hidden=jump.hidden=stream.hidden=true;query.value='';$('strong').textContent='Cockdex';drawList();metrics()}
 function drawList(){const pos=list.scrollTop;list.replaceChildren();for(const c of all.filter(c=>c.name.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))){const b=el('button',c.name);b.append(el('small',new Date(c.updated*1000).toLocaleString('vi-VN')));b.onclick=()=>openChat(c);list.append(b)}list.scrollTop=pos}
 async function openChat(c){clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;moremenu.hidden=false;version++;selected=c;state=null;more=false;savedChat=null;stamp='';files=[];renderFiles();show();stream.replaceChildren();query.value='';dashboard.hidden=query.hidden=panel.hidden=list.hidden=settings.hidden=true;back.hidden=stream.hidden=compose.hidden=false;$('strong').textContent=c.name;draft.value=drafts.get(c.id)??Cockdex.draft(c.id);resizeDraft();buttons();await reconcile(c.id);await refresh()}
 function inline(text,into){const pattern=/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;let last=0;
@@ -333,11 +333,17 @@ new ResizeObserver(()=>{
 }).observe(stream);
 stream.onscroll=()=>{jumpState();if(stream.scrollTop<90)older();else if(stream.scrollHeight-stream.scrollTop-stream.clientHeight<100)loadNewer()};
 window.goBack=()=>{if(window.CockdexGallery?.back())return true;if(!nodes.viewer.hidden){nodes.viewer.click();return true}if(working)return true;if(!sheet.hidden){closeSheet();return true}if(!setup.hidden&&Cockdex.address()){home();refresh();return true}if(!query.hidden){find.click();return true}if(selected){if(!panel.hidden)panel.hidden=true;else home();return true}return false};back.onclick=window.goBack;
+let metricTimer;
+function statsVisible(){return !document.hidden&&setup.hidden&&(!dashboard.hidden||document.body.classList.contains('compact'))}
 async function metrics(){
- if(metricsBusy||!setup.hidden)return;
+ clearTimeout(metricTimer);
+ if(metricsBusy||!statsVisible())return;
+ let delay=15000;
  metricsBusy=true;
  try{
   const r=await rpc({action:'metrics'}),pip=$('#pipStats');
+  if(!statsVisible())return;
+  if(Number.isFinite(r.refresh_in_ms))delay=Math.min(15000,Math.max(1000,r.refresh_in_ms));
   dashboard.replaceChildren();pip.replaceChildren();
   if(r.error){for(const into of [dashboard,pip])into.append(el('div','Mất kết nối','pipActive'));return}
   const text=(v,unit='')=>typeof v==='number'?v.toLocaleString('vi-VN',{maximumFractionDigits:1})+unit:'—';
@@ -351,12 +357,12 @@ async function metrics(){
   pip.append(el('div',hint,'pipActive'));
   if(active?.length)dashboard.append(el('span','Đang chạy: '+active.length));
   if(r.partial||r.waiting)dashboard.append(el('span','Đang cập nhật dữ liệu'))
- }finally{metricsBusy=false}
+ }finally{metricsBusy=false;if(statsVisible())metricTimer=setTimeout(metrics,delay)}
 }
 function viewport(){if(window.visualViewport)document.documentElement.style.setProperty('--viewport',window.visualViewport.height+'px')}
 window.visualViewport?.addEventListener('resize',viewport);viewport();
 let pendingNotice='';window.openNoticeThread=id=>{if(!id||working)return;const target=all.find(c=>c.id===id);if(target){pendingNotice='';closeSheet();openChat(target)}else pendingNotice=id};
-if(Cockdex.address()){home();refresh();metrics();if(typeof Cockdex.notificationTarget==='function')window.openNoticeThread(Cockdex.notificationTarget())}else pair();
+if(Cockdex.address()){home();refresh();if(typeof Cockdex.notificationTarget==='function')window.openNoticeThread(Cockdex.notificationTarget())}else pair();
 let readAgain=false;
 async function syncVisible(wake=false){
  if(document.hidden||!setup.hidden||working)return;
@@ -371,8 +377,8 @@ async function syncVisible(wake=false){
   if(readAgain){readAgain=false;queueMicrotask(()=>syncVisible())}
  }
 }
-window.routeChanged=()=>syncVisible(true);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncVisible(true)});
+window.routeChanged=()=>{metrics();syncVisible(true)};
+document.addEventListener('visibilitychange',()=>{metrics();if(!document.hidden)syncVisible(true)});
 setInterval(()=>syncVisible(),6000);
-setInterval(()=>{if(!document.hidden)metrics()},15000);
+new MutationObserver(metrics).observe(document.body,{attributes:true,attributeFilter:['class']});
 </script><script src="pairing-qr.js"></script></html>
