@@ -99,7 +99,7 @@ impl Host {
         let Some(b) = body else {
             return match path {
                 "/v1/status" => Ok(
-                    json!({"epoch":self.epoch,"alive":alive,"transport":"desktop-relay","rust_host":true,"guarded_retry":alive,"quota_goal_after_delivery":alive,"human_messages":alive,"image_input":alive,"native_interrupt":alive,"native_chat_controls":alive,"async_questions":alive,"supports_lossless_async_questions":alive}),
+                    json!({"epoch":self.epoch,"alive":alive,"transport":"desktop-relay","rust_host":true,"guarded_retry":alive,"quota_goal_after_delivery":alive,"quota_goal_usage_limited":alive,"human_messages":alive,"image_input":alive,"native_interrupt":alive,"native_chat_controls":alive,"async_questions":alive,"supports_lossless_async_questions":alive}),
                 ),
                 "/v1/pending" => {
                     let mut v = self.questions.lock().unwrap().snapshot(None);

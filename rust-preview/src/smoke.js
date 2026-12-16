@@ -12,9 +12,10 @@ const until=async f=>{
     const poll=setInterval(check,80),limit=setTimeout(()=>done(false),6000);
   });
 };
-const count=()=>document.querySelectorAll('article').length;
+const count=()=>document.querySelectorAll('article,.routingNotice').length;
 if(!await until(()=>count()===57))return "tail";
 if(document.querySelectorAll("nav button").length!==2)return "filter";
+if(!one('.routingNotice svg')||!one('.routingNotice')?.textContent.includes('Đã đổi tài khoản')||one('.routingNotice .md'))return 'routing notice';
 if(!one('.md table')||document.body.textContent.includes('PRIVATE_TEST'))return 'markdown';
 if(!await until(()=>one('.historyPhoto')&&one('.historyFile')?.textContent.includes('Hello.txt')))return 'history files';
 if(document.querySelectorAll('.prefDialog [role=switch][aria-checked=true]').length!==3)return 'initial choices';
@@ -37,6 +38,7 @@ if(!await until(()=>one('.sheetRow')?.textContent.includes('Ada')))return 'agent
 one('.sheetRow').click();
 const child=()=>one('.agentStream');
 if(!await until(()=>child()?.textContent.includes('Parent note 84')&&child().textContent.includes('Chat cha')&&one('.agentStream .historyPhoto')))return 'agent history';
+if(one('.agentStream .peerName')?.textContent!=='Chat 0'||one('.agentStream .gallery')?.closest('article')?.querySelector('.peerFold'))return 'parent identity';
 if(one('.agentStream strong')?.textContent!=='Child'||child().textContent.includes('Parent note 0'))return 'agent tail';
 one('.agentStream .operation').click();
 if(!await until(()=>one('.agentStream .diff .add')?.textContent==='+newChild'&&one('.agentStream .diff .del')?.textContent==='-oldChild'))return 'agent patch';

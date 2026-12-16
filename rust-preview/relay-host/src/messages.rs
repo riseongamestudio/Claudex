@@ -207,7 +207,8 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
     let quota = body.get("quota_goal_after_delivery");
     if let Some(version) = quota {
         if failed.is_some() || resume_goal || !version.is_array()
-            || !version[0].is_i64() || version[1] != "blocked" || !version[2].is_i64()
+            || !version[0].is_i64() || !matches!(version[1].as_str(), Some("blocked" | "usageLimited" | "usage_limited"))
+            || !version[2].is_i64()
             || version.as_array().unwrap().len() != 3
         {
             return Ok(rejected("invalid_quota_guard", false));
@@ -400,18 +401,19 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
 #[test]
 fn quota_notice_precedes_conditional_goal_recovery() {
     use std::cell::Cell;
-    for scenario in ["ok", "paused", "replaced", "lost_notice", "lost_goal"] {
+    for scenario in ["ok", "paused", "replaced", "lost_notice", "lost_goal", "usageLimited", "usage_limited"] {
+        let initial = if scenario.starts_with("usage") { scenario } else { "blocked" };
         let delivered = Cell::new(false);
         let activated = Cell::new(false);
         let body = json!({"thread_id":"t","operation_id":"op","text":"notice",
-            "quota_goal_after_delivery":[10,"blocked",20]});
+            "quota_goal_after_delivery":[10,initial,20]});
         let result = handle("/v1/message", &body, &|method, params| {
             assert_eq!(params["threadId"], "t");
             match method {
                 "thread/read" => Ok(json!({"thread":{"id":"t","status":{"type":"idle"}}})),
                 "thread/goal/get" => {
                     let mut g = json!({"threadId":"t","createdAt":10,"updatedAt":20,
-                        "status":"blocked","objective":"work","tokenBudget":123});
+                        "status":initial,"objective":"work","tokenBudget":123});
                     if delivered.get() {
                         match scenario {
                             "paused" => g["status"] = json!("paused"),
@@ -436,7 +438,7 @@ fn quota_notice_precedes_conditional_goal_recovery() {
                 _ => panic!("unexpected dispatch"),
             }
         }).unwrap();
-        let resumed = matches!(scenario, "ok" | "lost_goal");
+        let resumed = matches!(scenario, "ok" | "lost_goal" | "usageLimited" | "usage_limited");
         assert_eq!(activated.get(), resumed);
         assert_eq!(result["accepted"], scenario != "lost_notice");
         assert_eq!(result["quota_goal"] == "active", resumed);

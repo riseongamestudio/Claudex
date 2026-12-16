@@ -92,6 +92,8 @@ main{height:var(--viewport,100dvh)}#compose{flex-shrink:0;margin-bottom:max(8px,
 .recoveryItem:is([data-state=uncertain],[data-state=rejected]) span{color:var(--minus,#c05252)}
 @media(prefers-color-scheme:dark){.recoveryItem[data-state=accepted] span{color:#87d7a3}.recoveryItem:is([data-state=uncertain],[data-state=rejected]) span{color:#ffa5aa}}
 .searchHit{overflow-wrap:anywhere}.searchHit mark{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent);font-weight:700;border-radius:3px}
+.routingNotice{display:flex;justify-content:center;align-items:center;gap:8px;color:var(--muted);font-size:13px;line-height:1.5;overflow-wrap:anywhere;margin:10px auto;padding:3px 4px}
+.routingNotice svg{color:var(--accent);flex:none;width:17px;height:17px}
 </style>
 <main><div id="shade" hidden></div><div id="viewer" hidden></div>
 <div id="setup"><h1>Cockdex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48192" autocapitalize="off" spellcheck="false"></label>
@@ -275,8 +277,11 @@ function markdown(text){
 }
 const expanded=new Set();
 function viewImage(src){const v=nodes.viewer,img=el('img'),close=el('button','×');img.src=src;img.alt='Xem ảnh';close.setAttribute('aria-label','Đóng ảnh');v.replaceChildren(img,close);v.hidden=false;v.onclick=()=>{v.hidden=true;v.replaceChildren()}}
-function peerRow(m,thread){const incoming=m.peer?!m.peer.out:m.tool!=='peer',a=el('article','',incoming?'peerRow in':'peerRow'),b=el('button'),indicator=el('span'),key=thread+':'+m.pos,lines=m.text.split('\n'),name=m.peer?m.peer.kind:incoming?m.who:lines.shift(),body=el('div',lines.join('\n'),'plain');b.append(indicator,el('span',name));const head=el('div','','peerHead');head.append(b);if(m.peer?.name){const link=el(m.peer.thread?'button':'span',m.peer.name,'peerName');if(m.peer.thread)link.onclick=()=>{const c=all.find(c=>c.id===m.peer.thread);if(c&&!working){closeSheet();openChat(c)}};head.append(link)}if(m.peer?.warning)head.append(el('small',m.peer.warning,'del'));a.append(head,body);const apply=()=>{const open=!!query.value||expanded.has(key);indicator.textContent=open?'⌄':incoming?'‹':'›';body.classList.toggle('collapsed',!open);b.setAttribute('aria-expanded',String(open))};b.onclick=()=>{if(expanded.has(key))expanded.delete(key);else expanded.add(key);apply()};apply();return a}
+function peerRow(m,thread){const incoming=m.peer?!m.peer.out:m.tool!=='peer',a=el('article','',incoming?'peerRow in':'peerRow'),b=el('button'),indicator=el('span'),key=thread+':'+m.pos,lines=m.text.split('\n'),name=m.peer?m.peer.kind:incoming?m.who:lines.shift(),body=el('div',lines.join('\n'),'plain');b.append(indicator,el('span',name));const head=el('div','','peerHead');head.append(body.textContent?b:el('span',name));if(m.peer?.name){const link=el(m.peer.thread?'button':'span',m.peer.name,'peerName');if(m.peer.thread)link.onclick=()=>{const c=all.find(c=>c.id===m.peer.thread);if(c&&!working){closeSheet();if(selected?.id!==c.id)openChat(c)}};head.append(link)}if(m.peer?.warning)head.append(el('small',m.peer.warning,'del'));a.append(head,body);const apply=()=>{const open=!!query.value||expanded.has(key);indicator.textContent=open?'⌄':incoming?'‹':'›';body.classList.toggle('collapsed',!open);b.setAttribute('aria-expanded',String(open))};b.onclick=()=>{if(expanded.has(key))expanded.delete(key);else expanded.add(key);apply()};apply();return a}
 const operationIcons={
+ edit:'M4 16 16 4l4 4L8 20H4z M14 6l4 4',
+ web:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3Q4 12 12 21Q20 12 12 3',
+ goal:'M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12 21 3M17 3v4h4',
  patch:'M4 16 16 4l4 4L8 20H4z M14 6l4 4',
  find:'M16 10a6 6 0 1 1-12 0 6 6 0 1 1 12 0M15 15l5 5',
  image:'M3 4h18v16H3z M3 16l6-6 5 5 3-3 4 4 M16 8h1',
@@ -321,12 +326,20 @@ function drawMessage(m,thread,agent){
   a.append(el('small',[m.peer?.name||m.peer?.kind||m.who,m.at].filter(Boolean).join(' · ')));
   const line=el('div');line.append(left,el('mark',match),right);a.append(line);return a
  }
- if(m.peer||m.tool==='peer'||['Chat khác','Hẹn giờ','Agent'].includes(m.who))return peerRow(m,agent||thread);
- if(m.tool)return toolCard(m,thread,agent);
- const a=el('article','',m.who==='Bạn'?'mine':'other');
- a.append(el('small',m.who+' · '+m.at));
+ if(m.routing){
+  const note=el('div','','routingNotice'),ns='http://www.w3.org/2000/svg';
+  const icon=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
+  icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');
+  path.setAttribute('d','M4 8h15l-4-4m5 12H5l4 4');icon.append(path);
+  note.title=m.at;note.setAttribute('aria-label','Đổi tài khoản');note.append(icon,el('span',m.text));return note
+ }
+ if(agent&&!m.peer&&m.who==='Bạn')m={...m,peer:{kind:'Chat cha',name:all.find(c=>c.id===thread)?.name,thread,out:false}};
+ const peer=m.peer||m.tool==='peer'||['Chat khác','Hẹn giờ','Agent'].includes(m.who);
+ if(!peer&&m.tool)return toolCard(m,thread,agent);
+ const a=peer?peerRow(m,agent||thread):el('article','',m.who==='Bạn'?'mine':'other');
+ if(!peer)a.append(el('small',m.who+' · '+m.at));
  for(const name of m.files||[])a.append(el('div','↳ '+name,'file-label'));
- if(m.text)a.append(m.who==='Codex'?markdown(m.text):el('div',m.text,'plain'));
+ if(!peer&&m.text)a.append(m.who==='Codex'?markdown(m.text):el('div',m.text,'plain'));
  if(m.images){
   const b=el('button','Xem ảnh đính kèm');let first=0;
   b.onclick=async()=>{

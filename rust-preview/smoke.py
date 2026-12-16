@@ -18,6 +18,11 @@ with tempfile.TemporaryDirectory() as tmp:
                    (uid, f'Chat {n}', '', str(path), 10-n, int(n==3), source, 'Codex Desktop', None, 'user', 0))
         with path.open('w', encoding='utf8') as out:
             for i in range(80 if n==0 else 1):
+                if n==0 and i==78:
+                    print(json.dumps(dict(type='response_item',timestamp='2026-12-15T00:00:00Z',payload=dict(
+                        type='message',role='assistant',id='msg_cockpit_switch_'+'a'*32,
+                        content=[dict(type='output_text',text='Yêu cầu thất bại. Đã đổi tài khoản để tiếp tục.')]))),file=out)
+                    continue
                 value = 'second'+'x'*500 if n else ('Đường đến' if i==5 else f'Tin {i}')
                 print(json.dumps(dict(type='response_item', timestamp='2026-12-15T00:00:00Z',
                       payload=dict(type='message',role='user',content=[dict(type='input_text',text=value)]))), file=out)

@@ -145,6 +145,7 @@ fn read_child_page(parent: &str, key: &str, before: Option<u64>, previous: Optio
 
 #[component]
 fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, onopen: EventHandler<String>) -> Element {
+    let origin = parent.clone();
     let mut page = use_signal(|| None::<ChildPage>);
     let mut error = use_signal(String::new);
     let mut loading = use_signal(|| false);
@@ -212,8 +213,10 @@ fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, ono
         if let Some(p)=snapshot.as_ref() {
             if p.messages.is_empty(){small{"Agent chưa có tin nhắn."}}
             for (group, m) in crate::ui::groups(p.messages.clone(), false).into_iter().rev().map(|g| { let m=g[0].clone(); (g,m) }) {
-                if let Some(peer)=history::peer_label(&m,&chats) {
-                    crate::ui::PeerMessage{key:"peer-{m.pos}",row:m.clone(),peer,expanded:false,onopen}
+                if m.who==history::SWITCH_NOTICE {
+                    crate::ui::RoutingNotice{key:"switch-{m.pos}",row:m.clone()}
+                } else if let Some(peer)=history::peer_in(&m,&chats,Some(&origin)) {
+                    crate::ui::PeerMessage{key:"peer-{m.pos}",path:p.chat.path.clone(),row:m.clone(),peer,expanded:false,onopen}
                 } else if m.tool.is_some() {
                     div{key:"tool-{m.pos}",class:"toolBlock",crate::ui::Steps{rows:group,path:p.chat.path.clone(),located:false}}
                 } else {

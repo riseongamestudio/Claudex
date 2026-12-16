@@ -24,6 +24,34 @@ fn short(s: &str) -> String {
         .take(160)
         .collect()
 }
+// A functions.exec record is JavaScript, not necessarily a shell command.
+// Only classify a direct leading invocation. Never evaluate stored code or
+// infer a tool from a quoted example in a script.
+fn script_title(raw: &str) -> (&'static str, String) {
+    let script = raw.trim_start();
+    let script = if script.starts_with("// @exec:") {
+        script.split_once('\n').map_or("", |(_, rest)| rest.trim_start())
+    } else { script };
+    let invocation = script.strip_prefix("text(").or_else(|| script.strip_prefix("image("))
+        .unwrap_or(script).trim_start().trim_start_matches('(');
+    let invocation = invocation.strip_prefix("await ").unwrap_or(invocation).trim_start();
+    let method = invocation.strip_prefix("tools.").and_then(|s| s.split_once('(')).map(|(s,_)|s.trim());
+    let (kind, name) = match method {
+        Some("write_stdin") => ("wait", "Theo dõi tiến trình"),
+        Some("view_image") => ("image", "Xem ảnh"),
+        Some("exec_command") => ("shell", "Chạy lệnh"),
+        Some("apply_patch") => ("edit", "Chỉnh sửa tệp"),
+        Some("web__run") => ("web", "Tra cứu trên web"),
+        Some("goals__get_goal") => ("goal", "Xem mục tiêu"),
+        Some("goals__update_goal") => ("goal", "Cập nhật mục tiêu"),
+        Some("clock__curr_time") => ("wait", "Kiểm tra thời gian"),
+        Some("mcp__codex_app__read_thread") => ("read", "Đọc hội thoại"),
+        Some("mcp__codex_app__list_threads") => ("find", "Tìm hội thoại"),
+        _ => ("code", "Chạy mã"),
+    };
+    (kind, name.into())
+}
+
 pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
     let name = p["name"].as_str()?.rsplit('.').next()?;
     let call = p["call_id"].as_str()?.to_string();
@@ -109,12 +137,23 @@ pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
                 cmd.to_string(),
             )
         }
-        "js" | "exec" => (
-            "code",
-            a["title"].as_str().unwrap_or("Chạy mã").to_string(),
-            a["code"].as_str().unwrap_or(raw).to_string(),
-        ),
-        "web_search" | "run" => ("find", "Tra cứu".into(), text("query")),
+        "exec" => {
+            let code = a["code"].as_str().unwrap_or(raw);
+            let (kind, label) = script_title(code);
+            (kind, label, code.to_owned())
+        }
+        "js" => ("code", a["title"].as_str().unwrap_or("Chạy mã").to_owned(), text("code")),
+        "wait" => ("wait", "Chờ kết quả".into(), String::new()),
+        "interrupt_agent" => ("agent", "Dừng agent".into(), text("target")),
+        "get_goal" => ("goal", "Xem mục tiêu".into(), String::new()),
+        "update_goal" => ("goal", "Cập nhật mục tiêu".into(), text("status")),
+        "web_search" | "run" => {
+            let terms = a["search_query"].as_array().into_iter().flatten()
+                .filter_map(|v|v["q"].as_str()).collect::<Vec<_>>().join("\n");
+            let query = if terms.is_empty() { text("query") } else { terms };
+            let label = if query.is_empty() { "Tra cứu trên web".into() } else { format!("Tra cứu · {query}") };
+            ("web", label, query)
+        }
         _ => ("tool", name.replace('_', " "), String::new()),
     };
     Some(Msg {
@@ -218,7 +257,10 @@ pub fn Activity(row: Arc<Msg>, path: PathBuf, located: bool) -> Element {
         }
     });
     let icon = match kind {
-        "patch" => "M4 16 16 4l4 4L8 20H4z M14 6l4 4",
+        "code" => "M8 6l-6 6 6 6M16 6l6 6-6 6M14 3l-4 18",
+        "web" => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3Q4 12 12 21Q20 12 12 3",
+        "goal" => "M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12 21 3M17 3v4h4",
+        "patch" | "edit" => "M4 16 16 4l4 4L8 20H4z M14 6l4 4",
         "find" => "M16 10a6 6 0 1 1-12 0 6 6 0 1 1 12 0M15 15l5 5",
         "image" => "M3 4h18v16H3z M3 16l6-6 5 5 3-3 4 4 M16 8h1",
         "read" => "M5 3h10l4 4v14H5z M9 11h6M9 15h6",

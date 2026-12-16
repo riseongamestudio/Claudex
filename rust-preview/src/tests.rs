@@ -15,6 +15,17 @@ fn roles() {
     for r in ["system", "developer", "tool"] {
         assert!(extract(entry(r, "private").as_bytes(), 0).is_none())
     }
+    let mut notice: Value = serde_json::from_str(&entry("assistant", "Yêu cầu thất bại.")).unwrap();
+    for (role, id, label) in [
+        ("assistant", "msg_cockpit_switch_0123456789abcdef0123456789abcdef", SWITCH_NOTICE),
+        ("assistant", "msg_cockpit_switch_0123456789abcdef0123456789abcdef0", "Codex"),
+        ("user", "msg_cockpit_switch_0123456789abcdef0123456789abcdef", "Bạn"),
+    ] {
+        notice["payload"]["id"] = serde_json::json!(id);
+        notice["payload"]["role"] = serde_json::json!(role);
+        notice["payload"]["content"][0]["type"] = serde_json::json!(if role=="user" {"input_text"}else{"output_text"});
+        assert_eq!(extract(&serde_json::to_vec(&notice).unwrap(), 0).unwrap().who, label);
+    }
     assert!(extract(entry("user", "<environment_context>abc").as_bytes(), 0).is_none());
     assert_eq!(
         extract(entry("assistant", "xin chào").as_bytes(), 0)

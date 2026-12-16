@@ -264,6 +264,14 @@ pub fn at(path: &Path, pos: u64) -> Res<Msg> {
     crate::rollout_media::record(&mut reader, &mut line, None).map_err(|e| e.to_string())?;
     extract(&line, pos).ok_or("Không còn tìm thấy thao tác".into())
 }
+pub const SWITCH_NOTICE: &str = "Đổi tài khoản";
+
+fn is_switch_notice(p: &Value) -> bool {
+    p["role"] == "assistant" && p["id"].as_str()
+        .and_then(|id| id.strip_prefix("msg_cockpit_switch_"))
+        .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
     // Exclude all tool arguments, reasoning, developer/system messages and transport metadata.
     let r: Entry = serde_json::from_slice(line).ok()?;
@@ -332,7 +340,7 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
     } else {
         0
     };
-    let mut label = who.to_owned();
+    let mut label = if is_switch_notice(p) { SWITCH_NOTICE } else { who }.to_owned();
     if who == "Bạn" {
         if text.starts_with("<environment_context>")
             || text.starts_with("# AGENTS.md instructions")
@@ -749,6 +757,17 @@ fn page(
 mod tests;
 
 pub fn peer_label(msg:&Msg,chats:&[Chat])->Option<Value>{
+    peer_in(msg, chats, None)
+}
+
+pub fn peer_in(msg: &Msg, chats: &[Chat], parent: Option<&str>) -> Option<Value> {
+    // A child's input_text is delivered by its verified parent. Resolve
+    // /root in the context of this view, never against the global list.
+    if let Some(id) = parent.filter(|_| matches!(msg.who.as_str(), "Bạn" | "Chat cha")) {
+        let target = chats.iter().find(|chat| chat.id == id);
+        return Some(serde_json::json!({"kind":"Chat cha","out":false,
+            "name":target.map(|chat| &chat.name), "thread":target.map(|chat| &chat.id)}));
+    }
     if msg.who=="Hẹn giờ" {return Some(serde_json::json!({"kind":"Hẹn giờ","out":false}))}
     let id=msg.peer.as_deref()?;
     let target=chats.iter().find(|c|c.id==id);

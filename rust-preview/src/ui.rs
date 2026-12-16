@@ -30,6 +30,7 @@ pub fn Icon(name: &'static str) -> Element {
         "goal" => "M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12 21 3M17 3v4h4",
         "theme" => "M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z",
         "steps" => "M4 6h2m4 0h10M4 12h2m4 0h10M4 18h2m4 0h10",
+        "switch" => "M4 8h15l-4-4m5 12H5l4 4",
         "more" => "M5 12h.2M12 12h.2M19 12h.2",
         _ => "M6 9l6 6 6-6",
     };
@@ -71,7 +72,17 @@ pub fn Steps(rows: Vec<Arc<Msg>>, path: PathBuf, located: bool) -> Element {
 }
 
 #[component]
-pub fn PeerMessage(row:Arc<Msg>,peer:serde_json::Value,expanded:bool,onopen:EventHandler<String>)->Element{
+pub fn RoutingNotice(row: Arc<Msg>) -> Element {
+    rsx! {
+        div { class:"routingNotice", title:"{row.at}", aria_label:"Đổi tài khoản",
+            Icon { name:"switch" }
+            span { "{row.text}" }
+        }
+    }
+}
+
+#[component]
+pub fn PeerMessage(row:Arc<Msg>,path:PathBuf,peer:serde_json::Value,expanded:bool,onopen:EventHandler<String>)->Element{
     let mut open=use_signal(||expanded);
     let outgoing=peer["out"]==true;
     let label=peer["kind"].as_str().unwrap_or("Chat");
@@ -80,13 +91,15 @@ pub fn PeerMessage(row:Arc<Msg>,peer:serde_json::Value,expanded:bool,onopen:Even
     rsx!{
         article{class:if outgoing{"peerRow"}else{"peerRow in"},
             div{class:"peerHead",
-                button{class:"peerFold",aria_expanded:open(),aria_label:if open(){"Thu gọn"}else{"Mở rộng"},onclick:move|_|open.toggle(),Icon{name:"chevron"}}
+                if !row.text.is_empty(){button{class:"peerFold",aria_expanded:open(),aria_label:if open(){"Thu gọn"}else{"Mở rộng"},onclick:move|_|open.toggle(),Icon{name:"chevron"}}}
                 span{"{label}"}
                 if !name.is_empty(){span{"·"} if let Some(id)=target{button{class:"peerName",onclick:move|_|onopen.call(id.clone()),"{name}"}}else{span{"{name}"}}}
                 if let Some(warning)=peer["warning"].as_str(){span{class:"peerWarn","{warning}"}}
                 small{"{row.at}"}
             }
-            div{class:if open(){"peerText"}else{"peerText folded"},"{row.text}"}
+            if !row.text.is_empty(){div{class:if open(){"peerText"}else{"peerText folded"},"{row.text}"}}
+            if row.images>0{crate::attachments::Gallery{path,pos:row.pos}}
+            for filename in row.filenames.iter(){span{class:"historyFile",Icon{name:"file"} "{filename}"}}
         }
     }
 }

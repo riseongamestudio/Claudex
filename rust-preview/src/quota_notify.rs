@@ -200,8 +200,12 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
     let resume = early.is_none() && prev != "NORMAL" && s["mode"] == "NORMAL"
         && binding["thread_id"] == target && binding["created_at"].is_i64()
         && binding["created_at"] == goal["createdAt"] && goal["threadId"] == target
-        && goal["status"] == "blocked" && goal["updatedAt"].is_i64();
-    let guarded = f["quota_goal_after_delivery"] == true;
+        && matches!(goal["status"].as_str(), Some("blocked" | "usageLimited" | "usage_limited"))
+        && goal["updatedAt"].is_i64();
+    // Earlier relays accept only blocked. An unsupported guard must never
+    // prevent the quota notification itself from being delivered.
+    let guarded = f["quota_goal_after_delivery"] == true
+        && (goal["status"] == "blocked" || f["quota_goal_usage_limited"] == true);
     if inspect {
         let mut v = status(eligible);
         v["route"] = json!(route);

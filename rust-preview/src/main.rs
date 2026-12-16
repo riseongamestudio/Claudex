@@ -501,8 +501,9 @@ fn App() -> Element {
     }
     if !demo && focus().is_none() && !fold(&q()).is_empty(){
         ui::SearchHit{key:"hit-{id}-{pos}",row:m.clone(),query:q(),peer:history::peer_label(&m,chats.read().as_deref().unwrap_or(&[])),open:move |_|{limit.set(60);focus.set(Some(pos))}}
-    }else if let Some(peer)=history::peer_label(&m,chats.read().as_deref().unwrap_or(&[])){
-    ui::PeerMessage{key:"peer-{id}-{pos}",row:m.clone(),peer,expanded:focus()==Some(pos)||(!q().is_empty()&&focus().is_none()),onopen:move|target:String|{
+    }else if m.who==history::SWITCH_NOTICE{ui::RoutingNotice{key:"switch-{id}-{pos}",row:m.clone()}}
+    else if let Some(peer)=history::peer_label(&m,chats.read().as_deref().unwrap_or(&[])){
+    ui::PeerMessage{key:"peer-{id}-{pos}",path:path.clone(),row:m.clone(),peer,expanded:focus()==Some(pos)||(!q().is_empty()&&focus().is_none()),onopen:move|target:String|{
         let next=chats.peek().as_ref().ok().and_then(|list|list.iter().find(|c|c.id==target)).cloned();
         if !busy(){if let Some(c)=next{selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
     }}
