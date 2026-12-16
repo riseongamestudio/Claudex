@@ -13,6 +13,12 @@ fn folder() -> Res<PathBuf> {
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     Ok(root)
 }
+// Keep the last completed observation in process. A phone reading the
+// journal must not run a second watchdog tick or probe Desktop on each poll.
+static RETRY_HEALTH: std::sync::Mutex<Option<(bool, String)>> = std::sync::Mutex::new(None);
+pub(crate) fn retry_health() -> Option<(bool, String)> {
+    RETRY_HEALTH.lock().ok().and_then(|status| status.clone())
+}
 fn describe(code: &str) -> String {
     match code {
         "legacy_watchdog_enabled" => {
@@ -25,7 +31,10 @@ fn describe(code: &str) -> String {
         "owner_changed" | "source_changed" | "failed_turn_changed" => {
             "Trạng thái phiên thay đổi. Đang kiểm tra lại.".into()
         }
-        _ => format!("Chưa tự khôi phục được · {code}"),
+        "Không kết nối được với Codex Desktop" | "Chưa kết nối được với Codex Desktop" =>
+            "Chưa kết nối được với Codex Desktop".into(),
+        "watchdog_ledger_unavailable" => "Không mở được nhật ký khôi phục".into(),
+        _ => "Chưa tự khôi phục được. Kiểm tra kết nối với Codex Desktop.".into(),
     }
 }
 #[component]
@@ -115,10 +124,13 @@ pub fn Background(
             } else {
                 ledger = None
             }
+            if prefs.peek().retry != before {continue;}
+            if let Ok(mut status) = RETRY_HEALTH.lock() {
+                *status = Some((before, issue.clone()));
+            }
             if issue != *retry_issue.peek() {
                 retry_issue.set(issue)
             }
-            if prefs.peek().retry != before {continue;}
             for _ in 0..delay {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 if prefs.peek().retry != before {

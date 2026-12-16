@@ -97,6 +97,17 @@ pub fn dispatch(v: &Value) -> Res<Value> {
         }
         return Ok(stats);
     }
+    if op == "recovery_log" {
+        // Only a paired phone can reach dispatch. Keep operation IDs, errors,
+        // turn IDs and message content off this read-only surface.
+        let entries = crate::preferences::recovery_entries()
+            .map_err(|_| "Chưa đọc được nhật ký khôi phục.")?;
+        let (enabled, health) = match crate::services::retry_health() {
+            Some((enabled, issue)) => (Some(enabled), Some(issue)),
+            None => (None, None),
+        };
+        return Ok(json!({"entries":entries,"enabled":enabled,"health":health}));
+    }
     if op=="accounts" {return crate::accounts::mobile(v["account"].as_str().map(str::to_owned));}
     let chats = history::list(&history::home())?;
     if op=="notices" {return crate::mobile_notices::poll(&chats,v["cursor"].as_str().unwrap_or(""));}

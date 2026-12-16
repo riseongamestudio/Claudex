@@ -83,6 +83,14 @@ main{height:var(--viewport,100dvh)}#compose{flex-shrink:0;margin-bottom:max(8px,
 .accountRow small{color:var(--muted);font-size:13px}
 .accountQuota b{font-size:15px}
 .accountQuota+.accountQuota{padding-left:12px;border-left:1px solid var(--edge)}
+#sheet .recoveryLog{margin:6px 0 10px;font-size:14px}
+.recoveryLog summary{padding:12px 2px;color:var(--accent);cursor:pointer}
+#sheet .recoveryItem{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:3px 10px;width:100%;background:transparent;border-radius:0;border-top:1px solid var(--edge);padding:10px 2px;text-align:left;overflow-wrap:anywhere}
+.recoveryItem time,.recoveryItem span{font-size:13px;color:var(--muted)}
+.recoveryItem span{grid-column:1/-1}.recoveryItem b{font-weight:550;color:var(--accent)}
+.recoveryItem[data-state=accepted] span{color:var(--plus,#21885f)}
+.recoveryItem:is([data-state=uncertain],[data-state=rejected]) span{color:var(--minus,#c05252)}
+@media(prefers-color-scheme:dark){.recoveryItem[data-state=accepted] span{color:#87d7a3}.recoveryItem:is([data-state=uncertain],[data-state=rejected]) span{color:#ffa5aa}}
 </style>
 <main><div id="shade" hidden></div><div id="viewer" hidden></div>
 <div id="setup"><h1>Cockdex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48192" autocapitalize="off" spellcheck="false"></label>
@@ -201,7 +209,45 @@ function drawUpdates(){
 }
 window.updateDownloadState=phase=>{if(phase!==updatePhase){updatePhase=phase;drawUpdates()}};
 window.updateResult=(msg,available)=>{checkingUpdate=false;updateHint=msg;hasUpdate=available;drawUpdates()};drawUpdates();
-function phoneSettings(){if(typeof Cockdex.notificationSettings!=='function')return pair();sheetVersion++;nodes.shade.hidden=false;sheet.hidden=false;sheet.replaceChildren();const nav=el('nav'),pc=el('button','Ghép nối'),close=el('button','Đóng');pc.onclick=pair;close.onclick=closeSheet;nav.append(pc,close);const route=el('p');route.id='phoneRoute';sheet.append(nav,route,el('h2','Thông báo'));displayRoute();const wrap=el('div');wrap.id='noticeSettings';sheet.append(wrap);const values=JSON.parse(Cockdex.notificationSettings());
+function recoveryLog(gen){
+ const details=el('details','','recoveryLog'),status=el('small'),rows=el('div');
+ details.append(el('summary','Nhật ký khôi phục'),status,rows);
+ status.setAttribute('role','status');
+ let timer=0,busy=false,stamp='';
+ const visible=()=>gen===sheetVersion&&details.isConnected&&details.open&&!document.hidden;
+ async function read(){
+  clearTimeout(timer);
+  if(busy||!visible())return;
+  busy=true;
+  if(!stamp)status.textContent='Đang đọc nhật ký…';
+  try{
+   const r=await rpc({action:'recovery_log'});
+   if(!visible())return;
+   if(!Array.isArray(r.entries)){
+    status.textContent=(stamp?'Dữ liệu trước đó · ':'')+(r.timeout?'Máy tính chưa phản hồi.':r.error||'Cần cập nhật Cockdex trên máy tính.');
+    return
+   }
+   const health=r.enabled===false?'Đã tắt thử lại trên máy tính':r.health==null?'Đang chờ lần kiểm tra đầu tiên':r.health||'Đã bật thử lại trên máy tính';
+   status.textContent=health+(r.entries.length?' · Giờ máy tính':' · Chưa có sự kiện');
+   const next=JSON.stringify(r.entries);
+   if(next===stamp)return;
+   stamp=next;
+   rows.replaceChildren();
+   for(const item of r.entries){
+    const chat=all.find(c=>c.id===item.thread),row=el(chat?'button':'div','','recoveryItem');
+    row.dataset.state=item.state;
+    row.append(el(chat?'b':'div',chat?.name||'Chat không còn trong danh sách'),el('time',item.at),el('span',item.label));
+    if(chat)row.onclick=()=>{if(working)return;closeSheet();openChat(chat)};
+    rows.append(row)
+   }
+  }finally{busy=false;if(visible())timer=setTimeout(read,10000)}
+ }
+ details.ontoggle=read;
+ details.resume=read;
+ return details
+}
+document.addEventListener('visibilitychange',()=>document.querySelector('.recoveryLog')?.resume());
+function phoneSettings(){if(typeof Cockdex.notificationSettings!=='function')return pair();sheetVersion++;nodes.shade.hidden=false;sheet.hidden=false;sheet.replaceChildren();const nav=el('nav'),pc=el('button','Ghép nối'),close=el('button','Đóng');pc.onclick=pair;close.onclick=closeSheet;nav.append(pc,close);const route=el('p');route.id='phoneRoute';sheet.append(nav,route,recoveryLog(sheetVersion),el('h2','Thông báo'));displayRoute();const wrap=el('div');wrap.id='noticeSettings';sheet.append(wrap);const values=JSON.parse(Cockdex.notificationSettings());
  for(const [key,label] of [['enabled','Bật thông báo'],['background','Nhận thông báo khi ứng dụng ở nền'],['questions','Có câu hỏi'],['completions','Đã hoàn thành'],['muted','Tắt âm thanh']]){const l=el('label'),box=el('input');box.type='checkbox';box.dataset.notification=key;box.checked=!!values[key];box.onchange=()=>{const next=JSON.parse(Cockdex.configureNotifications(JSON.stringify({[key]:box.checked})));if(next.error){box.checked=!box.checked;show(next.error)}else{if(['enabled','background'].includes(key)&&box.checked&&next.enabled&&!next.permission)Cockdex.requestNotificationPermission();window.refreshPhoneNotificationSettings();setTimeout(window.refreshPhoneNotificationSettings,300);setTimeout(window.refreshPhoneNotificationSettings,1500)}};l.append(box,el('span',label));wrap.append(l)}
  wrap.append(el('p','Chế độ nền hiện một thông báo thường trực có nút tắt. Android có thể trì hoãn khi tiết kiệm pin; sau khi buộc dừng hoặc khởi động lại điện thoại, mở Cockdex để kết nối lại.'));const status=el('p');status.id='phoneNotificationStatus';status.setAttribute('role','status');wrap.prepend(status);
  const system=el('button','Cài đặt thông báo Android');system.onclick=()=>Cockdex.openNotificationSettings();wrap.append(system);const updates=el('div');updates.id='settingsUpdates';if(hasUpdate)nav.after(updates);else sheet.append(updates);sheet.scrollTop=0;drawUpdates();window.refreshPhoneNotificationSettings()}

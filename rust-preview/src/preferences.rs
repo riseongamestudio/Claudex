@@ -246,8 +246,8 @@ pub fn Settings(
     }
     }
 }
-#[derive(Clone, PartialEq)]
-struct RecoveryEntry {
+#[derive(Clone, PartialEq, Serialize)]
+pub(crate) struct RecoveryEntry {
     thread: String,
     at: String,
     state: String,
@@ -256,7 +256,7 @@ struct RecoveryEntry {
 
 // Opening Settings must never run Watchdog::initialize: it converts interrupted
 // submissions to uncertain and would race a live dispatch.
-fn recovery_entries() -> rusqlite::Result<Vec<RecoveryEntry>> {
+pub(crate) fn recovery_entries() -> rusqlite::Result<Vec<RecoveryEntry>> {
     let file = relay::base().map_err(|_| rusqlite::Error::InvalidPath("recovery".into()))?
         .join("rust-preview/recovery.sqlite");
     if matches!(file.try_exists(), Ok(false)) { return Ok(Vec::new()); }
