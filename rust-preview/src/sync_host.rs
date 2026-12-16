@@ -154,8 +154,14 @@ pub fn dispatch(v: &Value) -> Res<Value> {
             let count = v["limit"].as_u64().unwrap_or(40).clamp(1, 500) as usize;
             let before = v["before"].as_u64();
             let after = v["after"].as_u64();
+            let mut progress = None;
             let (rows, more) = if let Some(pos) = after {
                 history::after_page(&chat.path, count, pos)?
+            } else if before.is_none() && v["progressive"] == true && !query.trim().is_empty() {
+                let (rows, more, percent) =
+                    history::search_slice(&chat.path, query, count, Duration::from_millis(350))?;
+                progress = percent;
+                (rows, more)
             } else {
                 history::before_page(&chat.path, query, count, before)?
             };
@@ -182,7 +188,7 @@ pub fn dispatch(v: &Value) -> Res<Value> {
                 out.push(json!({"pos":m.pos,"who":m.who,"peer":peer,"at":m.at,"text":text,"files":m.filenames,"images":m.images,"tool":m.tool.as_ref().map(|t|t.kind)}));
             }
             if after.is_none(){out.reverse();}
-            Ok(json!({"thread":id,"messages":out,"more":more||truncated}))
+            Ok(json!({"thread":id,"messages":out,"more":progress.is_none() && (more||truncated),"progress":progress}))
         }
         "state" => {
             let state = relay::read(id, false)?;

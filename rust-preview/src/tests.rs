@@ -83,11 +83,21 @@ fn cancellation_reuses_complete_prefix() {
     f.write_all(b"\n").unwrap();
     f.write_all(entry("assistant", "Đường mới").as_bytes())
         .unwrap();
+    f.write_all(&filler).unwrap();
+    f.write_all(b"\n").unwrap();
+    f.write_all(entry("user", "Cuối").as_bytes()).unwrap();
     let result = progressive(&path, "duong", 60, None, |_, batch| {
         assert_eq!(batch.len(), 1);
         false
     });
     assert!(result.is_err());
+    let (preview, more, progress) =
+        search_slice(&path, "duong", 60, std::time::Duration::ZERO).unwrap();
+    assert!(!more && progress.is_some());
+    assert_eq!(preview.len(), 2);
+    let (last, _, progress) = search_slice(&path, "cuoi", 60, std::time::Duration::ZERO).unwrap();
+    assert_eq!(progress, None);
+    assert_eq!(last.len(), 1);
     let rows = messages(&path, "duong", 60).unwrap().0;
     assert_eq!(rows.len(), 2);
     assert!(rows[0].pos < rows[1].pos);

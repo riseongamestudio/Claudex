@@ -131,7 +131,7 @@ function rpc(body){
  if(body.action==='pair'||body.action==='forget')resetRoute();
  const epoch=routeEpoch;
  return new Promise(resolve=>{
-  const id=++seq,timeout=setTimeout(()=>{pending.delete(id);resolve({error:'Kết nối quá hạn. Đang kiểm tra biên nhận.',timeout:true})},30000);
+  const id=++seq,timeout=setTimeout(()=>{pending.delete(id);resolve({error:body.action==='history'?'Đọc lịch sử quá hạn. Đang kết nối lại…':'Kết nối quá hạn. Đang kiểm tra biên nhận.',timeout:true})},30000);
   pending.set(id,r=>{clearTimeout(timeout);if(r&&typeof r==='object')recordRoute(r,id,epoch);resolve(r)});
   try{Cockdex.request(id,JSON.stringify(body))}
   catch(e){clearTimeout(timeout);pending.delete(id);resolve({error:'Không gọi được kết nối trên điện thoại.',notDispatched:true})}
@@ -255,18 +255,18 @@ function drawMessage(m,thread,agent){
  return a
 }
 let savedChat=null,results=null,newer=false,loadingNewer=false;
-function savePage(){return {thread:selected.id,top:stream.scrollTop,stamp,more,nodes:[...stream.childNodes]}}
+function savePage(){return {scanning:!!stream.dataset.scanning,thread:selected.id,top:stream.scrollTop,stamp,more,nodes:[...stream.childNodes]}}
 function restoreResults(){
  if(!results)return;
  version++;stream.replaceChildren(...results.nodes);stamp=results.stamp;more=results.more;
- stream.scrollTop=results.top;query.readOnly=false;results=null;newer=false;show();jumpState()
+ stream.scrollTop=results.top;query.readOnly=false;const resume=results.scanning;results=null;newer=false;show();jumpState();if(resume)refresh()
 }
 async function contextPage(m,thread){
  if(results||thread!==selected?.id||!query.value)return;
  const gen=++version;clearTimeout(timer);timer=null;query.blur();show('Đang mở vị trí…');
  const [prev,next]=await Promise.all(['before','after'].map(k=>rpc({action:'history',thread,limit:20,query:'',[k]:m.pos})));
  if(gen!==version||thread!==selected?.id)return;
- if(prev.error||next.error)return show(prev.error||next.error);
+ if(prev.error||next.error){show(prev.error||next.error);if(stream.dataset.scanning)refresh();return}
  results=savePage();query.readOnly=true;stream.replaceChildren();more=prev.more;newer=next.more;
  for(const row of prev.messages)stream.append(itemNode(row,thread));
  const hit=itemNode(m,thread);hit.classList.add('located');stream.append(hit);
@@ -313,19 +313,20 @@ async function older(){
  }finally{loadingOlder=false}
 }
 function renderPage(r,thread,q){
- const signature=JSON.stringify([thread,q,r.messages,r.more]);if(signature===stamp)return;
+ const signature=JSON.stringify([thread,q,r.messages,r.more,r.progress!=null]);if(signature===stamp)return;
+ if(r.progress!=null)stream.dataset.scanning='1';else delete stream.dataset.scanning;
  const near=stream.scrollHeight-stream.scrollTop-stream.clientHeight<60;
  const last=edge(false),at=last?.dataset.pos;
  const overlap=at==null?-1:r.messages.findIndex(m=>String(m.pos)===at);
- if(stamp&&overlap>=0){
+ if(!q&&stamp&&overlap>=0){
   for(const m of r.messages.slice(overlap+1))stream.append(itemNode(m,thread));
   if(near)stream.scrollTop=stream.scrollHeight;
  }else{
-  if(stamp&&at!=null&&!near&&r.messages.length&&r.messages[0].pos>Number(at)){
+  if(!q&&stamp&&at!=null&&!near&&r.messages.length&&r.messages[0].pos>Number(at)){
    jump.hidden=false;jump.dataset.gap='true';return
   }
   more=!!r.more;stream.replaceChildren();
-  if(!r.messages.length)stream.append(el('p',q?'Không có kết quả':'Chưa có tin nhắn'));
+  if(!r.messages.length && r.progress==null)stream.append(el('p',q?'Không có kết quả':'Chưa có tin nhắn'));
   for(const m of r.messages)stream.append(itemNode(m,thread));
   stream.scrollTop=stream.scrollHeight;
  }
@@ -333,9 +334,15 @@ function renderPage(r,thread,q){
 }
 async function refresh(){const gen=version,thread=selected?.id;if(!setup.hidden||working)return;const lane=thread||'list';if(flight.get(lane)===gen)return;flight.set(lane,gen);
  try{if(!thread){const r=await rpc({action:'list'});if(gen!==version||selected)return;connectionState('history',r.error);if(r.error)return;all=r.chats||[];drawList();if(pendingNotice)window.openNoticeThread(pendingNotice);return}
- const q=query.value,history=rpc({action:'history',thread,limit,query:q});
+ const q=query.value,history=rpc({action:'history',thread,limit,query:q,progressive:!!q.trim()});
  if(query.hidden&&stateFlight!==gen){stateFlight=gen;rpc({action:'state',thread}).then(r=>{if(stateFlight===gen)stateFlight=null;if(gen!==version||thread!==selected?.id||working)return;connectionState('state',r.error);if(r.error){state=null}else{state=r;if(r.pending&&!uncertain.has(thread))uncertain.set(thread,{operation:r.pending,thread})}buttons()});}
- const r=await history;if(gen!==version||thread!==selected?.id||q!==query.value)return;connectionState('history',r.error);if(!r.error)renderPage(r,thread,q);
+ const r=await history;if(gen!==version||thread!==selected?.id||q!==query.value)return;connectionState('history',r.error);if(r.error){if(q)show();return}
+ renderPage(r,thread,q);
+ if(q&&r.progress!=null){
+  show('Đang tìm… '+r.progress+'%');
+  clearTimeout(timer);
+  timer=setTimeout(()=>{timer=null;if(version===gen&&selected?.id===thread&&query.value===q&&!results&&!document.hidden)refresh()},80)
+ }else if(q&&notice.textContent.startsWith('Đang tìm…'))show();
  }finally{if(flight.get(lane)===gen)flight.delete(lane)}}
 async function reconcile(thread,known){const row=uncertain.get(thread);if(!row||row.checking)return;row.checking=true;
  try{const r=known||await rpc({action:'receipt',thread,operation:row.operation});if(r.receipt==='rejected'){Cockdex.resolveOperation(row.operation,false);uncertain.delete(thread);if(selected?.id===thread)show(r.error||'Codex đã từ chối thao tác.')}else if(r.receipt==='accepted'||r.receipt==='inspected'){const same=(row.action==='send'||row.action==='compact')&&!!row.text&&Cockdex.draft(thread)===row.text;if(r.receipt==='accepted'){
@@ -715,9 +722,9 @@ find.onclick=()=>{
  if(savedChat?.thread===selected.id){
   stream.replaceChildren(...savedChat.nodes);stamp=savedChat.stamp;more=savedChat.more;stream.scrollTop=savedChat.top
  }else stamp='';
- savedChat=null;show();jumpState();refresh()
+ savedChat=null;delete stream.dataset.scanning;show();jumpState();refresh()
 };
-query.oninput=()=>{version++;clearTimeout(timer);timer=null;if(!selected)return drawList();more=false;show('Đang tìm…');timer=setTimeout(async()=>{timer=null;stamp='';const v=version;await refresh();if(v===version&&notice.textContent==='Đang tìm…')show()},200)};
+query.oninput=()=>{version++;clearTimeout(timer);timer=null;if(!selected)return drawList();more=false;stream.replaceChildren();show('Đang tìm…');timer=setTimeout(async()=>{timer=null;stamp='';const v=version;await refresh();if(v===version&&notice.textContent==='Đang tìm…')show()},200)};
 jump.onclick=()=>{if(results){restoreResults();find.click();stream.scrollTop=stream.scrollHeight;return}if(jump.dataset.gap){stamp='';refresh()}else stream.scrollTop=stream.scrollHeight};
 // Keep the last message in view when the IME, attachments or controls resize the composer.
 let lastHeight=stream.clientHeight;
@@ -765,7 +772,7 @@ let readAgain=false;
 async function syncVisible(wake=false){
  if(document.hidden||!setup.hidden||working)return;
  if(reading){if(wake)readAgain=true;return}
- if(!query.hidden&&(!selected||results||timer||!query.value||!faults.has('history')))return;
+ if(!query.hidden&&(!selected||results||timer||!query.value||(!stream.dataset.scanning&&!faults.has('history'))))return;
  reading=true;
  try{
   if(selected&&uncertain.has(selected.id))await reconcile(selected.id);

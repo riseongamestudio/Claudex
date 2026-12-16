@@ -29,6 +29,15 @@ pub struct Msg {
     pub tool: Option<crate::activity::Tool>,
 }
 pub fn fold(s: &str) -> String {
+    if s.is_ascii() {
+        let mut out = String::with_capacity(s.len());
+        for word in s.split(|c: char| c.is_whitespace()).filter(|word| !word.is_empty()) {
+            if !out.is_empty() { out.push(' '); }
+            out.push_str(word);
+        }
+        out.make_ascii_lowercase();
+        return out;
+    }
     let mut out = String::with_capacity(s.len());
     let mut space = false;
     for ch in s.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase) {
@@ -451,6 +460,29 @@ pub fn context_page(path: &Path, pos: u64, radius: usize) -> Res<(Vec<Arc<Msg>>,
 /// The exclusive byte offset remains stable when the JSONL grows between pages.
 pub fn before_page(path:&Path, q:&str, limit:usize, before:Option<u64>) -> Res<(Vec<Arc<Msg>>,bool)> {
     page(path, q, limit, None, before, None, None, |_,_| true)
+}
+/// Give remote searches a turn boundary. A cancelled scan has already
+/// committed complete records to the shared index. No client cursor can
+/// cause us to skip unindexed rows.
+pub fn search_slice(
+    path: &Path,
+    q: &str,
+    limit: usize,
+    budget: std::time::Duration,
+) -> Res<(Vec<Arc<Msg>>, bool, Option<u64>)> {
+    let start = std::time::Instant::now();
+    let mut partial = None;
+    let result = progressive(path, q, limit, None, |percent, rows| {
+        if start.elapsed() < budget {
+            return true;
+        }
+        partial = Some((rows, false, Some(percent)));
+        false
+    });
+    match partial {
+        Some(preview) => Ok(preview),
+        None => result.map(|(rows, more)| (rows, more, None)),
+    }
 }
 pub fn after_page(path:&Path, limit:usize, after:u64) -> Res<(Vec<Arc<Msg>>,bool)> {
     page(path, "", limit, None, None, Some(after), None, |_,_| true)
