@@ -1,6 +1,8 @@
 # Cockdex Rust Preview · Windows, macOS và Android
 
-[Bản thử nghiệm 0.2.7](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.7) dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trên macOS, Tokio và SQLite. Windows chạy từ thư mục giải nén. Chỉ bật một bộ tự thử lại cho mỗi phiên và kiểm tra thiết lập relay trước khi chuyển hẳn. APK phát hành dùng cùng ID với bản ổn định và cần ghép nối lại. Bản debug có ID riêng. Cần relay Cockdex đang chạy để điều khiển chat. Khi mất relay, lịch sử trên máy vẫn đọc được.
+[Máy tính 0.2.8](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.8) · [Android 0.2.7](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.7)
+
+Cockdex dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trên macOS, Tokio và SQLite. Windows chạy từ thư mục giải nén. Chỉ bật một bộ tự thử lại cho mỗi phiên và kiểm tra thiết lập relay trước khi chuyển hẳn. APK phát hành dùng cùng ID với bản ổn định và cần ghép nối lại. Bản debug có ID riêng. Cần relay Cockdex đang chạy để điều khiển chat. Khi mất relay, lịch sử trên máy vẫn đọc được.
 
 ## Dùng thử
 

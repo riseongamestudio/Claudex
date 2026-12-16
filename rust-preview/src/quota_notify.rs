@@ -191,6 +191,10 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
     let route = match st["status"]["type"].as_str() {
         Some("active") => "turn/steer",
         Some("idle" | "notLoaded") => "turn/start",
+        // A loaded thread can remain in systemError until turn/start.
+        // Legacy hosts reject that state before dispatch. Leave the notice
+        // pending there instead of reserving a permanently uncertain UUID.
+        Some("systemError") if f["quota_goal_usage_limited"] == true => "turn/start",
         _ => return Ok(status("waiting_desktop")),
     };
     // Explicit local opt-in pins one existing goal to one configured thread.
