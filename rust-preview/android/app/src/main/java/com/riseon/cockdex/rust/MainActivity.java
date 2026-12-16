@@ -23,7 +23,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
  static native void initRemote(android.content.Context context);
  static native void networkChanged();
  private Gallery gallery;
- private WebView view;
+ private volatile ChatWebView view;
  private ValueCallback<Uri[]> chooser;
  private String pendingQrPayload="";
  private MobileNotifications notifications;
@@ -81,6 +81,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   runOnUiThread(()->{if(!isDestroyed()&&view!=null)view.evaluateJavascript("window.receive("+seq+","+JSONObject.quote(response)+")",null);});
  }
  public final class Local {
+  @JavascriptInterface public void editorFocus(String token){ChatWebView current=view;if(current!=null)current.editor(token);}
   @JavascriptInterface public void checkUpdate(){
    if(updates!=null)updates.check();
   }
@@ -144,7 +145,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   restore();
   notifications=MobileNotifications.get(this);
   updates=AppUpdate.get(this);
-  view=new WebView(this);
+  view=new ChatWebView(this);
   gallery=new Gallery(this,new Gallery.Callback(){
     public void emit(String json){if(view!=null)view.evaluateJavascript("window.CockdexGallery&&window.CockdexGallery.receive("+json+")",null);}
     public void files(Uri[] uris){ValueCallback<Uri[]> cb=chooser;chooser=null;if(cb!=null)cb.onReceiveValue(uris);}

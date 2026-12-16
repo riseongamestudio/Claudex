@@ -22,6 +22,8 @@ Mở mục ghép nối trên máy tính, chọn giao diện mạng riêng và b�
 
 LAN sử dụng Noise với khóa ghép riêng. Chế độ Internet tùy chọn sử dụng [PeerLink](https://github.com/riseongamestudio/PeerLink) qua Iroh và định danh riêng cho Cockdex. Bật chế độ này trên máy tính và dùng địa chỉ `auto` trên điện thoại. Dịch vụ tìm đường và chuyển tiếp công cộng có thể thấy địa chỉ mạng và định danh kết nối. Tốc độ thực tế thay đổi theo đường truyền. Không cần VPN hệ thống.
 
+Trên Android, có thể dán ảnh vào ô soạn bằng bàn phím hỗ trợ gửi nội dung ảnh. PNG, JPEG, WebP và GIF tối đa 32 MiB mỗi ảnh qua bàn phím. Với ảnh lớn hơn hãy chọn từ thư viện. Bấm ảnh để xem, bấm × để gỡ. Ảnh chỉ được gửi khi bấm nút gửi.
+
 ### Relay macOS
 
 Trong Cài đặt, chọn **Mở Codex kèm relay** khi Codex đã thoát. Cockdex kiểm tra chữ ký ứng dụng và chương trình Codex đi kèm trong thư mục Applications, sau đó đề nghị macOS mở ứng dụng ở nền. Đường dẫn relay chỉ áp dụng cho lần mở này. Khởi động Codex trực tiếp từ Finder sẽ dùng cấu hình thông thường. Nút này không thoát Codex, không đặt biến môi trường toàn máy và không lưu thông tin tài khoản.
