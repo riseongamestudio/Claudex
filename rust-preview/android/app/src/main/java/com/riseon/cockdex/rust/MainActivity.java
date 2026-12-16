@@ -230,6 +230,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   });
   view.addJavascriptInterface(new Local(),"Cockdex");
   setContentView(view);
+  if(android.os.Build.VERSION.SDK_INT>=33)registerSystemBack();
   try(java.io.InputStream in=getAssets().open("index.html")){
    java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
    byte[] buf=new byte[8192];int n;
@@ -290,6 +291,21 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   if(gallery!=null)gallery.permissionResult(code,permissions,grants);
   if(code==72&&resumed){BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
  }
- @Override public void onBackPressed(){view.evaluateJavascript("window.goBack&&window.goBack()",res->{if(!"true".equals(res))finish();});}
+ // A missing JS result during WebView restore is not an instruction to exit.
+ private boolean backPending;
+ private void navigateBack(){
+  if(view==null||backPending||isFinishing()||isDestroyed())return;
+  backPending=true;
+  view.evaluateJavascript("typeof window.goBack==='function' ? window.goBack() : null",result->{
+   backPending=false;
+   if("false".equals(result)&&!isFinishing()&&!isDestroyed())finish();
+  });
+ }
+ @Override public void onBackPressed(){navigateBack();}
+ @android.annotation.TargetApi(33)
+ private void registerSystemBack(){
+  getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+   android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::navigateBack);
+ }
  @Override protected void onDestroy(){synchronized(this){pairingRequest=0;}resumed=false;if(updateDialog!=null){updateDialog.setOnDismissListener(null);updateDialog.dismiss();updateDialog=null;}if(updates!=null)updates.detach(this);if(gallery!=null)gallery.close();if(notifications!=null)notifications.close(this);NetworkChanges.stop(this);if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();if(view!=null){view.removeJavascriptInterface("Cockdex");view.destroy();view=null;}super.onDestroy();}
 }

@@ -18,7 +18,7 @@
  <provider android:name=".NoticeSounds" android:authorities="com.riseon.cockdex.rust.sounds" android:exported="true" android:grantUriPermissions="true"/>
  <activity android:name=".QrScannerActivity" android:exported="false" android:screenOrientation="portrait"/>
  <service android:name=".BackgroundNotifications" android:exported="false" android:foregroundServiceType="remoteMessaging"/>
- <activity android:name=".MainActivity" android:exported="true" android:supportsPictureInPicture="true" android:resizeableActivity="true" android:windowSoftInputMode="adjustResize" android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout">
+ <activity android:name=".MainActivity" android:enableOnBackInvokedCallback="true" android:exported="true" android:supportsPictureInPicture="true" android:resizeableActivity="true" android:windowSoftInputMode="adjustResize" android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout">
  <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
  </activity>
  </application>
