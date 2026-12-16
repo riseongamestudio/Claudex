@@ -74,3 +74,9 @@ Trang đầu có thể ít hơn 60 tin nếu 16 MiB cuối chứa nhiều dữ l
 ## Giấy phép
 
 [MIT](../LICENSE) cho mã nguồn Cockdex. Thư viện phụ thuộc giữ giấy phép riêng.
+
+## Relay Rust đi kèm
+
+Gói Windows chứa `desktop-relay/CodexDesktopRelay.exe`, macOS chứa helper trong `Contents/Helpers`.
+Giải nén không thay đổi cấu hình Codex hay tự giành quyền điều khiển từ một relay khác.
+Dùng `--relay-status` để kiểm tra kết nối hiện hành. Xem [cơ chế kiểm tra và kích hoạt](https://github.com/riseongamestudio/Cockdex/blob/main/rust-preview/relay-host/README.md).

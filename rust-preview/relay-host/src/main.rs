@@ -1,0 +1,366 @@
+#[cfg(windows)]
+mod compat;
+mod controls;
+mod http;
+mod messages;
+mod questions;
+mod registry;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{self, BufRead, Read, Write},
+    process::{ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+use uuid::Uuid;
+const MAX: usize = 8 * 1024 * 1024;
+type Reply = Result<Value, String>;
+struct Host {
+    epoch: String,
+    prefix: String,
+    input: Mutex<Option<ChildStdin>>,
+    usage: Mutex<HashMap<String, Value>>,
+    pending: Mutex<HashMap<String, mpsc::SyncSender<Reply>>>,
+    questions: Mutex<questions::Questions>,
+    ready: AtomicBool,
+    operations: std::path::PathBuf,
+    writes: Mutex<()>,
+}
+impl Host {
+    fn send(&self, frame: Value) -> Result<(), String> {
+        let mut bytes = serde_json::to_vec(&frame).map_err(|_| "invalid")?;
+        if bytes.len() >= MAX {
+            return Err("frame_limit".into());
+        }
+        bytes.push(b'\n');
+        let mut lock = self.input.lock().unwrap();
+        let lock = lock.as_mut().ok_or("closed")?;
+        lock.write_all(&bytes)
+            .and_then(|_| lock.flush())
+            .map_err(|_| "uncertain".into())
+    }
+    fn call(&self, method: &str, params: Value) -> Reply {
+        if !self.ready.load(Ordering::Acquire) {
+            return Err("unavailable".into());
+        }
+        let id = format!("{}{}", self.prefix, Uuid::new_v4());
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.pending.lock().unwrap().insert(id.clone(), tx);
+        let result = self
+            .send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .and_then(|_| {
+                rx.recv_timeout(Duration::from_secs(5))
+                    .unwrap_or_else(|_| Err("uncertain".into()))
+            });
+        self.pending.lock().unwrap().remove(&id);
+        result
+    }
+    fn inbound(&self, v: &Value) -> bool {
+        if v.get("method").is_none()
+            && let Some(id) = v["id"].as_str().filter(|id| id.starts_with(&self.prefix))
+        {
+            if let Some(tx) = self.pending.lock().unwrap().remove(id) {
+                let answer = if v["error"].is_object() {
+                    Err("native_rejected".into())
+                } else {
+                    v.get("result").cloned().ok_or_else(|| "uncertain".into())
+                };
+                let _ = tx.send(answer);
+            }
+            return false;
+        }
+        if v["method"] == "thread/tokenUsage/updated"
+            && let Some(id) = v["params"]["threadId"].as_str()
+        {
+            let usage = &v["params"]["tokenUsage"];
+            if usage.is_object() && id.len() <= 128 && usage.to_string().len() <= 4096 {
+                let mut cache = self.usage.lock().unwrap();
+                if cache.len() >= 4096 && !cache.contains_key(id) {
+                    cache.clear()
+                }
+                cache.insert(id.to_owned(),json!({"last":usage["last"],"total":usage["total"],"model_context_window":usage["modelContextWindow"],"turn_id":v["params"]["turnId"],"source":"native_notification"}));
+            }
+        }
+        self.questions.lock().unwrap().observe(v);
+        true
+    }
+    fn api(&self, path: &str, body: Option<Value>) -> Reply {
+        let alive = self.ready.load(Ordering::Acquire);
+        let Some(b) = body else {
+            return match path {
+                "/v1/status" => Ok(
+                    json!({"epoch":self.epoch,"alive":alive,"transport":"desktop-relay","human_messages":alive,"image_input":alive,"native_interrupt":alive,"native_chat_controls":alive,"async_questions":alive,"supports_lossless_async_questions":alive}),
+                ),
+                "/v1/pending" => {
+                    let mut v = self.questions.lock().unwrap().snapshot(None);
+                    v["epoch"] = json!(self.epoch);
+                    v["alive"] = json!(alive);
+                    v["async_questions"] = json!(alive);
+                    v["supports_lossless_async_questions"] = json!(alive);
+                    if let Some(rows) = v["pending"].as_array_mut() {
+                        for row in rows {
+                            row["epoch"] = json!(self.epoch)
+                        }
+                    }
+                    Ok(v)
+                }
+                _ => Err("unknown_path".into()),
+            };
+        };
+        if !alive || b["epoch"] != self.epoch {
+            return Err("owner_changed".into());
+        }
+        let id = if path == "/v1/question/respond" {
+            &b["request"]["thread_id"]
+        } else {
+            &b["thread_id"]
+        };
+        Uuid::parse_str(id.as_str().ok_or("invalid_thread")?).map_err(|_| "invalid_thread")?;
+        let call = |m: &str, p: Value| self.call(m, p);
+        let read = matches!(path, "/v1/chat-controls/read" | "/v1/chat-controls/models");
+        let _serial = if read {
+            None
+        } else {
+            Some(self.writes.try_lock().map_err(|_| "busy")?)
+        };
+        if matches!(
+            path,
+            "/v1/message" | "/v1/interrupt" | "/v1/chat-controls/action"
+        ) {
+            let op = Uuid::parse_str(b["operation_id"].as_str().ok_or("invalid_id")?)
+                .map_err(|_| "invalid_id")?;
+            // Never retain tokens or message bodies. The unique insert must
+            // commit before any operation can reach the child, even after relaunch.
+            let db = rusqlite::Connection::open(&self.operations).map_err(|_| "ledger")?;
+            db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS submitted (id TEXT PRIMARY KEY, created INTEGER DEFAULT (unixepoch()))").map_err(|_|"ledger")?;
+            db.execute("INSERT INTO submitted (id) VALUES (?1)", [op.to_string()])
+                .map_err(|_| "duplicate_or_unavailable")?;
+        }
+        let mut r = match path {
+            "/v1/chat-controls/read" | "/v1/chat-controls/models" | "/v1/chat-controls/action" => {
+                controls::handle(path, &b, &call)
+            }
+            "/v1/message" | "/v1/interrupt" => messages::handle(path, &b, &call),
+            "/v1/respond" => {
+                let frame = std::cell::RefCell::new(None);
+                let result = self.questions.lock().unwrap().respond(path, &b, &|v| {
+                    frame.replace(Some(v));
+                    Ok(())
+                })?;
+                self.send(frame.into_inner().ok_or("missing answer")?)?;
+                Ok(result)
+            }
+            "/v1/question/respond" => questions::respond_async(&b, &call),
+            _ => Err("unknown_path".into()),
+        }?;
+        if !r.is_object() {
+            return Err("uncertain".into());
+        }
+        r["epoch"] = json!(self.epoch);
+        r["thread_id"] = id.clone();
+        if path == "/v1/chat-controls/read"
+            && let Some(usage) = self.usage.lock().unwrap().get(id.as_str().unwrap())
+        {
+            r["observed"]["token_usage"] = usage.clone();
+        }
+        if b.get("operation_id").is_some() {
+            r["operation_id"] = b["operation_id"].clone()
+        }
+        Ok(r)
+    }
+}
+// Forward complete original records, including malformed and oversized Desktop records.
+// Never interleave a native action inside a long Desktop line.
+fn pump(reader: impl Read, host: &Host, from_engine: bool) -> io::Result<()> {
+    let mut reader = io::BufReader::with_capacity(65536, reader);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if reader
+            .by_ref()
+            .take((MAX + 1) as u64)
+            .read_until(b'\n', &mut buf)?
+            == 0
+        {
+            return Ok(());
+        }
+        let frame = if buf.len() <= MAX {
+            serde_json::from_slice::<Value>(&buf).ok()
+        } else {
+            None
+        };
+        // Responses to private calls are never part of the Desktop stream,
+        // including a late response too large for our bounded JSON parser.
+        if from_engine && frame.is_none() && buf.starts_with(b"{") {
+            let prefix = &buf[..buf.len().min(512)];
+            let mut compact = prefix
+                .iter()
+                .copied()
+                .filter(|c| !c.is_ascii_whitespace())
+                .collect::<Vec<_>>();
+            for key in [
+                br#"{"id":""#.as_slice(),
+                br#"{"jsonrpc":"2.0","id":""#.as_slice(),
+            ] {
+                if let Some(id) = compact
+                    .strip_prefix(key)
+                    .and_then(|s| s.split(|b| *b == b'"').next())
+                    .and_then(|s| std::str::from_utf8(s).ok())
+                    .filter(|s| s.starts_with(&host.prefix))
+                {
+                    if let Some(tx) = host.pending.lock().unwrap().remove(id) {
+                        let _ = tx.send(Err("uncertain".into()));
+                    }
+                    if !buf.ends_with(b"\n") {
+                        reader.skip_until(b'\n')?;
+                    }
+                    compact.clear();
+                    break;
+                }
+            }
+            if compact.is_empty() {
+                continue;
+            }
+        }
+        let mut tail = |out: &mut dyn Write| -> io::Result<()> {
+            out.write_all(&buf)?;
+            while !buf.ends_with(b"\n") {
+                buf.clear();
+                if reader.by_ref().take(65536).read_until(b'\n', &mut buf)? == 0 {
+                    break;
+                }
+                out.write_all(&buf)?;
+            }
+            out.flush()
+        };
+        if from_engine {
+            if frame.as_ref().is_some_and(|v| !host.inbound(v)) {
+                continue;
+            }
+            tail(&mut io::stdout().lock())?;
+        } else {
+            let mut qs = host.questions.lock().unwrap();
+            if let Some(v) = &frame {
+                if !qs.allow_desktop(v) {
+                    continue;
+                }
+                qs.desktop(v)
+            }
+            drop(qs);
+            let mut input = host.input.lock().unwrap();
+            tail(input.as_mut().ok_or_else(|| io::Error::other("closed"))?)?;
+            if frame.as_ref().is_some_and(|v| v["method"] == "initialized") {
+                host.ready.store(true, Ordering::Release)
+            }
+        }
+    }
+}
+fn run() -> io::Result<i32> {
+    #[cfg(all(windows, feature = "fixture"))]
+    if let Some(dir) = std::env::args_os()
+        .nth(1)
+        .filter(|_| std::env::args_os().nth(2).as_deref() == Some("--fingerprint".as_ref()))
+    {
+        println!("{}", compat::inspect(std::path::Path::new(&dir))?);
+        return Ok(0);
+    }
+    #[cfg(all(windows, feature = "fixture"))]
+    if let Some(path) = std::env::args_os()
+        .nth(1)
+        .filter(|_| std::env::args_os().nth(2).as_deref() == Some("--verify-engine".as_ref()))
+    {
+        let engine = std::path::Path::new(&path);
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        io::copy(&mut std::fs::File::open(engine)?, &mut hash)?;
+        compat::verify(engine, &format!("{:x}", hash.finalize()))?;
+        println!("schema, initialize, loaded list, sandbox readiness, SHA256 PASS");
+        return Ok(0);
+    }
+    let plan = registry::launch()?;
+    let mut cmd = Command::new(&plan.engine);
+    cmd.args(&plan.args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    if plan.registry.is_none() {
+        return Ok(cmd.status()?.code().unwrap_or(1));
+    }
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let host = Arc::new(Host {
+        epoch: Uuid::new_v4().to_string(),
+        prefix: format!("cockdex-{}-", Uuid::new_v4()),
+        input: Mutex::new(child.stdin.take()),
+        usage: Mutex::default(),
+        pending: Mutex::default(),
+        questions: Mutex::default(),
+        ready: AtomicBool::new(false),
+        operations: plan
+            .registry
+            .as_ref()
+            .unwrap()
+            .with_extension("rust-ops.sqlite"),
+        writes: Mutex::new(()),
+    });
+    let guard = http::listen(host.clone(), plan.registry.clone().unwrap(), child.id()).ok();
+    let output = child.stdout.take().unwrap();
+    let (end, rx) = mpsc::channel();
+    let h = host.clone();
+    let tx = end.clone();
+    let writer = thread::spawn(move || {
+        let _ = pump(output, &h, true);
+        let _ = tx.send(());
+    });
+    let h = host.clone();
+    thread::spawn(move || {
+        let _ = pump(io::stdin().lock(), &h, false);
+        let _ = end.send(());
+    });
+    loop {
+        if let Some(code) = child.try_wait()? {
+            host.ready.store(false, Ordering::Release);
+            drop(guard);
+            for _ in 0..50 {
+                if writer.is_finished() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10))
+            }
+            return Ok(code.code().unwrap_or(1));
+        }
+        if rx.recv_timeout(Duration::from_millis(150)).is_ok() || !plan.alive() {
+            host.ready.store(false, Ordering::Release);
+            drop(guard);
+            // Close the owned engine stdin, allowing normal app-server teardown.
+            if let Ok(mut input) = host.input.try_lock() {
+                input.take();
+            }
+            for _ in 0..100 {
+                if let Some(code) = child.try_wait()? {
+                    return Ok(code.code().unwrap_or(1));
+                }
+                thread::sleep(Duration::from_millis(50))
+            }
+            // Only the exact child we spawned, after the owning transport closed.
+            child.kill()?;
+            return Ok(child.wait()?.code().unwrap_or(1));
+        }
+    }
+}
+fn main() {
+    match run() {
+        Ok(code) => std::process::exit(code),
+        Err(_) => {
+            eprintln!("Cockdex relay could not start its reviewed Desktop engine");
+            std::process::exit(1)
+        }
+    }
+}

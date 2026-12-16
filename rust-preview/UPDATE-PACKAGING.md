@@ -36,7 +36,7 @@ platforms are simply unavailable in that release. Add macOS assets via e.g.
 
 Windows packaging contains no embedded package-version receipt: this tool checks
 the Cargo source version and byte-compares the ZIP's PE to the explicitly supplied
-release executable. It cannot prove that executable was compiled from current
+release executable and its companion `cockdex-desktop-relay.exe` from the same target directory. It cannot prove that executable was compiled from current
 Cargo source; keep the release build/provenance receipt alongside it. macOS CPU
 and plist identity/version are inspected without extracting/executing the app.
 Android checks compiled package/versionCode/versionName, rejects debuggable and

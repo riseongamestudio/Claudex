@@ -39,12 +39,15 @@ def desktop(path, target, version, windows_exe):
         if len(names) != len(set(names)) or archive.testzip():
             raise ValueError('Corrupt ZIP or duplicate ZIP members')
         if target == 'windows-x64':
-            if set(names) != {'Cockdex.exe', 'LICENSE', 'README.md'}:
+            if set(names) != {'Cockdex.exe', 'desktop-relay/CodexDesktopRelay.exe', 'LICENSE', 'README.md'}:
                 raise ValueError('Windows ZIP differs from package-windows.py layout')
             if windows_exe is None or not windows_exe.is_file():
                 raise ValueError('Windows requires --windows-exe from the matching release build')
             if archive.read('Cockdex.exe') != windows_exe.read_bytes():
                 raise ValueError('Windows ZIP executable does not match --windows-exe')
+            relay=windows_exe.with_name('cockdex-desktop-relay.exe')
+            if not relay.is_file() or archive.read('desktop-relay/CodexDesktopRelay.exe') != relay.read_bytes():
+                raise ValueError('Windows relay does not match the companion release build')
             binary = archive.read('Cockdex.exe')
             pe = int.from_bytes(binary[60:64], 'little') if len(binary) >= 64 else -1
             if (binary[:2] != b'MZ' or pe < 64 or pe + 6 > len(binary)
@@ -59,7 +62,10 @@ def desktop(path, target, version, windows_exe):
                 raise ValueError('macOS bundle identity/version does not match release')
             # Native thin Mach-O headers emitted by the existing macOS packaging script.
             binary = archive.read('Cockdex.app/Contents/MacOS/Cockdex')
+            relay = archive.read('Cockdex.app/Contents/Helpers/CodexDesktopRelay')
             cpu = 0x0100000C if target == 'macos-arm64' else 0x01000007
+            if len(relay) < 8 or relay[:8] != binary[:8]:
+                raise ValueError('macOS relay architecture does not match application')
             if len(binary) < 8 or binary[:4] != b'\xcf\xfa\xed\xfe' or int.from_bytes(binary[4:8], 'little') != cpu:
                 raise ValueError('macOS executable architecture does not match target')
 

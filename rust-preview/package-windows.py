@@ -10,7 +10,9 @@ dist.mkdir(parents=True, exist_ok=True)
 opts = dict(cwd=root, check=True, creationflags=subprocess.CREATE_NO_WINDOW)
 subprocess.run(['cargo','build','--release','--locked','--jobs','2'], **opts)
 subprocess.run([sys.executable,'-B','smoke.py'],env={**os.environ,'COCKDEX_SMOKE_BINARY':str(exe)},**opts)
-files = {'Cockdex.exe':exe,'LICENSE':root.parent/'LICENSE','README.md':root/'README.md'}
+subprocess.run(['cargo','build','--manifest-path','relay-host/Cargo.toml','--release','--locked','--target-dir',str(target),'--jobs','2'], **opts)
+relay=target/'release/cockdex-desktop-relay.exe'
+files = {'desktop-relay/CodexDesktopRelay.exe':relay,'Cockdex.exe':exe,'LICENSE':root.parent/'LICENSE','README.md':root/'README.md'}
 name = 'Cockdex-windows-x64.zip'
 with tempfile.TemporaryDirectory(dir=dist) as stage:
     package = Path(stage) / name
