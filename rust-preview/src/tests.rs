@@ -115,5 +115,20 @@ fn attachment_only_history_is_searchable() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].filenames, ["Ghi chú.txt"]);
     assert!(hits[0].text.is_empty());
+    // Cross the streaming boundary inside an image, then check the original
+    // bytes and the address of the following record after compaction.
+    let first = std::fs::metadata(&path).unwrap().len();
+    let mut writer = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let url = format!("data:image/png;base64,{}", "AQID".repeat(70000));
+    let mut parts = vec![serde_json::json!({"type":"input_image","image_url":url})];
+    parts.push(serde_json::json!({"type":"input_text","text":"Ảnh đẹp"}));
+    let record = serde_json::json!({"type":"response_item","timestamp":"2026-12-16T00:00:00Z","payload":{"type":"message","role":"user","content":parts}});
+    writeln!(writer, "{record}").unwrap();
+    let following = writer.stream_position().unwrap();
+    writer.write_all(entry("assistant", "Sau ảnh").as_bytes()).unwrap();
+    drop(writer);
+    let rows = messages(&path, "anh", 60).unwrap().0;
+    assert_eq!((rows[0].pos, rows[0].images, rows[1].pos), (first, 1, following));
+    assert_eq!(crate::attachments::read_images(path.clone(), first, 0).unwrap(), (vec![url], None));
     std::fs::remove_file(path).unwrap();
 }

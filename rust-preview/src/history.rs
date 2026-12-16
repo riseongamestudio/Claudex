@@ -121,33 +121,62 @@ pub fn context_meter(state: &Value, path: &Path) -> Value {
 fn saved_usage(path: &Path) -> Option<Value> {
     use std::io::Read;
     let mut file = File::open(path).ok()?;
-    let end = file.metadata().ok()?.len();
-    // Never search inside tool output, ignore an unfinished last record and
-    // never fall back across compaction. Usually one 64 KiB read is enough.
-    let mut span = 65536;
-    loop {
-        let start = end.saturating_sub(span);
+    let meta = file.metadata().ok()?;
+    let key = (path.to_owned(), meta.len(), meta.modified().ok()?, meta.created().ok());
+    type Usage = ((PathBuf, u64, SystemTime, Option<SystemTime>), Option<Value>);
+    static RECENT: OnceLock<Mutex<std::collections::VecDeque<Usage>>> = OnceLock::new();
+    let cache = RECENT.get_or_init(Default::default);
+    if let Some((_, value)) = cache.lock().ok()?.iter().find(|(k, _)| k == &key) {
+        return value.clone();
+    }
+    // Walk disjoint blocks from the last newline. Retain only offsets for
+    // records crossing a boundary, never a multi-megabyte inline image.
+    let mut end = meta.len();
+    let mut next = None;
+    let mut bytes = vec![0; 64 * 1024];
+    let mut inspected = 0;
+    let result = 'blocks: loop {
+        if end == 0 || inspected >= 2 * 1024 * 1024 { break None; }
+        let start = end.saturating_sub(bytes.len() as u64);
         file.seek(SeekFrom::Start(start)).ok()?;
-        let mut bytes = vec![0; (end - start) as usize];
-        file.read_exact(&mut bytes).ok()?;
-        let first = if start == 0 { 0 } else {
-            memchr::memchr(b'\n', &bytes).map_or(bytes.len(), |i| i + 1)
-        };
-        for line in bytes[first..].rsplit(|b| *b == b'\n').skip(1) {
-            let head = &line[..line.len().min(256)];
+        let block = &mut bytes[..(end - start) as usize];
+        file.read_exact(block).ok()?;
+        let offsets = memchr::memrchr_iter(b'\n', block).map(|i| start + i as u64 + 1)
+            .chain((start == 0).then_some(0));
+        for pos in offsets {
+            let Some(stop) = next.replace(pos) else { continue };
+            let len = (stop - pos) as usize;
+            // A single giant row must not exhaust the metadata budget.
+            inspected += len.min(65536);
+            let mut prefix = [0; 256];
+            let head = if stop <= end {
+                &block[(pos-start) as usize..(pos-start) as usize + len.min(256)]
+            } else {
+                file.seek(SeekFrom::Start(pos)).ok()?;
+                file.read_exact(&mut prefix[..len.min(256)]).ok()?;
+                &prefix[..len.min(256)]
+            };
             if memchr::memmem::find(head, b"\"compacted\"").is_none()
                 && memchr::memmem::find(head, b"\"token_count\"").is_none()
             { continue; }
-            let item: Value = serde_json::from_slice(line).ok()?;
-            if item["type"] == "compacted" { return None; }
+            if len > 2 * 1024 * 1024 { break 'blocks None; }
+            let mut line = vec![0; len];
+            file.seek(SeekFrom::Start(pos)).ok()?;
+            file.read_exact(&mut line).ok()?;
+            let item: Value = serde_json::from_slice(&line).ok()?;
+            if item["type"] == "compacted" { break 'blocks None; }
             if item["type"] == "event_msg" && item["payload"]["type"] == "token_count" {
                 let info = &item["payload"]["info"];
-                if info.is_object() { return Some(info.clone()); }
+                if info.is_object() { break 'blocks Some(info.clone()); }
             }
         }
-        if start == 0 || span >= 2 * 1024 * 1024 { return None; }
-        span *= 2;
-    }
+        end = start;
+    };
+    let mut entries = cache.lock().ok()?;
+    entries.retain(|(old, _)| old.0 != path);
+    entries.push_front((key, result.clone()));
+    entries.truncate(16);
+    result
 }
 
 pub fn home() -> PathBuf {
@@ -230,24 +259,12 @@ struct Entry {
     timestamp: String,
 }
 pub fn at(path: &Path, pos: u64) -> Res<Msg> {
-    use std::io::Read;
-    let mut f = File::open(path).map_err(|e| e.to_string())?;
-    if pos > 0 {
-        f.seek(SeekFrom::Start(pos - 1))
-            .map_err(|e| e.to_string())?;
-        let mut prev = [0];
-        f.read_exact(&mut prev).map_err(|_| "Vị trí không hợp lệ")?;
-        if prev[0] != b'\n' {
-            return Err("Vị trí không hợp lệ".into());
-        }
-    }
+    let mut reader = crate::rollout_media::reader(path, pos)?;
     let mut line = Vec::new();
-    BufReader::new(f.take(16 * 1024 * 1024))
-        .read_until(b'\n', &mut line)
-        .map_err(|e| e.to_string())?;
+    crate::rollout_media::record(&mut reader, &mut line, None).map_err(|e| e.to_string())?;
     extract(&line, pos).ok_or("Không còn tìm thấy thao tác".into())
 }
-fn extract(line: &[u8], pos: u64) -> Option<Msg> {
+pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
     // Exclude all tool arguments, reasoning, developer/system messages and transport metadata.
     let r: Entry = serde_json::from_slice(line).ok()?;
     let p = &r.payload;
@@ -424,22 +441,9 @@ fn scan_batches(
             consume(offset, std::mem::take(&mut items))?;
             boundary = offset + 8 * 1024 * 1024;
         }
-        buf.clear();
-        let n = reader
-            .by_ref()
-            .take(16 * 1024 * 1024)
-            .read_until(b'\n', &mut buf)
+        let (n, complete) = crate::rollout_media::record(&mut reader, &mut buf, None)
             .map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        if buf.last() != Some(&b'\n') {
-            if offset + n as u64 >= end {
-                break;
-            }
-            offset += n as u64 + reader.skip_until(b'\n').map_err(|e| e.to_string())? as u64;
-            continue;
-        }
+        if !complete { break; }
         // Field order is not part of the JSONL contract. In particular,
         // attachments and long metadata may precede payload.type.
         if !skip.is_match(&buf[..buf.len().min(256)]) && markers.iter().any(|marker| marker.find(&buf).is_some()) {
@@ -447,7 +451,7 @@ fn scan_batches(
                 items.push(row)
             }
         }
-        offset += n as u64;
+        offset += n;
     }
     consume(offset, items)?;
     Ok(offset)
@@ -584,6 +588,39 @@ pub fn search_slice(
 pub fn after_page(path:&Path, limit:usize, after:u64) -> Res<(Vec<Arc<Msg>>,bool)> {
     page(path, "", limit, None, None, Some(after), None, |_,_| true)
 }
+// Read disjoint, line-aligned windows. A single image-heavy row may span
+// many windows. Find its start once and keep enough older rows to scroll.
+fn recent(path: &Path, mut end: u64, limit: usize) -> Res<(Vec<Arc<Msg>>, bool)> {
+    use std::io::Read;
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut scratch = vec![0u8; 128 * 1024];
+    let mut newest = Vec::with_capacity(limit);
+    let mut span = 512 * 1024;
+    loop {
+        let mut start = end.saturating_sub(span);
+        while start > 0 {
+            let left = start.saturating_sub(scratch.len() as u64);
+            let block = &mut scratch[..(start - left) as usize];
+            file.seek(SeekFrom::Start(left)).map_err(|e| e.to_string())?;
+            file.read_exact(block).map_err(|e| e.to_string())?;
+            if let Some(i) = memchr::memrchr(b'\n', block) {
+                start = left + i as u64 + 1;
+                break;
+            }
+            start = left;
+        }
+        let (rows, _) = scan(path, start, end)?;
+        let remaining = limit - newest.len();
+        let more = rows.len() > remaining || start > 0;
+        newest.extend(rows.into_iter().rev().take(remaining).map(Arc::new));
+        if newest.len() == limit || start == 0 {
+            newest.reverse();
+            return Ok((newest, more));
+        }
+        end = start;
+        span = (span * 2).min(4 * 1024 * 1024);
+    }
+}
 fn page(
     path: &Path, q: &str, limit: usize, anchor: Option<u64>, before: Option<u64>, after: Option<u64>,
     context_newer: Option<&mut bool>,
@@ -594,17 +631,7 @@ fn page(
     if anchor.is_none() && after.is_none() && query.is_empty() && limit <= 60 {
         let end = path.metadata().map_err(|e| e.to_string())?.len();
         let end = before.unwrap_or(end).min(end);
-        let mut span = 512 * 1024;
-        loop {
-            let start = end.saturating_sub(span);
-            let (mut v, _) = scan(path, start, end)?;
-            if v.len() >= limit || start == 0 || span >= 16 * 1024 * 1024 && !v.is_empty() {
-                let more = v.len() > limit || start > 0;
-                v.drain(..v.len().saturating_sub(limit));
-                return Ok((v.into_iter().map(Arc::new).collect(), more));
-            }
-            span *= 2;
-        }
+        return recent(path, end, limit);
     }
     let lease = Lease::acquire(path)?;
     let mut lock = lease.0.lock().map_err(|_| "Chỉ mục đang bận")?;

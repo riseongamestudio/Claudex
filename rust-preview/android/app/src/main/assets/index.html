@@ -328,17 +328,33 @@ function drawMessage(m,thread,agent){
  for(const name of m.files||[])a.append(el('div','↳ '+name,'file-label'));
  if(m.text)a.append(m.who==='Codex'?markdown(m.text):el('div',m.text,'plain'));
  if(m.images){
-  const b=el('button','Xem ảnh đính kèm');
+  const b=el('button','Xem ảnh đính kèm');let first=0;
   b.onclick=async()=>{
    b.disabled=true;b.textContent='Đang tải ảnh…';
-   const r=await rpc({action:'photo',thread,agent,pos:m.pos});
+   const r=await rpc({action:'photo',thread,agent,pos:m.pos,first});
    const urls=Array.isArray(r.images)?r.images.filter(url=>/^data:image\//.test(url)):[];
    if(r.error||!urls.length){b.disabled=false;b.textContent=(r.error||'Không đọc được ảnh')+' · Thử lại';return}
-   for(const url of urls){
+   const pictures=urls.map(url=>{
     const img=el('img');img.className='message-image';img.src=url;
-    img.onclick=()=>viewImage(img.src);img.alt='Ảnh đính kèm';a.append(img)
+    img.onclick=()=>viewImage(img.src);img.alt='Ảnh đính kèm';return img
+   });
+   // Measure after decoding. Keep a tapped control reachable as the row
+   // grows, without pulling a reader back if they scrolled away.
+   await Promise.allSettled(pictures.map(img=>img.decode()));
+   const pane=b.closest('#stream,.agentHistory');
+   if(!pane)return;
+   const viewport=pane.getBoundingClientRect(),prior=b.getBoundingClientRect();
+   const visible=prior.bottom>viewport.top&&prior.top<viewport.bottom;
+   b.before(...pictures);
+   if(Number.isSafeInteger(r.next)&&r.next>first){
+    first=r.next;b.disabled=false;b.textContent='Xem thêm ảnh · '+first+'/'+m.images
+   }else b.remove();
+   if(visible){
+    const firstBox=pictures[0].getBoundingClientRect();
+    const lastBox=(b.isConnected?b:pictures.at(-1)).getBoundingClientRect();
+    const shift=Math.min(lastBox.bottom-viewport.bottom+12,firstBox.top-viewport.top-8);
+    if(shift>0)pane.scrollTop+=shift
    }
-   b.remove()
   };
   a.append(b)
  }

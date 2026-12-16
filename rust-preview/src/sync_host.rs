@@ -139,14 +139,12 @@ pub fn dispatch(v: &Value) -> Res<Value> {
         "upload_status" => crate::incoming::upload_status(id, v),
         "photo" | "detail" => {
             let pos = v["pos"].as_u64().ok_or("Thiếu vị trí")?;
-            let row = history::at(&chat.path, pos)?;
-            if op == "photo" && row.images > 0 {
-                let images = crate::attachments::read_images(chat.path, pos)?;
-                if images.iter().map(|s| s.len()).sum::<usize>() > 9 * 1024 * 1024 {
-                    return Err("Ảnh vượt dung lượng truyền".into());
-                }
-                return Ok(json!({"images":images}));
+            if op == "photo" {
+                let first = v["first"].as_u64().unwrap_or(0) as usize;
+                let (images, next) = crate::attachments::read_images(chat.path, pos, first)?;
+                return Ok(json!({"images": images, "next": next}));
             }
+            let row = history::at(&chat.path, pos)?;
             let tool = row.tool.ok_or("Không có thao tác")?;
             // As on desktop, these rows are complete in the input record.
             let (output, image) = if matches!(tool.kind, "patch" | "peer") {

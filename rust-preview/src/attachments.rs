@@ -314,14 +314,16 @@ pub fn inline_url(v: &Value) -> Option<&str> {
     }
     Some(url)
 }
-pub(crate) fn read_images(path: PathBuf, offset: u64) -> Res<Vec<String>> {
-    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+pub(crate) fn read_images(path: PathBuf, offset: u64, first: usize) -> Res<(Vec<String>, Option<usize>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    use crate::rollout_media;
+    let mut reader = rollout_media::reader(&path, offset)?;
+    let mut spans = rollout_media::Spans::default();
     let mut line = Vec::new();
-    BufReader::new(f.take(16 * 1024 * 1024))
-        .read_until(b'\n', &mut line)
-        .map_err(|e| e.to_string())?;
+    rollout_media::record(&mut reader, &mut line, Some(&mut spans)).map_err(|e| e.to_string())?;
+    if !crate::history::extract(&line, offset).is_some_and(|row| row.images > first) {
+        return Err("Không tìm thấy ảnh trong tin này".into());
+    }
     let v: Value = serde_json::from_slice(&line).map_err(|_| "Không còn tìm thấy tin gốc")?;
     let p = &v["payload"];
     if v["type"] != "response_item"
@@ -331,40 +333,73 @@ pub(crate) fn read_images(path: PathBuf, offset: u64) -> Res<Vec<String>> {
     {
         return Err("Tin đã thay đổi".into());
     }
-    Ok(p["content"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(inline_url)
-        .map(str::to_owned)
-        .collect())
+    const PAGE: usize = 8 * 1024 * 1024;
+    let mut batch = Vec::new();
+    let mut used = 0;
+    let images = p["content"].as_array().into_iter().flatten().filter_map(inline_url);
+    for (index, url) in images.enumerate().skip(first) {
+        let span = spans.range(url);
+        let prefix = url.split_once(',').unwrap().0;
+        let size = span.map_or(url.len(), |(_, n)| n + prefix.len() + 1);
+        if !batch.is_empty() && (used + size > PAGE || batch.len() >= 12) {
+            return Ok((batch, Some(index)));
+        }
+        let image = if let Some((start, len)) = span {
+            if len > 64 * 1024 * 1024 { return Err("Ảnh quá lớn để giải mã an toàn.".into()); }
+            reader.seek(SeekFrom::Start(offset + start)).map_err(|e| e.to_string())?;
+            let mut bytes = vec![0; len];
+            reader.read_exact(&mut bytes).map_err(|_| "Tin đã thay đổi")?;
+            if size > PAGE {
+                // Only the preview is reduced. The original rollout is read-only.
+                let decoded = STANDARD.decode(bytes).map_err(|_| "Dữ liệu ảnh không hợp lệ")?;
+                let mut input = ImageReader::new(Cursor::new(decoded)).with_guessed_format()
+                    .map_err(|_| "Không đọc được định dạng ảnh")?;
+                let mut limits = image::Limits::default();
+                limits.max_alloc = Some(256 * 1024 * 1024);
+                input.limits(limits);
+                let image = input.decode().map_err(|_| "Không giải mã được ảnh lớn")?;
+                prepare_image(image, None, String::new(), None)?.inline.clone().ok_or("Không thu nhỏ được ảnh")?
+            } else {
+                let raw = std::str::from_utf8(&bytes).map_err(|_| "Dữ liệu ảnh không hợp lệ")?;
+                format!("{prefix},{raw}")
+            }
+        } else { url.to_owned() };
+        used += image.len();
+        batch.push(image);
+    }
+    if batch.is_empty() { return Err("Không tìm thấy ảnh".into()); }
+    Ok((batch, None))
 }
 use dioxus::prelude::*;
 #[component]
 pub fn Gallery(path: PathBuf, pos: u64) -> Element {
     let mut zoom = use_signal(|| None::<usize>);
+    let mut pages = use_signal(|| vec![0usize]);
     let images = use_resource(move || {
+        let index = pages.read().last().copied().unwrap_or_default();
         let path = path.clone();
         async move {
-            tokio::task::spawn_blocking(move || read_images(path, pos))
+            tokio::task::spawn_blocking(move || (index, read_images(path, pos, index)))
                 .await
-                .unwrap_or_else(|_| Err("Không đọc được ảnh".into()))
+                .unwrap_or_else(|_| (index, Err("Không đọc được ảnh".into())))
         }
     });
     let values = images.read();
-    let rows = match values.as_ref() {
-        Some(Ok(rows)) => rows,
-        Some(Err(e)) => return rsx! {small{"{e}"}},
-        None => return rsx! {small{"Đang tải ảnh…"}},
+    let current = pages.read().last().copied().unwrap_or_default();
+    let Some((_, result)) = values.as_ref().filter(|(index, _)| *index == current) else {
+        return rsx! {small{"Đang tải ảnh…"}};
     };
     rsx! {
        div{class:"gallery",
+       if current>0 {button{onclick:move|_|{pages.write().pop();},"Ảnh trước"}}
+       if let Ok((rows,next))=result {
        for (i,url) in rows.iter().enumerate(){
          button{key:"{i}",class:"historyPhoto",aria_label:"Xem ảnh",onclick:move|_|zoom.set(Some(i)),img{loading:"lazy",src:"{url}",alt:"Ảnh đính kèm"}}
        }
+       if let Some(cursor)=*next {button{onclick:move|_|pages.write().push(cursor),"Ảnh tiếp theo"}}
        if let Some(src)=zoom().and_then(|i|rows.get(i)){
          button{class:"photo zoom",aria_label:"Đóng ảnh",onclick:move|_|zoom.set(None),onkeydown:move|e|if e.key()==Key::Escape{zoom.set(None)},onmounted:move|e|async move{let _=e.set_focus(true).await;},img{src:"{src}",alt:"Ảnh đính kèm"}}
-       }}
+       }}else if let Err(e)=result{small{"{e}"}}}
     }
 }
 

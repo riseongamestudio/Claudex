@@ -4,6 +4,7 @@ mod activity;
 mod attachments;
 mod composer;
 mod history;
+mod rollout_media;
 mod incoming;
 #[cfg(target_os = "macos")]
 mod mac_setup;
