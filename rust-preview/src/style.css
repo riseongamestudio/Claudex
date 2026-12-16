@@ -57,7 +57,7 @@ pre{padding:13px 16px;border-radius:12px;margin:9px 0}.diff{padding:6px 0}.diff 
 .photo{display:block;margin:auto;max-width:100%}.photo img{display:block;max-width:100%;max-height:320px;object-fit:contain}
 .photo.zoom{position:fixed;inset:0;background:#000c!important;border-radius:0;z-index:4;width:100%}.zoom img{margin:auto;max-height:92vh}
 .older,.context{align-self:center;font-size:13px;color:var(--accent);font-weight:600}.mine .context{margin-left:auto}
-.match{outline:2px solid var(--accent);outline-offset:4px;border-radius:10px}.scan{padding:0 var(--space);margin-bottom:8px}.scan progress{flex:1;height:6px;accent-color:var(--accent)}
+.stream>.locator{display:none}.stream>.locator+*{scroll-margin-block:12px;outline:2px solid var(--accent);outline-offset:4px;border-radius:10px}.scan{padding:0 var(--space);margin-bottom:8px}.scan progress{flex:1;height:6px;accent-color:var(--accent)}
 .composer{flex:none;margin:6px var(--space) 20px;border:1px solid var(--edge);padding:12px;border-radius:21px;box-shadow:var(--shade);transition:border-color .2s,box-shadow .2s}
 .composer textarea{width:100%;display:block;resize:none;outline:none;padding:3px 6px;field-sizing:content;min-height:46px;max-height:18vh}
 .actions{gap:5px}.actions small{font-size:12px}.models{margin-left:auto;font-size:13px;gap:5px;min-width:0;overflow-wrap:anywhere;color:var(--sub)}

@@ -38,7 +38,12 @@ for(const value of ["d","du","duo","duong","duong d"]){search.value=value;search
 search.value="duong den";search.dispatchEvent(new Event("input",{bubbles:true}));
 if(!await until(()=>count()===1&&one('.context')))return "accent";
 one('.context').click();
-if(!await until(()=>one('.match')&&count()===6))return "context";
+if(!await until(()=>{
+ const hit=one('.locator+article'),area=one('.stream').getBoundingClientRect();
+ if(!hit?.textContent.includes('Đường đến')||count()!==36||!one('.stream>.older'))return false;
+ const rect=hit.getBoundingClientRect();
+ return rect.top>=area.top&&rect.bottom<=area.bottom&&one('.stream').textContent.includes('Tin 6');
+}))return "context";
 one('section>.older').click();
 if(!await until(()=>one('.context')&&count()===1))return "back";
 search.value="no match";search.dispatchEvent(new Event("input",{bubbles:true}));
@@ -52,7 +57,7 @@ if(!await until(()=>one('.send')?.title==='Gửi'&&one('.send').disabled))return
 one('.models').click();
 if(!await until(()=>one('.modelRow button')))return 'catalog';
 one('.modelRow button').click();
-if(!await until(()=>one('.models')?.textContent.includes('medium')))return 'configure';
+if(!await until(()=>one('.models')?.textContent.includes('Medium')))return 'configure';
 one('.addImage').click();
 if(!await until(()=>one('.thumb img')?.naturalWidth>0&&!one('.remove').disabled))return 'image';
 one('.thumb').click();

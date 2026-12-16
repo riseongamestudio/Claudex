@@ -29,14 +29,20 @@ pub struct Msg {
     pub tool: Option<crate::activity::Tool>,
 }
 pub fn fold(s: &str) -> String {
-    s.nfd()
-        .filter(|c| !is_combining_mark(*c))
-        .flat_map(char::to_lowercase)
-        .map(|c| if c == 'đ' { 'd' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(s.len());
+    let mut space = false;
+    for ch in s.nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase) {
+        if ch.is_whitespace() {
+            space = !out.is_empty();
+            continue;
+        }
+        if space {
+            out.push(' ');
+            space = false;
+        }
+        out.push(if ch == 'đ' { 'd' } else { ch });
+    }
+    out
 }
 pub fn home() -> PathBuf {
     std::env::var_os("CODEX_HOME")
@@ -360,23 +366,33 @@ pub fn progressive(
     anchor: Option<u64>,
     report: impl FnMut(u64, Vec<Arc<Msg>>) -> bool,
 ) -> Res<(Vec<Arc<Msg>>, bool)> {
-    page(path, q, limit, anchor, None, None, report)
+    page(path, q, limit, anchor, None, None, None, report)
 }
 
+/// Read both sides of a search hit under one index lock. Each side has its
+/// own continuation flag, even if the hit is the first or last message.
+pub fn context_page(path: &Path, pos: u64, radius: usize) -> Res<(Vec<Arc<Msg>>, bool, bool)> {
+    let mut newer = false;
+    let (rows, older) = page(path, "", radius.saturating_add(1), Some(pos), None, None,
+        Some(&mut newer), |_, _| true)?;
+    Ok((rows, older, newer))
+}
 /// The exclusive byte offset remains stable when the JSONL grows between pages.
 pub fn before_page(path:&Path, q:&str, limit:usize, before:Option<u64>) -> Res<(Vec<Arc<Msg>>,bool)> {
-    page(path, q, limit, None, before, None, |_,_| true)
+    page(path, q, limit, None, before, None, None, |_,_| true)
 }
 pub fn after_page(path:&Path, limit:usize, after:u64) -> Res<(Vec<Arc<Msg>>,bool)> {
-    page(path, "", limit, None, None, Some(after), |_,_| true)
+    page(path, "", limit, None, None, Some(after), None, |_,_| true)
 }
 fn page(
     path: &Path, q: &str, limit: usize, anchor: Option<u64>, before: Option<u64>, after: Option<u64>,
+    context_newer: Option<&mut bool>,
     mut report: impl FnMut(u64, Vec<Arc<Msg>>) -> bool,
 ) -> Res<(Vec<Arc<Msg>>, bool)> {
     let meta = path.metadata().map_err(|e| e.to_string())?;
     let end = meta.len();
     let query = fold(q);
+    let finder = memchr::memmem::Finder::new(query.as_bytes());
     if anchor.is_none() && after.is_none() && query.is_empty() && limit <= 60 {
         let end = before.unwrap_or(end).min(end);
         let mut span = 512 * 1024;
@@ -418,7 +434,7 @@ fn page(
                 .rows
                 .iter()
                 .rev()
-                .filter(|(_, k)| k.contains(&query))
+                .filter(|(_, k)| finder.find(k.as_bytes()).is_some())
                 .take(limit)
             {
                 preview.push_front(m.clone());
@@ -429,11 +445,22 @@ fn page(
             for v in batch {
                 let key = if let Some(t) = &v.tool {
                     fold(&format!("{} {}", t.title, v.text))
-                } else {
+                } else if !v.filenames.is_empty() {
                     fold(&format!("{} {}", v.text, v.filenames.join(" ")))
+                } else {
+                    let mut key = fold(&v.text);
+                    if v.who == "Codex" && v.text.contains(['*', '_', '~', '`', '[', '|', '&', '\\']) {
+                        let visible = fold(&crate::markup::visible_text(&v.text));
+                        if !visible.is_empty() && visible != key {
+                            key.reserve_exact(visible.len() + 1);
+                            key.push('\0');
+                            key.push_str(&visible);
+                        }
+                    }
+                    key
                 };
                 let row = Arc::new(v);
-                if !query.is_empty() && key.contains(&query) {
+                if !query.is_empty() && finder.find(key.as_bytes()).is_some() {
                     preview.push_back(row.clone());
                     if preview.len() > limit {
                         preview.pop_front();
@@ -462,8 +489,14 @@ fn page(
             .rows
             .binary_search_by_key(&pos, |(m, _)| m.pos)
             .map_err(|_| "Tin nhắn đã thay đổi")?;
+        let radius = limit.saturating_sub(1);
+        let last = if let Some(newer) = context_newer {
+            let last = i.saturating_add(radius).min(cache.rows.len() - 1);
+            *newer = last + 1 < cache.rows.len();
+            last
+        } else { i };
         return Ok((
-            cache.rows[i.saturating_sub(limit - 1)..=i]
+            cache.rows[i.saturating_sub(radius)..=last]
                 .iter()
                 .map(|(m, _)| m.clone())
                 .collect(),
@@ -479,7 +512,7 @@ fn page(
     let mut hits: Vec<_> = cache.rows[..upper]
         .iter()
         .rev()
-        .filter(|(_, k)| k.contains(&query))
+        .filter(|(_, k)| finder.find(k.as_bytes()).is_some())
         .take(limit + 1)
         .map(|(m, _)| m.clone())
         .collect();

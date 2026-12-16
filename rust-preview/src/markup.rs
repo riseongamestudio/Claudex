@@ -27,8 +27,38 @@ pub fn diff(s: &str) -> String {
     out.push_str("</code></pre>");
     out
 }
+fn options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+}
+
+/// Index the words displayed together even when formatting spans split a phrase.
+pub fn visible_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for event in Parser::new_ext(s, options()) {
+        match event {
+            Event::Text(t) | Event::Code(t) | Event::Html(t) | Event::InlineHtml(t) => {
+                out.push_str(&t)
+            }
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::Rule
+            | Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::CodeBlock
+                | TagEnd::Item
+                | TagEnd::TableCell
+                | TagEnd::TableRow
+                | TagEnd::TableHead,
+            ) => out.push(' '),
+            _ => {}
+        }
+    }
+    out
+}
+
 pub fn html_text(s: &str) -> String {
-    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let opts = options();
     let mut patch = None::<String>;
     let events = Parser::new_ext(s, opts).filter_map(|e| match e {
         Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref kind)))

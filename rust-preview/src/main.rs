@@ -165,10 +165,18 @@ fn check() -> Res<()> {
         if !hits.iter().any(|m| m.pos == key.pos) {
             return Err("Thiếu kết quả".into());
         }
+        let elapsed_ms = t.elapsed().as_secs_f64() * 1000.;
+        let (context, _, newer) = history::context_page(&chat.path, key.pos, 30)?;
+        if !newer || !context.iter().any(|m| m.pos == key.pos && m.text == key.text)
+            || !context.iter().any(|m| m.pos > key.pos)
+        {
+            return Err("Thiếu ngữ cảnh của kết quả".into());
+        }
         println!(
-            "{mode} hits={} ms={:.2}",
+            "{mode} hits={} ms={:.2} context={}",
             hits.len(),
-            t.elapsed().as_secs_f64() * 1000.
+            elapsed_ms,
+            context.len()
         );
     }
     Ok(())
@@ -313,10 +321,14 @@ fn App() -> Element {
         async move {
             let value = async {
                 let Some(c) = chat else {
-                    return Ok((vec![], false));
+                    return Ok((vec![], false, false));
                 };
                 if demo {
-                    return Ok((demo_msgs(&c.id, &query), false));
+                    return Ok((demo_msgs(&c.id, &query), false, false));
+                }
+                if let Some(pos) = anchor {
+                    return tokio::task::spawn_blocking(move || history::context_page(&c.path, pos, n / 2))
+                        .await.map_err(|e| e.to_string())?;
                 }
                 if !query.is_empty() {
                     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -332,7 +344,7 @@ fn App() -> Element {
                         partial.set(Some((tag.clone(), percent, rows)));
                     }
                 }
-                job.await.map_err(|e| e.to_string())?
+                job.await.map_err(|e| e.to_string())?.map(|(rows, more)| (rows, more, false))
             }
             .await;
             (tag, value)
@@ -347,7 +359,7 @@ fn App() -> Element {
         .map(|c| c.name.clone())
         .unwrap_or("Chọn cuộc trò chuyện".into());
     let panel = if demo {
-        Some(Ok((demo_msgs(&id, &q()), false)))
+        Some(Ok((demo_msgs(&id, &q()), false, false)))
     } else {
         results
             .read()
@@ -364,7 +376,7 @@ fn App() -> Element {
             return None;
         }
         progress = Some(*percent);
-        Some(Ok((rows.clone(), false)))
+        Some(Ok((rows.clone(), false, false)))
     });
     let mut mini = use_signal(|| {
         std::env::args().any(|a| a == "--mini-html") && std::env::args().any(|a| a == "--demo-html")
@@ -436,24 +448,30 @@ fn App() -> Element {
     match panel{
     None=>rsx!{p{"Đang đọc lịch sử…"}},
     Some(Err(e))=>rsx!{p{"Không đọc được hội thoại. {e}"}},
-    Some(Ok((rows,more)))=>rsx!{
+    Some(Ok((rows,more,newer)))=>rsx!{
+    if newer{button{class:"older",onclick:move|_|limit+=60,"Xem thêm tin mới hơn"}}
     if rows.is_empty()&&progress.is_none(){p{if q().is_empty(){"Chưa có tin nhắn văn bản"}else{"Không tìm thấy kết quả"}}}
-    for (group,pos,m) in ui::groups(rows,!q().is_empty()&&focus().is_none()).into_iter().rev().map(|g|{let m=g[0].clone();(g,m.pos,m)}){
+    for (group,pos,m) in ui::groups(rows,!q().is_empty()).into_iter().rev().map(|g|{let m=g[0].clone();(g,m.pos,m)}){
+    if focus()==Some(pos){
+        div{key:"locator-{pos}",class:"locator",aria_label:"Vị trí kết quả",onmounted:move|_|{
+            let _=document::eval("requestAnimationFrame(()=>{const m=document.querySelector('.stream>.locator')?.nextElementSibling;if(m)m.scrollIntoView({block:m.offsetHeight>m.parentElement.clientHeight?'start':'center',behavior:'instant'})})");
+        }}
+    }
     if let Some(peer)=history::peer_label(&m,chats.read().as_deref().unwrap_or(&[])){
-    ui::PeerMessage{key:"peer-{id}-{pos}",row:m.clone(),peer,expanded:!q().is_empty()||focus()==Some(pos),onopen:move|target:String|{
+    ui::PeerMessage{key:"peer-{id}-{pos}",row:m.clone(),peer,expanded:focus()==Some(pos)||(!q().is_empty()&&focus().is_none()),onopen:move|target:String|{
         let next=chats.peek().as_ref().ok().and_then(|list|list.iter().find(|c|c.id==target)).cloned();
         if !busy(){if let Some(c)=next{selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
     }}
-    if focus().is_none()&&!q().is_empty(){button{class:"context",onclick:move|_|focus.set(Some(pos)),"Xem trong hội thoại →"}}
-    }else if m.tool.is_some(){div{key:"{pos}",class:"toolBlock",ui::Steps{rows:group,path:path.clone()}
-    if focus().is_none()&&!q().is_empty(){button{class:"context",onclick:move|_|focus.set(Some(pos)),"Xem trong hội thoại →"}}}}else{article{key:"{m.pos}",class:if m.who=="Bạn"{"mine"}else if m.who=="Codex"{"other"}else{"incoming"},
+    if focus().is_none()&&!q().is_empty(){button{class:"context",onclick:move|_|{limit.set(60);focus.set(Some(pos))},"Xem trong hội thoại →"}}
+    }else if m.tool.is_some(){div{key:"{pos}",class:"toolBlock",ui::Steps{rows:group,path:path.clone(),located:focus()==Some(pos)}
+    if focus().is_none()&&!q().is_empty(){button{class:"context",onclick:move|_|{limit.set(60);focus.set(Some(pos))},"Xem trong hội thoại →"}}}}else{article{key:"{m.pos}",class:if m.who=="Bạn"{"mine"}else if m.who=="Codex"{"other"}else{"incoming"},
     small{"{m.who} · {m.at}"}
     if m.images>0{attachments::Gallery{path:path.clone(),pos:m.pos}}
     for filename in m.filenames.iter(){span{class:"historyFile",Icon{name:"file"} "{filename}"}}
 
-    if m.who=="Codex"{div{class:if focus()==Some(m.pos){"md match"}else{"md"}, dangerous_inner_html:markup::html_text(&m.text)}}else if !m.text.is_empty(){div{class:if focus()==Some(m.pos){"match"}else{""},"{m.text}"}}
+    if m.who=="Codex"{div{class:"md", dangerous_inner_html:markup::html_text(&m.text)}}else if !m.text.is_empty(){div{"{m.text}"}}
     if !demo&&focus().is_none()&&!fold(&q()).is_empty(){
-    button{class:"context",onclick:move|_|focus.set(Some(pos)),"Xem trong hội thoại →"}
+    button{class:"context",onclick:move|_|{limit.set(60);focus.set(Some(pos))},"Xem trong hội thoại →"}
     }}
     }
     }

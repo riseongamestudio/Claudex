@@ -35,13 +35,18 @@ fn search_append_partial_and_context() {
         f.write_all(entry("user", &format!("dòng {i}")).as_bytes())
             .unwrap()
     }
-    let last = entry("assistant", "Đã kiểm thử");
+    let last = entry("assistant", "Đã **kiểm** [thử](https://example.org)");
     f.write_all(&last.as_bytes()[..27]).unwrap();
     assert!(messages(&path, "kiem thu", 60).unwrap().0.is_empty());
     let (tail, more) = messages(&path, "", 60).unwrap();
     assert!(more);
     assert_eq!(tail.len(), 60);
     assert_eq!(tail[0].text, "dòng 15");
+    let (near, older, newer) = context_page(&path, tail[0].pos, 2).unwrap();
+    assert!(older && newer);
+    assert_eq!(near.len(), 5);
+    assert_eq!(near[2].pos, tail[0].pos);
+    assert_eq!(near[4].text, "dòng 17");
     f.write_all(&last.as_bytes()[27..]).unwrap();
     let (hits, more) = messages(&path, "DA KIEM thu", 60).unwrap();
     assert!(!more);
@@ -49,7 +54,7 @@ fn search_append_partial_and_context() {
     let (rows, more) = read_page(&path, "kiem thu", 2, Some(hits[0].pos)).unwrap();
     assert!(more);
     assert_eq!(rows[0].text, "dòng 74");
-    assert_eq!(rows[1].text, "Đã kiểm thử");
+    assert_eq!(rows[1].text, "Đã **kiểm** [thử](https://example.org)");
     for term in ["", "dòng"] {
         let (older, more) = before_page(&path, term, 40, Some(tail[0].pos)).unwrap();
         assert!(!more);

@@ -195,10 +195,10 @@ pub(crate) fn output(
     Err("Chưa tìm thấy kết quả tương ứng trong 64 MiB tiếp theo.".into())
 }
 #[component]
-pub fn Activity(row: Arc<Msg>, path: PathBuf) -> Element {
+pub fn Activity(row: Arc<Msg>, path: PathBuf, located: bool) -> Element {
     let tool = row.tool.as_ref().unwrap();
     let kind = tool.kind;
-    let mut open = use_signal(|| false);
+    let mut open = use_signal(|| located);
     let mut zoom = use_signal(|| false);
     let id = tool.call.clone();
     let pos = row.pos;

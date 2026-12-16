@@ -48,7 +48,7 @@ pub fn groups(rows: Vec<Arc<Msg>>, search: bool) -> Vec<Vec<Arc<Msg>>> {
     all
 }
 #[component]
-pub fn Steps(rows: Vec<Arc<Msg>>, path: PathBuf) -> Element {
+pub fn Steps(rows: Vec<Arc<Msg>>, path: PathBuf, located: bool) -> Element {
     let mut expanded = use_signal(|| false);
     let n = rows.len();
     let patches = rows
@@ -64,7 +64,7 @@ pub fn Steps(rows: Vec<Arc<Msg>>, path: PathBuf) -> Element {
     if !expanded(){span{class:"last","{last}"}} Icon{name:"chevron"}}
     }
     if n<=2||expanded(){
-    div{class:"timeline",for row in rows.iter(){Activity{key:"{row.pos}",row:row.clone(),path:path.clone()}}}
+    div{class:"timeline",for row in rows.iter(){Activity{key:"{row.pos}-{located}",row:row.clone(),path:path.clone(),located}}}
     }
     }
     }
