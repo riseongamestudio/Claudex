@@ -144,6 +144,7 @@ pub fn Settings(
     div{class:"prefShade",onclick:move|_|opened.set(false),onkeydown:move|e|if e.key()==Key::Escape{opened.set(false)},
     div{class:"prefDialog",role:"dialog",aria_modal:"true",aria_label:"Cài đặt",onclick:move|e|e.stop_propagation(),
     div{class:"prefHeader",strong{"Cài đặt"}button{class:"icon",aria_label:"Đóng",onmounted:move|e|async move{let _=e.set_focus(true).await;},onclick:move|_|opened.set(false),Icon{name:"close"}}}
+    RelayStatus{}
     for (i,(name,value)) in rows.into_iter().enumerate(){
     if i==4{div{class:"prefGroup","Khôi phục"}}
     if i==5{div{class:"prefGroup","Ứng dụng"}}
@@ -156,6 +157,21 @@ pub fn Settings(
     }
     }
     }
+}
+#[component]
+fn RelayStatus() -> Element {
+    let mut summary=use_signal(||"Đang kiểm tra kết nối…".to_string());
+    use_future(move||async move{
+        if sandbox(){summary.set("Chế độ kiểm thử".into());return}
+        loop{
+            let text=tokio::task::spawn_blocking(relay::status).await
+                .unwrap_or_else(|_|Err("Không đọc được trạng thái kết nối".into()))
+                .unwrap_or_else(|e|e);
+            if *summary.peek()!=text {summary.set(text);}
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        }
+    });
+    rsx!{small{role:"status","{summary}"}}
 }
 #[component]
 fn UpdateSettings() -> Element {

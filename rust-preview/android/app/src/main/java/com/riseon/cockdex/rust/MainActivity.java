@@ -33,7 +33,7 @@ public final class MainActivity extends Activity {
  private final ExecutorService queue=Executors.newFixedThreadPool(3);
  private volatile String host="",credential="";
  private static final String ALIAS="cockdex.rust.pair.v1";
- private SecretKey key() throws Exception {
+ private static SecretKey key() throws Exception {
   KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
   if(ks.containsAlias(ALIAS))return (SecretKey)ks.getKey(ALIAS,null);
   KeyGenerator gen=KeyGenerator.getInstance("AES","AndroidKeyStore");
@@ -47,7 +47,7 @@ public final class MainActivity extends Activity {
   String enc=Base64.encodeToString(cipher.doFinal(secret.getBytes(StandardCharsets.UTF_8)),Base64.NO_WRAP);
   if(!getPreferences(0).edit().putString("address",addr).putString("token",iv+"."+enc).commit())throw new Exception();
   credential=secret;host=addr;
-  if(notifications!=null)notifications.connectionChanged();
+  if(notifications!=null){notifications.connectionChanged();runOnUiThread(()->{if(resumed)BackgroundNotifications.reconcile(this);});}
  }
  private void restore(){
   try{
@@ -58,6 +58,20 @@ public final class MainActivity extends Activity {
    credential=new String(cipher.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),StandardCharsets.UTF_8);
    host=getPreferences(0).getString("address","");
   }catch(Exception ignored){credential="";host="";}
+ }
+ // Activity.getPreferences uses this exact local class name, also in the release package.
+ // Share the existing encrypted pairing store with the service; no second token or migration.
+ private static android.content.SharedPreferences savedPreferences(android.content.Context context){
+  String name=MainActivity.class.getName(),prefix=context.getPackageName()+".";
+  if(name.startsWith(prefix))name=name.substring(prefix.length());
+  return context.getSharedPreferences(name,0);
+ }
+ static boolean hasSavedConnection(android.content.Context context){android.content.SharedPreferences prefs=savedPreferences(context);return !prefs.getString("address","").isEmpty()&&!prefs.getString("token","").isEmpty();}
+ static String savedCall(android.content.Context context,String body){
+  try{android.content.SharedPreferences prefs=savedPreferences(context);String address=prefs.getString("address","");String[] parts=prefs.getString("token","").split("\\.");if(address.isEmpty()||parts.length!=2)return "{\"error\":\"Chưa ghép nối\"}";
+   Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(parts[0],Base64.NO_WRAP)));
+   String token=new String(cipher.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),StandardCharsets.UTF_8);return call(address,token,body);
+  }catch(Exception|UnsatisfiedLinkError failure){return "{\"error\":\"Không đọc được kết nối thông báo\"}";}
  }
  private void reply(int seq,String response){
   runOnUiThread(()->{if(!isDestroyed()&&view!=null)view.evaluateJavascript("window.receive("+seq+","+JSONObject.quote(response)+")",null);});
@@ -87,7 +101,7 @@ public final class MainActivity extends Activity {
   @JavascriptInterface public String operation(){return java.util.UUID.randomUUID().toString();}
   @JavascriptInterface public void scanPairing(){runOnUiThread(()->{if(isFinishing()||isDestroyed())return;try{startActivityForResult(new Intent(MainActivity.this,QrScannerActivity.class),42);}catch(Exception ignored){reply(-1,"{\"error\":\"Chưa mở được máy quét QR. Bạn vẫn có thể nhập mã.\"}");}});}
   @JavascriptInterface public String notificationSettings(){return notifications.settings();}
-  @JavascriptInterface public String configureNotifications(String json){return notifications.configure(json);}
+  @JavascriptInterface public String configureNotifications(String json){String result=notifications.configure(json);runOnUiThread(()->{if(resumed)BackgroundNotifications.reconcile(MainActivity.this);});return result;}
   @JavascriptInterface public void requestNotificationPermission(){runOnUiThread(()->{if(android.os.Build.VERSION.SDK_INT>=33&&!isDestroyed())requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},72);});}
   @JavascriptInterface public void openNotificationSettings(){runOnUiThread(()->{Intent intent=new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName());try{startActivity(intent);}catch(Exception ignored){}});}
   @JavascriptInterface public String notificationTarget(){return getIntent().getStringExtra("noticeThread")==null?"":getIntent().getStringExtra("noticeThread");}
@@ -125,7 +139,7 @@ public final class MainActivity extends Activity {
       reply(seq,result);
      }else if("forget".equals(q.optString("action"))){
       if("auto".equals(selected)&&!secret.isEmpty())try{call("auto",secret,"{\"action\":\"__disconnect_remote\"}");}catch(UnsatisfiedLinkError ignored){}
-      getPreferences(0).edit().clear().commit();host="";credential="";notifications.connectionChanged();reply(seq,"{}");
+      getPreferences(0).edit().clear().commit();host="";credential="";notifications.connectionChanged();BackgroundNotifications.stop(MainActivity.this);reply(seq,"{}");
      }else reply(seq,call(selected,secret,body));
     }catch(Exception ex){reply(seq,"{\"error\":\"Không thể lưu hoặc đọc kết nối.\"}");}
    });
@@ -139,7 +153,7 @@ public final class MainActivity extends Activity {
    @Override public void onLost(Network network){try{networkChanged();}catch(UnsatisfiedLinkError ignored){}}
   };connectivity.registerDefaultNetworkCallback(networkCallback);}catch(Exception ignored){networkCallback=null;}
   restore();
-  notifications=new MobileNotifications(this,body->{String address=host,token=credential;if(address.isEmpty()||token.isEmpty())return "{\"error\":\"Chưa ghép nối\"}";return call(address,token,body);});
+  notifications=MobileNotifications.get(this);
   view=new WebView(this);
   gallery=new Gallery(this,new Gallery.Callback(){
     public void emit(String json){if(view!=null)view.evaluateJavascript("window.CockdexGallery&&window.CockdexGallery.receive("+json+")",null);}
@@ -185,8 +199,10 @@ public final class MainActivity extends Activity {
  private void openNoticeTarget(){String thread=getIntent().getStringExtra("noticeThread");if(thread!=null&&view!=null)view.evaluateJavascript("window.openNoticeThread&&window.openNoticeThread("+JSONObject.quote(thread)+")",null);}
  private void deliverQrPayload(){if(view==null||pendingQrPayload.isEmpty())return;final String payload=pendingQrPayload;view.evaluateJavascript("window.CockdexQr?(window.CockdexQr.scanned("+JSONObject.quote(payload)+"),true):false",result->{if("true".equals(result)&&pendingQrPayload.equals(payload))pendingQrPayload="";});}
  @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);openNoticeTarget();}
- @Override protected void onResume(){super.onResume();if(notifications!=null)notifications.start();}
- @Override protected void onPause(){if(notifications!=null&&!isInPictureInPictureMode())notifications.stop();super.onPause();}
+ private boolean resumed;
+ @Override protected void onResume(){super.onResume();resumed=true;if(notifications!=null)notifications.start(this);BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
+ @Override protected void onPause(){resumed=false;if(notifications!=null&&!isInPictureInPictureMode())notifications.stop(this);super.onPause();}
+ private void refreshNotificationSettings(){if(view!=null)view.evaluateJavascript("window.refreshPhoneNotificationSettings&&window.refreshPhoneNotificationSettings()",null);}
  @Override protected void onActivityResult(int request,int result,Intent data){
   super.onActivityResult(request,result,data);
   if(gallery!=null&&gallery.activityResult(request,result,data))return;
@@ -196,11 +212,12 @@ public final class MainActivity extends Activity {
    chooser.onReceiveValue(uris);chooser=null;
   }
  }
- @Override public void onPictureInPictureModeChanged(boolean compact,android.content.res.Configuration configuration){super.onPictureInPictureModeChanged(compact,configuration);if(notifications!=null){if(compact||hasWindowFocus())notifications.start();else notifications.stop();}if(view!=null)view.evaluateJavascript("document.body.classList.toggle('compact',"+compact+")",null);}
+ @Override public void onPictureInPictureModeChanged(boolean compact,android.content.res.Configuration configuration){super.onPictureInPictureModeChanged(compact,configuration);if(notifications!=null){if(compact||hasWindowFocus())notifications.start(this);else notifications.stop(this);}if(view!=null)view.evaluateJavascript("document.body.classList.toggle('compact',"+compact+")",null);}
  @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] grants){
   super.onRequestPermissionsResult(code,permissions,grants);
   if(gallery!=null)gallery.permissionResult(code,permissions,grants);
+  if(code==72&&resumed){BackgroundNotifications.reconcile(this);refreshNotificationSettings();}
  }
  @Override public void onBackPressed(){view.evaluateJavascript("window.goBack&&window.goBack()",res->{if(!"true".equals(res))finish();});}
- @Override protected void onDestroy(){if(gallery!=null)gallery.close();if(notifications!=null)notifications.close();if(connectivity!=null&&networkCallback!=null)try{connectivity.unregisterNetworkCallback(networkCallback);}catch(Exception ignored){}if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();view.removeJavascriptInterface("Cockdex");view.destroy();view=null;super.onDestroy();}
+ @Override protected void onDestroy(){if(gallery!=null)gallery.close();if(notifications!=null)notifications.close(this);if(connectivity!=null&&networkCallback!=null)try{connectivity.unregisterNetworkCallback(networkCallback);}catch(Exception ignored){}if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();view.removeJavascriptInterface("Cockdex");view.destroy();view=null;super.onDestroy();}
 }

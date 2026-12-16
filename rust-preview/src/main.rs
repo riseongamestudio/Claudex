@@ -58,6 +58,13 @@ fn main() {
         sync_host::fixture().expect("Local fixture");
         return;
     }
+    if args.get(1).map(String::as_str)==Some("--relay-status") {
+        match relay::status(){
+            Ok(status)=>println!("{status}"),
+            Err(reason)=>{eprintln!("{reason}");std::process::exit(1)}
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--relay-check") {
         let id = args.get(2).expect("Thread UUID");
         let state = relay::read(id, false).expect("Read failed");

@@ -1,0 +1,52 @@
+# Offline Rust update manifest
+
+`package-update-manifest.py` (Python 3.11+) validates already-built local assets and
+creates a new `Cockdex-update.json`. It does not build, execute packaged apps,
+contact GitHub, sign, install, upload, or publish anything. Output matches
+`src/updates.rs` and Android `ReleaseCheck.java`: schema 1, engine `rust`,
+`version`, `tag`, and packages containing target/name/SHA-256/byte size.
+
+Use a stable shared `X.Y.Z` version; Android only checks stable GitHub releases.
+The version must match `Cargo.toml`, every macOS bundle plist and the APK's
+compiled manifest. The current source Cargo/macOS package version is **0.1.0**;
+the default Android build is **0.1.0-preview**, package
+`com.riseon.cockdex.rust`, signed with the debug key. That default APK is **not**
+eligible. `android/build.py --release` produces `Cockdex-android.apk` with
+package `com.riseon.cockdex`, explicit version/code and production signing.
+
+Example (PowerShell; use actual paths and your approved certificate digest):
+
+```powershell
+python -B package-update-manifest.py --version 0.1.0 `
+  --package windows-x64=target/packages/Cockdex-windows-x64.zip `
+  --windows-exe target/release/cockdex-preview.exe `
+  --package android=android/out/Cockdex-android.apk `
+  --aapt C:/Android/Sdk/build-tools/36.1.0/aapt.exe `
+  --apksigner-jar C:/Android/Sdk/build-tools/36.1.0/lib/apksigner.jar `
+  --java C:/Java/bin/java.exe `
+  --android-signer-sha256 YOUR_APPROVED_CERTIFICATE_SHA256 `
+  --output staging/Cockdex-update.json
+```
+
+Create the output parent directory first. The output must not exist. Supply any
+subset of targets, once each: `windows-x64`, `macos-arm64`, `macos-x64`, `android`.
+Filenames must exactly match the existing packaging scripts/updaters. Missing
+platforms are simply unavailable in that release. Add macOS assets via e.g.
+`--package macos-arm64=staging/Cockdex-macos-arm64.zip`.
+
+Windows packaging contains no embedded package-version receipt: this tool checks
+the Cargo source version and byte-compares the ZIP's PE to the explicitly supplied
+release executable. It cannot prove that executable was compiled from current
+Cargo source; keep the release build/provenance receipt alongside it. macOS CPU
+and plist identity/version are inspected without extracting/executing the app.
+Android checks compiled package/versionCode/versionName, rejects debuggable and
+Android Debug certificates, and verifies APK signing against the operator's
+approved production signer digest. Certificate continuity with an installed
+phone is the release owner's responsibility; this tool never connects a device.
+
+The printed SHA-256 belongs to the generated manifest. Preserve assets unchanged
+after generation. Before publishing, independently compare every uploaded
+GitHub asset's `size` and `digest: sha256:...` with this manifest, and the
+manifest's own GitHub digest with the printed value. Both updaters require those
+GitHub-provided digests and the exact repository/tag asset URL. Creating this
+manifest does not establish GitHub readback or release readiness.

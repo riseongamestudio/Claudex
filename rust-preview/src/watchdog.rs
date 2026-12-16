@@ -507,10 +507,13 @@ impl Watchdog {
             if state != "queued" {
                 continue;
             }
-            if owner != candidate.owner_id() {
-                self.finish(&key, "rejected", "owner_changed", now)?;
-                continue;
-            }
+            // A queued row has never written any request bytes. On a Desktop
+            // relaunch keep its UUID, re-read the exact failed turn and run all
+            // preflight checks against the new epoch. Submitted rows never get here.
+            if owner != candidate.owner_id() && self.db.execute(
+                "UPDATE operations SET owner_id=?,updated_at=? WHERE event_key=? AND owner_id=? AND state='queued'",
+                params![candidate.owner_id(),now,key,owner]
+            ).map_err(|_|"watchdog_ledger_unavailable")?!=1 { continue; }
             if now < due {
                 continue;
             }
@@ -523,16 +526,21 @@ impl Watchdog {
             });
             let request = match request {
                 Ok(v) => v,
+                Err(reason) if reason == "relay_preflight_unavailable" => continue,
                 Err(reason) => {
                     self.finish(&key, "rejected", safe_reason(&reason), now)?;
                     continue;
                 }
             };
             // Durable admission BEFORE invoking a sender: a lost response/crash is never replayed.
-            if self.db.execute("UPDATE operations SET state='submitted',updated_at=? WHERE event_key=? AND state='queued'", params![now,key]).map_err(|_| "watchdog_ledger_unavailable")? != 1 { continue; }
+            if self.db.execute("UPDATE operations SET state='submitted',updated_at=? WHERE event_key=? AND state='queued' AND owner_id=?", params![now,key,candidate.owner_id()]).map_err(|_| "watchdog_ledger_unavailable")? != 1 { continue; }
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| adapter.send(&request)));
             let (state, reason) = match result {
+                Ok(Err(reason)) if reason == "not_dispatched" => {
+                    self.finish(&key, "queued", "not_dispatched", now)?;
+                    continue;
+                }
                 Ok(Ok(value)) => classify_receipt(&request, &value),
                 _ => ("uncertain", "dispatch_exception".to_string()),
             };
@@ -651,6 +659,7 @@ mod tests {
             Ok(self.current.borrow().clone())
         }
         fn send(&self, r: &RecoveryRequest) -> Result<Value> {
+            if self.reply.borrow().is_null() {return Err("not_dispatched".into())}
             self.count.set(self.count.get() + 1);
             self.bodies.borrow_mut().push(r.body.clone());
             Ok(self.reply.borrow().clone())
@@ -751,8 +760,17 @@ mod tests {
     fn durable_dedupe_across_owner_changes_and_uncertain_receipts() {
         let mut w = watchdog();
         let a = Fake::new();
+        *a.reply.borrow_mut() = Value::Null;
+        let mut old=row();
+        old["owner_id"]=json!("previous");
+        a.current.borrow_mut().owner_id="previous".into();
+        assert_eq!(w.tick(10001.0,&[old],&a).unwrap().sent,0);
+        assert_eq!(w.status().unwrap().operations["queued"],1);
+        let previous:String=w.db.query_row("SELECT operation_id FROM operations",[],|r|r.get(0)).unwrap();
+        a.current.borrow_mut().owner_id="owner".into();
         *a.reply.borrow_mut() = json!({"state":"rejected","may_have_sent":true});
         w.tick(10001.0, &[row()], &a).unwrap();
+        assert_eq!(a.bodies.borrow()[0]["operation_id"],previous);
         w.tick(10002.0, &[row()], &a).unwrap();
         let mut r = row();
         r["owner_id"] = json!("new-owner");

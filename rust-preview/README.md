@@ -12,6 +12,8 @@ Mở cockdex-preview.exe để đọc phiên thật. Bản này gửi tin thật
 - Chat hiển thị Markdown, bảng và diff. Các thao tác liên tiếp có thể thu gọn. Kết quả công cụ được tìm khi mở theo mã gọi trong 64 MiB sau thao tác. Ảnh từ lịch sử chỉ lấy dữ liệu nhúng hợp lệ. Không tải ảnh từ địa chỉ bên ngoài.
 - Bản nháp nằm trong RAM theo từng phiên. Biên nhận trong %USERPROFILE%\.cockdex\rust-preview\operations.sqlite chỉ lưu mã thao tác, đích, loại, thời điểm và trạng thái. Sau khi mất phản hồi, kiểm tra trong Codex rồi mới xác nhận đã kiểm tra. Không tự phát lại.
 
+Trong Cài đặt, trạng thái kết nối với Codex Desktop tự cập nhật sau mỗi 10 giây. Có thể kiểm tra từ dòng lệnh bằng `Cockdex.exe --relay-status`. Khi kết nối hỏng trước lúc gửi, bộ phục hồi kiểm tra lại đúng lượt lỗi trước khi thử tiếp. Sau khi bắt đầu gửi, nếu phản hồi bị cắt hoặc mất, ứng dụng giữ biên nhận chưa rõ kết quả và không tự gửi trùng.
+
 ## Ghép nối và dữ liệu
 
 Mở mục ghép nối trên máy tính, chọn giao diện mạng riêng và bật kết nối. Trên Android, nhập địa chỉ và mã ghép nối. Chỉ chia sẻ mã với thiết bị tin cậy. Điện thoại được ghép có quyền xem lịch sử và gửi thao tác tới Codex. Khi mất thiết bị, thu hồi mã trên máy tính rồi ghép lại. Không ghi mã vào log hoặc ảnh chụp lỗi.
@@ -50,6 +52,8 @@ rustup target add aarch64-linux-android x86_64-linux-android
 cargo ndk -t x86_64 -t arm64-v8a --platform 26 -o android/libs build --release --locked --manifest-path phone/Cargo.toml
 python -B android/build.py
 ```
+
+Để nhận thông báo khi rời ứng dụng, mở Máy tính → Bật thông báo, cho phép thông báo trên Android rồi chọn “Nhận thông báo khi ứng dụng ở nền”. Có thể tắt ngay trên thông báo thường trực. Sau khi buộc dừng hoặc khởi động lại điện thoại, hãy mở app một lần để kết nối lại.
 
 Trên Android, kéo lên để tải từng trang tin cũ. Mỗi trang dùng vị trí đầu trang trước làm mốc, kể cả khi chat có tin mới. Trong kết quả tìm kiếm, chọn “Xem trong hội thoại” để đọc các tin trước và sau, rồi chọn “Kết quả tìm kiếm” để trở lại đúng vị trí.
 

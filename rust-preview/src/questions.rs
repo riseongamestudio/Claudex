@@ -307,6 +307,7 @@ pub fn answer(id: &str, request: &Value, response: &Value) -> Res<Value> {
     if current["epoch"] != c.epoch {
         return Err("Kết nối Desktop đã thay đổi; chưa gửi".into());
     }
+    let prepared=c.prepare(path,Some(body))?;
     let db = ledger()?;
     let op = uuid::Uuid::new_v4().to_string();
     if db.execute("INSERT OR IGNORE INTO question_answers(identity,operation_id,state) VALUES(?,?,'submitted')",params![key,op]).map_err(|_|"Không lưu được biên nhận; chưa gửi")?!=1 {
@@ -314,7 +315,7 @@ pub fn answer(id: &str, request: &Value, response: &Value) -> Res<Value> {
         return Ok(json!({"state":if state=="submitted"{"uncertain"}else{&state},"operation_id":operation,"duplicate":true}));
     }
     // From this durable boundary onward every missing/invalid response is uncertain. Never retry.
-    let reply = c.call(path, Some(body));
+    let reply = prepared.submit();
     let accepted = reply.as_ref().is_ok_and(|v| {
         v["submitted"] == true
             && v["epoch"] == c.epoch

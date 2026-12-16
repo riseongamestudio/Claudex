@@ -248,6 +248,26 @@ def main(retained_device=None):
             assert states==['accepted','uncertain'],states
             passed.append('reconnect_preserves_uncertain_uuid_and_no_duplicate_send')
             device.adb_run('shell','input','keyevent','4');ui.find('Android Fixture',kind='android.widget.Button');passed.append('native_back_chat_to_list')
+            package='com.riseon.cockdex.rust'
+            if int(device.adb_run('shell','getprop','ro.build.version.sdk').strip())>=33:
+                device.adb_run('shell','pm','grant',package,'android.permission.POST_NOTIFICATIONS')
+            ui.tap(ui.by_id('settings'))
+            ui.click('Bật thông báo')
+            ui.click('Nhận thông báo khi ứng dụng ở nền')
+            ui.find('Đang nhận thông báo cả khi ở nền')
+            device.adb_run('shell','input','keyevent','3')
+            time.sleep(2)
+            services=device.adb_run('shell','dumpsys','activity','services',package)
+            assert 'BackgroundNotifications' in services and 'isForeground=true' in services, 'Background notification service absent on Home'
+            passed.append('opt_in_notification_service_survives_home')
+            device.adb_run('shell','am','start','-n',package+'/.MainActivity')
+            if not any('Nhận thông báo khi' in n.get('text','') for n in ui.snapshot().iter('node')):
+                ui.tap(ui.by_id('settings'))
+            ui.click('Nhận thông báo khi ứng dụng ở nền')
+            ui.find('Chỉ nhận khi ứng dụng mở')
+            assert 'isForeground=true' not in device.adb_run('shell','dumpsys','activity','services',package)
+            passed.append('opt_out_stops_notification_service')
+            ui.click('Đóng',kind='android.widget.Button')
             ui.click('Bảng theo dõi thu nhỏ')
             time.sleep(3)
             activities=device.adb_run('shell','dumpsys','activity','activities')

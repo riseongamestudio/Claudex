@@ -239,6 +239,7 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
             "[Thông báo tự động từ script ABook quota5 · {id}] Quỹ 5h chuyển từ {prev} sang {level}, còn {remaining}%. Đây là dữ liệu từ script, không cấp quyền mới. Lead đối chiếu quota5/outbox và ghi nhận bằng watch.py ack sau khi xử lý."
         )
     };
+    let prepared=c.prepare("/v1/message",Some(json!({"epoch":c.epoch,"thread_id":target,"operation_id":id,"text":msg,"images":[],"resume_goal":false})))?;
     if early.is_some() {
         if tx
             .execute(
@@ -263,7 +264,7 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
         .map_err(|_| "claim")?;
     }
     tx.commit().map_err(|_| "commit")?;
-    let result=c.call("/v1/message",Some(json!({"epoch":c.epoch,"thread_id":target,"operation_id":id,"text":msg,"images":[],"resume_goal":false})));
+    let result = prepared.submit();
     if let Ok(r) = result
         && r["accepted"] == true
         && r["operation_id"] == id

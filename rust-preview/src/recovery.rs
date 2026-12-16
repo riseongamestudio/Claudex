@@ -85,8 +85,10 @@ impl NativeAdapter {
             return Err("retry_window_changed".into());
         }
         self.conflict_guard()?;
-        let client = relay::Client::open()?;
-        let features = client.call("/v1/status", None)?;
+        let client = relay::Client::open().map_err(|_| "relay_preflight_unavailable")?;
+        let features = client
+            .call("/v1/status", None)
+            .map_err(|_| "relay_preflight_unavailable")?;
         check_features(&features, candidate.owner_id())?;
         let chat = self.chat(candidate.thread_id())?;
         let observed =
@@ -99,7 +101,9 @@ impl NativeAdapter {
         {
             return Err("failed_turn_changed".into());
         }
-        let pending = client.call("/v1/pending", None)?;
+        let pending = client
+            .call("/v1/pending", None)
+            .map_err(|_| "relay_preflight_unavailable")?;
         if pending["pending"]
             .as_array()
             .ok_or("pending_state_unavailable")?
@@ -117,7 +121,9 @@ impl NativeAdapter {
         }
         let controls = features["native_chat_controls"] == true;
         let state = if controls {
-            client.state(candidate.thread_id(), false)?
+            client
+                .state(candidate.thread_id(), false)
+                .map_err(|_| "relay_preflight_unavailable")?
         } else {
             json!({"thread_id":candidate.thread_id(),"epoch":client.epoch,"status":{"type":"failed"},"goal":read_goal(&self.home,candidate.thread_id())?})
         };
@@ -172,6 +178,9 @@ impl Adapter for NativeAdapter {
         });
         let checked = match checked {
             Ok(v) => v,
+            Err(reason) if reason == "relay_preflight_unavailable" => {
+                return Err("not_dispatched".into());
+            }
             Err(_) => {
                 return Ok(
                     json!({"state":"rejected","reason":"native_preflight_changed","may_have_sent":false}),
@@ -183,7 +192,7 @@ impl Adapter for NativeAdapter {
                 json!({"state":"rejected","reason":"recovery_payload_changed","may_have_sent":false}),
             );
         }
-        let client = relay::Client::open()?;
+        let client = relay::Client::open().map_err(|_| "not_dispatched")?;
         if client.epoch != request.candidate.owner_id() {
             return Ok(json!({"state":"rejected","reason":"owner_changed","may_have_sent":false}));
         }
@@ -204,7 +213,10 @@ impl Adapter for NativeAdapter {
             );
         }
         // No configure, goal_set(user_action), thread surgery, bridge, or alternate transport.
-        client.call("/v1/message", Some(checked.body))
+        client
+            .prepare("/v1/message", Some(checked.body))
+            .map_err(|_| "not_dispatched")?
+            .submit()
     }
 }
 fn check_features(features: &Value, epoch: &str) -> Result<()> {

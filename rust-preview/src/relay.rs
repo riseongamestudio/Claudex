@@ -19,6 +19,11 @@ pub(crate) fn base() -> Res<PathBuf> {
     }
     Ok(PathBuf::from(std::env::home_dir().ok_or(OFF)?).join(".cockdex"))
 }
+pub(crate) struct Prepared {
+    socket: TcpStream,
+    request: Vec<u8>,
+    epoch: String,
+}
 pub(crate) struct Client {
     port: u16,
     token: String,
@@ -54,22 +59,74 @@ impl Client {
         })
     }
     pub(crate) fn call(&self, path: &str, body: Option<Value>) -> Res<Value> {
+        self.prepare(path, body)?.submit()
+    }
+    // Establish the loopback connection before reserving an operation. A failed
+    // connect cannot have delivered a byte and must never strand the chat.
+    pub(crate) fn prepare(&self, path: &str, body: Option<Value>) -> Res<Prepared> {
         let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
-        let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|_| OFF)?;
-        s.set_read_timeout(Some(Duration::from_secs(16)))
+        let socket = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|_| OFF)?;
+        socket
+            .set_read_timeout(Some(Duration::from_secs(if body.is_some() {
+                16
+            } else {
+                3
+            })))
             .map_err(|_| OFF)?;
-        s.set_write_timeout(Some(Duration::from_secs(3)))
+        socket
+            .set_write_timeout(Some(Duration::from_secs(3)))
             .map_err(|_| OFF)?;
+        let current = Self::open()?;
+        if current.epoch != self.epoch || current.port != self.port || current.token != self.token {
+            return Err("Relay vừa kết nối lại. Thao tác chưa gửi.".into());
+        }
         let method = if body.is_some() { "POST" } else { "GET" };
         let data = body.map(|b| b.to_string()).unwrap_or_default();
-        write!(s,"{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nX-Relay-CSRF: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",self.port,self.token,self.token,data.len()).map_err(|_|UNKNOWN)?;
+        let request = format!("{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nX-Relay-CSRF: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",self.port,self.token,self.token,data.len()).into_bytes();
+        Ok(Prepared {
+            socket,
+            request,
+            epoch: self.epoch.clone(),
+        })
+    }
+}
+impl Prepared {
+    pub(crate) fn submit(self) -> Res<Value> {
+        let mut s = self.socket;
+        s.write_all(&self.request).map_err(|_| UNKNOWN)?;
         let mut buf = Vec::new();
-        s.take(2_100_000)
+        s.take(2_100_001)
             .read_to_end(&mut buf)
             .map_err(|_| UNKNOWN)?;
+        if buf.len() > 2_100_000 {
+            return Err(UNKNOWN.into());
+        }
         let raw = std::str::from_utf8(&buf).map_err(|_| UNKNOWN)?;
         let (head, payload) = raw.split_once("\r\n\r\n").ok_or(UNKNOWN)?;
-        let status = head.split_whitespace().nth(1).ok_or(UNKNOWN)?;
+        // A partial body can itself be valid JSON. Never settle an operation
+        // based on that prefix, or on a response with ambiguous framing.
+        let mut lines = head.lines();
+        let mut first = lines.next().ok_or(UNKNOWN)?.split_whitespace();
+        if !matches!(first.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+            return Err(UNKNOWN.into());
+        }
+        let status = first.next().ok_or(UNKNOWN)?;
+        let mut length = None;
+        for line in lines {
+            let (name, value) = line.split_once(':').ok_or(UNKNOWN)?;
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                return Err(UNKNOWN.into());
+            }
+            if name.eq_ignore_ascii_case("content-length") {
+                let size = value.trim().parse::<usize>().map_err(|_| UNKNOWN)?;
+                if length.replace(size).is_some() {
+                    return Err(UNKNOWN.into());
+                }
+            }
+        }
+        if length.is_some_and(|size| size != payload.len()) {
+            return Err(UNKNOWN.into());
+        }
         if status != "200" {
             return Err(if matches!(status, "400" | "401" | "403" | "413") {
                 "Codex từ chối thao tác."
@@ -84,6 +141,8 @@ impl Client {
         }
         Ok(v)
     }
+}
+impl Client {
     pub(crate) fn state(&self, id: &str, models: bool) -> Res<Value> {
         Uuid::parse_str(id).map_err(|_| OFF)?;
         let body = json!({"epoch":self.epoch,"thread_id":id});
@@ -100,6 +159,29 @@ impl Client {
         }
         Ok(result)
     }
+}
+/// Only public capability bits cross the UI boundary. No registry or thread data.
+pub fn status() -> Res<String> {
+    let c = Client::open()?;
+    let f = c.call("/v1/status", None)?;
+    if f["alive"] != true {
+        return Err(OFF.into());
+    }
+    let mut missing = Vec::new();
+    for (key, label) in [
+        ("human_messages", "gửi tin"),
+        ("native_chat_controls", "điều khiển chat"),
+        ("async_questions", "trả lời câu hỏi"),
+    ] {
+        if f[key] != true {
+            missing.push(label)
+        }
+    }
+    Ok(if missing.is_empty() {
+        "Đã kết nối với Codex Desktop".into()
+    } else {
+        format!("Đã kết nối · Chưa hỗ trợ {}", missing.join(", "))
+    })
 }
 pub fn read(id: &str, models: bool) -> Res<Value> {
     Client::open()?.state(id, models)
@@ -316,13 +398,14 @@ pub fn perform_with_id(id: &str, expected: &Value, action: Action, operation: Uu
     body["operation_id"] = json!(op);
     body["epoch"] = json!(c.epoch);
     body["thread_id"] = json!(id);
+    let prepared = c.prepare(path, Some(body))?;
     let db = ledger()?;
     db.execute(
         "INSERT INTO ops(id,thread,kind,state) VALUES(?,?,?,'uncertain')",
         [&op[..], id, path],
     )
     .map_err(|_| "Còn thao tác chưa xác nhận hoặc không thể lưu biên nhận.")?;
-    let reply = c.call(path, Some(body))?;
+    let reply = prepared.submit()?;
     if reply["thread_id"] != id || reply["operation_id"] != op {
         return Err(UNKNOWN.into());
     }
