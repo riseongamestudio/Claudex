@@ -146,7 +146,32 @@ impl Host {
         }
         let mut r = match path {
             "/v1/chat-controls/read" | "/v1/chat-controls/models" | "/v1/chat-controls/action" => {
-                controls::handle(path, &b, &call)
+                controls::handle(path, &b, &call).or_else(|error| {
+                    if path != "/v1/chat-controls/action" || error == "uncertain" {
+                        return Err(error);
+                    }
+                    // Only known preflight failures and explicit native RPC errors
+                    // can release the pending operation. Never echo upstream details.
+                    let reason = match error.as_str() {
+                        "native_rejected" => "native_rejected",
+                        "Model or effort is not supported by this provider" => {
+                            "unsupported_selection"
+                        }
+                        "Interrupted turn or thread state changed" => "turn_changed",
+                        "Wait for the active turn to finish" => "turn_active",
+                        "Unable to verify original thread configuration"
+                        | "Native thread must be loaded before configuration" => {
+                            "configuration_unavailable"
+                        }
+                        "Invalid goal objective"
+                        | "Invalid goal status"
+                        | "Invalid goal budget"
+                        | "No goal changes selected"
+                        | "Goals require a persistent thread" => "invalid_goal",
+                        _ => return Err(error),
+                    };
+                    Ok(json!({"state":"rejected","reason":reason,"may_have_sent":false}))
+                })
             }
             "/v1/message" | "/v1/interrupt" => messages::handle(path, &b, &call),
             "/v1/respond" => {

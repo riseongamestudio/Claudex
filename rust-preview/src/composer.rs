@@ -124,6 +124,7 @@ pub fn Composer(
     let active = state["status"]["type"] == "active";
     let model = state["model"].as_str().unwrap_or("Model");
     let effort = state["effort"].as_str().unwrap_or("—");
+    let effort_label = effort_name(effort);
     let objective = state["goal"]["objective"]
         .as_str()
         .unwrap_or("Chưa có goal");
@@ -248,7 +249,7 @@ pub fn Composer(
     for choice in item["efforts"].as_array().into_iter().flatten(){
     button{disabled:locked,class:if item["model"]==model&&choice["value"]==effort{"current"}else{""},
     onclick:{let m=item["model"].as_str().unwrap_or_default().to_owned();let e=choice["value"].as_str().unwrap_or_default().to_owned();move|_|send.call(Action::Configure(m.clone(),e.clone()))},
-    {choice["value"].as_str().unwrap_or_default()}}
+    {effort_name(choice["value"].as_str().unwrap_or_default())}}
     }
     }
     }
@@ -287,7 +288,7 @@ pub fn Composer(
     button{class:"icon addFile",disabled:locked,title:"Đính kèm tệp",aria_label:"Đính kèm tệp",onclick:move|_|attach.call(Source::Files),Icon{name:"file"}}
     button{class:"goalToggle icon",title:"Goal",aria_label:"Goal",onclick:move|_|{goal.toggle();menu.set(false);context.set(false)},Icon{name:"goal"}}
     button{class:"contextUse",aria_label:"Cửa sổ ngữ cảnh",title:"{summary}",onclick:move|_|{context.toggle();goal.set(false);menu.set(false)},"{percent}"}
-    button{class:"models",onclick:move|_|{menu.toggle();goal.set(false);context.set(false)},"{model} · {effort}" Icon{name:"chevron"}}
+    button{class:"models",onclick:move|_|{menu.toggle();goal.set(false);context.set(false)},"{model} · {effort_label}" Icon{name:"chevron"}}
     button{class:"send",title:label,aria_label:label,disabled:locked||(empty&&!active&&!can_resume&&!interrupted)||(hint&&!exact),
     onclick:move|_|{
     if hint{if let Some(name)=selected_command{run.call(name)}}
@@ -368,5 +369,19 @@ fn GoalEditor(state: Value, locked: bool, on_action: EventHandler<Action>) -> El
                 }
             }
         }
+    }
+}
+
+fn effort_name(value: &str) -> &str {
+    match value {
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra High",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        "persistent" => "Persistent",
+        _ => value,
     }
 }

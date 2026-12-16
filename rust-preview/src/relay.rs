@@ -178,7 +178,11 @@ pub fn status() -> Res<String> {
         }
     }
     Ok(if missing.is_empty() {
-        if f["rust_host"] == true { "Đã kết nối với Codex Desktop · Rust".into() } else { "Đã kết nối với Codex Desktop".into() }
+        if f["rust_host"] == true {
+            "Đã kết nối với Codex Desktop · Rust".into()
+        } else {
+            "Đã kết nối với Codex Desktop".into()
+        }
     } else {
         format!("Đã kết nối · Chưa hỗ trợ {}", missing.join(", "))
     })
@@ -411,7 +415,7 @@ pub fn perform_with_id(id: &str, expected: &Value, action: Action, operation: Uu
     }
     let result = if reply["accepted"] == true || reply["state"] == "accepted" {
         "accepted"
-    } else if reply["state"] == "rejected" {
+    } else if reply["state"] == "rejected" && reply["may_have_sent"] != true {
         "rejected"
     } else {
         return Err(UNKNOWN.into());
@@ -421,7 +425,21 @@ pub fn perform_with_id(id: &str, expected: &Value, action: Action, operation: Uu
     if result == "accepted" {
         Ok(())
     } else {
-        Err("Codex đã từ chối thao tác.".into())
+        Err(match reply["reason"].as_str() {
+            Some("unsupported_selection") => {
+                "Model hoặc mức suy luận này không có trong danh sách hiện tại."
+            }
+            Some("turn_changed" | "active_turn_changed" | "failed_turn_changed") => {
+                "Lượt chat đã thay đổi. Hãy kiểm tra lượt mới nhất."
+            }
+            Some("turn_active") => "Chờ lượt đang chạy kết thúc rồi thu gọn ngữ cảnh.",
+            Some("configuration_unavailable") => {
+                "Chưa đọc được cấu hình hiện tại. Model và mức suy luận chưa được đổi."
+            }
+            Some("invalid_goal") => "Không thể áp dụng mục tiêu này cho phiên hiện tại.",
+            _ => "Codex đã từ chối thao tác.",
+        }
+        .into())
     }
 }
 #[cfg(test)]

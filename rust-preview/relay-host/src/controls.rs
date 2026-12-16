@@ -174,7 +174,7 @@ fn resume_state(
 ) -> Value {
     let mut state = json!({"available":false,"reason":"unavailable","turn_id":null,"epoch":epoch});
     let status = current["status"]["type"].as_str();
-    if status != Some("idle") {
+    if !matches!(status, Some("idle" | "systemError")) {
         state["reason"] = json!(if status == Some("active") {
             "active"
         } else {
@@ -228,7 +228,7 @@ fn resume_state(
             }
         }
         let fresh = thread(target, call)?;
-        if fresh["status"]["type"] != "idle" {
+        if fresh["status"]["type"].as_str() != status {
             state["available"] = json!(false);
             state["reason"] = json!(if fresh["status"]["type"] == "active" {
                 "active"
@@ -331,7 +331,10 @@ fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
         return Err("Wait for the active turn to finish".into());
     }
     if action == "configure"
-        && !matches!(current["status"]["type"].as_str(), Some("active" | "idle"))
+        && !matches!(
+            current["status"]["type"].as_str(),
+            Some("active" | "idle" | "systemError" | "notLoaded")
+        )
     {
         return Err("Native thread must be loaded before configuration".into());
     }
@@ -386,7 +389,13 @@ fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
         _ => unreachable!(),
     };
     // From here a lost/malformed response is never a safe rejection or retry.
-    let mut native = call(method, params.clone()).map_err(|_| "uncertain".to_string())?;
+    let mut native = call(method, params.clone()).map_err(|error| {
+        if error == "native_rejected" {
+            error
+        } else {
+            "uncertain".to_string()
+        }
+    })?;
     if action == "configure" {
         native = if active {
             let row = thread(target, call).map_err(|_| "uncertain".to_string())?;
