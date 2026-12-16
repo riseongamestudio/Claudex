@@ -63,6 +63,12 @@ pub fn Composer(
         .clone()
         .and_then(Result::ok)
         .unwrap_or_default();
+    let offline = match &snapshot_data {
+        Some(Ok(_)) => None,
+        Some(Err(e)) => Some(format!("{e} · Đang kết nối lại. Bạn vẫn có thể soạn nháp.")),
+        None => Some("Đang kết nối…".to_string()),
+    };
+    let disconnected = offline.is_some();
     let target = id.clone();
     let snapshot = state.clone();
     let waiting = pending.is_some();
@@ -84,7 +90,7 @@ pub fn Composer(
         });
     });
     let mut submit = move |action: Action| {
-        if busy() || waiting {
+        if disconnected || busy() || waiting {
             return;
         }
         busy.set(true);
@@ -116,11 +122,6 @@ pub fn Composer(
         });
     };
     let send = use_callback(move |a| submit(a));
-    match snapshot_data {
-        Some(Ok(_)) => {}
-        Some(Err(e)) => return rsx! {footer{"{e} · Tự kết nối lại"}},
-        None => return rsx! {footer{"Đang kết nối…"}},
-    };
     let active = state["status"]["type"] == "active";
     let model = state["model"].as_str().unwrap_or("Model");
     let effort = state["effort"].as_str().unwrap_or("—");
@@ -157,6 +158,7 @@ pub fn Composer(
     let percent = ratio.map(|p| format!("{p}%")).unwrap_or_else(|| "—".into());
     let waiting = pending.is_some();
     let locked = busy() || waiting;
+    let controls_locked = locked || disconnected;
     let input_id = id.clone();
     let button = if !empty {
         "send"
@@ -193,7 +195,9 @@ pub fn Composer(
         ("/stop", "Dừng lượt đang chạy"),
         ("/resume", "Tiếp tục lượt hoặc goal"),
     ];
-    let allowed = |name: &str| match name {
+    let allowed = move |name: &str| match name {
+        "/agents" | "/search" | "/settings" => true,
+        _ if disconnected => false,
         "/compact" => !active,
         "/stop" => active,
         "/resume" => !active && (interrupted || can_resume),
@@ -205,7 +209,7 @@ pub fn Composer(
     let command_id = id.clone();
     let resume_turn = turn.clone();
     let run = use_callback(move |name: &'static str| {
-        if locked {
+        if locked || !allowed(name) {
             return;
         }
         if name == "/compact" {
@@ -229,18 +233,19 @@ pub fn Composer(
     let selected_command = options.iter().find(|(n, _)| *n == cmd).map(|(n, _)| *n);
     rsx! {
     div{class:"composer",
+    if let Some(message)=offline{small{role:"status",class:"offlineDraft","{message}"}}
     if let Some(op)=pending.clone(){
     div{class:"warning","Chưa rõ kết quả · {op}"
     button{onclick:move|_|{if relay::acknowledge(&id,&op).is_ok(){notice.set(String::new());version+=1;}},"Đã kiểm tra trong Codex"}}
     }else if !notice().is_empty(){small{role:"status","{notice}"}}
-    if goal(){
+    if goal()&&!disconnected{
     div{class:"popover",
     strong{"Goal · {st}"} p{"{objective}"}
     if st=="active"||can_resume{button{class:"goalAction",disabled:locked,onclick:move|_|send.call(Action::Goal(can_resume)),if can_resume{"Tiếp tục goal"}else{"Tạm dừng goal"}}}
     GoalEditor{state:state.clone(),locked,on_action:move|action|send.call(action)}
     }
     }
-    if menu(){
+    if menu()&&!disconnected{
     div{class:"popover",
     match models.read().as_ref(){
     Some(Ok(v)) if v["models"].is_array()=>rsx!{
@@ -258,7 +263,7 @@ pub fn Composer(
     }
     }
     }
-    if context(){div{class:"popover",strong{"Cửa sổ ngữ cảnh"}p{"{summary}"}}}
+    if context()&&!disconnected{div{class:"popover",strong{"Cửa sổ ngữ cảnh"}p{"{summary}"}}}
     if hint{
     div{class:"hints",for (name,desc) in options.into_iter().filter(|(n,_)|n.starts_with(cmd)){
     button{disabled:locked||!allowed(name),onclick:move|_|run.call(name),strong{"{name}"}span{"{desc}"}}
@@ -286,10 +291,10 @@ pub fn Composer(
     div{class:"actions",
     button{class:"icon addImage",disabled:locked,title:"Chọn ảnh",aria_label:"Chọn ảnh",onclick:move|_|attach.call(Source::Images),Icon{name:"image"}}
     button{class:"icon addFile",disabled:locked,title:"Đính kèm tệp",aria_label:"Đính kèm tệp",onclick:move|_|attach.call(Source::Files),Icon{name:"file"}}
-    button{class:"goalToggle icon",title:"Goal",aria_label:"Goal",onclick:move|_|{goal.toggle();menu.set(false);context.set(false)},Icon{name:"goal"}}
-    button{class:"contextUse",aria_label:"Cửa sổ ngữ cảnh",title:"{summary}",onclick:move|_|{context.toggle();goal.set(false);menu.set(false)},"{percent}"}
-    button{class:"models",onclick:move|_|{menu.toggle();goal.set(false);context.set(false)},"{model} · {effort_label}" Icon{name:"chevron"}}
-    button{class:"send",title:label,aria_label:label,disabled:locked||(empty&&!active&&!can_resume&&!interrupted)||(hint&&!exact),
+    button{class:"goalToggle icon",disabled:controls_locked,title:"Goal",aria_label:"Goal",onclick:move|_|{goal.toggle();menu.set(false);context.set(false)},Icon{name:"goal"}}
+    button{class:"contextUse",disabled:controls_locked,aria_label:"Cửa sổ ngữ cảnh",title:"{summary}",onclick:move|_|{context.toggle();goal.set(false);menu.set(false)},"{percent}"}
+    button{class:"models",disabled:controls_locked,onclick:move|_|{menu.toggle();goal.set(false);context.set(false)},"{model} · {effort_label}" Icon{name:"chevron"}}
+    button{class:"send",title:label,aria_label:label,disabled:controls_locked||(empty&&!active&&!can_resume&&!interrupted)||(hint&&!exact),
     onclick:move|_|{
     if hint{if let Some(name)=selected_command{run.call(name)}}
     else if !empty{send.call(Action::Send(draft.clone(),attached.clone()))}

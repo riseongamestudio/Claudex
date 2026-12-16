@@ -52,6 +52,10 @@ for(const b of document.querySelectorAll('.operation'))b.click();
 if(!await until(()=>one('.diff .add')&&one('.diff .del')&&one('.photo img')&&one('.result')?.textContent==='result-ok'))return 'tool presentation';
 one('.older').click();
 if(!await until(()=>count()===83))return "older";
+if(!await until(()=>one('.offlineDraft')&&one('.composer textarea')))return 'offline composer';
+const offline=one('.composer textarea');
+offline.value='Offline note';offline.dispatchEvent(new Event('input',{bubbles:true}));
+if(!await until(()=>one('.send').disabled&&one('.models').disabled&&!offline.disabled))return 'offline controls';
 one('.find').click();if(!await until(()=>one('section input')))return 'search toggle';const search=one('section input');
 for(const value of ["d","du","duo","duong","duong d"]){search.value=value;search.dispatchEvent(new Event("input",{bubbles:true}));await new Promise(r=>setTimeout(r,20))}
 search.value="duong den";search.dispatchEvent(new Event("input",{bubbles:true}));
@@ -70,6 +74,10 @@ if(!await until(()=>one('.stream p')?.textContent.includes('Không tìm thấy')
 one('nav button:last-child').click();
 if(!await until(()=>count()===1&&one('article').textContent.includes('second')))return "switch";
 if(one('section').scrollWidth>one('section').clientWidth)return "overflow";
+if(!await until(()=>one('.composer textarea')?.value===''))return 'draft isolation';
+one('nav button:first-child').click();
+if(!await until(()=>one('.composer textarea')?.value==='Offline note'))return 'offline draft restore';
+one('nav button:last-child').click();
 if(!await until(()=>one('.send')?.title==='Tiếp tục goal'))return 'ready';
 one('.send').click();
 if(!await until(()=>one('.send')?.title==='Gửi'&&one('.send').disabled))return 'goal';

@@ -100,7 +100,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   @JavascriptInterface public String notificationTarget(){return getIntent().getStringExtra("noticeThread")==null?"":getIntent().getStringExtra("noticeThread");}
   @JavascriptInterface public String pendingOperations(){return getPreferences(0).getString("pendingOperations","{}");}
   @JavascriptInterface public String draft(String thread){return getPreferences(0).getString("draft."+thread,"");}
-  @JavascriptInterface public void saveDraft(String thread,String text){getPreferences(0).edit().putString("draft."+thread,text).commit();}
+  @JavascriptInterface public void saveDraft(String thread,String text){getPreferences(0).edit().putString("draft."+thread,text).apply();}
   @JavascriptInterface public void resolveOperation(String operation,boolean clearDraft){
    synchronized(MainActivity.this){try{
     JSONObject ledger=new JSONObject(pendingOperations());JSONObject row=ledger.optJSONObject(operation);

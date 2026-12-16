@@ -105,6 +105,8 @@ const nodes=Object.fromEntries([...document.querySelectorAll('[id]')].map(n=>[n.
 const {contextMeter,hints,setup,addr,key,connect,cancel,forget,back,settings,notice,query,list,stream,jump,compose,panel,draft,goal,model,send,find,attachments,attach,picker,mini,dashboard,sheet,moremenu,autoaddr}=nodes;
 let incomingImage=null;
 let seq=0,stateFlight=null,version=0,selected=null,all=[],state=null,working=false,limit=40,more=false,stamp='',timer,reading=false,composing=false,files=[],metricsBusy=false,loadingOlder=false;
+const fileDrafts=new Map(),pickerOwners=new WeakMap();
+let pairingGeneration=0;
 const pending=new Map(),drafts=new Map(),uncertain=new Map(),flight=new Map();
 try{for(const [operation,row] of Object.entries(JSON.parse(Cockdex.pendingOperations())))uncertain.set(row.thread,{...row,operation})}catch(e){}
 window.receive=(n,data)=>{const cb=pending.get(n);if(cb){pending.delete(n);cb(JSON.parse(data))}};
@@ -144,8 +146,8 @@ function connectionState(lane,error){
 }
 function clearConnection(){faults.clear();connection.hidden=true;connection.textContent=''}
 function pair(){draft.blur();clearConnection();closeSheet();setup.hidden=false;$('header').hidden=list.hidden=stream.hidden=query.hidden=compose.hidden=jump.hidden=true;dashboard.hidden=true;addr.value=Cockdex.address();key.value='';cancel.hidden=forget.hidden=!addr.value;version++;show()}
-connect.onclick=async()=>{connect.disabled=true;show('Đang kết nối…');const r=await rpc({action:'pair',address:addr.value,code:key.value});connect.disabled=false;if(r.error)return show(r.error);key.value='';all=r.chats||[];home();refresh()};
-forget.onclick=async()=>{await rpc({action:'forget'});all=[];drafts.clear();uncertain.clear();files=[];list.replaceChildren();stream.replaceChildren();pair()};
+connect.onclick=async()=>{connect.disabled=true;show('Đang kết nối…');const r=await rpc({action:'pair',address:addr.value,code:key.value});connect.disabled=false;if(r.error)return show(r.error);if(key.value)resetFileDrafts();key.value='';all=r.chats||[];home();refresh()};
+forget.onclick=async()=>{await rpc({action:'forget'});all=[];drafts.clear();uncertain.clear();resetFileDrafts();list.replaceChildren();stream.replaceChildren();pair()};
 let checkingUpdate=false,updateHint='',hasUpdate=false,updatePhase='idle';
 function drawUpdates(){
  settings.classList.toggle('hasUpdate',hasUpdate);
@@ -167,9 +169,9 @@ function phoneSettings(){if(typeof Cockdex.notificationSettings!=='function')ret
  const system=el('button','Cài đặt thông báo Android');system.onclick=()=>Cockdex.openNotificationSettings();wrap.append(system);const updates=el('div');updates.id='settingsUpdates';if(hasUpdate)nav.after(updates);else sheet.append(updates);sheet.scrollTop=0;drawUpdates();window.refreshPhoneNotificationSettings()}
 window.refreshPhoneNotificationSettings=()=>{const status=$('#phoneNotificationStatus');if(!status||sheet.hidden)return;try{const values=JSON.parse(Cockdex.notificationSettings());for(const box of document.querySelectorAll('[data-notification]'))box.checked=!!values[box.dataset.notification];status.textContent=!values.enabled?'Thông báo đang tắt.':!values.permission?'Android chưa cho phép thông báo.':values.backgroundError||(!values.background?'Chỉ nhận khi ứng dụng mở hoặc thu nhỏ PiP.':values.backgroundRunning?'Đang nhận thông báo cả khi ở nền.':'Chưa chạy nền. Hãy kiểm tra ghép nối và mở lại ứng dụng.')}catch{status.textContent='Không đọc được trạng thái thông báo.'}};
 settings.onclick=phoneSettings;cancel.onclick=()=>{home();refresh()};mini.onclick=()=>Cockdex.compact();autoaddr.onclick=()=>{addr.value='auto';show('Đã chọn tự tìm. Giữ nguyên mã của máy đã ghép nối, rồi nhấn Kết nối.')};
-function home(){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;closeSheet();moremenu.hidden=true;version++;selected=null;state=null;savedChat=null;more=false;files=[];show();setup.hidden=true;$('header').hidden=dashboard.hidden=false;settings.hidden=list.hidden=false;back.hidden=query.hidden=compose.hidden=jump.hidden=stream.hidden=true;query.value='';$('strong').textContent='Cockdex';drawList();metrics()}
+function home(){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;closeSheet();moremenu.hidden=true;version++;selected=null;state=null;savedChat=null;more=false;files=[];releasePreviews();show();setup.hidden=true;$('header').hidden=dashboard.hidden=false;settings.hidden=list.hidden=false;back.hidden=query.hidden=compose.hidden=jump.hidden=stream.hidden=true;query.value='';$('strong').textContent='Cockdex';drawList();metrics()}
 function drawList(){const pos=list.scrollTop;list.replaceChildren();for(const c of all.filter(c=>c.name.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))){const b=el('button',c.name);b.append(el('small',new Date(c.updated*1000).toLocaleString('vi-VN')));b.onclick=()=>openChat(c);list.append(b)}list.scrollTop=pos}
-async function openChat(c){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;moremenu.hidden=false;version++;selected=c;state=null;more=false;savedChat=null;stamp='';files=[];renderFiles();show();stream.replaceChildren();query.value='';dashboard.hidden=query.hidden=panel.hidden=list.hidden=settings.hidden=true;back.hidden=stream.hidden=compose.hidden=false;$('strong').textContent=c.name;draft.value=drafts.get(c.id)??Cockdex.draft(c.id);resizeDraft();buttons();await reconcile(c.id);await refresh()}
+async function openChat(c){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;moremenu.hidden=false;version++;selected=c;state=null;more=false;savedChat=null;stamp='';files=fileDrafts.get(c.id)||[];renderFiles();show();stream.replaceChildren();query.value='';dashboard.hidden=query.hidden=panel.hidden=list.hidden=settings.hidden=true;back.hidden=stream.hidden=compose.hidden=false;$('strong').textContent=c.name;draft.value=drafts.get(c.id)??Cockdex.draft(c.id);resizeDraft();buttons();await reconcile(c.id);await refresh()}
 function markdown(text){
  const box=el('div','','md');
  const html=Cockdex.markdown(String(text));
@@ -336,7 +338,10 @@ async function refresh(){const gen=version,thread=selected?.id;if(!setup.hidden|
  const r=await history;if(gen!==version||thread!==selected?.id||q!==query.value)return;connectionState('history',r.error);if(!r.error)renderPage(r,thread,q);
  }finally{if(flight.get(lane)===gen)flight.delete(lane)}}
 async function reconcile(thread,known){const row=uncertain.get(thread);if(!row||row.checking)return;row.checking=true;
- try{const r=known||await rpc({action:'receipt',thread,operation:row.operation});if(r.receipt==='rejected'){Cockdex.resolveOperation(row.operation,false);uncertain.delete(thread);if(selected?.id===thread)show(r.error||'Codex đã từ chối thao tác.')}else if(r.receipt==='accepted'||r.receipt==='inspected'){const same=(row.action==='send'||row.action==='compact')&&!!row.text&&Cockdex.draft(thread)===row.text;if(r.receipt==='accepted'&&same){drafts.delete(thread);if(selected?.id===thread){draft.value='';files=[];renderFiles();resizeDraft()}}Cockdex.resolveOperation(row.operation,r.receipt==='accepted'&&same);uncertain.delete(thread);if(selected?.id===thread)show(r.receipt==='accepted'?'Đã nhận biên nhận gửi thành công.':'Đã kiểm tra trên PC. Hãy xem hội thoại trước khi gửi tiếp.')}else if(selected?.id===thread)show('Chưa xác nhận kết quả. Không tự gửi lại; kiểm tra trên PC.',true);
+ try{const r=known||await rpc({action:'receipt',thread,operation:row.operation});if(r.receipt==='rejected'){Cockdex.resolveOperation(row.operation,false);uncertain.delete(thread);if(selected?.id===thread)show(r.error||'Codex đã từ chối thao tác.')}else if(r.receipt==='accepted'||r.receipt==='inspected'){const same=(row.action==='send'||row.action==='compact')&&!!row.text&&Cockdex.draft(thread)===row.text;if(r.receipt==='accepted'){
+  if(row.sentFiles&&fileDrafts.get(thread)===row.sentFiles)storeFiles(thread,[]);
+  if(same){drafts.delete(thread);if(selected?.id===thread){draft.value='';resizeDraft()}}
+ }Cockdex.resolveOperation(row.operation,r.receipt==='accepted'&&same);uncertain.delete(thread);if(selected?.id===thread)show(r.receipt==='accepted'?'Đã nhận biên nhận gửi thành công.':'Đã kiểm tra trên PC. Hãy xem hội thoại trước khi gửi tiếp.')}else if(selected?.id===thread)show('Chưa xác nhận kết quả. Không tự gửi lại; kiểm tra trên PC.',true);
  }finally{row.checking=false;if(selected?.id===thread)buttons()}}
 const commands=[['/compact','Thu gọn ngữ cảnh'],['/goal','Mục tiêu'],['/model','Chọn model'],['/effort','Mức suy luận'],['/context','Cửa sổ ngữ cảnh'],['/agents','Agent'],['/search','Tìm trong chat'],['/stop','Dừng tác vụ'],['/resume','Tiếp tục']];
 function commandAllowed(c){return c==='/stop'?state?.status==='active':c==='/compact'?state?.status!=='active':c==='/resume'?state?.status!=='active'&&!!(state?.resume_turn||canGoal()):true}
@@ -359,8 +364,8 @@ function buttons(){commandMenu();const {used,window:w}=state?.context||{};contex
 function blobBase64(blob){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('Không đọc được tệp đã chọn.'));reader.readAsDataURL(blob)})}
 async function uploadFiles(thread){const out=[];for(const file of files){const upload=Cockdex.operation();let offset=0;do{const end=Math.min(offset+768*1024,file.size);show('Đang chuyển '+file.name+' · '+Math.round((file.size?offset/file.size:1)*100)+'%');const data=await blobBase64(file.slice(offset,end)),r=await rpc({action:'upload',thread,upload,offset,data,final:end===file.size});if(r.error||r.offset!==end)throw Error(r.error||'Biên nhận tệp không khớp. Chưa gửi tin nhắn.');offset=end}while(offset<file.size);out.push({name:file.name,image:file.type.startsWith('image/'),upload})}return out}
 async function act(action,extra={},baseline=state){if(incomingImage||working||composing||!selected||!state||uncertain.has(selected.id))return;working=true;version++;buttons();show();const thread=selected.id,snapshot=baseline,operation=Cockdex.operation();
- try{const refs=action==='send'?await uploadFiles(thread):[];uncertain.set(thread,{operation,thread,action,text:extra.text||''});const r=await rpc({action,thread,epoch:snapshot.epoch,operation,goal:snapshot.goal,...extra,...(action==='send'?{files:refs}:{})});
- if(r.receipt==='accepted'){Cockdex.resolveOperation(operation,action==='send'||action==='compact');uncertain.delete(thread);if(action==='send'||action==='compact'){draft.value='';drafts.delete(thread);files=[];renderFiles();resizeDraft()}panel.hidden=true;show()}
+ try{const refs=action==='send'?await uploadFiles(thread):[];uncertain.set(thread,{operation,thread,action,text:extra.text||'',sentFiles:action==='send'?files:null});const r=await rpc({action,thread,epoch:snapshot.epoch,operation,goal:snapshot.goal,...extra,...(action==='send'?{files:refs}:{})});
+ if(r.receipt==='accepted'){Cockdex.resolveOperation(operation,action==='send'||action==='compact');uncertain.delete(thread);if(action==='send'||action==='compact'){draft.value='';drafts.delete(thread);if(action==='send')storeFiles(thread,[]);resizeDraft()}panel.hidden=true;show()}
  else if(r.notDispatched){Cockdex.resolveOperation(operation,false);uncertain.delete(thread);show(r.error)}
  else{const result=await rpc({action:'receipt',thread,operation});if(result.receipt==='rejected'||result.receipt==='accepted'||result.receipt==='inspected')await reconcile(thread,{...result,error:r.error});else if(r.rejected===true&&!result.error&&result.receipt===null){Cockdex.resolveOperation(operation,false);uncertain.delete(thread);show(r.error||'Thao tác chưa thực hiện.')}else show(r.error||'Chưa xác nhận kết quả.',true)}
  }catch(e){show(e.message||'Chưa gửi được tệp.')}finally{working=false;buttons();await refresh()}}
@@ -631,9 +636,34 @@ draft.addEventListener('compositionstart',()=>{composing=true;buttons()});draft.
 // A soft-keyboard Enter always inserts a newline; only the explicit send button dispatches.
 compose.addEventListener('pointerdown',e=>{if(e.target.closest('button,.thumb'))e.preventDefault()});
 send.onclick=()=>{if(composing)return;const t=draft.value.trim();if(slash())return runCommand(t.toLowerCase());if(t||files.length)return act('send',{text:draft.value});if(state?.status==='active')act('stop');else resumeChat()};
-let previews=[];function renderFiles(){previews.forEach(url=>URL.revokeObjectURL(url));previews=[];attachments.replaceChildren();for(const file of files){const item=el('div','','attachment');if(file.type?.startsWith('image/')&&URL.createObjectURL){const img=el('img','','thumb');img.alt=file.name;img.src=URL.createObjectURL(file);previews.push(img.src);img.onclick=()=>viewImage(img.src);item.append(img)}else item.append(el('span',file.name+' · '+(file.size/1024).toFixed(0)+' KB'));const b=el('button','×');b.setAttribute('aria-label','Bỏ tệp '+file.name);b.onclick=()=>{if(working)return;files=files.filter(x=>x!==file);renderFiles();buttons()};item.append(b);attachments.append(item)}buttons()}
-function addFiles(input){if(!selected||working||uncertain.has(selected.id))return;files.push(...Array.from(input));renderFiles()}
-attach.onclick=()=>picker.click();picker.onchange=()=>{addFiles(picker.files);picker.value=''};
+let previews=[];
+function releasePreviews(){
+ if(!nodes.viewer.hidden)nodes.viewer.click();
+ previews.forEach(url=>URL.revokeObjectURL(url));previews=[];attachments.replaceChildren()
+}
+function resetFileDrafts(){
+ pairingGeneration++;fileDrafts.clear();files=[];releasePreviews()
+}
+function storeFiles(thread,next){
+ if(next.length)fileDrafts.set(thread,next);else fileDrafts.delete(thread);
+ if(selected?.id===thread){files=next;renderFiles()}
+}
+function renderFiles(){releasePreviews();for(const file of files){const item=el('div','','attachment');if(file.type?.startsWith('image/')&&URL.createObjectURL){const img=el('img','','thumb');img.alt=file.name;img.src=URL.createObjectURL(file);previews.push(img.src);img.onclick=()=>viewImage(img.src);item.append(img)}else item.append(el('span',file.name+' · '+(file.size/1024).toFixed(0)+' KB'));const b=el('button','×');b.setAttribute('aria-label','Bỏ tệp '+file.name);b.onclick=()=>{if(working||!selected)return;storeFiles(selected.id,files.filter(x=>x!==file))};item.append(b);attachments.append(item)}buttons()}
+function addFiles(input,thread=selected?.id){
+ if(!thread||!input.length||uncertain.has(thread)||(working&&thread===selected?.id))return;
+ storeFiles(thread,[...(fileDrafts.get(thread)||[]),...input])
+}
+function bindPicker(input){
+ input.addEventListener('click',()=>{
+  pickerOwners.set(input,{thread:selected?.id,generation:pairingGeneration})
+ });
+ input.onchange=()=>{
+  const owner=pickerOwners.get(input);pickerOwners.delete(input);
+  if(owner&&owner.generation===pairingGeneration&&owner.thread)addFiles(input.files,owner.thread);
+  input.value=''
+ }
+}
+bindPicker(picker);attach.onclick=()=>picker.click();
 let editorToken='',editorThread='',editorSequence=0;
 function clearIncomingImage(){
  if(incomingImage)clearTimeout(incomingImage.timeout);

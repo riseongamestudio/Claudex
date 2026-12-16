@@ -246,6 +246,11 @@ def main(retained_device=None):
             ui.click('qa_fixture.bin',kind='android.widget.TextView')
             ui.find('Bỏ tệp qa_fixture.bin');passed.append('native_document_picker_arbitrary_file')
             ui.shot('04-file-picked')
+            # The same document grant must survive leaving the chat before send.
+            ui.tap(ui.by_id('back'))
+            ui.click('Android Fixture',kind='android.widget.Button')
+            ui.find('Bỏ tệp qa_fixture.bin')
+            ui.find('Fixture message 669')
             device.adb_run('shell','settings','put','secure','show_ime_with_hard_keyboard','1')
             ui.fill(ui.by_id('draft'),'ANDROID_QA_SEND')
             device.adb_run('shell','input','keyevent','66')

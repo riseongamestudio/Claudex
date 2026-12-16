@@ -20,6 +20,9 @@ def launch(root, target, android=False):
             tid = body['thread_id']
             out = dict(thread_id=tid, epoch=epoch)
             if self.path == '/v1/chat-controls/read':
+                if not android and tid != target:
+                    self.send_error(503)
+                    return
                 out.update(status=dict(type=self.status),goal=dict(threadId=tid,status=self.goal,objective='Kiểm thử'),model=self.model,effort=self.effort)
             elif self.path == '/v1/chat-controls/models':
                 out.update(models=[dict(name='Fixture',model='fixture',efforts=[dict(value='medium')])])
