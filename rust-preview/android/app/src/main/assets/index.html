@@ -91,6 +91,7 @@ main{height:var(--viewport,100dvh)}#compose{flex-shrink:0;margin-bottom:max(8px,
 .recoveryItem[data-state=accepted] span{color:var(--plus,#21885f)}
 .recoveryItem:is([data-state=uncertain],[data-state=rejected]) span{color:var(--minus,#c05252)}
 @media(prefers-color-scheme:dark){.recoveryItem[data-state=accepted] span{color:#87d7a3}.recoveryItem:is([data-state=uncertain],[data-state=rejected]) span{color:#ffa5aa}}
+.searchHit{overflow-wrap:anywhere}.searchHit mark{background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent);font-weight:700;border-radius:3px}
 </style>
 <main><div id="shade" hidden></div><div id="viewer" hidden></div>
 <div id="setup"><h1>Cockdex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48192" autocapitalize="off" spellcheck="false"></label>
@@ -315,6 +316,11 @@ function toolCard(m,thread,agent){
  };return d
 }
 function drawMessage(m,thread,agent){
+ if(m.excerpt){
+  const a=el('article','','searchHit'),[left,match,right]=m.excerpt;
+  a.append(el('small',[m.peer?.name||m.peer?.kind||m.who,m.at].filter(Boolean).join(' · ')));
+  const line=el('div');line.append(left,el('mark',match),right);a.append(line);return a
+ }
  if(m.peer||m.tool==='peer'||['Chat khác','Hẹn giờ','Agent'].includes(m.who))return peerRow(m,agent||thread);
  if(m.tool)return toolCard(m,thread,agent);
  const a=el('article','',m.who==='Bạn'?'mine':'other');
@@ -348,12 +354,14 @@ function restoreResults(){
 async function contextPage(m,thread){
  if(results||thread!==selected?.id||!query.value)return;
  const gen=++version;clearTimeout(timer);timer=null;query.blur();show('Đang mở vị trí…');
- const [prev,next]=await Promise.all(['before','after'].map(k=>rpc({action:'history',thread,limit:20,query:'',[k]:m.pos})));
+ const [prev,next]=await Promise.all(['before','after'].map(k=>rpc({action:'history',thread,limit:k==='before'?21:20,query:'',include_hit:k==='before'&&!!m.excerpt,[k]:m.pos})));
  if(gen!==version||thread!==selected?.id)return;
  if(prev.error||next.error){show(prev.error||next.error);if(stream.dataset.scanning)refresh();return}
+ const original=m.excerpt?prev.messages.pop():m;
+ if(original?.pos!==m.pos){show('Tin nhắn đã thay đổi');return}
  results=savePage();query.readOnly=true;stream.replaceChildren();more=prev.more;newer=next.more;
  for(const row of prev.messages)stream.append(itemNode(row,thread));
- const hit=itemNode(m,thread);hit.classList.add('located');stream.append(hit);
+ const hit=itemNode(original,thread);hit.classList.add('located');stream.append(hit);
  for(const row of next.messages)stream.append(itemNode(row,thread));
  show();const b=el('button','‹ Kết quả tìm kiếm');b.onclick=restoreResults;notice.replaceChildren(b);notice.hidden=false;
  hit.scrollIntoView({block:'center'});jumpState();
@@ -385,7 +393,7 @@ async function older(){
  const thread=selected.id,gen=version,q=results?'':query.value,before=Number(first.dataset.pos);
  loadingOlder=true;
  try{
-  const r=await rpc({action:'history',thread,limit,query:q,before});
+  const r=await rpc({action:'history',thread,limit,query:q,excerpts:true,before});
   if(gen!==version||thread!==selected?.id||q!==(results?'':query.value)||first!==edge(true))return;
   if(r.error)return show(r.error);
   const rows=r.messages.filter(m=>m.pos<before);
@@ -418,7 +426,7 @@ function renderPage(r,thread,q){
 }
 async function refresh(){const gen=version,thread=selected?.id;if(!setup.hidden||working)return;const lane=thread||'list';if(flight.get(lane)===gen)return;flight.set(lane,gen);
  try{if(!thread){const r=await rpc({action:'list'});if(gen!==version||selected)return;connectionState('history',r.error);if(r.error)return;all=r.chats||[];drawList();if(pendingNotice)window.openNoticeThread(pendingNotice);return}
- const q=query.value,history=rpc({action:'history',thread,limit,query:q,progressive:!!q.trim()});
+ const q=query.value,history=rpc({action:'history',thread,limit,query:q,excerpts:true,progressive:!!q.trim()});
  if(query.hidden&&stateFlight!==gen){stateFlight=gen;rpc({action:'state',thread}).then(r=>{if(stateFlight===gen)stateFlight=null;if(gen!==version||thread!==selected?.id||working)return;connectionState('state',r.error);savedContext=r.context||null;if(r.error){state=null}else{state=r;if(r.pending&&!uncertain.has(thread))uncertain.set(thread,{operation:r.pending,thread})}buttons()});}
  const r=await history;if(gen!==version||thread!==selected?.id||q!==query.value)return;connectionState('history',r.error);if(r.error){if(q)show();return}
  renderPage(r,thread,q);

@@ -498,23 +498,20 @@ fn App() -> Element {
             }"#);
         }}
     }
-    if let Some(peer)=history::peer_label(&m,chats.read().as_deref().unwrap_or(&[])){
+    if !demo && focus().is_none() && !fold(&q()).is_empty(){
+        ui::SearchHit{key:"hit-{id}-{pos}",row:m.clone(),query:q(),peer:history::peer_label(&m,chats.read().as_deref().unwrap_or(&[])),open:move |_|{limit.set(60);focus.set(Some(pos))}}
+    }else if let Some(peer)=history::peer_label(&m,chats.read().as_deref().unwrap_or(&[])){
     ui::PeerMessage{key:"peer-{id}-{pos}",row:m.clone(),peer,expanded:focus()==Some(pos)||(!q().is_empty()&&focus().is_none()),onopen:move|target:String|{
         let next=chats.peek().as_ref().ok().and_then(|list|list.iter().find(|c|c.id==target)).cloned();
         if !busy(){if let Some(c)=next{selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
     }}
-    if focus().is_none()&&!q().is_empty(){button{class:"context",onclick:move|_|{limit.set(60);focus.set(Some(pos))},"Xem trong hội thoại →"}}
-    }else if m.tool.is_some(){div{key:"{pos}",class:"toolBlock",ui::Steps{rows:group,path:path.clone(),located:focus()==Some(pos)}
-    if focus().is_none()&&!q().is_empty(){button{class:"context",onclick:move|_|{limit.set(60);focus.set(Some(pos))},"Xem trong hội thoại →"}}}}else{article{key:"{m.pos}",class:if m.who=="Bạn"{"mine"}else if m.who=="Codex"{"other"}else{"incoming"},
+    }else if m.tool.is_some(){div{key:"{pos}",class:"toolBlock",ui::Steps{rows:group,path:path.clone(),located:focus()==Some(pos)}}}else{article{key:"{m.pos}",class:if m.who=="Bạn"{"mine"}else if m.who=="Codex"{"other"}else{"incoming"},
     small{"{m.who} · {m.at}"}
     if m.images>0{attachments::Gallery{path:path.clone(),pos:m.pos}}
     for filename in m.filenames.iter(){span{class:"historyFile",Icon{name:"file"} "{filename}"}}
 
     if m.who=="Codex"{div{class:"md", dangerous_inner_html:markup::html_text(&m.text)}}else if !m.text.is_empty(){div{"{m.text}"}}
-    if !demo&&focus().is_none()&&!fold(&q()).is_empty(){
-    button{class:"context",onclick:move|_|{limit.set(60);focus.set(Some(pos))},"Xem trong hội thoại →"}
     }}
-    }
     }
     if more{button{class:"older",onclick:move|_|limit+=60,"Xem thêm tin cũ"}}
     }

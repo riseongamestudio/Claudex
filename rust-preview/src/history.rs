@@ -28,6 +28,52 @@ pub struct Msg {
     pub at: String,
     pub tool: Option<crate::activity::Tool>,
 }
+fn search_source(m: &Msg) -> std::borrow::Cow<'_, str> {
+    if let Some(t) = &m.tool {
+        format!("{} {}", t.title, m.text).into()
+    } else if !m.filenames.is_empty() {
+        format!("{} {}", m.text, m.filenames.join(" ")).into()
+    } else {
+        (&m.text[..]).into()
+    }
+}
+
+fn formatted(m: &Msg) -> bool {
+    m.who == "Codex" && m.tool.is_none() && m.text.contains(['*', '_', '~', '`', '[', '|', '&', '\\', '#', '>', '-'])
+}
+
+/// Map a normalized match back to the original glyphs. No byte offsets from
+/// the accent-free index are applied to the original UTF-8 string.
+pub fn excerpt(m: &Msg, needle: &str) -> Option<[String; 3]> {
+    if needle.is_empty() { return None; }
+    let find = |source: &str| {
+        let clean = source.split_whitespace().collect::<Vec<_>>().join(" ");
+        let key = fold(&clean);
+        let start = key.find(needle)?;
+        let end = start + needle.len();
+        let (mut left, mut right) = (start, end);
+        if !clean.is_ascii() {
+            let mut n = 0;
+            for (i, ch) in clean.char_indices() {
+                let width = std::iter::once(ch).nfd().filter(|c| !is_combining_mark(*c))
+                    .flat_map(char::to_lowercase).map(|c| if c == 'đ' { 1 } else { c.len_utf8() }).sum::<usize>();
+                if n <= start && n + width > start { left = i; }
+                if n >= end && width > 0 { break; }
+                right = i + ch.len_utf8();
+                n += width;
+            }
+        }
+        let a = clean[..left].char_indices().rev().nth(63).map_or(0, |(i,_)| i);
+        let b = clean[right..].char_indices().nth(104).map_or(clean.len(), |(i,_)| right+i);
+        Some([format!("{}{}", if a>0 { "…" } else { "" }, &clean[a..left]),
+              clean[left..right].to_owned(),
+              format!("{}{}", &clean[right..b], if b<clean.len() { "…" } else { "" })])
+    };
+    if formatted(m) {
+        if let Some(parts) = find(&crate::markup::visible_text(&m.text)) { return Some(parts); }
+    }
+    find(&search_source(m))
+}
 pub fn fold(s: &str) -> String {
     if s.is_ascii() {
         let mut out = String::with_capacity(s.len());
@@ -599,22 +645,15 @@ fn page(
         let mut shown = false;
         scan_batches(path, cache.next, end, |next, batch| {
             for v in batch {
-                let key = if let Some(t) = &v.tool {
-                    fold(&format!("{} {}", t.title, v.text))
-                } else if !v.filenames.is_empty() {
-                    fold(&format!("{} {}", v.text, v.filenames.join(" ")))
-                } else {
-                    let mut key = fold(&v.text);
-                    if v.who == "Codex" && v.text.contains(['*', '_', '~', '`', '[', '|', '&', '\\']) {
-                        let visible = fold(&crate::markup::visible_text(&v.text));
-                        if !visible.is_empty() && visible != key {
-                            key.reserve_exact(visible.len() + 1);
-                            key.push('\0');
-                            key.push_str(&visible);
-                        }
+                let mut key = fold(&search_source(&v));
+                if formatted(&v) {
+                    let visible = fold(&crate::markup::visible_text(&v.text));
+                    if !visible.is_empty() && visible != key {
+                        key.reserve_exact(visible.len() + 1);
+                        key.push('\0');
+                        key.push_str(&visible);
                     }
-                    key
-                };
+                }
                 let row = Arc::new(v);
                 if !query.is_empty() && finder.find(key.as_bytes()).is_some() {
                     preview.push_back(row.clone());

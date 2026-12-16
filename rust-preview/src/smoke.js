@@ -82,7 +82,7 @@ if(!await until(()=>one('.send').disabled&&one('.models').disabled&&!offline.dis
 one('.find').click();if(!await until(()=>one('section input')))return 'search toggle';const search=one('section input');
 for(const value of ["d","du","duo","duong","duong d"]){search.value=value;search.dispatchEvent(new Event("input",{bubbles:true}));await new Promise(r=>setTimeout(r,20))}
 search.value="duong den";search.dispatchEvent(new Event("input",{bubbles:true}));
-if(!await until(()=>count()===1&&one('.context')))return "accent";
+if(!await until(()=>count()===1&&one('.context')&&one('.searchHit mark')?.textContent==='Đường đến'))return "accent";
 one('.context').click();
 if(!await until(()=>{
  const hit=one('.locator+article'),area=one('.stream').getBoundingClientRect();

@@ -53,6 +53,7 @@ fn search_append_partial_and_context() {
     let (hits, more) = messages(&path, "DA KIEM thu", 60).unwrap();
     assert!(!more);
     assert_eq!(hits.len(), 1);
+    assert_eq!(excerpt(&hits[0], "da kiem thu").unwrap()[1], "Đã kiểm thử");
     let (rows, more) = read_page(&path, "kiem thu", 2, Some(hits[0].pos)).unwrap();
     assert!(more);
     assert_eq!(rows[0].text, "dòng 74");

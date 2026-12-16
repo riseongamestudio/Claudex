@@ -1,12 +1,12 @@
 # Cockdex Rust Preview · Windows, macOS và Android
 
-[Bản thử nghiệm 0.2.3](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.3) dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trên macOS, Tokio và SQLite. Windows chạy từ thư mục giải nén. Chỉ bật một bộ tự thử lại cho mỗi phiên và kiểm tra thiết lập relay trước khi chuyển hẳn. APK phát hành dùng cùng ID với bản ổn định và cần ghép nối lại. Bản debug có ID riêng. Cần relay Cockdex đang chạy để điều khiển chat. Khi mất relay, lịch sử trên máy vẫn đọc được.
+[Bản thử nghiệm 0.2.6](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.6) dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trên macOS, Tokio và SQLite. Windows chạy từ thư mục giải nén. Chỉ bật một bộ tự thử lại cho mỗi phiên và kiểm tra thiết lập relay trước khi chuyển hẳn. APK phát hành dùng cùng ID với bản ổn định và cần ghép nối lại. Bản debug có ID riêng. Cần relay Cockdex đang chạy để điều khiển chat. Khi mất relay, lịch sử trên máy vẫn đọc được.
 
 ## Dùng thử
 
 Mở Cockdex.exe từ ZIP đã giải nén hoặc Cockdex.app trên macOS. Lần đầu mở gói, bạn có thể dùng thiết lập mặc định gồm khởi động vào khay, thông báo và tự thử lại các lỗi mới. Chọn Để sau để giữ các mục đó tắt. Bản này gửi tin thật khi bấm gửi. Chạy với --demo để chỉ xem dữ liệu mẫu. Ô bên trái lọc tên, ô bên phải tìm tin nhắn trong phiên đang chọn. Bỏ trống ô tìm kiếm để quay lại soạn tin.
 
-- Tìm không dấu, không phân biệt hoa thường, hiện tiến độ và kết quả từng phần. Chọn “Xem trong hội thoại” để đọc cả tin trước và sau kết quả. Trang mới nhất cập nhật mỗi 6 giây.
+- Tìm không dấu, không phân biệt hoa thường, hiện tiến độ và kết quả từng phần. Từ khóa được tô sáng trong đoạn trích, kể cả khi nằm trong nội dung lệnh hoặc giữa các phần định dạng Markdown. Chọn “Xem trong hội thoại” để đọc cả tin trước và sau kết quả. Trang mới nhất cập nhật mỗi 6 giây.
 - Tin nhắn, ảnh và tệp có thể gửi khi chat nghỉ hoặc đang chạy. Nút gửi chuyển thành dừng khi đang chạy và ô nhập trống. Chọn Goal để xem, tạm dừng hoặc tiếp tục goal hiện có. Gõ / để xem gợi ý lệnh trong ô soạn tin. Chọn model và effort theo danh sách do relay cung cấp.
 - Nút ảnh nhúng ảnh, nút tệp gửi đường dẫn cục bộ đến tệp gốc. Ctrl+V hỗ trợ tệp Explorer và bitmap Windows. Gỡ từng tệp hoặc bấm ảnh để phóng to. Không giới hạn số lượng theo bộ đếm. Relay giới hạn 2 MiB cho từng ảnh và 8 MiB cho cả yêu cầu. Ảnh lớn được thu nhỏ, ảnh chọn từ đĩa vượt tổng dung lượng có thể chuyển sang đường dẫn gốc. Đừng di chuyển tệp trước khi Codex đọc.
 - Chat hiển thị Markdown, bảng và diff. Các thao tác liên tiếp có thể thu gọn. Kết quả công cụ được tìm khi mở theo mã gọi trong 64 MiB sau thao tác. Ảnh từ lịch sử chỉ lấy dữ liệu nhúng hợp lệ. Không tải ảnh từ địa chỉ bên ngoài.

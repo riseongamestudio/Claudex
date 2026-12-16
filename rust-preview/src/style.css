@@ -156,3 +156,5 @@ aside footer .pairing .pairing-toggle{padding-right:44px}
 .retryItem{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding:8px 0;border-top:1px solid var(--edge)}
 .retryItem strong{overflow-wrap:anywhere}.retryItem time,.retryItem span{color:var(--sub);font-size:12px}.retryItem span{grid-column:1/-1}
 .retryItem[data-state=accepted] span{color:var(--plus)}.retryItem:is([data-state=uncertain],[data-state=rejected]) span{color:var(--minus)}
+
+.searchHit{overflow-wrap:anywhere}.searchHit mark{background:var(--wash);color:var(--accent);font-weight:700;border-radius:3px}

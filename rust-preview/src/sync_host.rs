@@ -169,6 +169,8 @@ pub fn dispatch(v: &Value) -> Res<Value> {
             let mut progress = None;
             let (rows, more) = if let Some(pos) = after {
                 history::after_page(&chat.path, count, pos)?
+            } else if let Some(pos) = before.filter(|_| v["include_hit"] == true && query.is_empty()) {
+                history::read_page(&chat.path, "", count, Some(pos))?
             } else if before.is_none() && v["progressive"] == true && !query.trim().is_empty() {
                 let (rows, more, percent) =
                     history::search_slice(&chat.path, query, count, Duration::from_millis(350))?;
@@ -177,12 +179,17 @@ pub fn dispatch(v: &Value) -> Res<Value> {
             } else {
                 history::before_page(&chat.path, query, count, before)?
             };
+            let needle = if v["excerpts"] == true && after.is_none() { history::fold(query) } else { String::new() };
             let mut out = vec![];
             let mut bytes = 0;
             let mut truncated = false;
             for i in 0..rows.len() {
                 let m = &rows[if after.is_some() { i } else { rows.len()-1-i }];
                 let peer=history::peer_label(m,&chats);
+                if let Some(parts) = history::excerpt(m, &needle) {
+                    out.push(json!({"pos":m.pos,"who":m.who,"peer":peer,"at":m.at,"excerpt":parts}));
+                    continue;
+                }
                 let text = if peer.is_some(){m.text.clone()} else if let Some(tool) = &m.tool {
                     if tool.kind == "peer" {
                         format!("{}\n{}", tool.title, m.text)

@@ -90,3 +90,16 @@ pub fn PeerMessage(row:Arc<Msg>,peer:serde_json::Value,expanded:bool,onopen:Even
         }
     }
 }
+
+#[component]
+pub fn SearchHit(row: Arc<Msg>, query: String, peer: Option<serde_json::Value>, open: EventHandler<()>) -> Element {
+    let label = peer.as_ref().and_then(|p| p["name"].as_str().or(p["kind"].as_str())).unwrap_or(&row.who);
+    let Some([left, hit, right]) = crate::history::excerpt(&row, &crate::history::fold(&query)) else { return rsx!{} };
+    rsx! {
+        article { class:"searchHit",
+            small { "{label} · {row.at}" }
+            div { "{left}" mark { "{hit}" } "{right}" }
+            button { class:"context", onclick:move |_|open.call(()), "Xem trong hội thoại →" }
+        }
+    }
+}
