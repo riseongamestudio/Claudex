@@ -12,6 +12,8 @@ fn accents() {
 }
 #[test]
 fn roles() {
+    let goal = entry("user", r#"<codex_internal_context source="goal">Continue working</codex_internal_context>"#);
+    assert!(extract(goal.as_bytes(), 0).is_none());
     for r in ["system", "developer", "tool"] {
         assert!(extract(entry(r, "private").as_bytes(), 0).is_none())
     }

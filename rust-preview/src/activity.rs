@@ -1,5 +1,8 @@
 use crate::history::Msg;
-use crate::markup;
+use crate::{markup, ui::Icon};
+#[path = "activity_summary.rs"]
+mod summary;
+pub use summary::{ToolSummary, summaries};
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::{
@@ -14,6 +17,7 @@ pub struct Tool {
     pub kind: &'static str,
     pub call: String,
     pub title: String,
+    pub started_at: Option<i64>,
 }
 fn short(s: &str) -> String {
     s.split_whitespace()
@@ -24,32 +28,87 @@ fn short(s: &str) -> String {
         .take(160)
         .collect()
 }
-// A functions.exec record is JavaScript, not necessarily a shell command.
-// Only classify a direct leading invocation. Never evaluate stored code or
-// infer a tool from a quoted example in a script.
+// Inspect syntax only. Never run stored code, and skip quoted examples/comments.
+fn first_tool_call(script: &str) -> Option<(&str, &str)> {
+    let b = script.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if matches!(b[i], b'\'' | b'"' | b'`') {
+            let quote = b[i]; i += 1;
+            while i < b.len() { if b[i] == b'\\' { i = (i + 2).min(b.len()); }
+                else if b[i] == quote { i += 1; break; } else { i += 1; } }
+        } else if b[i..].starts_with(b"//") {
+            i += 2; while i < b.len() && b[i] != b'\n' { i += 1; }
+        } else if b[i..].starts_with(b"/*") {
+            i += 2; while i + 1 < b.len() && &b[i..i+2] != b"*/" { i += 1; }
+            i = (i + 2).min(b.len());
+        } else if b[i..].starts_with(b"tools.") && (i == 0 || !b[i-1].is_ascii_alphanumeric() && b[i-1] != b'_') {
+            let start = i + 6; let mut end = start;
+            while end < b.len() && (b[end].is_ascii_alphanumeric() || b[end] == b'_') { end += 1; }
+            let rest = script[end..].trim_start();
+            if let Some(args) = rest.strip_prefix('(') { return Some((&script[start..end], args)); }
+            i = end;
+        } else { i += 1; }
+    }
+    None
+}
+fn quoted_end(b: &[u8], mut i: usize) -> usize {
+    let quote=b[i]; i+=1;
+    while i<b.len() { if b[i]==b'\\' { i=(i+2).min(b.len()); }
+        else if b[i]==quote { return i+1; } else { i+=1; } }
+    i
+}
+fn literal_arg(args: &str, key: &str) -> Option<String> {
+    let args=args.trim_start();
+    if !args.starts_with('{') { return None; }
+    let b=args.as_bytes(); let mut i=1; let mut depth=1;
+    while i<b.len() && depth>0 {
+        if b[i..].starts_with(b"//") { while i<b.len() && b[i]!=b'\n' {i+=1;} continue; }
+        if b[i..].starts_with(b"/*") { i+=2; while i+1<b.len() && &b[i..i+2]!=b"*/" {i+=1;} i=(i+2).min(b.len()); continue; }
+        let start=i;
+        if matches!(b[i],b'\''|b'"'|b'`') { i=quoted_end(b,i); }
+        else if b[i].is_ascii_alphabetic() || b[i]==b'_' {
+            i+=1; while i<b.len() && (b[i].is_ascii_alphanumeric() || b[i]==b'_') {i+=1;}
+        } else {
+            match b[i] {b'{'|b'['|b'('=>depth+=1,b'}'|b']'|b')'=>depth-=1,_=>()};
+            i+=1; continue;
+        }
+        if depth!=1 || args[start..i].trim_matches(['\'','"'])!=key {continue;}
+        let mut value=i; while value<b.len() && b[value].is_ascii_whitespace(){value+=1;}
+        if b.get(value)!=Some(&b':'){continue;} value+=1;
+        while value<b.len() && b[value].is_ascii_whitespace(){value+=1;}
+        let first=*b.get(value)?;
+        if first==b'"' { return serde_json::from_str(&args[value..quoted_end(b,value)]).ok(); }
+        if first==b'\'' {
+            let end=quoted_end(b,value);
+            return Some(args[value+1..end.checked_sub(1)?].replace("\\'","'").replace("\\\\","\\"));
+        }
+        if first.is_ascii_digit() {let end=b[value..].iter().position(|v|!v.is_ascii_digit()).map_or(b.len(),|v|value+v);return Some(args[value..end].into());}
+        return None;
+    }
+    None
+}
 fn script_title(raw: &str) -> (&'static str, String) {
-    let script = raw.trim_start();
-    let script = if script.starts_with("// @exec:") {
-        script.split_once('\n').map_or("", |(_, rest)| rest.trim_start())
-    } else { script };
-    let invocation = script.strip_prefix("text(").or_else(|| script.strip_prefix("image("))
-        .unwrap_or(script).trim_start().trim_start_matches('(');
-    let invocation = invocation.strip_prefix("await ").unwrap_or(invocation).trim_start();
-    let method = invocation.strip_prefix("tools.").and_then(|s| s.split_once('(')).map(|(s,_)|s.trim());
-    let (kind, name) = match method {
-        Some("write_stdin") => ("wait", "Theo dõi tiến trình"),
-        Some("view_image") => ("image", "Xem ảnh"),
-        Some("exec_command") => ("shell", "Chạy lệnh"),
-        Some("apply_patch") => ("edit", "Chỉnh sửa tệp"),
-        Some("web__run") => ("web", "Tra cứu trên web"),
-        Some("goals__get_goal") => ("goal", "Xem mục tiêu"),
-        Some("goals__update_goal") => ("goal", "Cập nhật mục tiêu"),
-        Some("clock__curr_time") => ("wait", "Kiểm tra thời gian"),
-        Some("mcp__codex_app__read_thread") => ("read", "Đọc hội thoại"),
-        Some("mcp__codex_app__list_threads") => ("find", "Tìm hội thoại"),
-        _ => ("code", "Chạy mã"),
+    let Some((method, args)) = first_tool_call(raw) else {
+        let target = raw.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//")).unwrap_or("");
+        return ("code", format!("Chạy mã · {}", short(target)));
     };
-    (kind, name.into())
+    let (kind, name, key) = match method {
+        "write_stdin" => ("wait", "Theo dõi tiến trình", "session_id"),
+        "view_image" => ("image", "Xem ảnh", "path"),
+        "exec_command" => ("shell", "Chạy lệnh", "cmd"),
+        "apply_patch" => ("edit", "Chỉnh sửa tệp", ""),
+        "web__run" => ("web", "Tra cứu trên web", "q"),
+        "goals__get_goal" => ("goal", "Xem mục tiêu", "thread_id"),
+        "goals__update_goal" => ("goal", "Cập nhật mục tiêu", "status"),
+        "clock__curr_time" => ("wait", "Kiểm tra thời gian", ""),
+        "mcp__codex_app__read_thread" => ("read", "Đọc hội thoại", "thread_id"),
+        "mcp__codex_app__list_threads" => ("find", "Tìm hội thoại", "query"),
+        _ => ("code", "Chạy mã", ""),
+    };
+    let target = if key.is_empty() { None } else { literal_arg(args, key) };
+    (kind, match target { Some(v) if !v.is_empty() => format!("{name} · {}", short(&v)),
+        _ if kind == "code" => format!("{name} · {}", method.replace("__", ".")), _ => name.into() })
 }
 
 pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
@@ -105,9 +164,9 @@ pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
             format!("Tạo agent · {}", text("task_name").replace('_', " ")),
             text("message"),
         ),
-        "list_agents" => ("agent", "Kiểm tra danh sách agent".into(), String::new()),
+        "list_agents" => ("agents", "Kiểm tra danh sách agent".into(), text("path_prefix")),
         "wait_agent" => ("wait", "Chờ agent".into(), String::new()),
-        "write_stdin" => ("wait", "Theo dõi tiến trình".into(), String::new()),
+        "write_stdin" => ("wait", format!("Theo dõi tiến trình · {}", a["session_id"]), String::new()),
         "exec_command" => {
             let lower = cmd.trim_start().to_lowercase();
             let (kind, prefix) = if lower.starts_with("rg ")
@@ -142,8 +201,13 @@ pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
             let (kind, label) = script_title(code);
             (kind, label, code.to_owned())
         }
-        "js" => ("code", a["title"].as_str().unwrap_or("Chạy mã").to_owned(), text("code")),
-        "wait" => ("wait", "Chờ kết quả".into(), String::new()),
+        "js" => {
+            let code=text("code");
+            let title=a["title"].as_str().filter(|v|!v.trim().is_empty())
+                .map(str::to_owned).unwrap_or_else(||script_title(&code).1);
+            ("code",title,code)
+        },
+        "wait" => ("wait", format!("Chờ kết quả · {}", text("cell_id")), String::new()),
         "interrupt_agent" => ("agent", "Dừng agent".into(), text("target")),
         "get_goal" => ("goal", "Xem mục tiêu".into(), String::new()),
         "update_goal" => ("goal", "Cập nhật mục tiêu".into(), text("status")),
@@ -168,6 +232,7 @@ pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
             kind,
             call,
             title: short(&title),
+            started_at: None,
         }),
     })
 }
@@ -203,7 +268,10 @@ pub(crate) fn output(
             continue;
         }
         let data = &p["output"];
-        let mut text = data.as_str().unwrap_or_default().to_string();
+        let mut text = if let Some(text)=data.as_str(){text.to_owned()}
+            else if data.is_object() || data.as_array().is_some_and(|parts|parts.iter().all(|part|part.get("type").is_none())) {
+                serde_json::to_string(data).unwrap_or_default()
+            } else {String::new()};
         let mut img = None;
         for part in data.as_array().into_iter().flatten() {
             if let Some(t) = part["text"].as_str() {
@@ -234,7 +302,7 @@ pub(crate) fn output(
     Err("Chưa tìm thấy kết quả tương ứng trong 64 MiB tiếp theo.".into())
 }
 #[component]
-pub fn Activity(row: Arc<Msg>, path: PathBuf, located: bool) -> Element {
+pub fn Activity(row: Arc<Msg>, path: PathBuf, located: bool, #[props(default)] summary: Option<ToolSummary>) -> Element {
     let tool = row.tool.as_ref().unwrap();
     let kind = tool.kind;
     let mut open = use_signal(|| located);
@@ -265,7 +333,7 @@ pub fn Activity(row: Arc<Msg>, path: PathBuf, located: bool) -> Element {
         "image" => "M3 4h18v16H3z M3 16l6-6 5 5 3-3 4 4 M16 8h1",
         "read" => "M5 3h10l4 4v14H5z M9 11h6M9 15h6",
         "wait" => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
-        "agent" | "peer" => "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 6 0 1 1 16 0",
+        "agent" | "agents" | "peer" => "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 6 0 1 1 16 0",
         "test" => "M3 12l6 6L21 5",
         _ => "M4 6l6 6-6 6M12 18h8",
     };
@@ -274,7 +342,12 @@ pub fn Activity(row: Arc<Msg>, path: PathBuf, located: bool) -> Element {
     div{class:if kind=="peer"{"activity peer"}else{"activity"},
     button{class:"operation",aria_expanded:open(),onclick:move|_|open.toggle(),
     svg{view_box:"0 0 24 24",width:16,height:16,stroke:"currentColor",stroke_width:"1.7",fill:"none",stroke_linecap:"round",stroke_linejoin:"round",path{d:icon}}
-    span{"{title}"} span{class:"arrow",if open(){"⌄"}else{"›"}}}
+    span{class:"operationTitle","{title}"}
+    if let Some(info)=summary.as_ref(){span{class:"toolMeta",
+        span{class:format!("toolStatus {}",info.state),"{info.label}"}
+        if let Some(duration)=info.duration.as_ref(){small{class:"toolDuration","{duration}"}}
+    }}
+    Icon{name:"fold"}}
     if kind=="peer"{div{class:if open(){"peerText"}else{"peerText folded"},"{row.text}"}}
     else if open(){
     div{class:"detail",
@@ -284,12 +357,41 @@ pub fn Activity(row: Arc<Msg>, path: PathBuf, located: bool) -> Element {
     match response.read().as_ref().and_then(|v|v.as_ref()){
     Some(Ok((txt,img)))=>rsx!{
     if let Some(src)=img{button{class:if zoom(){"photo zoom"}else{"photo"},onclick:move|_|zoom.toggle(),img{src:"{src}",alt:"Ảnh đã xem"}}}
-    if !txt.is_empty(){pre{class:"result","{txt}"}}else if img.is_none(){small{"Không có nội dung trả về"}}},
+    if kind=="agents"{AgentList{text:txt.clone()}}
+    else if !txt.is_empty(){pre{class:"result","{txt}"}}else if img.is_none(){small{"Không có nội dung trả về"}}},
     Some(Err(e))=>rsx!{small{"{e}"}},None=>rsx!{small{"Đang đọc kết quả…"}}
     }
     }
     }
     }
     }
+    }
+}
+
+#[component]
+fn AgentList(text: String) -> Element {
+    let Some(rows) = summary::agent_rows(&text) else { return rsx!{pre{class:"result","{text}"}} };
+    rsx!{div{class:"agentList",
+        if rows.is_empty(){small{"Không có agent"}}
+        for row in rows {div{class:"agentItem",
+            span{class:"agentName","{row.name}"}
+            span{class:format!("agentStatus {}",row.state),"{row.status}"}
+            if !row.id.is_empty(){small{class:"agentId","{row.id}"}}
+        }}
+    }}
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+    #[test]
+    fn script_targets_ignore_quoted_examples_and_nested_fields() {
+        assert_eq!(script_title(r#"// tools.write_stdin({session_id: 9})
+const example = "tools.view_image({path:'fake'})";
+text(await tools.exec_command({cmd:"cargo test --lib", workdir:"C:/Project"}));"#), ("shell", "Chạy lệnh · cargo test --lib".into()));
+        assert_eq!(script_title("text(await tools.write_stdin({session_id: 71234}));"), ("wait", "Theo dõi tiến trình · 71234".into()));
+        assert_eq!(literal_arg(r#"{options:{cmd:"fake"}, cmd:"actual"})"#, "cmd"),Some("actual".into()));
+        assert_eq!(literal_arg(r#"{title:"example, cmd: 'fake'", cmd: commandVariable})"#, "cmd"),None);
+        assert_eq!(literal_arg("{other:1}); tools.exec_command({cmd:'later'})", "cmd"),None);
     }
 }

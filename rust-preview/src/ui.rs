@@ -10,8 +10,8 @@ pub fn Icon(name: &'static str) -> Element {
         "adjust" => {
             "M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"
         }
-        "mini" => "M3 4h18v16H3zM12 12h7v6h-7z",
-        "expand" => "M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5",
+        "mini" => "M21 9V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3 M13 12h6a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z",
+        "expand" => "M9 4H5a2 2 0 0 0-2 2v3 M15 4h4a2 2 0 0 1 2 2v3 M3 15v3a2 2 0 0 0 2 2h4 M21 15v3a2 2 0 0 1-2 2h-4",
         "logo" => "M19 7 12 3 4 7.5v9L12 21l7-4 M16 10l-4-2-3.5 2v4l3.5 2 4-2",
         "chat" => {
             "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z M8 9h8 M8 13h5"
@@ -31,10 +31,13 @@ pub fn Icon(name: &'static str) -> Element {
         "theme" => "M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z",
         "steps" => "M4 6h2m4 0h10M4 12h2m4 0h10M4 18h2m4 0h10",
         "switch" => "M4 8h15l-4-4m5 12H5l4 4",
+        "sessions" => "M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3zM8 9h8M8 14h5",
+        "chart" => "M4 19h16M6 15v-4m6 4V5m6 10V8",
+        "fold" => "M9 5l8 7-8 7z",
         "more" => "M5 12h.2M12 12h.2M19 12h.2",
         _ => "M6 9l6 6 6-6",
     };
-    rsx! {svg{width:20,height:20,view_box:"0 0 24 24",stroke:"currentColor",stroke_width:if name=="more"{"3.5"}else{"1.75"},fill:if matches!(name,"stop"|"play"){"currentColor"}else{"none"},stroke_linecap:"round",stroke_linejoin:"round","aria-hidden":"true",path{d}}}
+    rsx! {svg{class:if name=="fold"{"foldIcon"}else{"glyph"},width:20,height:20,view_box:"0 0 24 24",stroke:"currentColor",stroke_width:if name=="more"{"3.5"}else{"1.75"},fill:if matches!(name,"stop"|"play"|"fold"){"currentColor"}else{"none"},stroke_linecap:"round",stroke_linejoin:"round","aria-hidden":"true",path{d}}}
 }
 pub fn groups(rows: Vec<Arc<Msg>>, search: bool) -> Vec<Vec<Arc<Msg>>> {
     let mut all: Vec<Vec<Arc<Msg>>> = vec![];
@@ -57,15 +60,39 @@ pub fn Steps(rows: Vec<Arc<Msg>>, path: PathBuf, located: bool) -> Element {
         .filter(|m| m.tool.as_ref().is_some_and(|t| t.kind == "patch"))
         .count();
     let last = &rows[n - 1].tool.as_ref().unwrap().title;
+    let mut summaries = use_signal(std::collections::HashMap::<String, crate::activity::ToolSummary>::new);
+    let scan_rows = rows.clone();
+    let scan_path = path.clone();
+    use_resource(use_reactive!(|scan_rows, scan_path| {
+        let rows = scan_rows.clone();
+        let path = scan_path.clone();
+        let total = rows.len();
+        async move {
+            let mut stamp = None;
+            for _ in 0..300 {
+                let current = std::fs::metadata(&path).ok().map(|m|(m.len(),m.modified().ok()));
+                if current != stamp {
+                    stamp = current;
+                    let rows = rows.clone(); let path = path.clone();
+                    if let Ok(values) = tokio::task::spawn_blocking(move || crate::activity::summaries(&path, &rows)).await {
+                        let done = values.len() == total;
+                        summaries.set(values);
+                        if done { break; }
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+        }
+    }));
     rsx! {
     div{class:"steps",
     if n>2{
     button{class:"groupToggle",aria_expanded:expanded(),onclick:move|_|expanded.toggle(),
     Icon{name:"steps"} b{"{n} thao tác"} if patches>0{span{class:"patchCount","{patches} lần sửa"}}
-    if !expanded(){span{class:"last","{last}"}} Icon{name:"chevron"}}
+    if !expanded(){span{class:"last","{last}"}} Icon{name:"fold"}}
     }
     if n<=2||expanded(){
-    div{class:"timeline",for row in rows.iter(){Activity{key:"{row.pos}-{located}",row:row.clone(),path:path.clone(),located}}}
+    div{class:"timeline",for row in rows.iter(){Activity{key:"{row.pos}-{located}",row:row.clone(),path:path.clone(),located,summary:summaries.read().get(&row.tool.as_ref().unwrap().call).cloned()}}}
     }
     }
     }
@@ -91,7 +118,7 @@ pub fn PeerMessage(row:Arc<Msg>,path:PathBuf,peer:serde_json::Value,expanded:boo
     rsx!{
         article{class:if outgoing{"peerRow"}else{"peerRow in"},
             div{class:"peerHead",
-                if !row.text.is_empty(){button{class:"peerFold",aria_expanded:open(),aria_label:if open(){"Thu gọn"}else{"Mở rộng"},onclick:move|_|open.toggle(),Icon{name:"chevron"}}}
+                if !row.text.is_empty(){button{class:"peerFold",aria_expanded:open(),aria_label:if open(){"Thu gọn"}else{"Mở rộng"},onclick:move|_|open.toggle(),Icon{name:"fold"}}}
                 span{"{label}"}
                 if !name.is_empty(){span{"·"} if let Some(id)=target{button{class:"peerName",onclick:move|_|onopen.call(id.clone()),"{name}"}}else{span{"{name}"}}}
                 if let Some(warning)=peer["warning"].as_str(){span{class:"peerWarn","{warning}"}}

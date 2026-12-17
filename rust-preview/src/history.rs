@@ -313,7 +313,13 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
         p["type"].as_str(),
         Some("function_call" | "custom_tool_call")
     ) {
-        return crate::activity::parse(p, pos);
+        let mut row = crate::activity::parse(p, pos)?;
+        row.at = chrono::DateTime::parse_from_rfc3339(&r.timestamp)
+            .map(|v| v.with_timezone(&chrono::Local).format("%d/%m · %H:%M").to_string()).unwrap_or_default();
+        if let Some(tool) = row.tool.as_mut() {
+            tool.started_at = chrono::DateTime::parse_from_rfc3339(&r.timestamp).ok().map(|v|v.timestamp_millis());
+        }
+        return Some(row);
     }
     if p["type"] != "message" {
         return None;
@@ -342,7 +348,9 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
     };
     let mut label = if is_switch_notice(p) { SWITCH_NOTICE } else { who }.to_owned();
     if who == "Bạn" {
-        if text.starts_with("<environment_context>")
+        if text.trim_start().starts_with("<codex_internal_context ")
+            || text.trim_start().starts_with("<codex_internal_context>")
+            || text.starts_with("<environment_context>")
             || text.starts_with("# AGENTS.md instructions")
             || text.starts_with("<permissions instructions>")
         {

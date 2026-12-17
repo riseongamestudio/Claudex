@@ -1,11 +1,11 @@
 use crate::{
     history::{self, Res},
-    monitor::{inputs, ro, valid, quota_state, recent},
+    monitor::{inputs, quota_state, recent, ro, valid},
     ui::Icon,
 };
 use dioxus::prelude::*;
 use std::{collections::HashMap, time::Duration};
-#[derive(Clone,serde::Serialize)]
+#[derive(Clone, PartialEq, serde::Serialize)]
 struct Account {
     id: String,
     name: String,
@@ -19,13 +19,15 @@ struct Account {
     auth_until: Option<i64>,
     last_until: Option<i64>,
 }
-#[derive(Clone,serde::Serialize)]
+#[derive(Clone, PartialEq, serde::Serialize)]
 struct Log {
     time: String,
     chat: String,
     detail: String,
     code: String,
     ok: bool,
+    thread_id: String,
+    account: String,
 }
 fn query(selected: Option<String>) -> Res<(Vec<Account>, Vec<Log>)> {
     if crate::preferences::sandbox() {
@@ -35,102 +37,51 @@ fn query(selected: Option<String>) -> Res<(Vec<Account>, Vec<Log>)> {
     read_accounts(&home, selected, chrono::Utc::now().timestamp())
 }
 
-fn read_accounts(home: &std::path::Path, selected: Option<String>, now: i64) -> Res<(Vec<Account>, Vec<Log>)> {
+fn read_accounts(
+    home: &std::path::Path,
+    selected: Option<String>,
+    now: i64,
+) -> Res<(Vec<Account>, Vec<Log>)> {
     let dir = home.join(".cockpit_tools");
     let logs = ro(&dir.join("codex_local_access_logs.sqlite"));
     if let Some(id) = selected {
-        let logs = logs.ok_or("Chưa có nhật ký yêu cầu")?;
-        // Query only sources actually present in the last 100 requests. Do not
-        // enumerate rollouts or use a CLI prompt as a display name.
-        let state = ro(&history::home().join("state_5.sqlite"));
-        let mut lookup = state.as_ref().and_then(|db| db.prepare(
-            "SELECT CASE WHEN thread_source='subagent' THEN coalesce(nullif(agent_nickname,''),nullif(name,'')) WHEN source='vscode' THEN coalesce(nullif(name,''),nullif(substr(title,1,90),'')) ELSE nullif(name,'') END,thread_source,source FROM threads WHERE id=?"
-        ).ok());
-        let mut names = HashMap::<String, String>::new();
-        let mut q=logs.prepare("SELECT r.timestamp,d.client_thread_id,r.model_id,r.http_status,r.success,r.error_category,r.latency_ms FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE r.account_id=? ORDER BY r.timestamp DESC,r.id DESC LIMIT 100").map_err(|e|e.to_string())?;
-        let rows = q
-            .query_map([id], |r| {
-                let t = r.get::<_, i64>(0)?;
-                let thread = r.get::<_, String>(1).unwrap_or_default();
-                let chat = names.entry(thread.clone()).or_insert_with(|| {
-                    if thread.trim().is_empty() { return "Chưa xác định phiên".into(); }
-                    let short: String = thread.chars().take(8).collect();
-                    lookup.as_mut().and_then(|q| q.query_row([&thread], |r| {
-                        let kind = r.get::<_, String>(1).unwrap_or_default();
-                        let origin = r.get::<_, String>(2).unwrap_or_default();
-                        let name = r.get::<_, String>(0).unwrap_or_default();
-                        let name = name.trim();
-                        let label = if kind == "subagent" { "Agent" }
-                            else if origin == "exec" || origin == "cli" { "CLI" }
-                            else { "Phiên" };
-                        Ok(if name.is_empty() || name == "/root" || name.starts_with("/root/") {
-                            format!("{label} {short}")
-                        } else if label == "Phiên" {
-                            name.to_string()
-                        } else {
-                            format!("{label} · {name}")
-                        })
-                    }).ok()).unwrap_or_else(|| format!("Phiên {short}"))
-                }).clone();
-                let time = chrono::DateTime::from_timestamp_millis(t)
-                    .map(|t| {
-                        t.with_timezone(&chrono::Local)
-                            .format("%d/%m %H:%M:%S")
-                            .to_string()
-                    })
-                    .unwrap_or_default();
-                let code = r.get::<_, i64>(3).unwrap_or_default();
-                let err = r.get::<_, String>(5).unwrap_or_default();
-                let ok = r.get::<_, bool>(4).unwrap_or(false)
-                    && (200..300).contains(&code)
-                    && err.is_empty();
-                let mut detail = r.get::<_, String>(2).unwrap_or_default();
-                if let Ok(ms) = r.get::<_, i64>(6) {
-                    detail.push_str(&format!(" · {ms} ms"))
-                }
-                if !err.is_empty() {
-                    detail.push_str(&format!(" · {err}"))
-                }
-                Ok(Log {
-                    time,
-                    chat,
-                    detail,
-                    code: if code == 0 {
-                        "—".into()
-                    } else {
-                        code.to_string()
-                    },
-                    ok,
-                })
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        return Ok((vec![], rows));
+        return Ok((vec![], activity(home, Some(&id), 100)?));
     }
     let db = ro(&dir.join("codex_accounts.sqlite"))
         .ok_or("Chưa tìm thấy tài khoản Cockpit trên máy này.")?;
     let data = inputs(home).unwrap_or_default();
     let meta = data.get("accounts").unwrap_or(&data);
-    let mut recent = logs.as_ref().map(|db| recent(db, now)).transpose()
-        .map_err(|e| e.to_string())?.unwrap_or_default();
+    let mut recent = logs
+        .as_ref()
+        .map(|db| recent(db, now))
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     let mut q=db.prepare("SELECT account_id,coalesce(nullif(email,''),name),plan_type FROM summaries GROUP BY account_id ORDER BY min(position)").map_err(|e|e.to_string())?;
     let rows = q
         .query_map([], |r| {
             let id = r.get::<_, String>(0)?;
             let a = &meta[&id];
             let (auth, _, _, available) = quota_state(a, now);
-            let auth_until = a["auth_checked_at"].as_i64().and_then(|t| t.checked_add(1201));
+            let auth_until = a["auth_checked_at"]
+                .as_i64()
+                .and_then(|t| t.checked_add(1201));
             let last_until = recent.get(&id).map(|v| v.last_until);
             let quota = ["hourly", "weekly"].map(|k| valid(a, k, now));
             let reset = ["hourly_reset_time", "weekly_reset_time"]
                 .map(|k| a[k].as_i64().filter(|t| *t > 0));
             let last = recent.get(&id).map(|v| v.last);
-            let refresh_at = reset.into_iter().flatten()
+            let refresh_at = reset
+                .into_iter()
+                .flatten()
                 .chain(auth_until)
                 .chain(recent.get(&id).map(|v| v.expires))
-                .filter(|t| *t > now).min();
-            let speed = recent.get_mut(&id).filter(|_| available).and_then(|r| r.speed());
+                .filter(|t| *t > now)
+                .min();
+            let speed = recent
+                .get_mut(&id)
+                .filter(|_| available)
+                .and_then(|r| r.speed());
             Ok(Account {
                 id,
                 name: r.get(1).unwrap_or_else(|_| "Tài khoản".into()),
@@ -164,7 +115,9 @@ fn source_stamps(home: &std::path::Path) -> [Option<std::time::SystemTime>; 5] {
 // The phone sees only an opaque change token, never host paths or timestamps.
 pub fn change_token() -> Option<String> {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    if crate::preferences::sandbox() { return None; }
+    if crate::preferences::sandbox() {
+        return None;
+    }
     let mut hash = DefaultHasher::new();
     source_stamps(&std::env::home_dir()?).hash(&mut hash);
     Some(format!("{:016x}", hash.finish()))
@@ -184,16 +137,245 @@ fn left(end: Option<i64>, now: i64) -> String {
         format!("{}p {:02}s", t / 60, t % 60)
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum AccountView {
+    #[default]
+    Accounts,
+    Sessions,
+    Statistics,
+}
+impl AccountView {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Accounts => "Tài khoản",
+            Self::Sessions => "Các phiên",
+            Self::Statistics => "Thống kê",
+        }
+    }
+}
+#[derive(Clone)]
+struct Session {
+    id: String,
+    name: String,
+    kind: String,
+    updated: i64,
+}
+#[derive(Clone, Default)]
+struct Daily {
+    label: String,
+    count: i64,
+    failed: i64,
+    tokens: i64,
+}
+#[derive(Clone, Default)]
+struct Overview {
+    sessions: Vec<Session>,
+    days: Vec<Daily>,
+    models: Vec<Daily>,
+    logs: Vec<Log>,
+    warnings: Vec<String>,
+}
+
+fn source_label(db: Option<&rusqlite::Connection>, thread: &str) -> String {
+    if thread.is_empty() {
+        return "Chưa xác định phiên".into();
+    }
+    let short: String = thread.chars().take(8).collect();
+    db.and_then(|db| db.query_row(
+        "SELECT CASE WHEN thread_source='subagent' THEN coalesce(nullif(agent_nickname,''),nullif(name,'')) WHEN source='vscode' THEN coalesce(nullif(name,''),nullif(substr(title,1,90),'')) ELSE nullif(name,'') END,coalesce(thread_source,''),coalesce(source,'') FROM threads WHERE id=?",
+        [thread], |r| {
+            let name = r.get::<_, String>(0).unwrap_or_default();
+            let kind = r.get::<_, String>(1).unwrap_or_default();
+            let origin = r.get::<_, String>(2).unwrap_or_default();
+            let label = if kind=="subagent" { "Agent" } else if origin=="exec" || origin=="cli" { "CLI" } else { "Phiên" };
+            let name = name.trim();
+            Ok(if name.is_empty() || name=="/root" || name.starts_with("/root/") { format!("{label} {short}") }
+               else if label=="Phiên" { name.into() } else { format!("{label} · {name}") })
+        }).ok()).unwrap_or_else(|| format!("Phiên {short}"))
+}
+fn activity(home: &std::path::Path, account: Option<&str>, limit: i64) -> Res<Vec<Log>> {
+    let db = ro(&home.join(".cockpit_tools/codex_local_access_logs.sqlite"))
+        .ok_or("Chưa có nhật ký yêu cầu")?;
+    let state = ro(&history::home().join("state_5.sqlite"));
+    let mut names = HashMap::<String, String>::new();
+    let mut q=db.prepare("SELECT r.timestamp,coalesce(d.client_thread_id,''),r.model_id,r.http_status,r.success,r.error_category,r.latency_ms,r.account_id FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE (?1 IS NULL OR r.account_id=?1) ORDER BY r.timestamp DESC,r.id DESC LIMIT ?2").map_err(|e|e.to_string())?;
+    let rows = q
+        .query_map(rusqlite::params![account, limit], |r| {
+            let stamp = r.get::<_, i64>(0)?;
+            let thread_id = r.get::<_, String>(1).unwrap_or_default();
+            let chat = names
+                .entry(thread_id.clone())
+                .or_insert_with(|| source_label(state.as_ref(), &thread_id))
+                .clone();
+            let code = r.get::<_, i64>(3).unwrap_or_default();
+            let err = r.get::<_, String>(5).unwrap_or_default();
+            let ok = r.get::<_, bool>(4).unwrap_or(false)
+                && (200..300).contains(&code)
+                && err.is_empty();
+            let mut detail = r.get::<_, String>(2).unwrap_or_default();
+            if let Ok(ms) = r.get::<_, i64>(6) {
+                detail.push_str(&format!(" · {ms} ms"));
+            }
+            if !err.is_empty() {
+                detail.push_str(&format!(" · {err}"));
+            }
+            Ok(Log {
+                time: chrono::DateTime::from_timestamp_millis(stamp)
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%d/%m %H:%M:%S")
+                            .to_string()
+                    })
+                    .unwrap_or_default(),
+                chat,
+                detail,
+                code: if code == 0 {
+                    "—".into()
+                } else {
+                    code.to_string()
+                },
+                ok,
+                thread_id,
+                account: r.get::<_, String>(7).unwrap_or_default(),
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(rows)
+}
+fn overview(days: i64) -> Res<Overview> {
+    if crate::preferences::sandbox() {
+        return Err("Không đọc dữ liệu thật trong chế độ thử.".into());
+    }
+    let home = std::env::home_dir().ok_or("Không tìm thấy thư mục cá nhân")?;
+    let mut out = Overview::default();
+    if let Some(db) = ro(&history::home().join("state_5.sqlite")) {
+        let sessions = (|| -> Res<Vec<Session>> {
+            let mut q=db.prepare("SELECT id,coalesce(thread_source,''),coalesce(source,''),updated_at FROM threads WHERE archived=0 ORDER BY updated_at DESC LIMIT 1000").map_err(|e|e.to_string())?;
+            let rows = q
+                .query_map([], |r| {
+                    let id = r.get::<_, String>(0)?;
+                    let source = r.get::<_, String>(2).unwrap_or_default();
+                    let kind = if r.get::<_, String>(1).unwrap_or_default() == "subagent" {
+                        "Agent"
+                    } else if source == "exec" || source == "cli" {
+                        "CLI"
+                    } else {
+                        "Desktop"
+                    }
+                    .to_string();
+                    Ok(Session {
+                        name: source_label(Some(&db), &id),
+                        id,
+                        kind,
+                        updated: r.get(3)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            Ok(rows)
+        })();
+        match sessions {
+            Ok(v) => out.sessions = v,
+            Err(e) => out.warnings.push(e),
+        }
+    } else {
+        out.warnings
+            .push("Chưa tìm thấy danh sách phiên trên máy này.".into());
+    }
+    match activity(&home, None, 200) {
+        Ok(v) => out.logs = v,
+        Err(e) => out.warnings.push(e),
+    }
+    if let Some(db) = ro(&home.join(".cockpit_tools/codex_local_access_logs.sqlite")) {
+        let since = (chrono::Utc::now().timestamp() - days * 86400) * 1000;
+        let read = |group: &str| -> Res<Vec<Daily>> {
+            let sql = format!(
+                "SELECT {group},count(*),sum(CASE WHEN success=1 AND http_status BETWEEN 200 AND 299 AND coalesce(error_category,'')='' THEN 0 ELSE 1 END),coalesce(sum(output_tokens),0) FROM request_logs WHERE timestamp>=?1 AND timestamp<=?2 GROUP BY 1 ORDER BY 1 DESC"
+            );
+            let mut q = db.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = q
+                .query_map(
+                    rusqlite::params![since, chrono::Utc::now().timestamp_millis()],
+                    |r| {
+                        Ok(Daily {
+                            label: r.get::<_, String>(0).unwrap_or_else(|_| "Không rõ".into()),
+                            count: r.get(1)?,
+                            failed: r.get(2)?,
+                            tokens: r.get(3)?,
+                        })
+                    },
+                )
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            Ok(rows)
+        };
+        match read("strftime('%Y-%m-%d',timestamp/1000,'unixepoch','localtime')") {
+            Ok(v) => out.days = v,
+            Err(e) => out.warnings.push(e),
+        }
+        match read("coalesce(model_id,'Không rõ')") {
+            Ok(mut v) => {
+                v.sort_by_key(|r| std::cmp::Reverse(r.count));
+                out.models = v
+            }
+            Err(e) => out.warnings.push(e),
+        }
+    }
+    Ok(out)
+}
+fn compact(n: i64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1} triệu", n as f64 / 1_000_000.)
+    } else if n >= 10_000 {
+        format!("{:.1} nghìn", n as f64 / 1_000.)
+    } else {
+        n.to_string()
+    }
+}
+fn date(stamp: i64) -> String {
+    chrono::DateTime::from_timestamp(stamp, 0)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%d/%m/%Y · %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "—".into())
+}
+
+pub fn local_source(id:&str)->Option<history::Chat>{
+    if uuid::Uuid::parse_str(id).is_err(){return None}
+    let home=history::home();
+    let db=ro(&home.join("state_5.sqlite"))?;
+    let (file,updated):(String,i64)=db.query_row("SELECT rollout_path,updated_at FROM threads WHERE id=? AND archived=0",[id],|r|Ok((r.get(0)?,r.get(1)?))).ok()?;
+    let path=std::path::PathBuf::from(file).canonicalize().ok()?;
+    if !path.starts_with(home.join("sessions").canonicalize().ok()?) || !path.file_name()?.to_str()?.ends_with(&format!("-{id}.jsonl")) {return None}
+    Some(history::Chat{id:id.into(),name:source_label(Some(&db),id),path,updated})
+}
+
 #[component]
-pub fn Accounts(mut open: Signal<bool>) -> Element {
+pub fn AccountsPage(
+    mut open: Signal<bool>,
+    missing_source:bool,
+    #[props(default)] initial: AccountView,
+    #[props(default)] onchat: EventHandler<String>,
+) -> Element {
+    let mut page = use_signal(move || initial);
     let mut selected = use_signal(|| None::<(String, String)>);
+    let mut filter = use_signal(String::new);
+    let mut status = use_signal(|| 0usize);
+    let mut layout = use_signal(|| 0usize);
     let mut sort = use_signal(|| 0usize);
     let mut reverse = use_signal(|| false);
+    let mut days = use_signal(|| 7i64);
     let mut now = use_signal(|| chrono::Utc::now().timestamp());
     let mut revision = use_signal(|| 0u64);
     let mut due = use_signal(|| None::<i64>);
     use_future(move || async move {
-        let mut last = std::env::home_dir().map(|home| source_stamps(&home));
+        let mut last = std::env::home_dir().map(|h| source_stamps(&h));
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             now.set(chrono::Utc::now().timestamp());
@@ -207,7 +389,7 @@ pub fn Accounts(mut open: Signal<bool>) -> Element {
             if last.as_ref() != Some(&stamps) || due.peek().is_some_and(|t| t <= now()) {
                 due.set(None);
                 revision += 1;
-                last = Some(stamps)
+                last = Some(stamps);
             }
         }
     });
@@ -225,50 +407,190 @@ pub fn Accounts(mut open: Signal<bool>) -> Element {
             result
         }
     });
+    let summary = use_resource(move || {
+        let _ = revision();
+        let days = days();
+        let tab=page();
+        async move {
+            if tab==AccountView::Accounts { return Ok(Overview::default()) }
+            tokio::task::spawn_blocking(move || overview(days))
+                .await
+                .unwrap_or_else(|_| Err("Không đọc được thống kê".into()))
+        }
+    });
+    let needle = history::fold(&filter());
+    let view = result.read().clone();
+    let overview = summary.read().clone();
     let title = selected()
         .map(|v| v.1)
-        .unwrap_or_else(|| "Tài khoản".into());
-    let view = result.read().clone();
+        .unwrap_or_else(|| page().title().into());
     rsx! {
-    div{class:"prefShade",onclick:move|_|open.set(false),onkeydown:move|e|if e.key()==Key::Escape{if selected().is_some(){selected.set(None)}else{open.set(false)}},
-    div{class:"prefDialog accounts",role:"dialog",aria_label:"Tài khoản",onclick:move|e|e.stop_propagation(),
-    div{class:"prefHeader",if selected().is_some(){button{class:"icon",aria_label:"Quay lại",onclick:move|_|selected.set(None),Icon{name:"back"}}}strong{"{title}"}button{class:"icon",aria_label:"Đóng",onclick:move|_|open.set(false),Icon{name:"close"}}}
-    if selected().is_none(){div{class:"acctSort",select{aria_label:"Sắp xếp tài khoản",value:"{sort}",onchange:move|e|{let col=e.value().parse().unwrap_or(0); sort.set(col); reverse.set(matches!(col,1|2|5))},for(i,label)in ["Thứ tự Cockpit","Còn lại 5h","Còn lại tuần","Đặt lại 5h","Đặt lại tuần","Token/s"].iter().enumerate(){option{value:"{i}","{label}"}}}
-    button{aria_label:"Đảo thứ tự",onclick:move|_|reverse.toggle(),if reverse(){"↓"}else{"↑"}}}}
-    div{class:"acctList",
-    match view{
-    Some(Ok((key,(mut rows,logs)))) if key==selected().map(|v|v.0)=> {
-    let col=sort();let desc=reverse();
-    if col>0{let value=|a:&Account|match col{1|2=>a.quota[col-1],3|4=>a.reset[col-3].map(|t|t as f64),_=>a.speed};
-    rows.sort_by(|a,b|match(value(a),value(b)){(Some(x),Some(y))=>if desc{y.total_cmp(&x)}else{x.total_cmp(&y)},(Some(_),None)=>std::cmp::Ordering::Less,(None,Some(_))=>std::cmp::Ordering::Greater,_=>std::cmp::Ordering::Equal})}else if desc{rows.reverse()}
-    rsx!{
-    if rows.is_empty()&&logs.is_empty(){p{"Chưa có dữ liệu."}}
-    for a in rows{
-    button{class:"acct",key:"{a.id}",onclick:move|_|selected.set(Some((a.id.clone(),a.name.clone()))),
-    strong{"{a.name}"} small{"{a.plan}" if a.auth==Some(true)&&a.auth_until.is_some_and(|t|t>now()){" · Lỗi xác thực"}else if a.auth.is_none()||a.auth_until.is_some_and(|t|t<=now()){" · Chưa xác minh"} if a.last==Some(false)&&a.last_until.is_some_and(|t|t>now()){" · Yêu cầu lỗi"} if let Some(v)=a.speed.filter(|_|a.refresh_at.is_none_or(|t|t>now())){" · {v:.1} token/s"}}
-    div{class:"acctQuotas",for(i,label)in ["5h","Tuần"].iter().enumerate(){div{
-    span{"{label} " if let Some(v)=a.quota[i].filter(|_|a.reset[i].is_none_or(|t|t>now())){"{v:.0}%"}else{"—"}}
-    small{{left(a.reset[i],now())}}
-    }}}
+        style { {include_str!("accounts.css")} }
+        section { class:"accountPage", aria_label:page().title(),
+            header { class:"accountPageHeader",
+                button { class:"icon", aria_label:if selected().is_some(){"Quay lại tài khoản"}else{"Quay lại cuộc trò chuyện"}, onclick:move|_|{if selected().is_some(){selected.set(None)}else{open.set(false)}}, Icon{name:"back"} }
+                div { h1 {"{title}"} p {"Quản lý mức sử dụng và hoạt động trên máy này"} }
+
+            }
+            div { class:"accountTabs", role:"tablist", aria_label:"Quản lý Cockdex",
+                for tab in [AccountView::Accounts,AccountView::Sessions,AccountView::Statistics] {
+                    button { role:"tab", aria_selected:page()==tab, class:if page()==tab{"current"}else{""}, onclick:move|_|{page.set(tab);selected.set(None);filter.set(String::new());status.set(0);sort.set(0);reverse.set(false)}, "{tab.title()}" }
+                }
+            }
+            div { class:"accountPageBody",
+                if missing_source {p{class:"accountNotice","Không tìm thấy lịch sử của phiên này trên máy."}}
+                div { class:"accountToolbar",
+                    label { class:"accountSearch", Icon{name:"find"} input { aria_label:"Lọc nội dung", placeholder:match page(){AccountView::Accounts=>"Tìm tài khoản hoặc yêu cầu…",AccountView::Sessions=>"Tìm phiên, agent hoặc CLI…",AccountView::Statistics=>"Tìm model hoặc yêu cầu…"}, value:filter(), oninput:move|e|filter.set(e.value()) } }
+                    if page()==AccountView::Accounts && selected().is_none() {
+                        select { aria_label:"Bố cục tài khoản", value:"{layout}", onchange:move|e|layout.set(e.value().parse().unwrap_or(0)), option{value:"0","Thẻ"} option{value:"1","Danh sách"} option{value:"2","Bảng"} }
+                        select { aria_label:"Trạng thái tài khoản", value:"{status}", onchange:move|e|status.set(e.value().parse().unwrap_or(0)), option{value:"0","Tất cả trạng thái"} option{value:"1","Còn quỹ"} option{value:"2","Cần chú ý"} }
+                        select { aria_label:"Sắp xếp tài khoản", value:"{sort}", onchange:move|e|{let col=e.value().parse().unwrap_or(0);sort.set(col);reverse.set(matches!(col,1|2|5))},
+                            for (i,label) in ["Thứ tự Cockpit","Còn lại 5h","Còn lại tuần","Đặt lại 5h","Đặt lại tuần","Token/s","Tên tài khoản"].iter().enumerate(){option{value:"{i}","{label}"}}
+                        }
+                    } else if page()==AccountView::Sessions {
+                        select { aria_label:"Loại phiên", value:"{status}", onchange:move|e|status.set(e.value().parse().unwrap_or(0)), option{value:"0","Mọi loại phiên"} option{value:"1","Desktop"} option{value:"2","CLI"} option{value:"3","Agent"} }
+                        select { aria_label:"Sắp xếp phiên", value:"{sort}", onchange:move|e|sort.set(e.value().parse().unwrap_or(0)), option{value:"0","Cập nhật gần nhất"} option{value:"1","Tên phiên"} }
+                    } else if page()==AccountView::Statistics {
+                        select { aria_label:"Khoảng thống kê", value:"{days}", onchange:move|e|days.set(e.value().parse().unwrap_or(7)), option{value:"1","24 giờ qua"} option{value:"7","7 ngày qua"} option{value:"30","30 ngày qua"} }
+                    }
+                    if page()!=AccountView::Statistics && selected().is_none() {button {class:"accountDirection",aria_label:"Đảo thứ tự",onclick:move|_|reverse.toggle(),if reverse(){"↓"}else{"↑"}}}
+                }
+                if page()==AccountView::Accounts {
+                    match view {
+                        Some(Ok((key,(mut rows,logs)))) if key==selected().map(|v|v.0)=>{
+                            let col=sort();let desc=reverse();
+                            if col==6 {rows.sort_by_key(|a|history::fold(&a.name));if desc{rows.reverse()}}
+                            else if col>0 {let value=|a:&Account|match col{1|2=>a.quota[col-1],3|4=>a.reset[col-3].map(|t|t as f64),_=>a.speed};rows.sort_by(|a,b|match(value(a),value(b)){(Some(x),Some(y))=>if desc{y.total_cmp(&x)}else{x.total_cmp(&y)},(Some(_),None)=>std::cmp::Ordering::Less,(None,Some(_))=>std::cmp::Ordering::Greater,_=>std::cmp::Ordering::Equal})} else if desc{rows.reverse()}
+                            let total=rows.len();
+                            rows.retain(|a| history::fold(&format!("{} {}",a.name,a.plan)).contains(&needle) && match status(){1=>a.auth==Some(false)&&a.quota.iter().all(|q|q.is_some_and(|v|v>0.)),2=>a.auth!=Some(false)||a.last==Some(false)||a.quota.iter().flatten().any(|q|*q<=0.),_=>true});
+                            rsx!{
+                                if selected().is_none() {
+                                    p {class:"accountHint","{rows.len()} / {total} tài khoản · Chọn tài khoản để xem 100 yêu cầu gần nhất"}
+                                    div {class:match layout(){1=>"accountGrid asList",2=>"accountGrid asTable",_=>"accountGrid"},
+                                    if layout()==2 {div {class:"accountCols",span{"Tài khoản"}span{"Trạng thái"}span{"5 giờ"}span{"Tuần"}span{"Tốc độ"}}}
+                                    for a in rows.iter().cloned(){AccountCard{account:a,now:now(),onselect:move|v|selected.set(Some(v))}}}
+                                    if rows.is_empty(){EmptyState{title:"Không có tài khoản phù hợp",detail:"Thử thay từ khóa hoặc trạng thái lọc."}}
+                                } else {
+                                    p {class:"accountHint","100 yêu cầu gần nhất · Dữ liệu nhật ký cục bộ"}
+                                    RequestList{logs,filter:needle.clone(),onchat}
+                                }
+                            }
+                        },
+                        Some(Err(e))=>rsx!{EmptyState{title:"Chưa đọc được tài khoản",detail:e}},
+                        _=>rsx!{p{class:"accountHint",role:"status","Đang đọc dữ liệu…"}}
+                    }
+                } else {
+                    match overview {
+                        Some(Ok(mut data))=>{
+                            let count=data.days.iter().map(|v|v.count).sum::<i64>();let failed=data.days.iter().map(|v|v.failed).sum::<i64>();let tokens=data.days.iter().map(|v|v.tokens).sum::<i64>();
+                            let max=data.days.iter().map(|v|v.count).max().unwrap_or(1).max(1);
+                            if page()==AccountView::Sessions {
+                                data.sessions.retain(|s|history::fold(&format!("{} {}",s.name,s.id)).contains(&needle) && match status(){1=>s.kind=="Desktop",2=>s.kind=="CLI",3=>s.kind=="Agent",_=>true});
+                                if sort()==1{data.sessions.sort_by_key(|s|history::fold(&s.name));}
+                                if reverse(){data.sessions.reverse();}
+                            }
+                            rsx!{
+                                for warning in &data.warnings{p{class:"accountNotice","{warning}"}}
+                                if page()==AccountView::Sessions {
+                                    p {class:"accountHint","{data.sessions.len()} phiên phù hợp · Tối đa 1.000 phiên chưa lưu trữ"}
+                                    div {class:"accountSessions",for s in data.sessions.iter(){
+                                        button {class:"accountSession",key:"{s.id}",onclick:{let id=s.id.clone();move|_|onchat.call(id.clone())},
+                                            span{class:"accountSessionIcon",Icon{name:{if s.kind=="Agent"{"steps"}else{"chat"}}}}
+                                            div{strong{"{s.name}"}small{"{s.id}"}}
+                                            div{class:"accountSessionMeta",span{class:"accountPill","{s.kind}"}small{ {date(s.updated)} }}
+                                            span{class:"accountChevron","↗"}
+                                        }
+                                    }}
+                                    if data.sessions.is_empty(){EmptyState{title:"Không có phiên phù hợp",detail:"Thử từ khóa hoặc loại phiên khác."}}
+                                } else {
+                                    div {class:"accountMetrics",
+                                        Metric{label:"Yêu cầu",value:compact(count),detail:format!("Trong {days} ngày qua")}
+                                        Metric{label:"Thành công",value:{if count>0{format!("{:.1}%",100.*(count-failed)as f64/count as f64)}else{String::from("—")}},detail:format!("{} yêu cầu lỗi",compact(failed))}
+                                        Metric{label:"Token đầu ra",value:compact(tokens),detail:"Tổng từ nhật ký yêu cầu"}
+                                    }
+                                    div {class:"accountStatColumns",
+                                        div{class:"accountSurface",h2{"Yêu cầu theo ngày"}p{class:"accountHint","Tổng yêu cầu và phần lỗi · Giờ địa phương"}
+                                            div{class:"accountBars",for d in data.days.iter().rev(){div{class:"accountBarRow",span{"{d.label}"}div{class:"accountTrack",div{class:"accountBar",style:"width:{100.*d.count as f64/max as f64}%",if d.failed>0{span{class:"accountBarError",style:"width:{100.*d.failed as f64/d.count.max(1) as f64}%"}}}}strong{"{d.count}"}}}}
+                                            if data.days.is_empty(){p{class:"accountHint","Chưa có yêu cầu trong khoảng này."}}
+                                        }
+                                        div{class:"accountSurface",h2{"Theo model"}div{class:"accountModelList",for model in data.models.iter().filter(|m|history::fold(&m.label).contains(&needle)){div{strong{"{model.label}"}span{"{model.count} yêu cầu"}small{"{model.failed} lỗi · {compact(model.tokens)} token đầu ra"}}}}
+                                        }
+                                    }
+                                    div{class:"accountSurface",h2{"Yêu cầu gần đây"}p{class:"accountHint","200 yêu cầu gần nhất, độc lập với khoảng thống kê ở trên"}RequestList{logs:data.logs,filter:needle.clone(),onchat}}
+                                }
+                            }
+                        },
+                        Some(Err(e))=>rsx!{EmptyState{title:"Chưa đọc được dữ liệu",detail:e}},
+                        _=>rsx!{p{class:"accountHint",role:"status","Đang đọc dữ liệu…"}}
+                    }
+                }
+            }
+        }
     }
-    }
-    for l in logs{div{class:"acctLog",strong{"{l.chat}"}span{class:if l.ok{"good"}else{"bad"},"{l.code}"}small{"{l.time} · {l.detail}"}}}
-    }
-    },
-    Some(Err(e))=>rsx!{p{"{e}"}},
-    _=>rsx!{p{"Đang đọc…"}}
-    }
-    }
-    }
-    }
+}
+#[component]
+fn EmptyState(title: String, detail: String) -> Element {
+    rsx! {div{class:"accountEmpty",Icon{name:"find"}h2{"{title}"}p{"{detail}"}}}
+}
+#[component]
+fn Metric(label: String, value: String, detail: String) -> Element {
+    rsx! {div{class:"accountMetric",span{"{label}"}strong{"{value}"}small{"{detail}"}}}
+}
+#[component]
+fn AccountCard(account: Account, now: i64, onselect: EventHandler<(String, String)>) -> Element {
+    let a = account;
+    let auth = a.auth.filter(|_| a.auth_until.is_some_and(|t| t > now));
+    let recent_error = a.last == Some(false) && a.last_until.is_some_and(|t| t > now);
+    let label = if auth == Some(true) {
+        "Lỗi xác thực"
+    } else if auth.is_none() {
+        "Chưa xác minh"
+    } else if recent_error {
+        "Yêu cầu lỗi"
+    } else {
+        "Đã xác minh"
+    };
+    let speed = a.speed.filter(|_| a.refresh_at.is_none_or(|t| t > now));
+    let selected_id = a.id.clone();
+    let selected_name = a.name.clone();
+    rsx! {button{class:"accountCard",onclick:move|_|onselect.call((selected_id.clone(),selected_name.clone())),
+        div{class:"accountCardTop",span{class:"accountAvatar",Icon{name:"account"}}div{strong{"{a.name}"}small{"{a.plan}"}}span{class:"accountChevron","↗"}}
+        span{class:if auth==Some(false)&&!recent_error{"accountHealth good"}else{"accountHealth attention"},span{class:"accountHealthDot"}"{label}"}
+        div{class:"accountQuotaGrid",for(i,label)in ["5 giờ","Tuần"].iter().enumerate(){
+            {let value=a.quota[i].filter(|_|a.reset[i].is_none_or(|t|t>now));rsx!{div{div{span{"{label}"}strong{if let Some(v)=value{"{v:.0}%"}else{"—"}}}div{class:"accountQuotaTrack",span{style:"width:{value.unwrap_or(0.).clamp(0.,100.)}%"}}small{"Đặt lại: {left(a.reset[i],now)}"}}}}
+        }}
+        div{class:"accountCardFoot",if let Some(v)=speed{span{"{v:.1} token/s"}}else{span{"Chưa có tốc độ gần đây"}}span{"Xem yêu cầu →"}}
+    }}
+}
+#[component]
+fn RequestList(logs: Vec<Log>, filter: String, onchat: EventHandler<String>) -> Element {
+    let rows: Vec<_> = logs
+        .into_iter()
+        .filter(|l| {
+            history::fold(&format!("{} {} {} {}", l.chat, l.detail, l.code, l.account))
+                .contains(&filter)
+        })
+        .collect();
+    rsx! {
+        if rows.is_empty(){EmptyState{title:"Không có yêu cầu phù hợp",detail:"Nhật ký có thể chưa ghi dữ liệu hoặc không khớp từ khóa."}}
+        div{class:"accountRequests",for (i,l) in rows.into_iter().enumerate(){div{class:"accountRequest",key:"{i}",
+            span{class:if l.ok{"accountResult good"}else{"accountResult bad"},"{l.code}"}
+            div{class:"accountRequestContent",button{class:"accountSource",disabled:l.thread_id.is_empty(),title:"Mở phiên nguồn",onclick:{let id=l.thread_id.clone();move|_|onchat.call(id.clone())},"{l.chat}"}small{"{l.detail}"}}
+            time{"{l.time}"}
+        }}}
     }
 }
 
-pub fn mobile(selected:Option<String>)->Res<serde_json::Value>{
-    if selected.as_ref().is_some_and(|v| v.is_empty() || v.len()>256){return Err("Mã tài khoản không hợp lệ".into())}
+pub fn mobile(selected: Option<String>) -> Res<serde_json::Value> {
+    if selected
+        .as_ref()
+        .is_some_and(|v| v.is_empty() || v.len() > 256)
+    {
+        return Err("Mã tài khoản không hợp lệ".into());
+    }
     // Sample before reading so a write racing this query triggers another refresh.
     let now = chrono::Utc::now().timestamp();
     let revision = change_token();
-    let (accounts,requests)=query(selected)?;
+    let (accounts, requests) = query(selected)?;
     Ok(serde_json::json!({"revision":revision,"accounts":accounts,"requests":requests,"now":now}))
 }

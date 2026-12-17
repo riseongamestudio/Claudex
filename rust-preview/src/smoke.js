@@ -49,10 +49,11 @@ if(!await until(()=>!one('.agentStream .zoom')&&one('.agentStream .historyPhoto 
 // Measure the same row relative to its own scroller. Both the sheet and
 // the operation inside the row have independent entrance transforms.
 const rowTop=()=>one('.agentStream .operation').closest('.toolBlock').getBoundingClientRect().top-child().getBoundingClientRect().top;
-const childOffset=rowTop();
-one('.agentStream .older').click();
-if(!await until(()=>child().textContent.includes('Parent note 0')&&!one('.agentStream .older')))return 'agent paging';
-if(!await until(()=>Math.abs(rowTop()-childOffset)<=2))return 'agent scroll anchor '+childOffset+' → '+rowTop();
+for(const anim of document.getAnimations())if(Number.isFinite(anim.effect.getTiming().iterations))anim.finish();
+child().dispatchEvent(new WheelEvent('wheel',{deltaY:-200,bubbles:true}));
+child().scrollTop=-child().scrollHeight; const anchorBeforeLoad=rowTop();
+if(!await until(()=>child().textContent.includes('Parent note 0')&&!one('.agentStream .olderEdge')))return 'agent paging';
+if(!await until(()=>Math.abs(rowTop()-anchorBeforeLoad)<=2))return 'agent scroll anchor '+anchorBeforeLoad+' → '+rowTop();
 if(!one('.agentStream .diff .add')||child().scrollWidth>child().clientWidth+1||document.querySelectorAll('.agentStream article').length!==87)return 'agent continuity';
 one('.requestStop').click();
 if(!await until(()=>one('.confirmStop')))return 'agent stop confirmation';
@@ -71,7 +72,7 @@ one('.groupToggle').click();
 if(!await until(()=>document.querySelectorAll('.operation').length===3))return 'steps';
 for(const b of document.querySelectorAll('.operation'))b.click();
 if(!await until(()=>one('.diff .add')&&one('.diff .del')&&one('.photo img')&&one('.result')?.textContent==='result-ok'))return 'tool presentation';
-one('.older').click();
+one('.stream').scrollTop=-one('.stream').scrollHeight;
 if(!await until(()=>count()===83))return "older";
 if(!await until(()=>one('.offlineDraft')&&one('.composer textarea')))return 'offline composer';
 if(!await until(()=>one('.contextUse')?.textContent==='50%'&&!one('.contextUse').disabled))return 'saved context';
@@ -88,7 +89,7 @@ if(!await until(()=>count()===1&&one('.context')&&one('.searchHit mark')?.textCo
 one('.context').click();
 if(!await until(()=>{
  const hit=one('.locator+article'),area=one('.stream').getBoundingClientRect();
- if(!hit?.textContent.includes('Đường đến')||count()!==36||!one('.stream>.older'))return false;
+ if(!hit?.textContent.includes('Đường đến')||count()!==36||!one('.stream>.pageEdge'))return false;
  const rect=hit.getBoundingClientRect();
  return rect.top>=area.top&&rect.bottom<=area.bottom&&one('.stream').textContent.includes('Tin 6');
 }))return "context "+JSON.stringify([count(),one(".locator+article")?.getBoundingClientRect(),one(".stream").getBoundingClientRect(),one(".stream").scrollTop]);
@@ -140,8 +141,16 @@ one('.send').click();
 if(!await until(()=>one('.send')?.title==='Gửi'&&one('.send').disabled))return 'stop';
 if(!await enter('/compact')||!await until(()=>one('textarea').value===''))return 'compact';
 if(!await enter('lost')||!await until(()=>one('.warning')&&one('.send').disabled&&one('textarea').value==='lost'))return 'lost';
+if(!one('.overview')?.textContent.includes('62.5%'))return 'missing quota overview';
+for(const tab of document.querySelectorAll('.destinations button')){
+ tab.click();
+ if(!await until(()=>one('.accountPage h1')?.textContent===(tab.textContent.trim()==='Phiên'?'Các phiên':tab.textContent.trim())))return 'page '+tab.textContent+' '+one('.accountPage h1')?.textContent;
+ if(one('.accountPage').scrollWidth>one('.accountPage').clientWidth+1)return 'page overflow';
+}
+one('.accountPageHeader button').click();
+if(!await until(()=>!one('.accountPage')))return 'back from statistics';
 one('aside .shrink').click();
-if(!await until(()=>one('.minirows strong')?.textContent==='Cockdex' && one('.meters')?.textContent.includes('325%')))return 'mini';
+if(!await until(()=>one('.minirows strong')?.textContent==='Thiết kế giao diện' && document.querySelectorAll('.minirows strong').length===3 && one('.meters')?.textContent.includes('62.5%') && !one('.meters')?.textContent.includes('tok/s') && one('.meters')?.textContent.includes('325%')))return 'mini '+JSON.stringify([one('.mini')?.textContent,one('main')?.dataset.mini,one('aside .shrink')?.disabled]);
 one('.pipSettings').click();
 if(!await until(()=>one('#opacity')?.value==='88'))return 'default alpha';
 const range=one('#opacity');range.value='67';

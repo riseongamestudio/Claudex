@@ -206,7 +206,9 @@ fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, ono
     let snapshot = page.read();
     rsx! {
         div { class:"sheetRows agentStream", onscroll:move |e| {
-            let far=e.scroll_top().abs()>90.;
+            let offset=e.scroll_top().abs();
+            let far=offset>90.;
+            if offset>0. && (e.scroll_height()-e.client_height()) as f64-offset<480. && !*loading.peek() && page.peek().as_ref().is_some_and(|p|p.more) {fetch.call(true);}
             if far!=away() { away.set(far); if !far { fetch.call(false); } }
         },
         if !error().is_empty() { small{role:"status","{error}"} }
@@ -228,7 +230,7 @@ fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, ono
                     }
                 }
             }
-            if p.more {button{class:"older",disabled:loading(),onclick:move |_|fetch.call(true),"Xem tin cũ hơn"}}
+            if p.more {div{class:"pageEdge olderEdge"}}
         } else if error().is_empty(){small{"Đang đọc hội thoại…"}}
         }
     }
