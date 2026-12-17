@@ -482,6 +482,7 @@ fn UpdateSettings() -> Element {
     let sandbox = sandbox();
     let current = env!("CARGO_PKG_VERSION");
     let state = checks();
+    let check_disabled = state.busy || state.cooling_down() || sandbox;
     let check = move |_| {
         if checks.peek().busy || sandbox {
             return;
@@ -530,7 +531,7 @@ fn UpdateSettings() -> Element {
         div{class:"prefGroup","Cập nhật Cockdex"}
         small{"Phiên bản hiện tại: {current}"}
         small{"Tự kiểm tra sau khi khởi động và mỗi 6 giờ. Chỉ tải gói khi bạn chọn."}
-        button{class:"prefRow",disabled:state.busy||sandbox,onclick:check,span{"Kiểm tra cập nhật"}Icon{name:"find"}}
+        button{class:"prefRow",disabled:check_disabled,onclick:check,span{"Kiểm tra cập nhật"}Icon{name:"find"}}
         if sandbox{small{"Chế độ kiểm thử không tải hoặc mở gói cập nhật."}}
         p{role:"status","{state.message}"}
         if let Some(update)=state.available{

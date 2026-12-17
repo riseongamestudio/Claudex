@@ -11,6 +11,10 @@ import org.json.JSONArray;
 
 /** Only direct GitHub release assets for this package. Never opens arbitrary API-provided links. */
 final class ReleaseCheck {
+ static final class RateLimited extends IOException {
+  final long retryAt;
+  RateLimited(long at){super("GitHub API rate limit");retryAt=at;}
+ }
  static final long MAX_APK_BYTES=512L*1024*1024;
  private static final String REPO="riseongamestudio/Cockdex";
  private static final String APK="Cockdex-android.apk";
@@ -35,6 +39,12 @@ final class ReleaseCheck {
     c.setConnectTimeout(10000);c.setReadTimeout(15000);c.setInstanceFollowRedirects(false);
     c.setRequestProperty("User-Agent","Cockdex-Android");c.setRequestProperty("Accept-Encoding","identity");int status=c.getResponseCode();
     if(status==301||status==302||status==307||status==308){String next=c.getHeaderField("Location");c.disconnect();if(next==null)throw new IOException("Missing redirect");url=new URL(u,next).toString();continue;}
+    if((status==403||status==429)&&host.equals("api.github.com")&&"0".equals(c.getHeaderField("X-RateLimit-Remaining"))){
+     try{
+      long now=System.currentTimeMillis()/1000,reset=Long.parseLong(c.getHeaderField("X-RateLimit-Reset"));
+      if(reset>=now-60&&reset<=now+21600)throw new RateLimited((Math.max(now,reset)+5)*1000);
+     }catch(NumberFormatException ignored){}
+    }
     if(status!=200)throw new IOException("Update HTTP "+status);
     return c;
    }catch(Exception failure){c.disconnect();throw failure;}
@@ -88,9 +98,13 @@ final class ReleaseCheck {
   for(JSONObject r:candidates){
    if(!preview&&r.getBoolean("prerelease"))continue;
    JSONArray assets=r.getJSONArray("assets");
-   boolean hasManifest=false;
-   for(int i=0;i<assets.length();i++)if("Cockdex-update.json".equals(assets.getJSONObject(i).optString("name")))hasManifest=true;
-   if(!hasManifest)continue;
+   boolean hasManifest=false,hasApk=false;
+   for(int i=0;i<assets.length();i++){
+    String name=assets.getJSONObject(i).optString("name");
+    if("Cockdex-update.json".equals(name))hasManifest=true;
+    if(APK.equals(name))hasApk=true;
+   }
+   if(!hasManifest||!hasApk)continue;
    if(++manifests>8)throw new IOException("Too many incompatible releases");
    Update update=readRelease(r);
    if(update!=null)return new Result(preview,update);

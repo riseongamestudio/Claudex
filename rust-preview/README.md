@@ -1,6 +1,6 @@
 # Cockdex Rust Preview · Windows, macOS và Android
 
-[Windows, macOS và Android 0.2.14](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.14)
+[Windows, macOS và Android 0.2.16](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.16)
 
 Cockdex dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trên macOS, Tokio và SQLite. Windows chạy từ thư mục giải nén. Chỉ bật một bộ tự thử lại cho mỗi phiên và kiểm tra thiết lập relay trước khi chuyển hẳn. APK phát hành dùng cùng ID với bản ổn định và cần ghép nối lại. Bản debug có ID riêng. Cần relay Cockdex đang chạy để điều khiển chat. Khi mất relay, lịch sử trên máy vẫn đọc được.
 
@@ -22,7 +22,7 @@ Mở Cockdex.exe từ ZIP đã giải nén hoặc Cockdex.app trên macOS. Lần
 
 Từ 0.2.2, nếu phiên bản đã cài được đánh dấu thử nghiệm trên GitHub, ứng dụng nhận cả bản thử nghiệm mới và bản ổn định mới. Bản ổn định chỉ nhận bản ổn định. Với 0.2.0 và 0.2.1, hãy tải thủ công bản thử nghiệm mới từ GitHub Releases. Lệnh `--check-updates` chỉ kiểm tra và in kết quả.
 
-Ứng dụng tìm bản cập nhật sau khi mở 15 giây và mỗi 6 giờ, chỉ tải ZIP khi bạn chọn. Trong Cài đặt, trạng thái kết nối với Codex Desktop tự cập nhật sau mỗi 10 giây. Có thể kiểm tra từ dòng lệnh bằng `Cockdex.exe --relay-status`. Khi kết nối hỏng trước lúc gửi, bộ phục hồi kiểm tra lại đúng lượt lỗi trước khi thử tiếp. Sau khi bắt đầu gửi, nếu phản hồi bị cắt hoặc mất, ứng dụng giữ biên nhận chưa rõ kết quả và không tự gửi trùng.
+Ứng dụng tìm bản cập nhật sau khi mở 15 giây và mỗi 6 giờ, chỉ tải ZIP khi bạn chọn. Khi GitHub báo hết hạn mức và cung cấp giờ đặt lại, ứng dụng hẹn kiểm tra lại sau mốc đó 5 giây. Trên Android, nếu ứng dụng đang chạy nền thì việc kiểm tra sẽ tiếp tục khi bạn mở lại. Trong Cài đặt, trạng thái kết nối với Codex Desktop tự cập nhật sau mỗi 10 giây. Có thể kiểm tra từ dòng lệnh bằng `Cockdex.exe --relay-status`. Khi kết nối hỏng trước lúc gửi, bộ phục hồi kiểm tra lại đúng lượt lỗi trước khi thử tiếp. Sau khi bắt đầu gửi, nếu phản hồi bị cắt hoặc mất, ứng dụng giữ biên nhận chưa rõ kết quả và không tự gửi trùng.
 
 Khi relay chưa có số liệu ngữ cảnh, Cockdex đọc bản ghi gần nhất trong 2 MiB cuối của lịch sử. Bấm phần trăm để xem số token và nguồn. Số liệu lưu có thể cũ hơn trạng thái hiện tại. Khi có bản ghi nén mới mà chưa có số liệu tiếp theo, ứng dụng hiển thị dấu gạch ngang.
 

@@ -62,17 +62,23 @@ final class AppUpdate {
  boolean isReady(){return ready;}
  String version(){ReleaseCheck.Update selected=candidate;return selected==null?"":selected.version;}
  private volatile long lastCheck;
+ private volatile long retryAt;
+ long retryDelay(){return Math.max(0,retryAt-System.currentTimeMillis());}
  long nextCheckDelay(){
+  long remaining=retryDelay();
+  if(remaining>0)return remaining;
   final long interval=6L*60*60*1000;
   long elapsed=android.os.SystemClock.elapsedRealtime();
-  if(lastCheck>0&&elapsed-lastCheck<interval)return interval-(elapsed-lastCheck);
+  if(retryAt==0&&lastCheck>0&&elapsed-lastCheck<interval)return interval-(elapsed-lastCheck);
   if(isBusy()||ready)return 60000;
   check();
   return interval;
  }
  void check(){
+  if(retryDelay()>0){publish();return;}
   if(installerOpen)return;
   if(!busy.compareAndSet(false,true))return;
+  retryAt=0;
   lastCheck=android.os.SystemClock.elapsedRealtime();
   status("checking","Đang kiểm tra bản cập nhật…");
   io.execute(()->{try{
@@ -89,6 +95,10 @@ final class AppUpdate {
     candidate=found;persist();
     status(ready?"ready":"available",ready?"Bản "+found.version+" đã tải. Nhấn để cài đặt.":"Có bản "+found.version+" • tải và cài trong ứng dụng");
    }
+  }catch(ReleaseCheck.RateLimited limit){
+   retryAt=limit.retryAt;
+   String at=new java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.ROOT).format(new java.util.Date(retryAt));
+   status(ready?"ready":"error","GitHub đã hết hạn mức kiểm tra cập nhật. Tự thử lại lúc "+at+" khi mở ứng dụng.");
   }catch(Exception failure){status(ready?"ready":"error","Không kiểm tra được bản cập nhật. Hãy kiểm tra mạng rồi thử lại.");}
   finally{busy.set(false);publish();}});
  }

@@ -249,6 +249,10 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
  private void openNoticeTarget(){String thread=getIntent().getStringExtra("noticeThread");if(thread!=null&&view!=null)view.evaluateJavascript("window.openNoticeThread&&window.openNoticeThread("+JSONObject.quote(thread)+")",null);}
  @Override public void updateChanged(String message,boolean actionable,String state){
   if(view==null||isDestroyed()||message.isEmpty())return;
+  if(resumed&&updates!=null){
+   long delay=updates.retryDelay();
+   if(delay>0){view.removeCallbacks(updateTick);view.postDelayed(updateTick,delay);}
+  }
   // Keep the existing two-argument UI contract; newer UI can optionally show progress/state.
   view.evaluateJavascript("window.updateResult&&window.updateResult("+JSONObject.quote(message)+","+actionable+");window.updateDownloadState&&window.updateDownloadState("+JSONObject.quote(state)+")",null);
  }
