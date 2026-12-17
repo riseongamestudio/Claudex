@@ -490,7 +490,7 @@ function since(t){const d=Date.now()/1000-t;return !t?'':d<60?'Vừa xong':d<360
 function updateAges(){for(const tag of list.querySelectorAll('[data-last]')){const needsReply=pendingChats.has(tag.dataset.chat),active=runningChats.has(tag.dataset.chat);tag.classList.toggle('pendingStatus',needsReply);tag.classList.toggle('liveNow',active&&!needsReply);tag.textContent=needsReply?'Cần phản hồi':active?elapsed(tag.dataset.chat):since(+tag.dataset.last);if(active&&!needsReply)tag.dataset.clock=tag.dataset.chat;else delete tag.dataset.clock;tag.setAttribute('aria-label',needsReply?'Cần phản hồi':active?'Đang chạy':tag.textContent)}}
 setInterval(updateAges,30000);
 function drawList(){const pos=list.scrollTop;list.replaceChildren();for(const c of all.filter(c=>c.name.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))){const b=el('button',c.name);const tag=el('small');tag.dataset.last=c.updated;tag.dataset.chat=c.id;b.append(tag);b.onclick=()=>openChat(c);list.append(b)}list.scrollTop=pos;updateAges()}
-async function openChat(c){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;moremenu.hidden=false;version++;selected=c;state=null;savedContext=null;more=false;savedChat=null;stamp='';files=fileDrafts.get(c.id)||[];renderFiles();show();stream.replaceChildren();query.value='';dashboard.hidden=query.hidden=panel.hidden=list.hidden=settings.hidden=true;back.hidden=stream.hidden=compose.hidden=false;$('strong').textContent=c.name;draft.value=drafts.get(c.id)??Cockdex.draft(c.id);resizeDraft();buttons();updateClocks();metrics();restoreFiles(c.id);await reconcile(c.id);await refresh()}
+async function openChat(c){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;moremenu.hidden=false;version++;selected=c;state=null;savedContext=null;more=false;savedChat=null;stamp='';files=fileDrafts.get(c.id)||[];renderFiles();show();stream.replaceChildren();query.value='';dashboard.hidden=query.hidden=panel.hidden=list.hidden=settings.hidden=true;back.hidden=stream.hidden=compose.hidden=false;$('strong').textContent=c.name;draft.value=drafts.get(c.id)??Cockdex.draft(c.id);resizeDraft();buttons();draft.focus({preventScroll:true});updateClocks();metrics();restoreFiles(c.id);await reconcile(c.id);await refresh()}
 function markdown(text){
  const box=el('div','','md');
  const html=Cockdex.markdown(String(text));
@@ -798,7 +798,9 @@ function groupTools(container){
   item.firstChild.textContent=steps.length+' thao tác'+(times.length?' · '+(times.length<steps.length?'≥ ':'')+toolTime(times.reduce((a,b)=>a+b,0)):'')
  }
 }
-function jumpState(){jump.hidden=!selected||(!newer&&!jump.dataset.gap&&stream.scrollHeight-stream.scrollTop-stream.clientHeight<160)}
+function fillChat(){if(selected&&more&&query.hidden&&!results&&stream.clientHeight&&stream.scrollHeight<=stream.clientHeight+1)older()}
+new ResizeObserver(fillChat).observe(stream);
+function jumpState(){requestAnimationFrame(fillChat);jump.hidden=!selected||(!newer&&!jump.dataset.gap&&stream.scrollHeight-stream.scrollTop-stream.clientHeight<160)}
 async function older(){
  const first=edge(true);if(!selected||!first||!more||loadingOlder||working||timer||(!query.hidden&&!query.value))return;
  const thread=selected.id,gen=version,q=results?'':query.value,before=Number(first.dataset.pos);
@@ -1024,14 +1026,14 @@ function agentSort(body){
   body.classList.toggle('agentCards',layout.selectedIndex===1);body.classList.toggle('agentCompact',layout.selectedIndex===2);
   const ordered=rows.filter(r=>(!state.selectedIndex||(r.dataset.running==='1')===(state.selectedIndex===1))&&r.dataset.name.toLowerCase().includes(search.value.toLowerCase()));
   if(agentOrder==='name')ordered.sort((a,b)=>collator.compare(a.dataset.name||'',b.dataset.name||''));
-  if(agentOrder==='active')ordered.sort((a,b)=>Number(b.dataset.running)-Number(a.dataset.running));
+  if(agentOrder!=='name')ordered.sort((a,b)=>(agentOrder==='active'&&Number(b.dataset.running)-Number(a.dataset.running))||Number(b.dataset.at)-Number(a.dataset.at));
   body.replaceChildren(...(direction.selectedIndex?ordered.reverse():ordered))
  }
  choice.onchange=sort;controls.append(search,layout,state,choice,direction);body.before(controls);sort()
 }
 function agentRow(row,thread,gen){
  const item=el('section','','agentRow'),name=row.name||'Agent';
- item.dataset.running=row.running?'1':'0';item.dataset.name=name;
+ item.dataset.running=row.running?'1':'0';item.dataset.name=name;item.dataset.at=(row.running&&row.since)||row.updated||0;
  const open=el('button','','agentOpen');open.setAttribute('aria-label','Xem hội thoại '+name);
  open.append(el('strong',name),el('small',[row.running?'Đang chạy':'',row.note].filter(Boolean).join(' · ')));
  open.onclick=()=>agentHistory(row,thread);

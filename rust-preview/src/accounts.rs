@@ -762,6 +762,7 @@ pub fn AccountsPage(
                                 }
                                 data.sessions.retain(|s|(needle.is_empty()||history::fold(&format!("{} {} {} {}",s.kind,s.name,s.id,s.model)).contains(&needle)) && match status(){1=>s.kind=="Desktop",2=>s.kind=="CLI",3=>s.kind=="Agent",_=>true});
                                 if sort()==1{data.sessions.sort_by_key(|s|history::fold(&s.name));}
+                                else{data.sessions.sort_by_cached_key(|s|std::cmp::Reverse(monitor.active_since.get(&s.id).copied().unwrap_or(s.updated)));}
                                 if reverse(){data.sessions.reverse();}
                             }
                             rsx!{

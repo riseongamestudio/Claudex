@@ -12,7 +12,7 @@ const until=async f=>{
     const poll=setInterval(check,80),limit=setTimeout(()=>done(false),6000);
   });
 };
-if(!await until(()=>one('.minirows strong')?.textContent==='Chat 0' && document.querySelectorAll('.minirows strong').length===2 && one('.meters')?.textContent.includes('62.5%') && !one('.meters')?.textContent.includes('tok/s') && one('.meters')?.textContent.includes('325%')))return 'mini '+JSON.stringify([one('.mini')?.textContent,one('main')?.dataset.mini,one('aside .shrink')?.disabled]);
+if(!await until(()=>one('.minirows strong')?.textContent==='Chat 1' && document.querySelectorAll('.minirows strong').length===2 && one('.meters')?.textContent.includes('62.5%') && !one('.meters')?.textContent.includes('tok/s') && one('.meters')?.textContent.includes('325%')))return 'mini '+JSON.stringify([one('.mini')?.textContent,one('main')?.dataset.mini,one('aside .shrink')?.disabled]);
 if(one('.mini .incomplete')||one('.minirows>div>span:first-child'))return 'PiP status layout';
 {
  const panel=one('.mini'),box=one('.minirows');

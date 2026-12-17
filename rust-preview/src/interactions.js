@@ -129,6 +129,26 @@ window.cockdexImageViewer = function(v) {
   for (const slot of root.querySelectorAll('.dashboardSlot')) new MutationObserver(onRoute).observe(slot,{attributes:true,attributeFilter:['class']});
   new MutationObserver(onRoute).observe(root,{subtree:true,attributes:true,attributeFilter:['data-route']});
   onRoute();
+  // A compacted page can have no scroll range at all. Measure the rendered group heights.
+  const panes='.stream,.agentStream';
+  const fill=p=>{
+   if(p?.isConnected && p.clientHeight && p.scrollHeight<=p.clientHeight+1 &&
+      p.querySelector(':scope > .olderEdge[data-page]') && !p.querySelector(':scope > .newerEdge'))
+    p.dispatchEvent(new Event('scroll'));
+  };
+  const sizes=new ResizeObserver(entries=>entries.forEach(e=>fill(e.target)));
+  const track=p=>{if(p.matches?.(panes))sizes.observe(p);p.querySelectorAll?.(panes).forEach(t=>sizes.observe(t))};
+  track(root);
+  new MutationObserver(batch=>{
+   const changed=new Set();
+   for(const e of batch){
+    e.addedNodes.forEach(track);
+    const p=e.target.closest?.(panes);
+    if(p)changed.add(p);
+   }
+   changed.forEach(fill);
+  }).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['data-page','aria-busy']});
+  root.addEventListener('transitionend',e=>{if(e.propertyName==='grid-template-rows')fill(e.target.closest(panes))});
  }
  let clear=()=>{};
  document.addEventListener('click',event=>{

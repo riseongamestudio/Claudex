@@ -68,7 +68,7 @@ pub fn report(id: &str, tab: usize) -> Res<Vec<Value>> {
     let home = history::home();
     if tab == 0 {
         let now = chrono::Utc::now().timestamp();
-        return Ok(agents(&home,id)?.iter().map(|c|json!({"id":c.id,"name":c.name,"since":crate::monitor::active_time(&c.path),"note":date(c.updated.saturating_mul(1000)),"running":crate::monitor::running(&c.path,now)})).collect());
+        return Ok(agents(&home,id)?.iter().map(|c|json!({"id":c.id,"name":c.name,"since":crate::monitor::active_time(&c.path),"updated":c.updated,"note":date(c.updated.saturating_mul(1000)),"running":crate::monitor::running(&c.path,now)})).collect());
     }
     let (path, sql) = match tab {
         1 => (
@@ -215,7 +215,7 @@ fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, ono
         div { class:"sheetRows agentStream", onscroll:move |e| {
             let offset=e.scroll_top().abs();
             let far=offset>90.;
-            if offset>0. && (e.scroll_height()-e.client_height()) as f64-offset<480. && !*loading.peek() && page.peek().as_ref().is_some_and(|p|p.more) {fetch.call(true);}
+            if (offset>0. || (e.client_height()>0 && e.scroll_height()<=e.client_height()+1)) && (e.scroll_height()-e.client_height()) as f64-offset<480. && !*loading.peek() && page.peek().as_ref().is_some_and(|p|p.more) {fetch.call(true);}
             if far!=away() { away.set(far); if !far { fetch.call(false); } }
         },
         if !error().is_empty() { small{role:"status","{error}"} }
@@ -237,7 +237,7 @@ fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, ono
                     }
                 }
             }
-            if p.more {div{class:"pageEdge olderEdge"}}
+            if p.more {div{class:"pageEdge olderEdge","data-page":p.messages.len()}}
         } else if error().is_empty(){small{"Đang đọc hội thoại…"}}
         }
     }
@@ -333,7 +333,11 @@ pub fn Inspector(initial_agent:Option<(String,String)>,id: String, mut visible: 
     div{class:"sheetRows","data-layout":if tab()==0{layout()}else{0},"data-density":if tab()==0{density()}else{1},key:"tab-{tab}",match rows.read().as_ref(){
     None=>rsx!{small{"Đang đọc…"}},Some(Err(e))=>rsx!{small{"{e}"}},Some(Ok(list))=>{
     let mut list=list.clone();if tab()==0&&order()==1{list.sort_by_key(|v|history::fold(v["name"].as_str().unwrap_or_default()))}
-    if tab()==0&&order()==2{list.sort_by_key(|v|v["running"]!=true)}
+    if tab()==0&&order()!=1{
+        let active_first=order()==2;
+        list.sort_by_key(|v|(active_first&&v["running"]!=true,std::cmp::Reverse(
+            (v["running"]==true).then(||v["since"].as_i64()).flatten().or_else(||v["updated"].as_i64()).unwrap_or_default())))
+    }
     if tab()==0{
         let term=history::fold(filter().trim());
         list.retain(|v|(state()==0||(v["running"]==true)==(state()==1))&&history::fold(v["name"].as_str().unwrap_or_default()).contains(&term));
@@ -351,7 +355,7 @@ pub fn Inspector(initial_agent:Option<(String,String)>,id: String, mut visible: 
     }
     if agent().is_some(){
     if !note().is_empty(){small{role:"status","{note}"}}
-    textarea{disabled:sending(),placeholder:"Nhắn qua chat cha",value:body,oninput:move|e|body.set(e.value())}
+    textarea{onmounted:move|_|{let _=document::eval("document.querySelector('.sheet textarea')?.focus({preventScroll:true})");},disabled:sending(),placeholder:"Nhắn qua chat cha",value:body,oninput:move|e|body.set(e.value())}
     div{class:"sheetBar",
         if confirm_stop(){
             button{class:"cancelStop",onclick:move|_|confirm_stop.set(false),"Hủy"}

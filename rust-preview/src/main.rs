@@ -412,6 +412,13 @@ fn App() -> Element {
     let show_settings=use_presence(settings);
     let show_inspector=use_presence(inspector);
     let mut search = use_signal(|| false);
+    // Navigation alone requests focus. A background history refresh must never move the caret.
+    let mut entered = use_signal(||0u64);
+    use_effect(move||{
+        if entered()>0 && !*readonly.peek() && !*inspector.peek() && !*settings.peek(){
+            let _=document::eval("document.querySelector('.chatPane .composer > textarea')?.focus({preventScroll:true})");
+        }
+    });
     use_effect(move||if search(){let _=document::eval("document.querySelector('.chatPane .searchSlide input')?.focus({preventScroll:true})");});
     let mut dark = use_signal(|| ["auto","dark","light"][viewprefs::get("theme",0).min(2)]);
     let mut source=use_signal(||viewprefs::get("sidebar_source",1).min(3));
@@ -470,7 +477,7 @@ fn App() -> Element {
                     chats.set(new)
                 }
                 if q.peek().is_empty() && !*away.peek() && focus.peek().is_none() {
-                    if *limit.peek()>60 {limit.set(60);}
+                    // Keep enough history to fill tall windows after tool groups collapse.
                     tick += 1;
                 }
             }
@@ -508,11 +515,18 @@ fn App() -> Element {
                         .await.map_err(|e| e.to_string())?;
                 }
                 if query.is_empty() {
-                    let prior=pages.borrow().clone().filter(|(id,rows,more)|*id==c.id && *more && n>rows.len() && !rows.is_empty());
-                    let cursor=prior.as_ref().and_then(|(_,rows,_)|rows.first().map(|m|m.pos));
+                    let prior=pages.borrow().clone().filter(|(id,rows,_)|*id==c.id && n>60 && !rows.is_empty());
+                    let cursor=prior.as_ref().filter(|(_,rows,more)|*more && n>rows.len()).and_then(|(_,rows,_)|rows.first().map(|m|m.pos));
                     let path=c.path.clone();
-                    let (mut batch,more)=tokio::task::spawn_blocking(move|| history::before_page(&path,"",60,cursor)).await.map_err(|e|e.to_string())??;
-                    if let Some((_,rows,_))=prior{batch.extend(rows)}
+                    let (mut batch,mut more)=tokio::task::spawn_blocking(move|| history::before_page(&path,"",60,cursor)).await.map_err(|e|e.to_string())??;
+                    if let Some((_,rows,old_more))=prior {
+                        if cursor.is_some(){batch.extend(rows)}
+                        else if let Some(first)=batch.first() && let Ok(i)=rows.binary_search_by_key(&first.pos,|m|m.pos){
+                            let start=i.saturating_sub(n.saturating_sub(batch.len()));
+                            batch.splice(..0,rows[start..i].iter().cloned());
+                            more=old_more||start>0;
+                        }
+                    }
                     {
                         let mut cache=recent_pages.borrow_mut();
                         cache.retain(|v|v.0!=c.id);
@@ -590,8 +604,12 @@ fn App() -> Element {
     });
     match order(){
         1=>visible_chats.sort_by_cached_key(|c|fold(&c.name)),
-        2=>visible_chats.sort_by_key(|c|!active.contains(&c.id)),
-        3=>visible_chats.sort_by_key(|c|std::cmp::Reverse(c.updated)),
+        2|3=>{
+            let stats=monitor_stats.read();
+            let running_first=order()==2;
+            visible_chats.sort_by_cached_key(|c|(running_first&&!active.contains(&c.id),
+                std::cmp::Reverse(stats.active_since.get(&c.id).copied().unwrap_or(c.updated))));
+        },
         _=>{}
     }
     if reverse()==1 {visible_chats.reverse();}
@@ -705,7 +723,7 @@ fn App() -> Element {
      let card=c.clone();
      let kind=if !ext{"Desktop"}else if external.as_ref().is_some_and(|r|r.iter().any(|(k,x,_)|*k==3&&x.id==c.id)){"Agent"}else{"CLI"};
      rsx!{
-    button{disabled:busy(),class:if !accounts()&&c.id==id{"current"}else{""},onclick:move|_|{accounts.set(false);readonly.set(ext);selected.set(Some(c.clone()));q.set(String::new());limit.set(60);focus.set(None);mobile.set(true);search.set(false);away.set(false)}, if monitor_stats.read().pending_ids.contains(&c.id){small{class:"pendingStatus","Cần phản hồi"}}else if running{small{class:"lastSeen liveClock",ui::Elapsed{since:monitor_stats.read().active_since.get(&c.id).copied().unwrap_or_default()} i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}}}else{small{class:"lastSeen",{ui::since(now,c.updated)}}} span{"{c.name}"} if view()==2||source()==0{small{class:"sideKind","{kind}"}} }
+    button{disabled:busy(),class:if !accounts()&&c.id==id{"current"}else{""},onclick:move|_|{accounts.set(false);readonly.set(ext);selected.set(Some(c.clone()));entered+=1;q.set(String::new());limit.set(60);focus.set(None);mobile.set(true);search.set(false);away.set(false)}, if monitor_stats.read().pending_ids.contains(&c.id){small{class:"pendingStatus","Cần phản hồi"}}else if running{small{class:"lastSeen liveClock",ui::Elapsed{since:monitor_stats.read().active_since.get(&c.id).copied().unwrap_or_default()} i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}}}else{small{class:"lastSeen",{ui::since(now,c.updated)}}} span{"{c.name}"} if view()==2||source()==0{small{class:"sideKind","{kind}"}} }
     if view()==1{accounts::SessionCardBody{key:"side-{card.id}",revision:card.updated,since:monitor_stats.read().active_since.get(&card.id).copied().unwrap_or_default(),running,pending:monitor_stats.read().pending_ids.contains(&card.id),chat:card}}
     }}
     }
@@ -718,7 +736,7 @@ fn App() -> Element {
             let external=next.is_none();
             let next=next.or_else(||accounts::local_source(&target));
             missing_source.set(next.is_none());
-            if let Some(c)=next{accounts.set(false);readonly.set(external);selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);mobile.set(true);search.set(false);away.set(false)}
+            if let Some(c)=next{accounts.set(false);readonly.set(external);selected.set(Some(c));entered+=1;q.set(String::new());limit.set(60);focus.set(None);mobile.set(true);search.set(false);away.set(false)}
         }}
     }
     }
@@ -746,7 +764,7 @@ fn App() -> Element {
     }
     if show_inspector {status::Inspector{key:"{id}",initial_agent:agent_target(),id:id.clone(),visible:inspector,chats:chats.read().as_ref().cloned().unwrap_or_default(),onopen:move|target:String|{
         let next=chats.peek().as_ref().ok().and_then(|list|list.iter().find(|c|c.id==target)).cloned();
-        if !busy(){if let Some(c)=next{readonly.set(false);inspector.set(false);selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
+        if !busy(){if let Some(c)=next{readonly.set(false);inspector.set(false);selected.set(Some(c));entered+=1;q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
     }}}
     div{class:"disclosure searchSlide","data-open":search(),aria_hidden:!search(),inert:if !search(){Some("inert")}else{None},div{class:"disclosureClip",div{class:"field",Icon{name:"find"} input{disabled:busy()||!search(),r#type:"search",placeholder:"Tìm trong toàn bộ hội thoại",value:q,oninput:move|e|{q.set(e.value());focus.set(None);limit.set(60)},onkeydown:move|e|if e.key()==Key::Escape{q.set(String::new());focus.set(None);search.set(false);limit.set(60)}}}}}
     if focus().is_some(){button{class:"older",onclick:move|_|focus.set(None),"← Kết quả tìm kiếm"}}
@@ -754,7 +772,7 @@ fn App() -> Element {
     div{class:"stream",key:"{id}",aria_busy:waiting_history,onscroll:move|e|{let offset=e.scroll_top().abs();
         let far=offset>180.;if far!=away(){away.set(far)}
         let top=(e.scroll_height()-e.client_height()) as f64-offset;
-        if (has_older && top<480. && offset>0.) || (has_newer && offset<120. && top>0.) {
+        if (has_older && top<480. && (offset>0. || (top<=1. && e.client_height()>0 && focus.peek().is_none()))) || (has_newer && offset<120. && top>0.) {
             if results.peek().as_ref().is_some_and(|(tag,_)|tag.2==*limit.peek()){limit+=60;}
         }},
     if !search(){
@@ -793,11 +811,11 @@ fn App() -> Element {
     }else{
         ui::ChatGroup{key:"{id}-{pos}",rows:group,path:path.clone(),chats:chats.read().as_ref().cloned().unwrap_or_default(),located:focus()==Some(pos),expanded:!q().is_empty()&&focus().is_none(),onopen:move|target:String|{
         let next=chats.peek().as_ref().ok().and_then(|list|list.iter().find(|c|c.id==target)).cloned();
-        if !busy(){if let Some(c)=next{readonly.set(false);selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
+        if !busy(){if let Some(c)=next{readonly.set(false);selected.set(Some(c));entered+=1;q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
         }}
     }
     }
-    if more{div{class:"pageEdge olderEdge"}}
+    if more && has_older{div{class:"pageEdge olderEdge","data-page":limit()}}
     }
     }
     }

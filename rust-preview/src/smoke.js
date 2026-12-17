@@ -72,7 +72,7 @@ one('.prefShade').click();if(!await until(()=>!one('.prefShade')))return 'settin
 const authorLink=one('.stream button.peerName');
 if(authorLink?.textContent!=='fixture agent')return 'sender link';
 authorLink.click();
-if(!await until(()=>one('.agentStream')?.textContent.includes('Parent note 84')&&one('.sheetBar')?.textContent.includes('Ada')))return 'sender history';
+if(!await until(()=>document.activeElement===one('.sheet textarea')&&one('.agentStream')?.textContent.includes('Parent note 84')&&one('.sheetBar')?.textContent.includes('Ada')))return 'sender history';
 one('.sheetShade').click();if(!await until(()=>!one('.sheet')))return 'close sender history';
 one('.inspect').click();
 if(!await until(()=>one('.sheetRow')?.textContent.includes('Ada')))return 'agent name';
@@ -116,11 +116,11 @@ one('.groupToggle').click();
 if(!await until(()=>document.querySelectorAll('.operation').length===3))return 'steps';
 for(const b of document.querySelectorAll('.operation'))b.click();
 if(!await until(()=>one('.diff .add')&&one('.diff .del')&&one('.photo img')&&one('.result')?.textContent==='result-ok'))return 'tool presentation';
-// Synthetic clicks can all finish in one frame. Finish disclosure motion before
-// scrolling, as a real pointer or wheel gesture would.
-one('.stream').dispatchEvent(new WheelEvent('wheel',{bubbles:true}));
-one('.stream').scrollTop=-one('.stream').scrollHeight;
-if(!await until(()=>count()===83))return "older "+JSON.stringify([count(),one(".stream").scrollTop,one(".stream").scrollHeight,one(".stream").clientHeight]);
+// A tall window needs to fill itself even when there is no scrollbar.
+const tall=one('.stream');
+tall.style.setProperty('height','24000px','important');tall.style.setProperty('min-height','24000px','important');
+if(!await until(()=>count()===83))return "underfilled history "+JSON.stringify([count(),one(".stream").scrollTop,one(".stream").scrollHeight,one(".stream").clientHeight]);
+tall.style.removeProperty("height");tall.style.removeProperty("min-height");
 if(!await until(()=>one('.offlineDraft')&&one('.composer textarea')))return 'offline composer';
 if(!await until(()=>one('.contextUse')?.dataset.usage==='50%'&&one('.contextRing')&&!one('.contextUse').disabled))return 'saved context';
 one('.contextUse').click();
@@ -149,7 +149,7 @@ if(!await until(()=>count()===1&&one('.stream article').textContent.includes('se
 if(one('.chatPane').scrollWidth>one('.chatPane').clientWidth)return "overflow";
 if(!await until(()=>one('.composer textarea')?.value===''))return 'draft isolation';
 one('nav button:first-child').click();
-if(!await until(()=>one('.composer textarea')?.value==='Offline note'))return 'offline draft restore';
+if(!await until(()=>document.activeElement===one('.composer textarea')&&one('.composer textarea')?.value==='Offline note'))return 'offline draft restore';
 one('nav button:last-child').click();
 if(!await until(()=>one('.send')?.title==='Tiếp tục goal'))return 'ready';
 one('.send').click();

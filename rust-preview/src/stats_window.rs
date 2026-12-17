@@ -113,6 +113,12 @@ fn panel(feed:Feed)->Element{
     use_effect(move||if !open(){desktop::window().close()});
     use_future(move||{let ready=feed.ready.clone();async move{
         if feed.smoke {
+            if let Ok(items)=chats.peek().as_ref() && items.len()==2 {
+                let now=chrono::Utc::now().timestamp();
+                let mut sample=stats.write();
+                sample.active_ids=Some(items.iter().map(|c|c.id.clone()).collect());
+                sample.active_since=std::collections::HashMap::from([(items[0].id.clone(),now-12),(items[1].id.clone(),now-2)]);
+            }
             let js=include_str!("monitor-smoke.js");
             let js=if std::env::var_os("COCKDEX_COMPOSITOR_QA").is_some(){
                 js.replace(" panel.style.setProperty('--alpha','20%');", " for(const a of [0,50,100]){panel.style.setProperty('--alpha',a+'%');await new Promise(r=>setTimeout(r,1700))} panel.style.setProperty('--alpha','20%');")

@@ -758,7 +758,8 @@ pub fn Panel(interactive:Signal<bool>,mut expanded: Signal<bool>, stats: Signal<
     let list=chats.read();
     let mut rows: Vec<_> = list.as_ref().map(|v|v.iter().map(|chat|
         (chat.id.as_str(),chat.name.as_str(),active.contains(&chat.id),chat.updated)).collect()).unwrap_or_default();
-    rows.sort_by_key(|row| (!s.pending_ids.iter().any(|id|id==row.0), !row.2));
+    rows.sort_by_cached_key(|row| (!s.pending_ids.iter().any(|id|id==row.0), !row.2,
+        std::cmp::Reverse(s.active_since.get(row.0).copied().unwrap_or(row.3))));
     let count = if stats.read().active.is_some() {
         active.len().to_string()
     } else {
