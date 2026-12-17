@@ -16,6 +16,7 @@ if(!await until(()=>one('.minirows strong')?.textContent==='Chat 0' && document.
 if(one('.mini .incomplete')||one('.minirows>div>span:first-child'))return 'PiP status layout';
 {
  const panel=one('.mini'),box=one('.minirows');
+ if(Math.abs(box.clientHeight-6-4*box.firstElementChild.offsetHeight)>1)return 'four rows '+JSON.stringify([box.clientHeight,box.firstElementChild.offsetHeight,innerHeight]);
  if(box.offsetWidth<panel.clientWidth-1||box.getBoundingClientRect().bottom<panel.getBoundingClientRect().bottom-1)return 'inset PiP list';
  panel.style.setProperty('--alpha','0%');
  for(let n=panel;n;n=n.parentElement)if(!['transparent','rgba(0, 0, 0, 0)'].includes(getComputedStyle(n).backgroundColor)&&!getComputedStyle(n).backgroundColor.endsWith(', 0)')&&!getComputedStyle(n).backgroundColor.endsWith(' / 0)'))return 'opaque '+n.tagName+' '+getComputedStyle(n).backgroundColor;

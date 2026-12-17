@@ -19,6 +19,7 @@ pub struct Chat {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Msg {
+    pub blocks: Vec<(bool,String)>,
     pub pos: u64,
     pub images: usize,
     pub filenames: Vec<String>,
@@ -268,26 +269,20 @@ pub const SWITCH_NOTICE: &str = "Đổi tài khoản";
 
 // Decode only complete Desktop envelopes. Leave ordinary messages and pasted
 // code untouched, including indentation and literal XML examples.
-fn quoted_pairs(raw: &str, quote: &str, comment: &str, request: &str) -> Option<String> {
+fn quoted_pairs(raw: &str, quote: &str, comment: &str, request: &str) -> Option<Vec<(bool,String)>> {
     let rows = serde_json::from_str::<Vec<Value>>(raw).ok()?;
     let mut blocks = Vec::new();
     for row in rows {
         let selected = row[quote].as_str()?.trim();
         let reply = row[comment].as_str()?.trim();
-        match (selected.is_empty(), reply.is_empty()) {
-            (false, false) => blocks.push(format!("“{selected}”\n{reply}")),
-            (false, true) => blocks.push(format!("“{selected}”")),
-            (true, false) => blocks.push(reply.to_owned()),
-            _ => {}
-        }
+        if !selected.is_empty(){blocks.push((true,selected.to_owned()));}
+        if !reply.is_empty(){blocks.push((false,reply.to_owned()));}
     }
-    if !request.trim().is_empty() {
-        blocks.push(request.trim().to_owned());
-    }
-    Some(blocks.join("\n\n"))
+    if !request.trim().is_empty(){blocks.push((false,request.trim().to_owned()));}
+    Some(blocks)
 }
 
-fn display_reply(text: &str) -> Option<String> {
+fn display_reply(text: &str) -> Option<Vec<(bool,String)>> {
     let s = text.trim();
     if let Some(header) = s.strip_prefix("# Response annotations:") {
         let (_, body) = header.split_once("<response-annotations>")?;
@@ -303,7 +298,9 @@ fn display_reply(text: &str) -> Option<String> {
         let (quote, request) = body.split_once("## My request:")?;
         let selected = quote.trim().lines().map(|s| s.strip_prefix('>').map(str::trim_start))
             .collect::<Option<Vec<_>>>()?.join("\n");
-        return Some(format!("“{selected}”\n{}", request.trim()).trim_end().to_owned());
+        let mut parts=vec![(true,selected)];
+        if !request.trim().is_empty(){parts.push((false,request.trim().to_owned()));}
+        return Some(parts);
     }
     None
 }
@@ -352,7 +349,7 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
     let peer=|who:&str,id:&str,text:String|->Option<Msg>{
         if text.trim().is_empty()||id.is_empty()||id.len()>400{return None}
         let at=chrono::DateTime::parse_from_rfc3339(&r.timestamp).map(|v|v.with_timezone(&chrono::Local).format("%d/%m · %H:%M").to_string()).unwrap_or_default();
-        Some(Msg{pos,who:who.into(),peer:Some(id.into()),text,at,filenames:vec![],images:0,tool:None})
+        Some(Msg{blocks:vec![],pos,who:who.into(),peer:Some(id.into()),text,at,filenames:vec![],images:0,tool:None})
     };
     if r.r#type=="event_msg" && p["type"]=="item_completed" {
         let item=&p["item"];
@@ -435,6 +432,7 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
                 .is_some_and(|v|uuid::Uuid::parse_str(v).is_ok())
         }).collect::<Vec<_>>().join("\n");
     }
+    let mut blocks=vec![];
     let mut label = if is_switch_notice(p) { SWITCH_NOTICE } else { who }.to_owned();
     if who == "Bạn" {
         let start = text.trim_start();
@@ -466,7 +464,8 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
                 .is_some_and(|v|uuid::Uuid::parse_str(v).is_ok()));
         }
         if let Some(reply) = display_reply(&text) {
-            text = reply;
+            text=reply.iter().map(|(_,v)|v.as_str()).collect::<Vec<_>>().join("\n");
+            blocks=reply;
         } else if text.trim_start().starts_with("<external_automation_run>") {
             label = "Hẹn giờ".into();
             text = text
@@ -490,6 +489,7 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
         })
         .unwrap_or_default();
     Some(Msg {
+        blocks,
         pos,
         who: label,
         peer:None,
@@ -500,6 +500,30 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
         at,
     })
 }
+// A compaction completion is emitted as a normal final_answer before the
+// compacted record. Inspect only adjacent metadata, never the nested history.
+pub(crate) fn compaction_follows(path:&Path, next:u64, line:&[u8], row:&Msg) -> bool {
+    use std::io::Read;
+    if row.who!="Codex" || row.tool.is_some() || memchr::memmem::find(line,b"\"final_answer\"").is_none() {return false}
+    let Ok(mut file)=File::open(path) else{return false};
+    if file.seek(SeekFrom::Start(next)).is_err(){return false}
+    let mut input=BufReader::with_capacity(4096,file.take(64*1024));
+    let mut header=Vec::new();
+    for _ in 0..8 {
+        header.clear();
+        if !matches!(input.by_ref().take(4096).read_until(b'\n',&mut header),Ok(n) if n>0){break}
+        let top=&header[..header.len().min(150)];
+        if memchr::memmem::find(top,b"\"compacted\"").is_some(){
+            let head:String=row.text.trim().chars().take(100).collect();
+            let quoted=serde_json::to_string(&head).unwrap_or_default();
+            return quoted.len()>2 && memchr::memmem::find(&header,&quoted.as_bytes()[1..quoted.len()-1]).is_some()
+        }
+        if ![b"\"token_usage_record\"".as_slice(),b"\"token_count\"",b"\"agent_message\""].iter().any(|s|memchr::memmem::find(top,s).is_some()){break}
+        if header.last()!=Some(&b'\n') {let _=input.skip_until(b'\n');}
+    }
+    false
+}
+
 pub fn scan(path: &Path, from: u64, end: u64) -> Res<(Vec<Msg>, u64)> {
     let mut result = Vec::new();
     let offset = scan_batches(path, from, end, |_, batch| {
@@ -548,7 +572,7 @@ fn scan_batches(
         // attachments and long metadata may precede payload.type.
         if !skip.is_match(&buf[..buf.len().min(256)]) && markers.iter().any(|marker| marker.find(&buf).is_some()) {
             if let Some(row) = extract(&buf, offset) {
-                items.push(row)
+                if !compaction_follows(path,offset+n,&buf,&row){items.push(row)}
             }
         }
         offset += n;
@@ -568,6 +592,7 @@ struct Cache {
 impl Cache {
     fn push(&mut self, msg: Arc<Msg>, key: String) {
         self.heap_bytes += std::mem::size_of::<Msg>() + 2 * std::mem::size_of::<usize>()
+            + msg.blocks.iter().map(|(_,v)|v.capacity()+std::mem::size_of::<(bool,String)>()).sum::<usize>()
             + msg.text.capacity() + msg.who.capacity() + msg.at.capacity()
             + msg.peer.as_ref().map_or(0, String::capacity)
             + msg.filenames.capacity() * std::mem::size_of::<String>()
@@ -871,5 +896,5 @@ pub fn peer_in(msg: &Msg, chats: &[Chat], parent: Option<&str>) -> Option<Value>
         }else{None}
     });
     let warning=matches!(msg.who.as_str(),"Gửi lỗi"|"Chưa xác nhận").then_some(&msg.who);
-    Some(serde_json::json!({"kind":role,"out":out,"name":name,"thread":target.map(|c|&c.id),"warning":warning}))
+    Some(serde_json::json!({"kind":role,"out":out,"name":name,"thread":target.map(|c|&c.id),"agent_ref":(role=="Agent").then_some(id),"warning":warning}))
 }

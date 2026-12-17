@@ -5,6 +5,29 @@ use dioxus::prelude::*;
 use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 
+fn replace_draft(id:&str,text:&str) {
+    let values=serde_json::json!([id,text]);
+    let _=document::eval(&format!(r#"{{const [id,value]={values},box=document.querySelector('.chatPane .composer > textarea');if(box?.closest('section')?.dataset.route===id)box.value=value;}}"#));
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Sending {
+    pub op: uuid::Uuid,
+    pub thread: String,
+    pub start: u64,
+    pub text: String,
+    pub names: Vec<String>,
+    pub accepted: bool,
+}
+
+impl Sending {
+    pub fn matches(&self, row:&crate::history::Msg)->bool {
+        row.pos>=self.start && row.who=="Bạn" && row.peer.is_none()
+            && row.text.trim().replace("\r\n","\n")==self.text.trim().replace("\r\n","\n")
+            && (self.names.is_empty() || row.images>0 || !row.filenames.is_empty())
+    }
+}
+
 #[component]
 pub fn Composer(
     id: String,
@@ -16,6 +39,7 @@ pub fn Composer(
     mut busy: Signal<bool>,
     mut files: Signal<DraftFiles>,
     mut drafts: Signal<HashMap<String, String>>,
+    mut sending: Signal<Vec<Sending>>,
 ) -> Element {
     let mut version = use_signal(|| 0u64);
 
@@ -38,6 +62,7 @@ pub fn Composer(
         }
     });
     let target = id.clone();
+    let history_file=path.clone();
     let status = use_resource(move || {
         let id = target.clone();
         let path = path.clone();
@@ -84,6 +109,7 @@ pub fn Composer(
     let snapshot = state.clone();
     let waiting = pending.is_some();
     let file_id = id.clone();
+    let file_id_for_paste=id.clone();
     let attach = use_callback(move |source: Source| {
         if busy() || waiting {
             return;
@@ -110,10 +136,25 @@ pub fn Composer(
         let chat = target.clone();
         let s = snapshot.clone();
         let sent = matches!(action, Action::Send(..));
+        let op=uuid::Uuid::new_v4();
+        if let Action::Send(text,items)=&action {
+            sending.write().push(Sending{op,thread:chat.clone(),start:history_file.metadata().map_or(0,|m|m.len()),text:text.clone(),names:items.iter().map(|x|x.name.clone()).collect(),accepted:false});
+            let _=document::eval("document.querySelector('.stream')?.scrollTo({top:0})");
+        }
         let clear = sent || matches!(action, Action::Compact);
         spawn(async move {
             let t = chat.clone();
-            let result = tokio::task::spawn_blocking(move || relay::perform(&t, &s, action)).await;
+            let result = tokio::task::spawn_blocking(move || relay::perform_with_id(&t, &s, action,op)).await;
+            if sent {
+                let mut queue=sending.write();
+                if matches!(&result,Ok(Ok(()))) {
+                    if let Some(m)=queue.iter_mut().find(|m|m.op==op){m.accepted=true}
+                }else{
+                    // The draft and attachments remain editable after failure.
+                    queue.retain(|m|m.op!=op);
+
+                }
+            }
             match result {
                 Ok(Ok(())) => {
                     if sent {
@@ -121,9 +162,9 @@ pub fn Composer(
                     }
                     if clear {
                         drafts.write().remove(&chat);
+                        replace_draft(&chat,"");
                     }
                     tick += 1;
-                    notice.set("Codex đã tiếp nhận".into())
                 }
                 Ok(Err(e)) => notice.set(e),
                 Err(_) => notice.set("Kiểm tra kết quả trong Codex".into()),
@@ -143,6 +184,8 @@ pub fn Composer(
         .unwrap_or("Chưa có goal");
     let st = state["goal"]["status"].as_str().unwrap_or("");
     let draft = drafts.read().get(&id).cloned().unwrap_or_default();
+    // Only initialise on mount. The browser owns the live value, IME and caret.
+    let initial=use_hook(||(id.clone(),draft.clone()));
     let attached = files.read().get(&id).cloned().unwrap_or_default();
     let empty = draft.trim().is_empty() && attached.is_empty();
     let remove_id = id.clone();
@@ -229,6 +272,7 @@ pub fn Composer(
             return;
         }
         drafts.write().remove(&command_id);
+        replace_draft(&command_id,"");
         pending_model.set(String::new());
         menu.set(matches!(name, "/model" | "/effort"));
         goal.set(name == "/goal");
@@ -315,21 +359,32 @@ pub fn Composer(
     }
     }}
     if let Some(src)=zoom(){attachments::ImageViewer{src,onclose:move|_|zoom.set(None)}}
+    button{r#type:"button",class:"pasteFiles",hidden:true,disabled:locked,onclick:move|_|attach.call(Source::Paste)}
+    input{r#type:"hidden",class:"pasteImage",oninput:move|e|{
+        if busy()||waiting{return}
+        let key=file_id_for_paste.clone();
+        let data=e.value();
+        busy.set(true);
+        spawn(async move{
+            match tokio::task::spawn_blocking(move||attachments::pasted_image(data)).await {
+                Ok(Ok(image))=>files.write().entry(key).or_default().push(image),
+                _=>notice.set("Không đọc được ảnh đã dán.".into()),
+            }
+            busy.set(false);
+        });
+    }}
     textarea{rows:2,onkeydown:move|e|{
       if e.key()==Key::Escape{context.set(false);menu.set(false);goal.set(false)}
-      if e.key()==Key::Enter && !e.modifiers().contains(Modifiers::SHIFT)&&hint&&exact{e.prevent_default();if !e.is_auto_repeating(){if let Some(name)=selected_command{run.call(name)}}}
 
-      if e.modifiers().contains(if cfg!(target_os="macos"){Modifiers::META}else{Modifiers::CONTROL})&&e.code()==Code::KeyV&&attachments::has_clip_files(){
-          e.prevent_default();if !e.is_auto_repeating(){attach.call(Source::Paste)}
-      }
-    },placeholder:"Nhắn cho Codex",value:"{draft}",disabled:busy(),oninput:move|e|{drafts.write().insert(input_id.clone(),e.value());notice.set(String::new());}}
+
+    },placeholder:"Nhắn cho Codex",onmounted:move|_|{if !initial.1.is_empty(){replace_draft(&initial.0,&initial.1)}},readonly:busy()&&sending.read().iter().any(|m|m.thread==input_id&&!m.accepted),oninput:move|e|{drafts.write().insert(input_id.clone(),e.value());notice.set(String::new());}}
     div{class:"actions",
     button{class:"icon addImage",disabled:locked,title:"Chọn ảnh",aria_label:"Chọn ảnh",onclick:move|_|attach.call(Source::Images),Icon{name:"image"}}
     button{class:"icon addFile",disabled:locked,title:"Đính kèm tệp",aria_label:"Đính kèm tệp",onclick:move|_|attach.call(Source::Files),Icon{name:"file"}}
     button{class:"goalToggle icon",disabled:controls_locked,title:"Goal",aria_label:"Goal",onclick:move|_|{goal.toggle();menu.set(false);context.set(false)},Icon{name:"goal"}}
     button{class:"contextUse",disabled:busy(),aria_label:"Cửa sổ ngữ cảnh",title:"{summary}",onclick:move|_|{context.toggle();goal.set(false);menu.set(false)}, "data-usage":"{percent}",span{class:"contextRing",style:"--usage:{ratio.unwrap_or(0)}%;"}}
     button{class:"models",disabled:controls_locked,onclick:move|_|{pending_model.set(String::new());menu.toggle();goal.set(false);context.set(false)},"{model_name} · {effort_label}" Icon{name:"chevron"}}
-    button{class:"send",title:label,aria_label:label,disabled:controls_locked||(empty&&!active&&!can_resume&&!interrupted)||(hint&&!exact),
+    button{class:"send","data-draft":!empty,title:label,aria_label:label,disabled:controls_locked||(empty&&!active&&!can_resume&&!interrupted)||(hint&&!exact),
     onclick:move|_|{
     if hint{if let Some(name)=selected_command{run.call(name)}}
     else if !empty{send.call(Action::Send(draft.clone(),attached.clone()))}

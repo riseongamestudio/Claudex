@@ -57,11 +57,18 @@ pub fn agents(home: &Path, id: &str) -> Res<Vec<history::Chat>> {
         })
         .collect())
 }
+// Resolve task paths under the verified parent, never by a global nickname.
+pub fn child_id(parent:&str,reference:&str)->Option<String>{
+    let c=db(history::home().join("state_5.sqlite")).ok()?;
+    let mut q=c.prepare("SELECT t.id FROM threads t JOIN thread_spawn_edges e ON e.child_thread_id=t.id WHERE e.parent_thread_id=?1 AND t.thread_source='subagent' AND t.archived=0 AND (t.id=?2 OR t.agent_path=?2) LIMIT 2").ok()?;
+    let ids=q.query_map([parent,reference],|r|r.get::<_,String>(0)).ok()?.collect::<Result<Vec<_>,_>>().ok()?;
+    (ids.len()==1).then(||ids[0].clone())
+}
 pub fn report(id: &str, tab: usize) -> Res<Vec<Value>> {
     let home = history::home();
     if tab == 0 {
         let now = chrono::Utc::now().timestamp();
-        return Ok(agents(&home,id)?.iter().map(|c|json!({"id":c.id,"name":c.name,"note":date(c.updated.saturating_mul(1000)),"running":crate::monitor::running(&c.path,now)})).collect());
+        return Ok(agents(&home,id)?.iter().map(|c|json!({"id":c.id,"name":c.name,"since":crate::monitor::active_time(&c.path),"note":date(c.updated.saturating_mul(1000)),"running":crate::monitor::running(&c.path,now)})).collect());
     }
     let (path, sql) = match tab {
         1 => (
@@ -237,11 +244,20 @@ fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, ono
 }
 
 #[component]
-pub fn Inspector(id: String, mut visible: Signal<bool>, chats: Vec<history::Chat>, onopen: EventHandler<String>) -> Element {
+pub fn Inspector(initial_agent:Option<(String,String)>,id: String, mut visible: Signal<bool>, chats: Vec<history::Chat>, onopen: EventHandler<String>) -> Element {
     let mut tab = use_signal(|| 0usize);
-    let mut order = use_signal(|| 0usize);
+    let mut order = use_signal(|| crate::viewprefs::get("agent-order",0).min(2));
+    let mut layout = use_signal(|| crate::viewprefs::get("agent-view",0).min(2));
+    let mut state = use_signal(|| crate::viewprefs::get("agent-state",0).min(2));
+    let mut density = use_signal(|| crate::viewprefs::get("agent-density",1).min(2));
+    let mut reverse = use_signal(|| crate::viewprefs::get("agent-reverse",0).min(1));
+    let mut options=use_signal(||false);
+    let mut filter=use_signal(String::new);
+    let mut agent_paths=use_signal(Vec::<history::Chat>::new);
+    use_effect(move||{for (k,v) in [("agent-order",order()),("agent-view",layout()),("agent-state",state()),("agent-density",density()),("agent-reverse",reverse())]{crate::viewprefs::set(k,v)}});
+
     let mut confirm_stop = use_signal(|| false);
-    let mut agent = use_signal(|| None::<(String, String)>);
+    let mut agent = use_signal(|| initial_agent);
     let mut body = use_signal(String::new);
     let mut note = use_signal(String::new);
     let mut sending = use_signal(|| false);
@@ -250,6 +266,10 @@ pub fn Inspector(id: String, mut visible: Signal<bool>, chats: Vec<history::Chat
         let parent = target.clone();
         let selected = tab();
         async move {
+            if selected==0{
+                let key=parent.clone();
+                if let Ok(Ok(v))=tokio::task::spawn_blocking(move||agents(&history::home(),&key)).await{agent_paths.set(v)}
+            }
             tokio::task::spawn_blocking(move || report(&parent, selected))
                 .await.unwrap_or_else(|_| Err("Không đọc được dữ liệu".into()))
         }
@@ -292,17 +312,39 @@ pub fn Inspector(id: String, mut visible: Signal<bool>, chats: Vec<history::Chat
     else{strong{"Trạng thái chat"}}
     button{class:"icon",disabled:sending(),aria_label:"Đóng",onclick:move|_|visible.set(false),Icon{name:"close"}}}
     if agent().is_none(){div{class:"sheetTabs",style:"--tab:{tab};",for (i,label) in choices.iter().enumerate(){button{aria_pressed:tab()==i,class:if tab()==i{"chosen"}else{""},onclick:move|_|tab.set(i),"{label}"}}}
-    if tab()==0{button{class:"sortAgents",aria_label:"Sắp xếp agent",onclick:move|_|order.set((order()+1)%3),{["Gần đây","Tên · A–Z","Đang chạy trước"][order()]}}}}
+    if tab()==0{
+        div{class:"agentFind field",Icon{name:"find"} input{placeholder:"Tìm agent",value:filter,oninput:move|e|filter.set(e.value())}
+            button{class:"icon listOptions",aria_label:"Tùy chỉnh danh sách agent",aria_expanded:options(),onclick:move|_|options.toggle(),Icon{name:"filter"}}}
+        div{class:"disclosure","data-open":options(),inert:if !options(){Some("inert")}else{None},div{class:"disclosureClip",div{class:"agentOptions",
+            for (name,mut value,labels) in [
+              ("Hiển thị",layout,vec!["Danh sách","Thẻ lớn","Bảng"]),
+              ("Trạng thái",state,vec!["Tất cả","Đang chạy","Đang nghỉ"]),
+              ("Sắp xếp",order,vec!["Gần đây","Tên A–Z","Đang chạy trước"]),
+              ("Chiều sắp xếp",reverse,vec!["Mặc định","Đảo ngược"]),
+              ("Mật độ",density,vec!["Rộng","Vừa","Gọn"])]{
+              label{"{name}" select{aria_label:name,value:"{value}",onchange:move|e|value.set(e.value().parse().unwrap_or_default()),for (i,label) in labels.iter().enumerate(){option{value:"{i}","{label}"}}}}
+            }
+            button{onclick:move|_|{layout.set(0);state.set(0);order.set(0);density.set(1);reverse.set(0);filter.set(String::new())},"Đặt lại"}
+        }}}
+    }}
     if let Some((key,_))=agent(){
         AgentHistory{key:"{key}",parent:id.clone(),agent_id:key,chats,onopen:move |target|if !sending(){onopen.call(target)}}
     }else{
-    div{class:"sheetRows",key:"tab-{tab}",match rows.read().as_ref(){
+    div{class:"sheetRows","data-layout":if tab()==0{layout()}else{0},"data-density":if tab()==0{density()}else{1},key:"tab-{tab}",match rows.read().as_ref(){
     None=>rsx!{small{"Đang đọc…"}},Some(Err(e))=>rsx!{small{"{e}"}},Some(Ok(list))=>{
     let mut list=list.clone();if tab()==0&&order()==1{list.sort_by_key(|v|history::fold(v["name"].as_str().unwrap_or_default()))}
     if tab()==0&&order()==2{list.sort_by_key(|v|v["running"]!=true)}
+    if tab()==0{
+        let term=history::fold(filter().trim());
+        list.retain(|v|(state()==0||(v["running"]==true)==(state()==1))&&history::fold(v["name"].as_str().unwrap_or_default()).contains(&term));
+        if reverse()==1{list.reverse()}
+    }
     rsx!{if list.is_empty(){small{"Chưa có dữ liệu"}}for v in list{
     if let (Some(key),Some(name))=(v["id"].as_str(),v["name"].as_str()){
-    button{class:"sheetRow",onclick:{let dest=(key.to_owned(),name.to_owned());move|_|agent.set(Some(dest.clone()))},strong{"{name}"} small{if v["running"]==true{"Đang chạy · "}{v["note"].as_str().unwrap_or_default()}}}
+    button{class:"sheetRow",key:"{key}",onclick:{let dest=(key.to_owned(),name.to_owned());move|_|agent.set(Some(dest.clone()))},strong{"{name}"} small{if v["running"]==true{i{class:"liveDot"} crate::ui::Elapsed{since:v["since"].as_i64().unwrap_or_default()} " · "}{v["note"].as_str().unwrap_or_default()}}}
+    if layout()==1{
+        if let Some(c)=agent_paths.read().iter().find(|c|c.id==key).cloned(){crate::accounts::SessionCardBody{key:"preview-{key}",since:v["since"].as_i64().unwrap_or_default(),revision:c.updated,chat:c,running:v["running"]==true,onopen}}
+    }
     }else{div{class:if v["failed"]==true{"sheetRow failed"}else{"sheetRow"},small{{v["note"].as_str().unwrap_or_default()}}div{{v["name"].as_str().unwrap_or_default()}}}}
     }}
     }}}

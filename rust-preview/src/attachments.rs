@@ -6,7 +6,7 @@ use std::{collections::HashMap, io::Cursor, path::PathBuf, sync::Arc};
 use uuid::Uuid;
 
 pub type DraftFiles = HashMap<String, Vec<Arc<Attached>>>;
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq,serde::Serialize,serde::Deserialize)]
 pub struct Attached {
     pub key: Uuid,
     pub name: String,
@@ -67,7 +67,7 @@ fn prepare_image(
         path,
     }))
 }
-fn decode(mut reader: ImageReader<std::io::BufReader<std::fs::File>>) -> Res<DynamicImage> {
+fn decode<R:std::io::BufRead+std::io::Seek>(mut reader: ImageReader<R>) -> Res<DynamicImage> {
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
@@ -122,7 +122,7 @@ impl Attached {
         self.inline.as_deref()
     }
 }
-// Video bytes are read only after an explicit preview click, never during indexing.
+// Decode only visible message tiles, never during indexing.
 pub const MAX_VIDEO_BYTES: u64 = 32 * 1024 * 1024;
 pub fn is_video_name(name: &str) -> bool {
     video_mime(std::path::Path::new(name)).is_some()
@@ -207,12 +207,13 @@ pub enum VideoSource {
 }
 #[component]
 pub fn VideoAttachment(name: String, source: VideoSource) -> Element {
-    let mut open=use_signal(||false);
-    let mut failed=use_signal(||false);
+    let key=use_hook(||format!("clip-{}",Uuid::new_v4()));
+    let mount=key.clone();
+    let mut shown=use_signal(||matches!(source,VideoSource::Draft(_)));
     let media=use_resource(move||{
-        let source=source.clone();let show=open();
+        let source=source.clone();let visible=shown();
         async move {
-            if !show {return None}
+            if !visible {return None}
             Some(tokio::task::spawn_blocking(move||match source {
                 VideoSource::Draft(file)=>file.path.as_ref().ok_or_else(||"Không có tệp video".to_string()).and_then(|path|video_data(path,&file.name)),
                 VideoSource::History{path,pos,index}=>read_video(path,pos,index),
@@ -220,17 +221,26 @@ pub fn VideoAttachment(name: String, source: VideoSource) -> Element {
         }
     });
     rsx! {
-        style {{include_str!("video-preview.css")}}
-        div {class:"videoAttachment",
-            if !open(){button{r#type:"button",class:"videoPreview",aria_label:format!("Xem trước video {name}"),onclick:move|_|{failed.set(false);open.set(true)},crate::ui::Icon{name:"play"} span{"{name}"} small{"Video · nhấn để xem"}}}
-            else {
-                div{class:"videoHeading",span{"{name}"} button{r#type:"button",aria_label:"Đóng video",onclick:move|_|open.set(false),"×"}}
-                match media.read().as_ref(){
-                    Some(Some(Ok(url)))=>rsx!{video{src:"{url}",controls:true,preload:"metadata",playsinline:true,onerror:move|_|failed.set(true)} if failed(){small{role:"status","Thiết bị không phát được codec của video này. Tệp đính kèm vẫn được giữ."}}},
-                    Some(Some(Err(error)))=>rsx!{small{role:"status","{error}"}},
-                    _=>rsx!{small{role:"status","Đang tải video…"}},
-                }
+        button {class:"videoPreview",r#type:"button",id:key,title:"{name}",aria_label:"Phát video {name}",
+            onmounted:move|_|{
+                if shown(){return}
+                let id=mount.clone();
+                spawn(async move{
+                    let ev=document::eval(&format!(r#"return await new Promise(done=>{{
+                        const n=document.getElementById('{id}');if(!n)return done(false);
+                        const io=new IntersectionObserver(es=>{{if(es.some(e=>e.isIntersecting)){{io.disconnect();done(true)}}}},{{rootMargin:'160px'}});
+                        io.observe(n);
+                    }})"#));
+                    if matches!(ev.await,Ok(v) if v==true){shown.set(true)}
+                });
+            },
+            onclick:move|_|shown.set(true),
+            match media.read().as_ref(){
+                Some(Some(Ok(url)))=>rsx!{video{src:"{url}",muted:true,preload:"auto",playsinline:true}},
+                Some(Some(Err(error)))=>rsx!{small{role:"status","{error}"}},
+                _=>rsx!{},
             }
+            i{class:"clipPlay",aria_hidden:"true"}
         }
     }
 }
@@ -253,9 +263,15 @@ pub fn pick(source: Source) -> Res<Vec<Arc<Attached>>> {
                 #[cfg(windows)]
                 {
                     use clipboard_win::{formats, get_clipboard};
-                    if let Ok(paths) = get_clipboard::<Vec<String>, _>(formats::FileList) {
+                    if let Some(format)=clipboard_win::raw::register_format("PNG")
+                        && let Ok(bytes)=get_clipboard::<Vec<u8>,_>(formats::RawData(format.get()))
+                        && bytes.starts_with(b"\x89PNG\r\n\x1a\n"){
+                        return pasted_image(data("png",&bytes)).map(|v|vec![v]);
+                    }
+                    if let Ok(paths) = get_clipboard::<Vec<String>, _>(formats::FileList) && !paths.is_empty() {
                         paths.into_iter().map(PathBuf::from).collect()
                     } else {
+                        if clipboard_win::raw::is_format_avail(formats::CF_UNICODETEXT){return Ok(vec![])}
                         let bmp: Vec<u8> = get_clipboard(formats::Bitmap)
                             .map_err(|_| "Không đọc được ảnh đã sao chép.")?;
                         let img = image::load_from_memory_with_format(&bmp, ImageFormat::Bmp)
@@ -321,6 +337,10 @@ pub fn pick(source: Source) -> Res<Vec<Arc<Attached>>> {
             }
         }
     };
+    prepare_paths(paths,source)
+}
+
+pub fn prepare_paths(paths:Vec<PathBuf>,source:Source)->Res<Vec<Arc<Attached>>> {
     paths
         .into_iter()
         .map(|p| {
@@ -338,33 +358,16 @@ pub fn pick(source: Source) -> Res<Vec<Arc<Attached>>> {
         })
         .collect()
 }
-pub fn has_clip_files() -> bool {
-    if std::env::args().any(|a| a == "--smoke") {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use clipboard_win::{formats, is_format_avail};
-        is_format_avail(formats::CF_HDROP) || is_format_avail(formats::CF_BITMAP)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use objc2_app_kit::{
-            NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF,
-        };
-        NSPasteboard::generalPasteboard()
-            .types()
-            .is_some_and(|types| unsafe {
-                types.containsObject(NSPasteboardTypeFileURL)
-                    || types.containsObject(NSPasteboardTypePNG)
-                    || types.containsObject(NSPasteboardTypeTIFF)
-            })
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        false
-    }
+pub fn pasted_image(data: String) -> Res<Arc<Attached>> {
+    let (_,raw)=data.split_once(";base64,").ok_or("Thiếu ảnh")?;
+    if raw.len()>48*1024*1024 {return Err("Ảnh quá lớn".into())}
+    let bytes=STANDARD.decode(raw).map_err(|e|e.to_string())?;
+    let reader=ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e|e.to_string())?;
+    let img=decode(reader)?;
+    let original=if data.starts_with("data:image/png;base64,") && raw.starts_with("iVBORw0KGgo"){data}else{png(&img)?};
+    prepare_image(img,(original.len()<=2796200).then_some(original),"Ảnh đã dán".into(),None)
 }
+
 pub fn body(text: String, files: &[Arc<Attached>]) -> Res<Value> {
     let mut lines = vec![];
     let mut images = vec![];

@@ -204,7 +204,18 @@ impl Host {
                 self.send(frame.into_inner().ok_or("missing answer")?)?;
                 Ok(result)
             }
-            "/v1/question/respond" => questions::respond_async(&b, &call),
+            "/v1/question/respond" => questions::respond_async(&b, &call).or_else(|why| {
+                // Only definitive failures before dispatch or a native rejection
+                // allow a new manual submission. Lost replies stay reserved.
+                let reason=match why.as_str(){
+                    "native_rejected"=>"native_rejected",
+                    "Invalid original question identity"|"Invalid question index"|"Original question changed"=>"question_changed",
+                    "Original question unavailable or verification incomplete"|"Native question verification incomplete"|"Native history page unavailable"|"Original question metadata unavailable"=>"verification_failed",
+                    "Original Desktop thread is not ready"=>"not_ready",
+                    _=>return Err(why),
+                };
+                Ok(json!({"submitted":false,"state":"rejected","may_have_sent":false,"reason":reason}))
+            }),
             _ => Err("unknown_path".into()),
         }?;
         if !r.is_object() {

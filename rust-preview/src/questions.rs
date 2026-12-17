@@ -316,6 +316,16 @@ pub fn answer(id: &str, request: &Value, response: &Value) -> Res<Value> {
     }
     // From this durable boundary onward every missing/invalid response is uncertain. Never retry.
     let reply = prepared.submit();
+    if let Ok(v)=&reply && path=="/v1/question/respond" && v["epoch"]==c.epoch && v["thread_id"]==id
+        && v["submitted"]==false && v["state"]=="rejected" && v["may_have_sent"]==false {
+        db.execute("DELETE FROM question_answers WHERE identity=? AND operation_id=? AND state='submitted'",params![key,op]).map_err(|_|UNKNOWN)?;
+        return Err(match v["reason"].as_str(){
+            Some("question_changed")=>"Câu hỏi đã thay đổi. Hãy kiểm tra lại lựa chọn.",
+            Some("verification_failed")=>"Chưa xác minh được câu hỏi trong lịch sử. Chưa gửi.",
+            Some("not_ready")=>"Phiên Codex chưa sẵn sàng. Chưa gửi.",
+            _=>"Codex từ chối câu trả lời. Bạn có thể thử lại.",
+        }.into());
+    }
     let accepted = reply.as_ref().is_ok_and(|v| {
         v["submitted"] == true
             && v["epoch"] == c.epoch
@@ -396,7 +406,7 @@ fn pending_snapshot_ids(client: &relay::Client) -> Res<Vec<String>> {
             let Ok(meta) = std::fs::metadata(&chat.path) else { previous.remove(&chat.id); continue };
             let stamp = (meta.len(),meta.modified().ok());
             let changed = previous.get(&chat.id).is_none_or(|v|(v.0,v.1)!=stamp);
-            if changed && scanned < 4 {
+            if changed && (scanned < 4 || previous.get(&chat.id).is_some_and(|v|v.2)) {
                 scanned += 1;
                 let pending = async_cards_chat(&chat).is_ok_and(|cards|!cards.is_empty());
                 previous.insert(chat.id.clone(),(stamp.0,stamp.1,pending,chrono::Utc::now().timestamp()));
@@ -545,6 +555,11 @@ fn project_async(cards: &mut Vec<Value>, v: &Value, id: &str) -> Res<()> {
     };
     if let Some(text) = text {
         let text = text.trim();
+        // A free-form user steer supersedes the preceding async prompt.
+        // Tool output, cross-chat envelopes and structured replies are not free text.
+        if !text.is_empty() && !text.starts_with('<') && !text.starts_with("# Response annotations:") && !text.starts_with("# Files mentioned by the user:"){
+            cards.clear();
+        }
         if text.starts_with(REPLY_START) && text.ends_with(REPLY_END) {
             let raw = &text[REPLY_START.len()..text.len() - REPLY_END.len()];
             if let Ok(replies) = serde_json::from_str::<Vec<Value>>(raw) {

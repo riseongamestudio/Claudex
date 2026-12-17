@@ -1,19 +1,19 @@
 [package]
 license = "MIT"
 name = "cockdex-preview"
-version = "0.2.21"
+version = "0.2.24"
 edition = "2024"
 [dependencies]
 sha2="0.10"
 regex="1"
 qrcode={version="=0.14.1",default-features=false,features=["svg"]}
-uuid={version="1",features=["v4","v5"]}
+uuid={version="1",features=["v4","v5","serde"]}
 dioxus = {version="0.7", default-features=false, features=["lib","launch","desktop"]}
 dioxus-ssr = "0.7"
 memchr = "2"
 tokio = {version="1",features=["rt-multi-thread","net","time","macros","sync"]}
 rusqlite = {version="0.32",features=["bundled"]}
-serde = {version="1",features=["derive"]}
+serde = {version="1",features=["derive","rc"]}
 serde_json = "1"
 unicode-normalization = "0.1"
 chrono = "0.4"

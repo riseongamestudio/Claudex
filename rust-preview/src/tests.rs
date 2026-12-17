@@ -14,7 +14,7 @@ fn accents() {
 fn roles() {
     let annotated = "\r\n# Response annotations:\r\nEach item contains text selected...\n<response-annotations>\n[{\"text\":\"A\",\"annotation\":\"Một\"},{\"text\":\"B\",\"annotation\":\"Hai\"}]\n</response-annotations>\n\n## My request:\nThêm";
     assert_eq!(extract(entry("user",annotated).as_bytes(),0).unwrap().text,
-               "“A”\nMột\n\n“B”\nHai\n\nThêm");
+               "A\nMột\nB\nHai\nThêm");
     let directive = r#":codex-annotation{index="1" id="abc-123"}"#;
     let literal = format!("{}{}{}", char::from(96),directive,char::from(96));
     assert_eq!(extract(entry("assistant",&format!("{literal} Ví dụ {directive}")).as_bytes(),0).unwrap().text,
@@ -51,6 +51,11 @@ fn search_append_partial_and_context() {
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
     ));
     let mut f = File::create_new(&path).unwrap();
+    let summary=entry("assistant","internal-only");
+    f.write_all(summary.replace("\"role\"", "\"phase\":\"final_answer\",\"role\"").as_bytes()).unwrap();
+    writeln!(f,"{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\"}}}}").unwrap();
+    writeln!(f,"{{\"type\":\"compacted\",\"payload\":{{\"message\":\"summary internal-only\"}}}}").unwrap();
+    assert!(messages(&path,"internal-only",60).unwrap().0.is_empty());
     for i in 0..75 {
         f.write_all(entry("user", &format!("dòng {i}")).as_bytes())
             .unwrap()

@@ -19,6 +19,8 @@ pub fn Icon(name: &'static str) -> Element {
         "adjust" => {
             "M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"
         }
+        "pointer" => "M4 3 20 11 13 13 11 20Z M13 13 20 20",
+        "pointerOff" => "M3 3 21 21 M8 5 21 11 16 12 M12 16 11 21 5 8",
         "mini" => "M21 9V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3 M13 12h6a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z",
         "expand" => "M9 4H5a2 2 0 0 0-2 2v3 M15 4h4a2 2 0 0 1 2 2v3 M3 15v3a2 2 0 0 0 2 2h4 M21 15v3a2 2 0 0 1-2 2h-4",
         "clock" => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
@@ -153,25 +155,30 @@ pub fn ChatGroup(
                 else{span{class:"historyFile",Icon{name:"file"} "{filename}"}}
             }
             if row.who=="Codex"{div{class:"md",dangerous_inner_html:crate::markup::html_text(&row.text)}}
+            else if !row.blocks.is_empty(){div{class:"replyBody",for (quoted,value) in row.blocks.iter(){if *quoted{blockquote{"{value}"}}else{span{"{value}"}}}}}
             else if !row.text.is_empty(){div{"{row.text}"}}
         }
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct OpenChild(pub Callback<(PathBuf,String)>);
 #[component]
 pub fn PeerMessage(row:Arc<Msg>,path:PathBuf,peer:serde_json::Value,expanded:bool,onopen:EventHandler<String>)->Element{
     let mut open=use_signal(||expanded);
     let outgoing=peer["out"]==true;
     let label=peer["kind"].as_str().unwrap_or("Chat");
     let name=peer["name"].as_str().unwrap_or("");
-    let target=peer["thread"].as_str().map(str::to_owned);
+    let open_child=try_consume_context::<OpenChild>();
+    let origin=path.clone();
+    let target=peer["thread"].as_str().map(str::to_owned).or_else(||peer["agent_ref"].as_str().map(|v|format!("agent:{v}")));
     rsx!{
         article{class:if outgoing{"peerRow"}else{"peerRow in"},
             div{class:"peerHead",
                 if !row.text.is_empty(){button{class:"peerFold",aria_expanded:open(),aria_label:if open(){"Thu gọn"}else{"Mở rộng"},onclick:move|_|open.toggle(),Icon{name:"fold"}}}
                 if name.is_empty(){span{"{label}"}}else{
                     span{class:"peerKind",title:"{label}",Icon{name:match label{"Agent"=>"account","Hẹn giờ"=>"clock",_=>"chat"}} span{"{label}"}}
-                    if let Some(id)=target{button{class:"peerName",onclick:move|_|onopen.call(id.clone()),"{name}"}}else{span{"{name}"}}}
+                    if let Some(id)=target{button{class:"peerName",onclick:move|_|{if let Some(key)=id.strip_prefix("agent:"){if let Some(cb)=open_child{cb.0.call((origin.clone(),key.to_owned()))}}else{onopen.call(id.clone())}},"{name}"}}else{span{"{name}"}}}
                 if let Some(warning)=peer["warning"].as_str(){span{class:"peerWarn","{warning}"}}
                 small{{timestamp(&row.at)}}
             }
@@ -220,6 +227,18 @@ pub fn since(now:i64, at:i64)->String{
 }
 
 #[component]
-pub fn ResponseStatus(pending:bool)->Element{
-    rsx!{div{class:"responseLine",role:"status",if pending{span{class:"pendingDot"} "Cần phản hồi"}else{i{class:"liveDot"}"Đang phản hồi…"}}}
+pub fn Elapsed(since:i64)->Element{
+    let mut now=use_signal(||chrono::Utc::now().timestamp());
+    use_future(move||async move{loop{
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        now.set(chrono::Utc::now().timestamp());
+    }});
+    if since<=0{return rsx!{}}
+    let t=(now()-since).max(0);
+    let label=if t<60{format!("{t}s")}else{format!("{}:{:02}",t/60,t%60)};
+    rsx!{time{class:"actionClock",title:"Thời gian từ thao tác gần nhất","{label}"}}
+}
+#[component]
+pub fn ResponseStatus(pending:bool,since:i64)->Element{
+    rsx!{div{class:"responseLine",role:"status",if pending{span{class:"pendingDot"} "Cần phản hồi"}else{i{class:"liveDot"}"Đang phản hồi…" Elapsed{since}}}}
 }

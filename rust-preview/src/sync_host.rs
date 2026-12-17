@@ -202,7 +202,10 @@ pub fn dispatch(v: &Value) -> Res<Value> {
             let mut truncated = false;
             for i in 0..rows.len() {
                 let m = &rows[if after.is_some() { i } else { rows.len()-1-i }];
-                let peer=history::peer_in(m,&chats,(chat.id != id).then_some(id));
+                let mut peer=history::peer_in(m,&chats,(chat.id != id).then_some(id));
+                if let Some(p)=peer.as_mut() && let Some(reference)=p["agent_ref"].as_str(){
+                    p["agent_id"]=json!(crate::status::child_id(&chat.id,reference));
+                }
                 if let Some(parts) = history::excerpt(m, &needle) {
                     out.push(json!({"pos":m.pos,"who":m.who,"peer":peer,"at":m.at,"excerpt":parts}));
                     continue;
@@ -221,7 +224,7 @@ pub fn dispatch(v: &Value) -> Res<Value> {
                     truncated = true;
                     break;
                 }
-                out.push(json!({"pos":m.pos,"who":m.who,"routing":m.who==history::SWITCH_NOTICE,"peer":peer,"at":m.at,"text":text,"files":m.filenames,"images":m.images,"seconds":m.tool.as_ref().and_then(|t|timings.get(&t.call)).and_then(|v|v.seconds),"tool":m.tool.as_ref().map(|t|t.kind)}));
+                out.push(json!({"pos":m.pos,"who":m.who,"routing":m.who==history::SWITCH_NOTICE,"peer":peer,"at":m.at,"text":text,"blocks":m.blocks,"files":m.filenames,"images":m.images,"seconds":m.tool.as_ref().and_then(|t|timings.get(&t.call)).and_then(|v|v.seconds),"tool":m.tool.as_ref().map(|t|t.kind)}));
             }
             if after.is_none(){out.reverse();}
             Ok(json!({"thread":id,"messages":out,"more":progress.is_none() && (more||truncated),"progress":progress}))

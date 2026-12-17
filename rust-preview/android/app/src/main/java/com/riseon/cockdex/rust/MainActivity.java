@@ -134,6 +134,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   @JavascriptInterface public void openNotificationSettings(){runOnUiThread(()->{Intent intent=new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName());try{startActivity(intent);}catch(Exception ignored){}});}
   @JavascriptInterface public String notificationTarget(){return getIntent().getStringExtra("noticeThread")==null?"":getIntent().getStringExtra("noticeThread");}
   @JavascriptInterface public String pendingOperations(){return getPreferences(0).getString(scope+"pendingOperations","{}");}
+  @JavascriptInterface public String draftScope(){return scope;}
   @JavascriptInterface public String draft(String thread){return getPreferences(0).getString(scope+"draft."+thread,"");}
   @JavascriptInterface public void saveDraft(String thread,String text){getPreferences(0).edit().putString(scope+"draft."+thread,text).apply();}
   @JavascriptInterface public void resolveOperation(String operation,boolean clearDraft){

@@ -12,11 +12,15 @@ use std::{
 pub struct Stats {
     pub week: Option<f64>,
     pub hours: Option<f64>,
+    // Cockpit only zeros the short window when the weekly balance is exhausted.
+    // Keep the stricter authenticated, weekly-capped estimate in hours.
+    pub reported_hours: Option<f64>,
     pub auth: Option<usize>,
     /// Percentage points of 5h quota consumed in the trailing hour, not tok/s.
     pub speed: Option<f64>,
     pub depletion_partial: bool,
     pub depletion_seconds: i64,
+    pub active_since: HashMap<String,i64>,
     pub active_ids: Option<Vec<String>>,
     pub pending_ids: Vec<String>,
     pub partial: bool,
@@ -74,6 +78,9 @@ fn totals(ids: &[String], meta: &Value, now: i64) -> (Stats, HashSet<String>) {
             s.partial = true
         }
         if let Some(v) = h {
+            if a["hourly_window_present"] != false {
+                *s.reported_hours.get_or_insert(0.)+=if week==Some(0.){0.}else{v};
+            }
             if auth == Some(true) || week == Some(0.) {
                 s.hours.get_or_insert(0.);
             } else if auth == Some(false) && (week.is_some() || a["weekly_window_present"] == false)
@@ -228,26 +235,35 @@ fn ids(home: &Path) -> Option<Vec<String>> {
 }
 pub(crate) fn inputs(home: &Path) -> Option<Value> {
     let path = home.join(".cockpit-smart-reset/accounts_meta.json");
-    if path.metadata().ok()?.len() > 4_194_304 {
-        return None;
-    }
-    let raw = std::fs::read_to_string(path).ok()?;
-    let mut meta: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    let mut meta:Value=match path.metadata(){
+        Ok(info) if info.len()<=4_194_304=>{
+            let raw=std::fs::read_to_string(path).ok()?;
+            serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?
+        }
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>serde_json::json!({}),
+        _=>return None
+    };
     // Cockpit records changes between smart-reset exports. Keep auth and reset
     // boundaries from the export, and only overlay strictly newer observations.
     if let Some(db) = ro(&home.join(".cockpit_tools/codex-quota-history-v1.sqlite")) {
         if let Ok(mut query) = db.prepare("SELECT observed_at,short_remaining,weekly_remaining FROM quota_samples WHERE account_id=?1 AND observed_at>?2 ORDER BY observed_at DESC LIMIT 1") {
             let data = if meta.get("accounts").is_some() { &mut meta["accounts"] } else { &mut meta };
             if let Some(accounts) = data.as_object_mut() {
-                for (id, a) in accounts {
-                    let Some(at) = a["usage_updated_at"].as_f64() else { continue };
+                // Join by the current registry, never resurrect a removed account from history.
+                for id in ids(home)? {
+                    let a=accounts.entry(id.clone()).or_insert_with(||serde_json::json!({}));
+                    let at=a["usage_updated_at"].as_f64().unwrap_or(0.);
                     let Ok((ms,h,w)) = query.query_row(rusqlite::params![id,(at.floor()+1.)*1000.-1.], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<i64>>(2)?))) else { continue };
-                    if ms > chrono::Utc::now().timestamp_millis()+60000 { continue }
+                    if ms > chrono::Utc::now().timestamp_millis()+5000 { continue }
+                    let observed=ms as f64/1000.;
+                    if !a.is_object(){continue}
+                    if h.is_some()||w.is_some(){a["usage_updated_at"]=observed.into();}
                     for (key,value) in [("hourly",h),("weekly",w)] {
                         if let Some(n) = value.filter(|v|(0..=100).contains(v)) {
                             if a[format!("{key}_window_present")] != false {
                                 a[format!("{key}_percentage")] = n.into();
-                                if key=="hourly" { a["usage_updated_at"] = (ms as f64/1000.).into(); }
+                                let reset=format!("{key}_reset_time");
+                                if a[&reset].as_f64().is_some_and(|t|t>0.&&t<=observed){a[&reset]=Value::Null;}
                             }
                         }
                     }
@@ -288,8 +304,33 @@ fn kind(path: &Path) -> u8 {
         _ => 0,
     }
 }
+// SQLite can reuse a preallocated WAL without a visible file timestamp change.
+// Keep a read-only connection per source, without holding a transaction.
+#[derive(Default)]
+pub(crate) struct QuotaRevision {
+    sources:[Option<(Connection,i64)>;2],
+    revision:u64,
+}
+impl QuotaRevision {
+    pub(crate) fn read(&mut self,home:&Path)->u64{
+        for (slot,name) in self.sources.iter_mut().zip(["codex_accounts.sqlite","codex-quota-history-v1.sqlite"]){
+            if slot.is_none(){
+                let Some(db)=ro(&home.join(".cockpit_tools").join(name)) else {continue};
+                *slot=Some((db,-1));
+            }
+            let Some((db,previous))=slot else {continue};
+            match db.query_row("PRAGMA data_version",[],|r|r.get::<_,i64>(0)){
+                Ok(v) if v!=*previous=>{*previous=v;self.revision=self.revision.wrapping_add(1);}
+                Err(_)=>*slot=None,
+                _=>{}
+            }
+        }
+        self.revision
+    }
+}
 #[derive(Default)]
 struct Monitor {
+    revisions:QuotaRevision,
     ids: Option<Vec<String>>,
     data: Option<Value>,
     stamps: [Option<(std::time::SystemTime, u64)>; 5],
@@ -322,6 +363,10 @@ impl Monitor {
                 .and_then(|m| Some((m.modified().ok()?, m.len())));
             dirty[i] = self.stamps[i] != stamp;
             self.stamps[i] = stamp;
+        }
+        if flags & QUOTA!=0 {
+            let old=self.revisions.revision;
+            if self.revisions.read(home)!=old{dirty[0]=true;dirty[1]=true;}
         }
         dirty[0] |= dirty[3] || dirty[4] || flags & SAMPLE_CHANGE != 0;
         let mut rates = flags & RATE != 0 || now >= self.next_rate;
@@ -358,6 +403,7 @@ impl Monitor {
                 next.speed = self.stats.speed;
                 next.depletion_partial = self.stats.depletion_partial;
                 next.depletion_seconds = self.stats.depletion_seconds;
+                next.active_since=std::mem::take(&mut self.stats.active_since);
                 next.active_ids = self.stats.active_ids.take();
                 next.pending_ids = std::mem::take(&mut self.stats.pending_ids);
                 self.stats = next;
@@ -376,6 +422,7 @@ impl Monitor {
         }
         if flags & CHAT != 0 {
             let chats = active(now);
+            self.stats.active_since=chats.iter().flatten().filter_map(|c| Some((c.id.clone(),activity(&c.path)?.1?))).collect();
             self.stats.active_ids = chats.as_ref().map(|v|v.iter().map(|c|c.id.clone()).collect());
             self.stats.active = chats.map(|v|v.into_iter().map(|c|c.name).collect());
             self.stats.pending_ids = crate::questions::pending_status_ids();
@@ -405,6 +452,7 @@ async fn observe(mut stats: Signal<Stats>) {
     let mut flags = ALL;
     let mut safety = tokio::time::Instant::now() + Duration::from_secs(90);
     let mut chats = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut quota_check=tokio::time::Instant::now()+Duration::from_secs(1);
     loop {
         if flags & ALL == ALL {
             if let Some(w) = watch.as_mut() {
@@ -436,10 +484,10 @@ async fn observe(mut stats: Signal<Stats>) {
         }
         let dt = (m.next_quota.min(m.next_rate) - chrono::Utc::now().timestamp()).clamp(0, 90);
         let wake = tokio::time::Instant::now() + Duration::from_secs(dt as u64);
-        let until = wake.min(safety).min(chats);
+        let until = wake.min(safety).min(chats).min(quota_check);
         flags = 0;
         if watch.is_some() && tokio::time::timeout_at(until, rx.changed()).await.is_ok() {
-            tokio::time::sleep(Duration::from_millis(240)).await;
+            tokio::time::sleep(Duration::from_millis(85)).await;
             tx.send_if_modified(|b| {
                 flags = std::mem::take(b);
                 false
@@ -448,6 +496,7 @@ async fn observe(mut stats: Signal<Stats>) {
             tokio::time::sleep_until(until).await
         }
         let at = tokio::time::Instant::now();
+        if at>=quota_check{flags|=QUOTA;quota_check=at+Duration::from_secs(1);}
         if at >= chats {
             flags |= CHAT | QUOTA;
             chats = at + Duration::from_secs(3);
@@ -487,7 +536,14 @@ fn last_complete(file: &mut std::fs::File, len: u64) -> std::io::Result<u64> {
     }
     Ok(0)
 }
-fn last_boundary(file: &mut std::fs::File, from: u64, end: u64) -> std::io::Result<Option<bool>> {
+// Only user-visible turn progress resets the clock. Metadata and token updates do not.
+fn action_time(prefix:&[u8])->Option<i64>{
+    static RE:std::sync::OnceLock<regex::bytes::Regex>=std::sync::OnceLock::new();
+    let re=RE.get_or_init(||regex::bytes::Regex::new(r#"^\s*\{\s*"timestamp"\s*:\s*"([^"]+)"\s*,\s*(?:"ordinal"\s*:\s*\d+\s*,\s*)?"type"\s*:\s*"(?:response_item|event_msg)"\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"(?:task_started|user_message|agent_message|function_call|custom_tool_call|function_call_output|custom_tool_call_output|web_search_call|message"\s*,\s*"role"\s*:\s*"(?:user|assistant))""#).unwrap());
+    let cap=re.captures(prefix)?;
+    Some(chrono::DateTime::parse_from_rfc3339(std::str::from_utf8(&cap[1]).ok()?).ok()?.timestamp())
+}
+fn last_boundary(file: &mut std::fs::File, from: u64, end: u64, since:&mut Option<i64>) -> std::io::Result<Option<bool>> {
     use std::io::{Read, Seek, SeekFrom};
     const BLOCK:u64=262144;
     const HEADER:usize=4096;
@@ -500,37 +556,47 @@ fn last_boundary(file: &mut std::fs::File, from: u64, end: u64) -> std::io::Resu
         for i in memchr::memrchr_iter(b'\n', &buf[..core]) {
             let at=i+1;
             if start+at as u64>=end { continue; }
-            if let Some(value)=boundary(&buf[at..buf.len().min(at+HEADER)]) { return Ok(Some(value)); }
+            let line=&buf[at..buf.len().min(at+HEADER)];
+            if since.is_none(){*since=action_time(line)}
+            if let Some(value)=boundary(line) { return Ok(Some(value)); }
         }
         if start==0 {
-            if let Some(value)=boundary(&buf[..buf.len().min(HEADER)]) { return Ok(Some(value)); }
+            let line=&buf[..buf.len().min(HEADER)];
+            if since.is_none(){*since=action_time(line)}
+            if let Some(value)=boundary(line) { return Ok(Some(value)); }
         }
         edge=start;
     }
     Ok(None)
 }
-struct RolloutActivity { stamp: RolloutStamp, complete: u64, running: Option<bool> }
-pub(crate) fn running(path: &Path, _now: i64) -> Option<bool> {
+struct RolloutActivity { stamp: RolloutStamp, complete: u64, running: Option<bool>, since:Option<i64> }
+pub(crate) fn active_time(path:&Path)->Option<i64>{activity(path)?.1}
+pub(crate) fn running(path: &Path, _now: i64) -> Option<bool> {activity(path)?.0}
+fn activity(path:&Path)->Option<(Option<bool>,Option<i64>)>{
     use std::sync::{Mutex, OnceLock};
     static CACHE:OnceLock<Mutex<HashMap<std::path::PathBuf,RolloutActivity>>>=OnceLock::new();
     let stamp=rollout_stamp(path)?;
     let cache=CACHE.get_or_init(Default::default).lock().ok()?;
-    if let Some(old)=cache.get(path) { if old.stamp==stamp { return old.running; } }
+    if let Some(old)=cache.get(path) { if old.stamp==stamp { return Some((old.running,old.since)); } }
     let old=cache.get(path);
     let appended=old.is_some_and(|c|c.stamp.created==stamp.created && stamp.len>c.stamp.len);
     let from=if appended { old.unwrap().complete.saturating_sub(1) } else { 0 };
+    let prior=if appended{old.and_then(|c|c.since)}else{None};
     let before=if appended { old.and_then(|c|c.running) } else { None };
     drop(cache);
     let mut file=std::fs::File::open(path).ok()?;
     let complete=last_complete(&mut file,stamp.len).ok()?;
-    let value=last_boundary(&mut file,from,complete).ok()?.or(before);
+    let mut since=None;
+    let marker=last_boundary(&mut file,from,complete,&mut since).ok()?;
+    let value=marker.or(before);
+    if marker.is_none(){since=since.or(prior)}
     // A turn can run for hours without another lifecycle marker. Neither file
     // age nor tail size implies that it completed.
     let mut cache=CACHE.get()?.lock().ok()?;
-    if cache.get(path).is_some_and(|old|old.stamp!=stamp) && rollout_stamp(path)?!=stamp {return value}
+    if cache.get(path).is_some_and(|old|old.stamp!=stamp) && rollout_stamp(path)?!=stamp {return Some((value,since))}
     if cache.len()>2048 { cache.clear(); }
-    cache.insert(path.to_owned(),RolloutActivity {stamp,complete,running:value});
-    value
+    cache.insert(path.to_owned(),RolloutActivity {stamp,complete,running:value,since});
+    Some((value,since))
 }
 #[derive(Default)]
 struct NativeActivity {
@@ -600,7 +666,7 @@ pub fn mobile() -> Value {
         let mut flags = QUOTA | RATE;
         if now >= m.next_mobile_chats || m.next_mobile_chats > now + 15 {
             flags |= CHAT | QUOTA;
-            m.next_mobile_chats = now + 15;
+            m.next_mobile_chats = now + 3;
         }
         m.refresh(&home, flags, now);
     }
@@ -647,7 +713,7 @@ pub fn use_stats(demo: bool) -> Signal<Stats> {
     let stats = use_signal(move || {
         if demo {
             Stats {
-                hours: Some(325.),
+                hours: Some(325.),reported_hours:Some(325.),
                 week: Some(1276.),
                 speed: Some(62.5),
                 auth: Some(2),
@@ -660,6 +726,7 @@ pub fn use_stats(demo: bool) -> Signal<Stats> {
                 waiting: 0,
                 depletion_partial: false,
                 depletion_seconds: 3600,
+                active_since:HashMap::from([("0".into(),chrono::Utc::now().timestamp()-12)]),
                 active_ids: Some(vec!["0".into(), "1".into(), "2".into()]),
                 pending_ids: vec![],
             }
@@ -671,7 +738,7 @@ pub fn use_stats(demo: bool) -> Signal<Stats> {
     stats
 }
 #[component]
-pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<history::Res<Vec<history::Chat>>>) -> Element {
+pub fn Panel(interactive:Signal<bool>,mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<history::Res<Vec<history::Chat>>>) -> Element {
     let mut level = use_signal(alpha);
     let mut blur=use_signal(||crate::viewprefs::get("monitor-blur",DEFAULT_BLUR).min(100));
     let mut unsupported=use_signal(||false);
@@ -683,6 +750,7 @@ pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<his
         unsupported.set(match state.as_ref(){Some(b)=>!b.apply(amount),None=>amount!=0});
     });
     let mut settings = use_signal(|| false);
+    use_effect(move||if !interactive(){settings.set(false)});
     let mut failed = use_signal(|| false);
     let s = stats();
     let active=s.active_ids.as_deref().unwrap_or_default();
@@ -697,7 +765,7 @@ pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<his
         "—".into()
     };
     let values = [
-        ("5 giờ", percent(s.hours)),
+        ("5 giờ", percent(s.reported_hours.or(s.hours))),
         ("Tuần", percent(s.week)),
         (
             "Tiêu hao 5h",
@@ -709,9 +777,9 @@ pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<his
         ),
     ];
     rsx! {div{class:"mini","data-clear":if level()<65{"yes"}else{"no"},style:"--alpha:{level()}%;",
-    div{class:"minihead",div{class:"grip",onmousedown:move|_|{let _=dioxus::desktop::window().window.drag_window();},Icon{name:"logo"} strong{"Stats Monitor"} span{"Đang chạy · {count}"}}
+    div{class:"disclosure monitorTop","data-open":interactive(),aria_hidden:!interactive(),inert:if !interactive(){Some("inert")}else{None},div{class:"disclosureClip",div{class:"minihead",div{class:"grip",onmousedown:move|_|{let _=dioxus::desktop::window().window.drag_window();},Icon{name:"logo"} strong{"Stats Monitor"} span{"Đang chạy · {count}"}}
     button{class:"icon pipSettings",aria_label:"Độ đục nền",title:"Độ đục và mờ nền",aria_expanded:settings(),onclick:move|_|settings.toggle(),Icon{name:"adjust"}}
-    button{class:"icon restore",title:"Đóng Stats Monitor",aria_label:"Đóng Stats Monitor",onclick:move|_|expanded.set(false),Icon{name:"close"}}}
+    button{class:"icon restore",title:"Đóng Stats Monitor",aria_label:"Đóng Stats Monitor",onclick:move|_|expanded.set(false),Icon{name:"close"}}}}}
     div{class:"monitorLayers",div{class:"opacityPanel",aria_hidden:!settings(),inert:if !settings(){Some("inert")}else{None},label{r#for:"opacity","Độ đục nền" b{"{level()}%"}}
     input{id:"opacity",r#type:"range",min:"0",max:"100",step:"1",value:"{level()}",
         oninput:move|e|if let Ok(v)=e.value().parse::<u8>(){level.set(v.min(100))},
@@ -726,8 +794,8 @@ pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<his
     button{onclick:move|_|{blur.set(DEFAULT_BLUR);crate::viewprefs::set("monitor-blur",DEFAULT_BLUR);level.set(DEFAULT_ALPHA);failed.set(!save(DEFAULT_ALPHA))},"Mặc định"}
     if failed(){small{"Không lưu được tùy chọn"}}
     }div{class:"monitorReadings",aria_hidden:settings(),inert:if settings(){Some("inert")}else{None},
-    div{class:"meters",title:"Tổng điểm phần trăm quỹ 5h đã tiêu hao trong 1 giờ qua; ≥ khi dữ liệu chưa đầy đủ",for (i,(label,val)) in values.into_iter().enumerate(){div{class:if i==3&&s.auth.unwrap_or(0)>0{"bad"}else{""},small{"{label}"} b{"{val}"}}}}
-    div{class:"minirows",for (id,name,running,updated) in rows{div{key:"{id}",strong{title:"{name}","{name}"} if s.pending_ids.iter().any(|pending|pending==id){small{class:"pendingStatus","Cần phản hồi"}}else if running{span{title:"Đang chạy",aria_label:"Đang chạy"}}else{small{class:"lastSeen",{crate::ui::since(now,updated)}}}}}
+    div{class:"meters",title:"Tổng điểm phần trăm quỹ 5h đã tiêu hao trong 1 giờ qua; ≥ khi dữ liệu chưa đầy đủ",for (i,(label,val)) in values.into_iter().enumerate(){div{title:if i==0{format!("Tổng 5 giờ · Khả dụng sau giới hạn tuần và xác thực: {}",percent(s.hours))}else{String::new()},class:if i==3&&s.auth.unwrap_or(0)>0{"bad"}else{""},small{"{label}"} b{"{val}"}}}}
+    div{class:"minirows",for (id,name,running,updated) in rows{div{key:"{id}",strong{title:"{name}","{name}"} if s.pending_ids.iter().any(|pending|pending==id){small{class:"pendingStatus","Cần phản hồi"}}else if running{small{class:"lastSeen liveClock",crate::ui::Elapsed{since:s.active_since.get(id).copied().unwrap_or_default()} span{title:"Đang chạy",aria_label:"Đang chạy"}}}else{small{class:"lastSeen",{crate::ui::since(now,updated)}}}}}
     if list.as_ref().is_err(){small{"Không đọc được danh sách"}}else if list.as_ref().is_ok_and(|v|v.is_empty()){small{"Chưa có phiên"}}}
     }}
     }}
@@ -782,6 +850,11 @@ mod tests {
         std::fs::write(&p,d.to_string()).unwrap();
         m.refresh(&dir,QUOTA|SAMPLE_CHANGE,1104);
         assert_eq!(m.stats.hours,Some(140.));
+        d.as_object_mut().unwrap().remove("a");
+        std::fs::write(&p,d.to_string()).unwrap();
+        m.refresh(&dir,QUOTA|SAMPLE_CHANGE,1105);
+        assert_eq!((m.stats.reported_hours,m.stats.week,m.stats.hours),(Some(122.),Some(134.),Some(40.)));
+        drop(m);
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
@@ -798,7 +871,8 @@ mod tests {
         );
         assert!(s.partial);
         m["a"]["weekly_percentage"]=5.into();
-        assert_eq!(totals(&["a".into()],&m,4100).0.hours,Some(35.));
+        let totals=totals(&["a".into()],&m,4100).0;
+        assert_eq!((totals.hours,totals.reported_hours),(Some(35.),Some(50.)));
     }
     #[test]
     fn depletion_sums_accounts_and_ignores_refills_and_gaps() {
@@ -844,6 +918,12 @@ mod tests {
         file.flush().unwrap();
         file.set_modified(std::time::UNIX_EPOCH+Duration::from_secs(1000)).unwrap();
         assert_eq!(running(&path,10_000),Some(true));
+        let started=chrono::DateTime::parse_from_rfc3339("2026-12-17T00:00:00Z").unwrap().timestamp();
+        assert_eq!(activity(&path).unwrap().1,Some(started));
+        writeln!(file,"{}",r#"{"timestamp":"2026-12-17T00:00:13Z","type":"response_item","payload":{"type":"function_call_output"}}"#).unwrap();
+        writeln!(file,"{}",r#"{"timestamp":"2026-12-17T00:00:18Z","type":"event_msg","payload":{"type":"token_count"}}"#).unwrap();
+        file.flush().unwrap();
+        assert_eq!(activity(&path).unwrap().1,Some(started+13));
         drop(file);
         let mut file=std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file,"{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"error\"}}}}").unwrap();

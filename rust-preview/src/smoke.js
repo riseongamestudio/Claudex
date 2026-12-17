@@ -20,13 +20,15 @@ if(!one('.md table')||document.body.textContent.includes('PRIVATE_TEST'))return 
 if(!await until(()=>one('.stream .historyPhoto')&&one('.stream .historyFile')?.textContent.includes('Hello.txt')))return 'history files';
 if(document.querySelectorAll('.prefDialog [role=switch][aria-checked=true]').length!==3)return 'initial choices';
 if(one('.stream .videoPreview')){
+ one('.stream .videoPreview').scrollIntoView();
+ if(!await until(()=>one('.stream .videoPreview video')?.readyState>=2))return 'missing video frame';
  one('.stream .videoPreview').click();
- if(!await until(()=>one('.videoAttachment video')?.videoWidth===96))return 'video decode '+one('.videoAttachment').textContent;
- const video=one('.videoAttachment video');video.muted=true;await video.play();
+ if(!await until(()=>one('.clipDialog video')?.videoWidth===96))return 'video decode '+one('.videoPreview').textContent;
+ const video=one('.clipDialog video');video.muted=true;await video.play();
  if(!await until(()=>video.currentTime>0))return 'video playback';
  window.checkedVideo=true;
- one('.videoHeading button').click();
- if(!await until(()=>!one('.videoAttachment video')))return 'video close';
+ one('.videoHeading button:last-child').click();
+ if(!await until(()=>!one('.clipDialog video')))return 'video close';
 }
 one('.setupActions button').click();
 if(!await until(()=>!one('.setupActions')))return 'portable first launch';
@@ -43,11 +45,17 @@ if(!await until(()=>one('main').style.getPropertyValue('--rail-request').trim().
 one('.railGrip').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
 one('.railPlacement').click();
 if(!await until(()=>one('main').dataset.side==='left'&&one('main').style.getPropertyValue('--rail-request').includes('clamp')))return 'reset sidebar';
+one('.railToggle').click();
+if(!await until(()=>one('main').dataset.rail==='small'))return 'settings collapsed rail';
 one('.prefTabs button:last-child').click();
-if(!await until(()=>one('.pairing-panel')))return 'phone settings';
+if(!await until(()=>one('.pairing-enable')))return 'phone settings';
+await new Promise(r=>setTimeout(r,280));
+const pairRect=one('.pairing-enable').getBoundingClientRect();
+if(pairRect.width<30||pairRect.height<10||pairRect.top<one('.prefTabs').getBoundingClientRect().bottom||pairRect.bottom>one('.prefDialog').getBoundingClientRect().bottom)return 'phone clipped '+JSON.stringify(pairRect);
+one('.railToggle').click();
 one('.prefTabs button').click();
-if(!await until(()=>one('.prefRow[role=switch]:not(.railPlacement)')))return 'settings';
-if(one('.prefRow[role=switch]:not(.railPlacement)').getAttribute('aria-checked')!=='false')return 'desktop default';
+if(!await until(()=>one('.prefRow[role=switch]:not(.railPlacement,.monitorInput)')))return 'settings';
+if(one('.prefRow[role=switch]:not(.railPlacement,.monitorInput)').getAttribute('aria-checked')!=='false')return 'desktop default';
 if(!await until(()=>one('.retryLog summary')))return 'recovery history';
 one('.retryLog summary').click();
 const pref=one('.prefScroll'),closePrefs=one('.prefHeader button'),closeY=closePrefs.getBoundingClientRect().top;
@@ -55,14 +63,22 @@ pref.scrollTop=pref.scrollHeight;
 if(Math.abs(closePrefs.getBoundingClientRect().top-closeY)>1)return 'settings close scrolled away';
 pref.scrollTop=0;
 if(!await until(()=>one('.retryLog[open] .retryItem strong')?.textContent==='Chat 0'&&one('.retryItem[data-state=tool_stall] > span')?.textContent.includes('45 phút')&&one('.retryItem[data-state=submitted] > span')?.textContent.includes('biên nhận')))return 'recovery details';
-one('.prefRow[role=switch]:not(.railPlacement)').click();
+one('.prefRow[role=switch]:not(.railPlacement,.monitorInput)').click();
 one('.prefShade').click();
 if(!await until(()=>!one('.prefShade')))return 'dismiss during settings save';
 one('.prefOpen').click();
-if(!await until(()=>one('.prefRow[role=switch]:not(.railPlacement)')?.getAttribute('aria-checked')==='true'))return 'settings change';
+if(!await until(()=>one('.prefRow[role=switch]:not(.railPlacement,.monitorInput)')?.getAttribute('aria-checked')==='true'))return 'settings change';
 one('.prefShade').click();if(!await until(()=>!one('.prefShade')))return 'settings backdrop';
+const authorLink=one('.stream button.peerName');
+if(authorLink?.textContent!=='fixture agent')return 'sender link';
+authorLink.click();
+if(!await until(()=>one('.agentStream')?.textContent.includes('Parent note 84')&&one('.sheetBar')?.textContent.includes('Ada')))return 'sender history';
+one('.sheetShade').click();if(!await until(()=>!one('.sheet')))return 'close sender history';
 one('.inspect').click();
 if(!await until(()=>one('.sheetRow')?.textContent.includes('Ada')))return 'agent name';
+one('.agentFind button').click();
+if(!await until(()=>one('.agentOptions select')&&document.querySelectorAll('.agentOptions select').length>=5))return 'agent options';
+one('.agentFind button').click();
 one('.sheetRow').click();
 const child=()=>one('.agentStream');
 if(!await until(()=>child()?.textContent.includes('Parent note 84')&&child().textContent.includes('Chat cha')&&one('.agentStream .historyPhoto')))return 'agent history';
@@ -140,6 +156,7 @@ one('.send').click();
 if(!await until(()=>one('.send')?.title==='Gửi'&&one('.send').disabled))return 'goal';
 one('.models').click();
 if(!await until(()=>one('.modelRow button')))return 'catalog';
+if(getComputedStyle(one('.modelPicker')).borderTopWidth!=='0px')return 'model frame';
 one('.modelRow button').click();
 if(!await until(()=>one('.models')?.textContent.includes('Medium')))return 'configure';
 one('.addImage').click();
@@ -157,31 +174,55 @@ one('nav button:last-child').click();
 if(!await until(()=>one('.filename')))return 'draft restore';
 one('.remove').click();
 if(!await until(()=>!one('.attachment')))return 'remove file';
-const mac=/Mac/.test(navigator.platform);
-one('textarea').dispatchEvent(new KeyboardEvent('keydown',{ctrlKey:!mac,metaKey:mac,key:'v',code:'KeyV',bubbles:true,cancelable:true}));
+const pasteBox=one('.composer > textarea');pasteBox.focus();
+const pasteEvent=files=>{
+ const e=new Event('paste',{bubbles:true,cancelable:true});
+ Object.defineProperty(e,'clipboardData',{value:{files,types:['Files']}});
+ pasteBox.dispatchEvent(e);
+};
+const canvas=document.createElement('canvas');canvas.width=8;canvas.height=8;
+const png=await new Promise(r=>canvas.toBlob(r,'image/png'));
+pasteEvent([new File([png],'image.png',{type:'image/png'})]);
+if(!await until(()=>one('.attachment .thumb')&&!one('.remove').disabled))return 'paste image without key';
+if(document.activeElement!==pasteBox)return 'paste lost focus';
+one('.remove').click();
+if(!await until(()=>!one('.attachment')))return 'paste cleanup';
+pasteEvent([]);
 if(!await until(()=>document.querySelectorAll('.attachment').length===2&&!one('.send').disabled))return 'paste files';
 const chip=one('.remove').getBoundingClientRect(),tray=one('.attachments').getBoundingClientRect();
 if(chip.top<tray.top||chip.right>tray.right)return 'clipped remove';
 async function enter(text){
  const box=one('textarea');box.value=text;box.dispatchEvent(new Event("input",{bubbles:true}));
  await new Promise(r=>setTimeout(r,120));if(!await until(()=>!one('.send').disabled&&one('.send').title==='Gửi'))return false;
+ if(text==='Xin chào'){
+  const key=opts=>box.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...opts}));
+  return key({shiftKey:true})&&key({isComposing:true})&&!key({repeat:true})&&!key({});
+ }
  one('.send').click();one('.send').click();return true
 }
 if(!await enter('Xin chào')||!await until(()=>one('.send')?.title==='Dừng'))return 'send';
+if(!one('.optimistic')?.textContent.includes('Xin chào'))return 'outgoing lost before history';
 one('.send').click();
 if(!await until(()=>one('.send')?.title==='Gửi'&&one('.send').disabled))return 'stop';
-if(!await enter('/compact')||!await until(()=>one('textarea').value===''))return 'compact';
-if(!await enter('lost')||!await until(()=>one('.warning')&&one('.send').disabled&&one('textarea').value==='lost'))return 'lost';
+if(!await enter('/compact')||!await until(()=>one('textarea').value===''&&one('.send').disabled&&!one('.models').disabled))return 'compact';
+if(!await enter('lost')||!await until(()=>one('.warning')&&one('.send').disabled&&one('textarea').value==='lost'))return 'lost '+JSON.stringify([one('textarea').value,one('.send').title,!!one('.warning'),one('.send').disabled]);
 if(!one('.overview')?.textContent.includes('62.5%'))return 'missing quota overview';
 for(const tab of document.querySelectorAll('.destinations button')){
- tab.click();
+ const x=one('aside').getBoundingClientRect().x;tab.click();
  if(!await until(()=>one('.visiblePage .accountPage h1')?.textContent===(tab.textContent.trim()==='Phiên'?'Các phiên':tab.textContent.trim())))return 'page '+tab.textContent+' '+one('.visiblePage .accountPage h1')?.textContent;
+ if(document.documentElement.scrollHeight>innerHeight||Math.abs(one('aside').getBoundingClientRect().x-x)>1)return 'route overflow';
  if(tab.textContent.trim()==='Tài khoản'){
   const panel=()=>one('.visiblePage .disclosure'),toggle=()=>one('.visiblePage .facetButton').click();
   if(!await until(()=>document.querySelectorAll('.visiblePage .accountWorkspace').length===41))return 'account preload';
   toggle();
   if(!await until(()=>panel()?.dataset.open==='true'&&!panel().inert&&panel().querySelector('select[aria-label="Workspace"]')?.options.length>=41))return 'filter open';
   if(!one('.visiblePage .accountWorkspace').textContent.includes('Workshop 0'))return 'workspace label';
+  const workspace=panel().querySelector('select[aria-label="Workspace"]');
+  workspace.value=Array.from(workspace.options).find(o=>o.text==='Workshop 1').value;
+  workspace.dispatchEvent(new Event('change',{bubbles:true}));
+  if(!await until(()=>one('.visiblePage .facetButton').textContent.trim()==='Bộ lọc (1)'&&document.querySelectorAll('.visiblePage .accountWorkspace').length===1))return 'workspace filter';
+  panel().querySelector('.facetPanel button').click();
+  if(!await until(()=>one('.visiblePage .facetButton').textContent.trim()==='Bộ lọc'&&document.querySelectorAll('.visiblePage .accountWorkspace').length===41))return 'clear facets';
   toggle();if(!await until(()=>panel()?.dataset.open==='false'&&panel().inert))return 'filter close';
  }
  if(tab.textContent.trim()==='Phiên'){
@@ -203,6 +244,14 @@ if(!await until(()=>toggle.getAttribute('aria-pressed')==='true'))return 'monito
 if(one('.mini')||one('textarea')?.value!=='lost'||beforeSize!==[innerWidth,innerHeight].join())return 'monitor changed main';
 if(!await until(()=>document.body.dataset.qaMonitor==='open'))return 'monitor native open';
 if(!await until(()=>document.body.dataset.qaMonitor==='tested'))return 'monitor content not ready';
+if(!await until(()=>one('.monitorInput')?.getAttribute('aria-checked')==='true'))return 'monitor mouse default';
+one('.monitorInput').click();
+if(!await until(()=>one('.monitorInput')?.getAttribute('aria-checked')==='false'))return 'monitor mouse off';
+await new Promise(r=>setTimeout(r,330));
+one('.monitorInput').click();
+if(!await until(()=>one('.monitorInput')?.getAttribute('aria-checked')==='true'))return 'monitor mouse on';
+await new Promise(r=>setTimeout(r,300));
+if(toggle.nextElementSibling!==one('.monitorInput'))return 'monitor toggle placement';
 toggle.click();
 if(!await until(()=>document.body.dataset.qaMonitor==='closed'))return 'monitor still open';
 toggle.click();

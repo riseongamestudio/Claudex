@@ -236,6 +236,7 @@ pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
         _ => ("tool", name.replace('_', " "), String::new()),
     };
     Some(Msg {
+        blocks:vec![],
         images: 0,
         filenames: Vec::new(),
         pos,

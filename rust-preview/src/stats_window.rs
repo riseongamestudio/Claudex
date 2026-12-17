@@ -1,20 +1,85 @@
 use crate::{history::{Chat,Res},monitor::{self,Stats},viewprefs};
 use dioxus::{desktop,prelude::*};
 use tokio::sync::watch;
-type Frame=(Stats,Res<Vec<Chat>>,&'static str);
+type Frame=(Stats,Res<Vec<Chat>>,&'static str,bool);
 #[derive(Clone)]
 struct Feed{ updates:watch::Receiver<Frame>,closed:watch::Sender<bool>,smoke:bool,second:bool,ready:watch::Sender<bool> }
 
+// Mirror the CSS header, quota band and four complete chat rows in logical pixels.
+fn minimum(input:bool)->desktop::LogicalSize<f64>{
+    desktop::LogicalSize::new(342.,8.+if input{31.}else{0.}+6.+55.+2.+4.*26.+4.)
+}
 fn panel(feed:Feed)->Element{
-    let (first,list,mode)=feed.updates.borrow().clone();
+    let (first,list,mode,input)=feed.updates.borrow().clone();
     let mut stats=use_signal(||first);
     let mut chats=use_signal(||list);
     let mut theme=use_signal(||mode);
     let open=use_signal(||true);
+    let mut interactive=use_signal(||input);
+    let mut initialized=use_signal(||false);
+    let mut last_input=use_signal(||input);
+    let mut resize_seq=use_signal(||0u64);
+    let mut content_height=use_signal(||None::<u32>);
+    use_effect(move||{
+        if !initialized(){return}
+        let enabled=interactive();
+        let ctx=desktop::window();
+        let previous=*last_input.peek();
+        let size=ctx.window.inner_size();
+        let header=(31.*ctx.window.scale_factor()).round() as u32;
+        if previous!=enabled{
+            last_input.set(enabled);
+            let base=content_height.peek().unwrap_or_else(||size.height.saturating_sub(if previous{header}else{0}));
+            content_height.set(Some(base));
+            let target=base+if enabled{header}else{0};
+            let seq=*resize_seq.peek()+1;resize_seq.set(seq);
+            ctx.window.set_min_inner_size(Some(minimum(false)));
+            let w=ctx.clone();
+            spawn(async move{
+                let start=std::time::Instant::now();
+                loop{
+                    if *resize_seq.peek()!=seq{return}
+                    let t=(start.elapsed().as_secs_f64()/0.22).min(1.);
+                    let height=(target as f64+(size.height as f64-target as f64)*(1.-t).powi(3)).round() as u32;
+                    w.window.set_inner_size(desktop::tao::dpi::PhysicalSize::new(size.width,height));
+                    if t>=1.{break}
+                    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+                }
+                w.window.set_min_inner_size(Some(minimum(enabled)));
+                content_height.set(None);
+            });
+        }else{ctx.window.set_min_inner_size(Some(minimum(enabled)));}
+        #[cfg(target_os="macos")]
+        {use desktop::tao::platform::macos::WindowExtMacOS;ctx.window.set_has_shadow(false);}
+        #[cfg(not(windows))]
+        let _=ctx.window.set_ignore_cursor_events(!enabled);
+        #[cfg(windows)]
+        {
+            use desktop::tao::platform::windows::WindowExtWindows;
+            use windows::Win32::{Foundation::HWND,Graphics::Dwm::*,UI::WindowsAndMessaging::*};
+            ctx.window.set_undecorated_shadow(false);
+            let hwnd=HWND(ctx.window.hwnd() as _);
+            unsafe{
+                let prev=GetWindowLongW(hwnd,GWL_EXSTYLE) as u32;
+                let mask=WS_EX_LAYERED.0|WS_EX_TRANSPARENT.0|WS_EX_NOACTIVATE.0;
+                let next=if enabled{(prev & !mask)|if feed.smoke{WS_EX_NOACTIVATE.0}else{0}}else{prev|mask};
+                SetWindowLongW(hwnd,GWL_EXSTYLE,((next & !WS_EX_APPWINDOW.0)|WS_EX_TOOLWINDOW.0) as i32);
+                if !enabled{let _=SetLayeredWindowAttributes(hwnd,Default::default(),255,LWA_ALPHA);}
+                let _=SetWindowPos(hwnd,None,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
+                let border=if enabled{0xffffffffu32}else{0xfffffffeu32};
+                let _=DwmSetWindowAttribute(hwnd,DWMWA_BORDER_COLOR,&border as *const _ as _,4);
+                let policy=DWMNCRP_DISABLED;
+                let _=DwmSetWindowAttribute(hwnd,DWMWA_NCRENDERING_POLICY,&policy as *const _ as _,4);
+                let corner=DWMWCP_ROUND;
+                let _=DwmSetWindowAttribute(hwnd,DWMWA_WINDOW_CORNER_PREFERENCE,&corner as *const _ as _,4);
+            }
+        }
+    });
     // Desktop applies the FIRST window's startup visibility to every new WebView.
     // Restore the child only after its own first DOM mount, including tray starts.
     let smoke=feed.smoke;
     let mounted=move |_| {
+        initialized.set(true);
         let ctx=desktop::window();
         #[cfg(windows)]
         {
@@ -38,7 +103,8 @@ fn panel(feed:Feed)->Element{
         let mut rx=feed.updates.clone();
         async move{
             while rx.changed().await.is_ok(){
-                let (s,c,t)=rx.borrow_and_update().clone();
+                let (s,c,t,input)=rx.borrow_and_update().clone();
+                if *interactive.peek()!=input{interactive.set(input)}
                 stats.set(s);chats.set(c);theme.set(t);
             }
             desktop::window().close();
@@ -57,10 +123,10 @@ fn panel(feed:Feed)->Element{
             let _=ready.send(true);
         }
     }});
-    rsx!{style{"{crate::CSS}"} main{onmounted:mounted,"data-mode":theme(),"data-mini":"yes",monitor::Panel{expanded:open,stats,chats}}}
+    rsx!{style{"{crate::CSS}"} main{onmounted:mounted,"data-mode":theme(),"data-mini":"yes",monitor::Panel{interactive,expanded:open,stats,chats}}}
 }
 
-pub fn use_monitor(stats:Signal<Stats>,chats:Signal<Res<Vec<Chat>>>,theme:Signal<&'static str>)->Signal<bool>{
+pub fn use_monitor(stats:Signal<Stats>,chats:Signal<Res<Vec<Chat>>>,theme:Signal<&'static str>,input:Signal<bool>)->Signal<bool>{
     let mut enabled=use_signal(||viewprefs::get("monitor",0)==1);
     let mut pipe=use_signal(||None::<watch::Sender<Frame>>);
     let mut generation=use_signal(||0u64);
@@ -74,15 +140,15 @@ pub fn use_monitor(stats:Signal<Stats>,chats:Signal<Res<Vec<Chat>>>,theme:Signal
         let window=desktop::WindowBuilder::new().with_title("Stats Monitor")
             .with_visible(false).with_focused(false).with_focusable(!smoke)
             .with_decorations(false).with_transparent(true).with_always_on_top(true)
-            .with_min_inner_size(desktop::LogicalSize::new(342.,202.))
-            .with_inner_size(desktop::LogicalSize::new(342.,224.));
+            .with_min_inner_size(minimum(*input.peek()))
+            .with_inner_size(minimum(*input.peek()));
         #[cfg(windows)]
         let window={
             use desktop::tao::platform::windows::WindowBuilderExtWindows;
             window.with_no_redirection_bitmap(true).with_skip_taskbar(true)
         };
         let config=desktop::Config::new().with_window(window).with_menu(None).with_background_color((0,0,0,0));
-        let (tx,updates)=watch::channel((stats.peek().clone(),chats.peek().clone(),*theme.peek()));
+        let (tx,updates)=watch::channel((stats.peek().clone(),chats.peek().clone(),*theme.peek(),*input.peek()));
         let (closed,mut done)=watch::channel(false);
         pipe.set(Some(tx));
         let second=smoke&&seq>2;
@@ -101,7 +167,7 @@ pub fn use_monitor(stats:Signal<Stats>,chats:Signal<Res<Vec<Chat>>>,theme:Signal
         });
     });
     use_effect(move||{
-        if let Some(tx)=pipe.read().as_ref(){let _=tx.send_replace((stats(),chats(),theme()));}
+        if let Some(tx)=pipe.read().as_ref(){let _=tx.send_replace((stats(),chats(),theme(),input()));}
     });
     enabled
 }

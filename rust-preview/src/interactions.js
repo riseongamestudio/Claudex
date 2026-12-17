@@ -119,7 +119,7 @@ window.cockdexImageViewer = function(v) {
   const route=pane?.dataset.route;
   if(!pane || (pane===currentPane && route===currentRoute))return;
   currentPane=pane;currentRoute=route;
-  if(!reduce.matches && !pane.classList.contains('chatPane')) pane.animate([{opacity:.35,transform:'translateY(7px)'},{opacity:1,transform:'none'}],
+  if(!reduce.matches && !pane.classList.contains('chatPane')) pane.animate([{opacity:.45},{opacity:1}],
    {duration:190,easing:'cubic-bezier(.2,.75,.3,1)'});
  };
  const reduce=matchMedia('(prefers-reduced-motion: reduce)');
@@ -209,3 +209,104 @@ window.cockdexImageViewer = function(v) {
   }else if(e.key==='Home')save(0);
  };
 })();
+
+// Use the same dispatcher as the button, without treating an empty Enter as Stop.
+document.addEventListener('keydown',e=>{
+ if(e.key!=='Enter'||e.shiftKey||e.isComposing||e.keyCode===229||e.defaultPrevented||
+    !e.target.matches?.('.composer > textarea'))return;
+ e.preventDefault();
+ const composer=e.target.parentElement, send=composer.querySelector('.actions .send');
+ if(!e.repeat && send?.dataset.draft==='true' && !send.disabled &&
+    (e.target.value.trim()||composer.querySelector('.attachment')))send.click();
+},true);
+
+// Sample the current interpolated height before changing the panel. Measure the
+// new natural height in the same microtask as the DOM commit, before paint.
+document.addEventListener('click',e=>{
+ const tab=e.target.closest?.('.prefTabs [role=tab]');
+ if(!tab||tab.getAttribute('aria-selected')==='true')return;
+ const dialog=tab.closest('.prefDialog'), from=dialog.getBoundingClientRect().height;
+ const observer=new MutationObserver(()=>{
+  if(tab.getAttribute('aria-selected')!=='true')return;
+  observer.disconnect();clearTimeout(deadline);
+  dialog._resizeTabs?.cancel();
+  dialog.querySelector('.prefScroll').scrollTop=0;
+  const to=dialog.getBoundingClientRect().height;
+  if(Math.abs(from-to)>1&&!matchMedia('(prefers-reduced-motion: reduce)').matches)
+   dialog._resizeTabs=dialog.animate([{height:from+'px'},{height:to+'px'}],{duration:220,easing:'cubic-bezier(.2,.75,.3,1)'});
+ });
+ observer.observe(tab,{attributes:true,attributeFilter:['aria-selected']});
+ const deadline=setTimeout(()=>observer.disconnect(),1500);
+},true);
+
+// Win+V can restore the old system clipboard before a native reader runs.
+// Snapshot the image from the paste event while it still belongs to this chat.
+// Some Windows clipboard owners only expose registered PNG + CF_BITMAP.
+ // WebView2 may publish no File, or suppress the paste event entirely.
+const pasteWait=new WeakMap();
+document.addEventListener('keydown',e=>{
+ const box=e.target;
+ if(!(e.ctrlKey||e.metaKey)||e.altKey||e.key.toLowerCase()!=='v'||e.repeat||!box.matches?.('.composer > textarea')||box.readOnly)return;
+ clearTimeout(pasteWait.get(box));
+ pasteWait.set(box,setTimeout(()=>{
+  if(box.isConnected&&document.activeElement===box)box.parentElement.querySelector('.pasteFiles')?.click();
+ },170));
+},true);
+document.addEventListener('input',e=>{if(e.inputType==='insertFromPaste')clearTimeout(pasteWait.get(e.target))},true);
+document.addEventListener('paste',e=>{
+ const box=e.target, clipboard=e.clipboardData;
+ if(!box.matches?.('.composer > textarea')||!clipboard||box.readOnly)return;
+ clearTimeout(pasteWait.get(box));
+ const files=Array.from(clipboard.files||[]);
+ if(!files.length)for(const item of clipboard.items||[]){const f=item.kind==='file'&&item.getAsFile();if(f)files.push(f)}
+ if(!files.length&&Array.from(clipboard.types||[]).some(t=>t.startsWith('text/')))return;
+ e.preventDefault();
+ const composer=box.parentElement, paste=composer.querySelector('.pasteFiles');
+ if(!paste||paste.disabled)return;
+ if(files.length!==1||!files[0].type.startsWith('image/')){paste.click();return}
+ const reader=new FileReader(), field=composer.querySelector('.pasteImage');
+ composer.dataset.pasting='true';
+ reader.onloadend=()=>{
+  delete composer.dataset.pasting;
+  if(!field.isConnected)return;
+  if(!reader.result){paste.click();return}field.value=reader.result;
+  field.dispatchEvent(new Event('input',{bubbles:true}));
+  field.value='';
+ };
+ reader.readAsDataURL(files[0]);
+},true);
+document.addEventListener('click',e=>{
+ if(e.target.closest?.('.composer[data-pasting] .send')){e.preventDefault();e.stopImmediatePropagation()}
+},true);
+
+for(const type of ['dragover','dragleave','drop'])document.addEventListener(type,e=>{
+ const pane=document.querySelector('.chatPane');
+ if(!pane)return;
+ if(type==='dragover'&&pane.contains(e.target)&&pane.querySelector('.composer')){
+  e.preventDefault();pane.classList.add('dragging');
+  clearTimeout(pane._leave);pane._leave=setTimeout(()=>pane.classList.remove('dragging'),220);
+ }else if(type==='drop'||!pane.contains(e.relatedTarget))pane.classList.remove('dragging');
+},true);
+
+document.addEventListener('click',e=>{
+ const tile=e.target.closest?.('button.videoPreview');if(!tile)return;
+ const src=tile.querySelector('video')?.src;
+ if(!src){tile.dataset.openWhenReady='1';return}
+ delete tile.dataset.openWhenReady;
+ const modal=document.createElement('dialog');modal.className='clipDialog';
+ const player=document.createElement('video');player.src=src;player.controls=true;player.playsInline=true;player.autoplay=true;
+ const bar=document.createElement('div');bar.className='videoHeading';
+ const label=document.createElement('span');label.textContent=tile.title;
+ const make=(text,title,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.title=title;b.setAttribute('aria-label',title);b.onclick=fn;return b};
+ const close=()=>{if(modal.dataset.closing)return;modal.dataset.closing='1';player.pause();modal.animate([{opacity:1},{opacity:0}],{duration:145}).finished.then(()=>modal.close())};
+ const speed=make('1×','Tốc độ phát',()=>{const rates=[.5,1,1.25,1.5,2];player.playbackRate=rates[(rates.indexOf(player.playbackRate)+1)%rates.length]});
+ player.onratechange=()=>speed.textContent=player.playbackRate+'×';
+ bar.append(label,make('−10s','Lùi 10 giây',()=>player.currentTime=Math.max(0,player.currentTime-10)),make('+10s','Tiến 10 giây',()=>player.currentTime+=10),speed,make('×','Đóng video',close));
+ modal.oncancel=e=>{e.preventDefault();close()};modal.onclick=e=>{if(e.target===modal)close()};
+ modal.onclose=()=>{player.pause();player.removeAttribute('src');player.load();modal.remove()};
+ modal.append(player,bar);document.querySelector('main').append(modal);modal.showModal();
+ modal.animate([{opacity:0},{opacity:1}],{duration:170});player.play().catch(()=>{});
+},true);
+document.addEventListener('loadeddata',e=>{
+ const tile=e.target.closest?.('.videoPreview');if(tile?.dataset.openWhenReady)tile.click();
+},true);

@@ -111,7 +111,7 @@
 .accountCardTop .accountWorkspace{font-size:12px;letter-spacing:0;text-transform:none;color:var(--sub);overflow-wrap:anywhere;user-select:text}
 .facetButton,.facetPanel button{display:flex;align-items:center;gap:7px;background:var(--rail);padding:9px 12px;border:1px solid var(--edge);border-radius:10px}
 .facetButton svg{width:16px;height:16px}
-.facetButton:is(:hover,[aria-expanded=true]),.facetPanel button:hover,.facetButton b{background:var(--wash);color:var(--accent)}
+.facetButton:is(:hover,[aria-expanded=true]),.facetPanel button:hover{background:var(--wash);color:var(--accent)}
 .facetPanel{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px;padding:12px;background:var(--rail);border-radius:14px;margin-bottom:12px;align-items:end}
 .facetPanel label{display:grid;gap:4px;min-width:0;font-size:12px;color:var(--sub)}
 .facetPanel select{width:100%;min-width:0;height:36px;border:1px solid var(--edge);border-radius:9px;padding:0 10px;background:var(--paper);color:var(--fg);text-overflow:ellipsis;font:inherit}

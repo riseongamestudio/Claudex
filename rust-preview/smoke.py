@@ -34,6 +34,11 @@ with tempfile.TemporaryDirectory() as tmp:
                    (uid, f'Chat {n}', '', str(path), 10-n, int(n==3), source, 'Codex Desktop', None, 'user', 0))
         with path.open('w', encoding='utf8') as out:
             for i in range(80 if n==0 else 1):
+                if n==0 and i==77:
+                    print(json.dumps(dict(type='response_item',timestamp='2026-12-15T00:00:00Z',payload=dict(
+                        type='agent_message',author='/root/fixture_agent',recipient='/root',
+                        content=[dict(type='input_text',text='Agent report')]))),file=out)
+                    continue
                 if n==0 and i==78:
                     print(json.dumps(dict(type='response_item',timestamp='2026-12-15T00:00:00Z',payload=dict(
                         type='message',role='assistant',id='msg_cockpit_switch_'+'a'*32,
@@ -75,6 +80,8 @@ with tempfile.TemporaryDirectory() as tmp:
         event(dict(type='custom_tool_call',name='apply_patch',call_id='child-patch',input='*** Update File: child.rs\n-oldChild\n+newChild'))
         event(dict(type='message',role='user',content=[dict(type='input_image',image_url='data:image/png;base64,'+base64.b64encode(picture).decode())]))
     db.execute("INSERT INTO threads VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",(child,'','',''+str(file),10,0,'agent','Codex Desktop',None,'subagent',0,'Ada'))
+    db.execute("ALTER TABLE threads ADD COLUMN agent_path TEXT")
+    db.execute("UPDATE threads SET agent_path='/root/fixture_agent' WHERE id=?",(child,))
     db.execute("INSERT INTO thread_spawn_edges VALUES(?,?,?)",(parent,child,'open'))
     for path,sql,args in [('sqlite/codex-dev.db','CREATE TABLE automations(name,status,next_run_at,target_thread_id)',('Daily','ACTIVE',1797409729000,parent)),('goals_1.sqlite','CREATE TABLE thread_goals(objective,status,updated_at_ms,tokens_used,token_budget,thread_id)',('Goal fixture','active',1797409729000,352,None,parent)),('logs.sqlite','CREATE TABLE request_display_summaries(client_thread_id,timestamp,data_json)',(parent,1797409729000,json.dumps(dict(model='Fixture model',httpStatus=504,success=False,errorCategory='time_out'))))]:
         (root/path).parent.mkdir(exist_ok=True)

@@ -145,7 +145,10 @@ pub fn change_token() -> Option<String> {
         return None;
     }
     let mut hash = DefaultHasher::new();
-    source_stamps(&std::env::home_dir()?).hash(&mut hash);
+    let home=std::env::home_dir()?;
+    source_stamps(&home).hash(&mut hash);
+    static REVISIONS:std::sync::OnceLock<std::sync::Mutex<monitor::QuotaRevision>>=std::sync::OnceLock::new();
+    REVISIONS.get_or_init(Default::default).lock().ok()?.read(&home).hash(&mut hash);
     Some(format!("{:016x}", hash.finish()))
 }
 
@@ -351,7 +354,8 @@ fn snippets(path:&std::path::Path) -> Vec<(String,String)> {
         for line in buf[first..].rsplit(|b|*b==b'\n') {
             if ![b"\"message\"".as_slice(),b"agent_message",b"send_message_to_thread"].iter().any(|k|memchr::memmem::find(line,k).is_some()){continue}
             let Some(m)=history::extract(line,0) else{continue};
-            if m.tool.is_some()||m.who==history::SWITCH_NOTICE{continue}
+            let next=from+(line.as_ptr() as usize-buf.as_ptr() as usize+line.len()+1) as u64;
+            if m.tool.is_some()||m.who==history::SWITCH_NOTICE||history::compaction_follows(path,next,line,&m){continue}
             let text=crate::markup::visible_text(&m.text.chars().take(700).collect::<String>());
             let mut body=text.split_whitespace().collect::<Vec<_>>().join(" ");
             if body.is_empty() {if m.images>0 {body="Ảnh đính kèm".into()}else{continue}}
@@ -541,8 +545,9 @@ pub fn use_dashboard(){
     use_future(move||async move{
         let mut last=None;
         let mut due=0;
+        let mut revisions=monitor::QuotaRevision::default();
         loop{
-            let stamp=std::env::home_dir().map(|h|source_stamps(&h));
+            let stamp=dashboard_home().ok().map(|h|(source_stamps(&h),revisions.read(&h)));
             let now=chrono::Utc::now().timestamp();
             if stamp!=last || now>=due {
                 last=stamp;
@@ -694,7 +699,7 @@ pub fn AccountsPage(
                     label { class:"accountSearch", Icon{name:"find"} input { aria_label:"Lọc nội dung", placeholder:match page(){AccountView::Accounts=>"Tìm tài khoản hoặc yêu cầu…",AccountView::Sessions=>"Tìm phiên, agent hoặc CLI…",AccountView::Statistics=>"Tìm model hoặc yêu cầu…"}, value:filter(), oninput:move|e|filter.set(e.value()) } }
                     if page()==AccountView::Accounts && selected().is_none() {
                         select { aria_label:"Bố cục tài khoản", value:"{layout}", onchange:move|e|layout.set(e.value().parse().unwrap_or(0)), option{value:"0","Thẻ"} option{value:"1","Danh sách"} option{value:"2","Bảng"} }
-                        button{class:"facetButton",aria_expanded:filters(),onclick:move|_|filters.toggle(),Icon{name:"filter"} "Bộ lọc" if facets().iter().any(|v|*v!=0){b{{facets().iter().filter(|v|**v!=0).count().to_string()}}}}
+                        button{class:"facetButton",aria_expanded:filters(),onclick:move|_|filters.toggle(),Icon{name:"filter"} {let count=facets().iter().filter(|v|**v!=0).count();if count==0{"Bộ lọc".to_owned()}else{format!("Bộ lọc ({count})")}}}
                         select { aria_label:"Sắp xếp tài khoản", value:"{sort}", onchange:move|e|{let col=e.value().parse().unwrap_or(0);sort.set(col);reverse.set(matches!(col,1|2|5))},
                             for (i,label) in ["Thứ tự Cockpit","Còn lại 5h","Còn lại tuần","Đặt lại 5h","Đặt lại tuần","Token/s","Tên tài khoản"].iter().enumerate(){option{value:"{i}","{label}"}}
                         }
@@ -768,7 +773,7 @@ pub fn AccountsPage(
                                         for s in data.sessions.iter().take(shown()){
                                             DesktopSessionCard{
                                                 key:"{s.id}",
-                                                session:s.clone(),
+                                                session:s.clone(),since:stats.read().active_since.get(&s.id).copied().unwrap_or_default(),
                                                 pending:stats.read().pending_ids.contains(&s.id),
                                                 compact:sessions_view()!=0,
                                                 onopen:onchat
@@ -818,6 +823,7 @@ fn Metric(label: String, value: String, detail: String) -> Element {
 pub(crate) fn SessionCardBody(
     chat: history::Chat,
     #[props(default)] running:bool,
+    #[props(default)] since:i64,
     #[props(default)] pending:bool,
     #[props(default)] chats: Vec<history::Chat>,
     #[props(default)] revision: i64,
@@ -930,7 +936,7 @@ pub(crate) fn SessionCardBody(
     rsx! {
         div{class:"cardViewport",
         div{class:"sessionChat",id:id.clone(),onmounted:observe,onscroll:scroll,
-            if pending||running{crate::ui::ResponseStatus{pending}}
+            if pending||running{crate::ui::ResponseStatus{pending,since}}
             for group in crate::ui::groups(rows(),false).into_iter().rev(){
                 crate::ui::ChatGroup{key:"{group[0].pos}",rows:group,path:chat.path.clone(),chats:chats.clone(),onopen}
             }
@@ -948,7 +954,7 @@ pub(crate) fn SessionCardBody(
 }
 
 #[component]
-fn DesktopSessionCard(session:Session,pending:bool,compact:bool,onopen:EventHandler<String>) -> Element {
+fn DesktopSessionCard(session:Session,since:i64,pending:bool,compact:bool,onopen:EventHandler<String>) -> Element {
     let status=if pending{"Cần phản hồi"}else if session.running{"Đang chạy"}else{"Đã dừng"};
     let chat=session.path.clone().map(|path|history::Chat{id:session.id.clone(),name:session.name.clone(),path,updated:session.updated});
     let open_id=session.id.clone();
@@ -957,11 +963,11 @@ fn DesktopSessionCard(session:Session,pending:bool,compact:bool,onopen:EventHand
             div{class:"desktopSessionHead",
                 span{class:"sessionKind","{session.kind}"}
                 button{class:"sessionOpen",onclick:move |_|onopen.call(open_id.clone()),strong{title:"{session.name} · {session.id}","{session.name}"}}
-                small{class:"sessionWhen",if pending{span{class:"pendingDot",title:"Cần phản hồi",aria_label:"Cần phản hồi"}}else if session.running{i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}} "{status} · " {crate::ui::timestamp(&date(session.updated))}}
+                small{class:"sessionWhen",if pending{span{class:"pendingDot",title:"Cần phản hồi",aria_label:"Cần phản hồi"}}else if session.running{crate::ui::Elapsed{since} i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}} "{status} · " {crate::ui::timestamp(&date(session.updated))}}
             }
             if !session.model.is_empty(){div{class:"sessionModel","{session.model}"}}
             if !compact{
-                if let Some(chat)=chat{SessionCardBody{chat,revision:session.updated,onopen,running:session.running,pending}}
+                if let Some(chat)=chat{SessionCardBody{chat,since,revision:session.updated,onopen,running:session.running,pending}}
                 else{div{class:"sessionChatEmpty","Không tìm thấy lịch sử của phiên này"}}
             }
         }
