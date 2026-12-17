@@ -12,6 +12,14 @@ const until=async f=>{
     const poll=setInterval(check,80),limit=setTimeout(()=>done(false),12000);
   });
 };
+if(window.reopenOnly){
+ if(!await until(()=>one('.composer > textarea')?.value==='Offline note'&&one('.attachment .thumb img')?.naturalWidth>0&&one('.filename')?.textContent.includes('Ghi chú')))return 'persisted text/image/file missing '+JSON.stringify([one('.composer > textarea')?.value,one('.attachment .thumb img')?.naturalWidth,one('.filename')?.textContent,one('.quoteTray')?.textContent]);
+ if(document.querySelectorAll('.quoteItem').length!==2||one('.quoteEdit').textContent!=='Edited quote')return 'quote restore';
+ one('.quoteItem button:last-child').click();if(document.querySelectorAll('.quoteItem').length!==1)return 'quote remove';
+ one('nav button:last-child').click();
+ if(!await until(()=>!one('.quoteItem')&&one('.composer > textarea')?.value==='lost'&&!one('.attachment')))return 'second draft isolation';
+ return 'pass';
+}
 const count=()=>document.querySelectorAll('.stream article,.stream .routingNotice').length;
 if(!await until(()=>count()===57))return "tail";
 if(document.querySelectorAll("nav button").length!==2)return "filter";
@@ -151,6 +159,12 @@ if(!await until(()=>one('.composer textarea')?.value===''))return 'draft isolati
 one('nav button:first-child').click();
 if(!await until(()=>document.activeElement===one('.composer textarea')&&one('.composer textarea')?.value==='Offline note'))return 'offline draft restore';
 one('nav button:last-child').click();
+if(!await until(()=>one('.question-title')?.textContent==='Fixture question'))return 'missing question';
+const answer=document.querySelectorAll('.question-option input')[1];
+answer.click();
+if(!await until(()=>answer.checked&&!one('.question-send').disabled))return 'question selection';
+one('.question-send').click();
+if(!await until(()=>!one('.native-question')))return 'question receipt '+one('.question-status')?.textContent;
 if(!await until(()=>one('.send')?.title==='Tiếp tục goal'))return 'ready';
 one('.send').click();
 if(!await until(()=>one('.send')?.title==='Gửi'&&one('.send').disabled))return 'goal';
@@ -200,8 +214,16 @@ async function enter(text){
  }
  one('.send').click();one('.send').click();return true
 }
+const excerpt=one('.stream article.mine > div');
+if(!excerpt)return 'quote target';
+for(let i=0;i<2;i++){
+ const r=document.createRange();r.setStart(excerpt.firstChild,0);r.setEnd(excerpt.firstChild,6+i);
+ const sel=getSelection();sel.removeAllRanges();sel.addRange(r);document.dispatchEvent(new Event('selectionchange'));
+ if(!one('.quoteAction.shown'))return 'reply action';
+ one('.quoteAction').click()
+}
 if(!await enter('Xin chào')||!await until(()=>one('.send')?.title==='Dừng'))return 'send';
-if(!one('.optimistic')?.textContent.includes('Xin chào'))return 'outgoing lost before history';
+if(document.querySelectorAll('.optimistic blockquote').length!==2||one('.quoteItem')||!one('.optimistic')?.textContent.includes('Xin chào'))return 'outgoing lost before history';
 one('.send').click();
 if(!await until(()=>one('.send')?.title==='Gửi'&&one('.send').disabled))return 'stop';
 if(!await enter('/compact')||!await until(()=>one('textarea').value===''&&one('.send').disabled&&!one('.models').disabled))return 'compact';
@@ -258,4 +280,17 @@ toggle.click();
 if(!await until(()=>document.body.dataset.qaMonitor==='selfclosed'))return 'monitor self-close';
 for(let i=0;i<300 && toggle.getAttribute('aria-pressed')==='true';i++)await new Promise(r=>setTimeout(r,60));
 if(toggle.getAttribute('aria-pressed')!=='false'||one('textarea')?.value!=='lost')return 'monitor close';
+if(window.saveForReopen){
+ one('nav button:first-child').click();
+ if(!await until(()=>one('.composer > textarea')?.value==='Offline note'))return 'initial draft';
+ const pick=async node=>{const r=document.createRange();r.selectNodeContents(node);const s=getSelection();s.removeAllRanges();s.addRange(r);document.dispatchEvent(new Event('selectionchange'));const b=one('.quoteAction.shown');if(!b)return false;b.click();return true};
+ const texts=[...document.querySelectorAll('.stream article .md,.stream article.mine > div')].filter(n=>n.textContent.trim()&&n.getBoundingClientRect().height);
+ if(texts.length<2||!await pick(texts[0])||!await pick(texts[1])||document.querySelectorAll('.quoteItem').length!==2)return 'select two quotes '+texts.length;
+ one('.quoteEdit').click();const editor=one('.quoteItem textarea');editor.value='Edited quote';editor.dispatchEvent(new Event('input',{bubbles:true}));editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+ if(one('.quoteEdit').textContent!=='Edited quote'||one('.composer > textarea').value!=='Offline note')return 'edit selected quote '+JSON.stringify([one('.quoteEdit').textContent,one('.composer > textarea').value]);
+ one('.addImage').click();
+ if(!await until(()=>one('.thumb img')?.naturalWidth>0&&!one('.addFile').disabled))return 'draft image';
+ one('.addFile').click();
+ if(!await until(()=>one('.filename')?.textContent.includes('Ghi chú')))return 'draft file';
+}
 return window.checkedVideo?'pass-video':'pass';

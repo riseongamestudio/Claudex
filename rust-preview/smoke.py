@@ -1,6 +1,8 @@
+import sys
 """Drive only the preview's own test window, using disposable data."""
 import json, os, sqlite3, subprocess, tempfile, uuid
 from pathlib import Path
+from contextlib import closing
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -47,6 +49,10 @@ with tempfile.TemporaryDirectory() as tmp:
                 value = 'second'+'x'*500 if n else ('Đường đến' if i==5 else f'Tin {i}')
                 print(json.dumps(dict(type='response_item', timestamp='2026-12-15T00:00:00Z',
                       payload=dict(type='message',role='user',content=[dict(type='input_text',text=value)]))), file=out)
+            if n==1:
+                print(json.dumps(dict(type='event_msg',timestamp='2026-12-15T00:00:01Z',
+                    payload=dict(type='item_completed',thread_id=uid,turn_id='qa-turn',
+                        item=dict(type='AgentMessage',id='qa-item',questions=[dict(title='Fixture question',options=['First','Second'])])))),file=out)
             if n==0:
                 print(json.dumps(dict(type="event_msg",timestamp="2026-12-15T00:00:00Z",
                     payload=dict(type="token_count",info=dict(model_context_window=200000,
@@ -97,13 +103,23 @@ with tempfile.TemporaryDirectory() as tmp:
     audit.execute("INSERT INTO alerts VALUES(100,?)",(json.dumps(dict(thread_id=parent,kind='tool_stall')),))
     audit.commit();audit.close()
     run=subprocess.run([str(Path(os.environ.get('COCKDEX_SMOKE_BINARY','target/release/cockdex-preview.exe')).resolve()), '--smoke'],
-                   env={**os.environ,'CODEX_HOME':tmp,'COCKDEX_TEST_HOME':tmp},creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),capture_output=True,timeout=60)
+                   env={**os.environ,'CODEX_HOME':tmp,'COCKDEX_TEST_HOME':tmp},creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),capture_output=True,timeout=120 if sys.platform=="darwin" else 60)
     print(run.stderr.decode(errors="replace")[-700:])
     run.check_returncode()
     audit=sqlite3.connect(root/'rust-preview/recovery.sqlite')
     assert audit.execute('SELECT state FROM operations').fetchall()==[('submitted',)]
     audit.close()
+    if os.environ.get("COCKDEX_QA_REOPEN"):
+        with closing(sqlite3.connect(root/'rust-preview/drafts.sqlite')) as saved:
+            data=[v[0] for v in saved.execute('SELECT text FROM drafts')]
+            assert any(t.startswith('# Quoted message') and 'Edited quote' in t and t.endswith('Offline note') for t in data), data
+        again=subprocess.run(run.args,env={**os.environ,'CODEX_HOME':tmp,'COCKDEX_TEST_HOME':tmp,'COCKDEX_REOPEN_ONLY':'1'},
+                             creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),capture_output=True,timeout=25)
+        print(again.stderr.decode(errors="replace")[-500:])
+        again.check_returncode()
     server.shutdown()
     server.server_close()
-    assert [i[1] for i in seen]==['goal_set','configure','/v1/message','/v1/interrupt','compact','/v1/message'], seen
+    with closing(sqlite3.connect(root/'rust-preview/questions.sqlite')) as ledger:
+        assert ledger.execute("SELECT state FROM question_answers").fetchall()==[('accepted',)]
+    assert [i[1] for i in seen]==['/v1/question/respond','goal_set' ,'configure','/v1/message','/v1/interrupt','compact','/v1/message'], seen
     print("PASS desktop", "WebView2" if os.name=="nt" else "WebKit")

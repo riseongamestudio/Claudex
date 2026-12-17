@@ -239,10 +239,10 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
    while((n=in.read(buf))>0)out.write(buf,0,n);
    String html=out.toString("UTF-8");
    // Trusted APK code only: the synthetic HTTPS origin cannot resolve a relative asset URL.
-   try(java.io.InputStream qr=getAssets().open("pairing-qr.js")){
+   for(String asset:new String[]{"quotes.js","pairing-qr.js"})try(java.io.InputStream qr=getAssets().open(asset)){
     java.io.ByteArrayOutputStream script=new java.io.ByteArrayOutputStream();while((n=qr.read(buf))>0)script.write(buf,0,n);
     String inline="<script>"+script.toString("UTF-8").replace("</script","<\\/script")+"</script>";
-    String tag="<script src=\"pairing-qr.js\"></script>";
+    String tag="<script src=\""+asset+"\"></script>";
     html=html.contains(tag)?html.replace(tag,inline):html+inline;
    }
    view.loadDataWithBaseURL("https://cockdex.invalid/",html,"text/html","UTF-8",null);

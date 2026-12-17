@@ -5,9 +5,17 @@ use dioxus::prelude::*;
 use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 
+fn split_quote(raw:&str)->(&str,&str){
+    const SEP:&str="\n\n## My request:\n";
+    if raw.starts_with("# Quoted message\n> ") && let Some(i)=raw.find(SEP){
+        return raw.split_at(i+SEP.len())
+    }
+    ("",raw)
+}
+
 fn replace_draft(id:&str,text:&str) {
     let values=serde_json::json!([id,text]);
-    let _=document::eval(&format!(r#"{{const [id,value]={values},box=document.querySelector('.chatPane .composer > textarea');if(box?.closest('section')?.dataset.route===id)box.value=value;}}"#));
+    let _=document::eval(&format!(r#"{{const [id,value]={values},box=document.querySelector('.chatPane .composer > textarea');if(box?.closest('section')?.dataset.route===id){{const restore=()=>{{if(box.isConnected)box.value=window.CockdexQuotes.restore(box.parentElement.querySelector('.quoteTray'),value)}};if(window.CockdexQuotes)restore();else window.addEventListener('quotes-ready',restore,{{once:true}});}}}}"#));
 }
 
 #[derive(Clone, PartialEq)]
@@ -23,7 +31,8 @@ pub struct Sending {
 impl Sending {
     pub fn matches(&self, row:&crate::history::Msg)->bool {
         row.pos>=self.start && row.who=="Bạn" && row.peer.is_none()
-            && row.text.trim().replace("\r\n","\n")==self.text.trim().replace("\r\n","\n")
+            && (row.text.trim().replace("\r\n","\n")==self.text.trim().replace("\r\n","\n")
+                || (!row.blocks.is_empty() && crate::history::display_reply(&self.text).as_ref()==Some(&row.blocks)))
             && (self.names.is_empty() || row.images>0 || !row.filenames.is_empty())
     }
 }
@@ -214,7 +223,7 @@ pub fn Composer(
     let waiting = pending.is_some();
     let locked = busy() || waiting;
     let controls_locked = locked || disconnected;
-    let input_id = id.clone();
+    let input_id = id.clone();let quote_id=id.clone();
     let button = if !empty {
         "send"
     } else if active {
@@ -373,11 +382,17 @@ pub fn Composer(
             busy.set(false);
         });
     }}
+    div{class:"quoteTray"}
+    input{r#type:"hidden",class:"quoteInput",oninput:move|e|{
+        let mut map=drafts.write();
+        let entry=map.entry(quote_id.clone()).or_default();
+        *entry=format!("{}{}",e.value(),split_quote(entry).1);
+    }}
     textarea{rows:2,onkeydown:move|e|{
       if e.key()==Key::Escape{context.set(false);menu.set(false);goal.set(false)}
 
 
-    },placeholder:"Nhắn cho Codex",onmounted:move|_|{if !initial.1.is_empty(){replace_draft(&initial.0,&initial.1)}},readonly:busy()&&sending.read().iter().any(|m|m.thread==input_id&&!m.accepted),oninput:move|e|{drafts.write().insert(input_id.clone(),e.value());notice.set(String::new());}}
+    },placeholder:"Nhắn cho Codex",onmounted:move|_|{if !initial.1.is_empty(){replace_draft(&initial.0,&initial.1)}},readonly:busy()&&sending.read().iter().any(|m|m.thread==input_id&&!m.accepted),oninput:move|e|{let mut map=drafts.write();let entry=map.entry(input_id.clone()).or_default();*entry=format!("{}{}",split_quote(entry).0,e.value());notice.set(String::new());}}
     div{class:"actions",
     button{class:"icon addImage",disabled:locked,title:"Chọn ảnh",aria_label:"Chọn ảnh",onclick:move|_|attach.call(Source::Images),Icon{name:"image"}}
     button{class:"icon addFile",disabled:locked,title:"Đính kèm tệp",aria_label:"Đính kèm tệp",onclick:move|_|attach.call(Source::Files),Icon{name:"file"}}

@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 use std::{collections::HashMap,rc::Rc};
 type Texts=HashMap<String,String>;
 fn load()->Option<(rusqlite::Connection,Texts,DraftFiles)>{
-    if crate::preferences::sandbox(){return None}
+    if crate::preferences::sandbox() && !(std::env::args_os().any(|a|a=="--smoke")
+        && crate::relay::base().ok()?.join("fixture-only").is_file()){return None}
     let root=crate::relay::base().ok()?.join("rust-preview");
     std::fs::create_dir_all(&root).ok()?;
     let db=rusqlite::Connection::open(root.join("drafts.sqlite")).ok()?;
@@ -25,12 +26,15 @@ fn load()->Option<(rusqlite::Connection,Texts,DraftFiles)>{
     Some((db,texts,files))
 }
 pub fn use_drafts()->(Signal<Texts>,Signal<DraftFiles>){
-    let state=use_hook(||Rc::new(load()));
-    let drafts=use_signal(||state.as_ref().as_ref().map(|s|s.1.clone()).unwrap_or_default());
-    let files=use_signal(||state.as_ref().as_ref().map(|s|s.2.clone()).unwrap_or_default());
+    // Move restored attachments into their signals. Retaining the original snapshot
+    // in a hook kept discarded clipboard images alive for the entire process.
+    let (state,drafts,files)=use_hook(||{
+        let (db,texts,media)=load().map(|(db,t,m)|(Some(Rc::new(db)),t,m)).unwrap_or_default();
+        (db,Signal::new(texts),Signal::new(media))
+    });
     let old=use_hook(||std::rc::Rc::new(std::cell::RefCell::new((drafts.peek().clone(),files.peek().clone()))));
     use_effect(move||{
-        let Some((db,_,_))=state.as_ref() else{return};
+        let Some(db)=state.as_ref() else{return};
         let mut prior=old.borrow_mut();
         let t=drafts.read();let f=files.read();
         if *t==prior.0 && *f==prior.1{return}

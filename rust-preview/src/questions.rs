@@ -82,7 +82,7 @@ fn question_schema(request: &Value) -> Res<Vec<Question>> {
             header: q["header"].as_str().unwrap_or("").into(),
             other: q["isOther"] == true || request["transport"] == "desktop-question",
             secret: q["isSecret"] == true,
-            multiple: q["multiSelect"] == true || q["allowMultiple"] == true,
+            multiple: request["transport"] != "desktop-question" && (q["multiSelect"] == true || q["allowMultiple"] == true),
             options,
         });
     }
@@ -243,7 +243,7 @@ pub fn mobile_read(id: &str) -> Res<Value> {
     let raw = read(id)?;
     let requests=raw["requests"].as_array().unwrap().iter().map(|request|{
         let questions=question_schema(request).unwrap_or_default().into_iter().map(|q|
-            json!({"id":q.id,"question":q.title,"options":q.options.into_iter().map(|o|o.0).collect::<Vec<_>>()})).collect::<Vec<_>>();
+            json!({"id":q.id,"question":q.title,"isSecret":q.secret,"isOther":q.other,"multiSelect":q.multiple,"options":q.options.into_iter().map(|o|o.0).collect::<Vec<_>>()})).collect::<Vec<_>>();
         json!({"signature":signature(request),"questions":questions,"can_answer":request["can_answer"],"delivery":request["delivery"]})
     }).collect::<Vec<_>>();
     Ok(json!({"epoch":raw["epoch"],"requests":requests}))
@@ -625,7 +625,7 @@ pub fn Questions(id: String) -> Element {
     use_future(move || async move {
         loop {
             let id = active();
-            if !crate::preferences::sandbox() {
+            if !crate::preferences::sandbox() || std::env::args_os().any(|a|a=="--smoke") {
                 let target = id.clone();
                 let next = tokio::task::spawn_blocking(move || read(&target))
                     .await
@@ -683,7 +683,7 @@ fn QuestionCard(request: Value) -> Element {
                 match reply{Err(e)=>result.set(e),Ok(reply)=>{busy.set(true);let request=submit_request.clone();spawn(async move{let id=request["thread_id"].as_str().unwrap_or("").to_string();let outcome=tokio::task::spawn_blocking(move||answer(&id,&request,&reply)).await;busy.set(false);result.set(match outcome{Ok(Ok(v))=>{finalized.set(true);if v["state"]=="accepted"{"Đã gửi; đang chờ Codex xác nhận.".into()}else{UNKNOWN.into()}},Ok(Err(e))=>{if e==UNKNOWN{finalized.set(true)}e},_=>{finalized.set(true);UNKNOWN.into()}});});}}
             },"Gửi câu trả lời"}}
         }
-        if !result().is_empty(){p{class:"question-status",role:"status","{result}"}}
+        if delivery.is_empty()&&!result().is_empty(){p{class:"question-status",role:"status","{result}"}}
         if request["can_answer"]!=true&&delivery.is_empty(){p{class:"question-status",role:"status","Câu hỏi hiện cần được xử lý trong Codex Desktop."}}
         if delivery=="accepted"{p{class:"question-status",role:"status","Đã gửi; đang chờ Codex xác nhận."}}
         if delivery=="uncertain"||delivery=="submitted"{p{class:"question-status",role:"status","{UNKNOWN}"}}

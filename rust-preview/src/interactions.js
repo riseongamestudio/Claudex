@@ -237,7 +237,7 @@ document.addEventListener('keydown',e=>{
  e.preventDefault();
  const composer=e.target.parentElement, send=composer.querySelector('.actions .send');
  if(!e.repeat && send?.dataset.draft==='true' && !send.disabled &&
-    (e.target.value.trim()||composer.querySelector('.attachment')))send.click();
+    (e.target.value.trim()||composer.querySelector('.attachment,.quoteItem')))send.click();
 },true);
 
 // Sample the current interpolated height before changing the panel. Measure the

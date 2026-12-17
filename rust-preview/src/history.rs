@@ -282,7 +282,7 @@ fn quoted_pairs(raw: &str, quote: &str, comment: &str, request: &str) -> Option<
     Some(blocks)
 }
 
-fn display_reply(text: &str) -> Option<Vec<(bool,String)>> {
+pub fn display_reply(text: &str) -> Option<Vec<(bool,String)>> {
     let s = text.trim();
     if let Some(header) = s.strip_prefix("# Response annotations:") {
         let (_, body) = header.split_once("<response-annotations>")?;
@@ -295,10 +295,13 @@ fn display_reply(text: &str) -> Option<Vec<(bool,String)>> {
                             "question", "answer", "");
     }
     if let Some(body) = s.strip_prefix("# Quoted message") {
-        let (quote, request) = body.split_once("## My request:")?;
-        let selected = quote.trim().lines().map(|s| s.strip_prefix('>').map(str::trim_start))
-            .collect::<Option<Vec<_>>>()?.join("\n");
-        let mut parts=vec![(true,selected)];
+        let (quote, request) = body.split_once("\n## My request:")?;
+        let mut parts=vec![];
+        for block in quote.trim().split("\n\n"){
+            let selected=block.lines().map(|l|l.strip_prefix('>').map(|v|v.strip_prefix(' ').unwrap_or(v)))
+                .collect::<Option<Vec<_>>>()?.join("\n");
+            parts.push((true,selected));
+        }
         if !request.trim().is_empty(){parts.push((false,request.trim().to_owned()));}
         return Some(parts);
     }

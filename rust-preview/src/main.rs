@@ -356,9 +356,23 @@ fn App() -> Element {
     use_future(move || async move {
         if std::env::args().any(|a| a == "--smoke") {
             tokio::time::sleep(Duration::from_millis(350)).await;
-            let result=document::eval(include_str!("smoke.js")).await;
+            let script=if std::env::var_os("COCKDEX_REOPEN_ONLY").is_some(){
+                format!("window.reopenOnly=true;{}",include_str!("smoke.js"))
+            }else if std::env::var_os("COCKDEX_QA_REOPEN").is_some(){
+                format!("window.saveForReopen=true;{}",include_str!("smoke.js"))
+            }else{include_str!("smoke.js").into()};
+            // Hidden WebKit throttles DOM timers when there is no native activity.
+            // Keep the isolated smoke window responsive without activating it.
+            #[cfg(target_os = "macos")]
+            spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let _=document::eval("return document.readyState").await;
+                }
+            });
+            let result=document::eval(&script).await;
             eprintln!("Smoke: {result:?}");
-            std::process::exit(if matches!(result,Ok(ref v) if v==if std::env::var_os("COCKDEX_QA_VIDEO").is_some(){"pass-video"}else{"pass"}) {
+            std::process::exit(if matches!(result,Ok(ref v) if v==if std::env::var_os("COCKDEX_QA_VIDEO").is_some() && std::env::var_os("COCKDEX_REOPEN_ONLY").is_none(){"pass-video"}else{"pass"}) {
                 0
             } else {
                 1
@@ -367,7 +381,7 @@ fn App() -> Element {
     });
     let monitor_stats = monitor::use_stats(demo || std::env::args().any(|a| a=="--smoke"));
     let mut landing = use_signal(|| accounts::AccountView::Accounts);
-    use_future(move || async move {let _=document::eval(include_str!("interactions.js")).await;});
+    use_future(move || async move {let _=document::eval(concat!(include_str!("../android/app/src/main/assets/quotes.js"),"\n",include_str!("interactions.js"))).await;});
     let mut chats = use_signal(move || {
         if demo {
             Ok(demo_list())
@@ -780,7 +794,7 @@ fn App() -> Element {
             article{class:"mine optimistic",key:"{item.op}",role:"status",
                 small{"Đang gửi"}
                 for name in item.names.iter(){span{class:"historyFile","{name}"}}
-                if !item.text.is_empty(){div{"{item.text}"}}
+                if let Some(parts)=history::display_reply(&item.text){div{class:"replyBody",for (quoted,value) in parts{if quoted{blockquote{"{value}"}}else{span{"{value}"}}}}}else if !item.text.is_empty(){div{"{item.text}"}}
             }
         }
     }

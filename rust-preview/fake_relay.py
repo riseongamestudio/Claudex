@@ -12,11 +12,35 @@ def launch(root, target, android=False):
         model = 'fixture'
         effort = 'high'
         def log_message(self,*args): pass
+        def do_GET(self):
+            assert self.path=='/v1/pending' and self.headers['Authorization']=='Bearer '+token
+            payload=json.dumps(dict(epoch=epoch,alive=True,pending=[],async_questions=True,supports_lossless_async_questions=True)).encode()
+            self.send_response(200)
+            self.send_header('Content-Length',str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
         def do_POST(self):
             assert self.headers['Authorization'] == 'Bearer '+token
             assert self.headers['X-Relay-CSRF'] == token
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             assert body['epoch'] == epoch
+            if self.path=='/v1/question/respond':
+                req=body['request']
+                assert req['thread_id']==target and req['turn_id']=='qa-turn'
+                key=json.dumps(['request_user_input_async','qa-item',0],separators=(',',':'))
+                assert body['response']==dict(answers={key:dict(answers=['Second'])})
+                assert not any(path==self.path for _,path in seen)
+                seen.append((key,self.path))
+                reply=[dict(questionItemId=key,question='Fixture question',answer='Second')]
+                text='<send_user_message_question_reply>\n'+json.dumps(reply)+'\n</send_user_message_question_reply>'
+                with (root/'sessions'/f'rollout-{target}.jsonl').open('a',encoding='utf8') as log:
+                    log.write(json.dumps(dict(type='event_msg',payload=dict(type='user_message',message=text)))+'\n')
+                payload=json.dumps(dict(epoch=epoch,thread_id=target,submitted=True)).encode()
+                self.send_response(200)
+                self.send_header('Content-Length',str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             tid = body['thread_id']
             out = dict(thread_id=tid, epoch=epoch)
             if self.path == '/v1/chat-controls/read':
@@ -46,7 +70,7 @@ def launch(root, target, android=False):
                         with (root/'sessions'/f'rollout-{target}.jsonl').open('a',encoding='utf8') as log:
                             log.write(json.dumps(dict(type='response_item',timestamp='2026-12-16T00:00:00Z',payload=dict(type='message',role='user',content=[dict(type='input_text',text=body['text'])])))+'\n')
                     else:
-                        assert body['text'].endswith('## My request:\nXin chào'), body.keys()
+                        assert body['text'].endswith('# Quoted message\n> second\n\n> secondx\n\n## My request:\nXin chào'), body.keys()
                         assert str(root/"Ghi chú.txt") in body['text']
                         assert len(body['images'])==1 and body['images'][0].startswith('data:image/png;base64,')
                     Handler.status='active'

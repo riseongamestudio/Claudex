@@ -1,6 +1,6 @@
 # Cockdex Rust Preview · Windows, macOS và Android
 
-[Windows, macOS và Android 0.2.25](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.25)
+[Windows, macOS và Android 0.2.26](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.26)
 
 Cockdex dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trên macOS, Tokio và SQLite. Windows chạy từ thư mục giải nén. Chỉ bật một bộ tự thử lại cho mỗi phiên và kiểm tra thiết lập relay trước khi chuyển hẳn. APK phát hành dùng cùng ID với bản ổn định và cần ghép nối lại. Bản debug có ID riêng. Cần relay Cockdex đang chạy để điều khiển chat. Khi mất relay, lịch sử trên máy vẫn đọc được.
 

@@ -257,10 +257,10 @@ dialog.clipDialog>video{display:block;min-height:0;width:100%;height:calc(100% -
 <div id="pipStats"></div><div id="dashboard" aria-label="Tình trạng máy tính"></div><div id="connection" role="status" hidden></div><div id="notice" role="status" hidden></div><div id="sheet" role="dialog" aria-modal="true" aria-label="Theo dõi phiên" hidden></div>
 <input type="search" id="query" placeholder="Tìm kiếm…" hidden>
 <div id="list" hidden></div><div id="stream" hidden></div><button id="jump" hidden aria-label="Xuống cuối">↓</button>
-<div id="compose" hidden><div id="hints" hidden></div><div id="panel" hidden></div><div id="attachments"></div><textarea id="draft" aria-label="Tin nhắn" enterkeyhint="enter" rows="1" placeholder="Nhắn cho Codex"></textarea>
+<div id="compose" hidden><div id="hints" hidden></div><div id="panel" hidden></div><div id="attachments"></div><div class="quoteTray" id="quoteTray"></div><textarea id="draft" aria-label="Tin nhắn" enterkeyhint="enter" rows="1" placeholder="Nhắn cho Codex"></textarea>
 <input id="picker" type="file" multiple hidden><div class="bar"><button id="attach" aria-label="Đính kèm tệp"><svg viewBox="0 0 24 24"><path d="m8 12 6-6a4 4 0 0 1 6 6l-9 9a6 6 0 0 1-8-8l9-9M6 15l9-9a1.5 1.5 0 0 1 2 2l-9 9"/></svg></button><button id="goal" aria-label="Mục tiêu"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12 21 3M17 3v4h4"/></svg></button><button id="contextMeter" aria-label="Ngữ cảnh">—</button><button id="model"></button><button class="primary" id="send" aria-label="Gửi tin nhắn" disabled>↑</button></div></div>
 </main>
-<script>
+<script src="quotes.js"></script><script>
 // Keep the disclosure out of layout unless the actual text exceeds two lines.
 {
  const selector='.peerRow > .peerText,.peerRow > .plain';
@@ -352,7 +352,7 @@ function pairingLock(on){
  for(const control of setup.querySelectorAll('input,button:not(#setupUpdates button)'))control.disabled=on
 }
 function clearPeer(){
- resetFileDrafts();outgoing.clear();drafts.clear();uncertain.clear();pendingChats.clear();pendingNotice='';draft.value='';all=[];
+ resetFileDrafts();outgoing.clear();drafts.clear();uncertain.clear();pendingChats.clear();pendingNotice='';draft.value='';CockdexQuotes.restore(quoteTray,'');all=[];
  list.replaceChildren();stream.replaceChildren();dashboard.replaceChildren();$('#pipStats').replaceChildren();
 }
 connect.onclick=async()=>{
@@ -490,7 +490,7 @@ function since(t){const d=Date.now()/1000-t;return !t?'':d<60?'Vừa xong':d<360
 function updateAges(){for(const tag of list.querySelectorAll('[data-last]')){const needsReply=pendingChats.has(tag.dataset.chat),active=runningChats.has(tag.dataset.chat);tag.classList.toggle('pendingStatus',needsReply);tag.classList.toggle('liveNow',active&&!needsReply);tag.textContent=needsReply?'Cần phản hồi':active?elapsed(tag.dataset.chat):since(+tag.dataset.last);if(active&&!needsReply)tag.dataset.clock=tag.dataset.chat;else delete tag.dataset.clock;tag.setAttribute('aria-label',needsReply?'Cần phản hồi':active?'Đang chạy':tag.textContent)}}
 setInterval(updateAges,30000);
 function drawList(){const pos=list.scrollTop;list.replaceChildren();for(const c of all.filter(c=>c.name.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))){const b=el('button',c.name);const tag=el('small');tag.dataset.last=c.updated;tag.dataset.chat=c.id;b.append(tag);b.onclick=()=>openChat(c);list.append(b)}list.scrollTop=pos;updateAges()}
-async function openChat(c){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;moremenu.hidden=false;version++;selected=c;state=null;savedContext=null;more=false;savedChat=null;stamp='';files=fileDrafts.get(c.id)||[];renderFiles();show();stream.replaceChildren();query.value='';dashboard.hidden=query.hidden=panel.hidden=list.hidden=settings.hidden=true;back.hidden=stream.hidden=compose.hidden=false;$('strong').textContent=c.name;draft.value=drafts.get(c.id)??Cockdex.draft(c.id);resizeDraft();buttons();draft.focus({preventScroll:true});updateClocks();metrics();restoreFiles(c.id);await reconcile(c.id);await refresh()}
+async function openChat(c){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;moremenu.hidden=false;version++;selected=c;state=null;savedContext=null;more=false;savedChat=null;stamp='';files=fileDrafts.get(c.id)||[];renderFiles();show();stream.replaceChildren();query.value='';dashboard.hidden=query.hidden=panel.hidden=list.hidden=settings.hidden=true;back.hidden=stream.hidden=compose.hidden=false;$('strong').textContent=c.name;draft.value=CockdexQuotes.restore(quoteTray,drafts.get(c.id)??Cockdex.draft(c.id));resizeDraft();buttons();draft.focus({preventScroll:true});updateClocks();metrics();restoreFiles(c.id);await reconcile(c.id);await refresh()}
 function markdown(text){
  const box=el('div','','md');
  const html=Cockdex.markdown(String(text));
@@ -824,7 +824,7 @@ function paintOutgoing(thread,rows=[]){
  const seen=new Set(),near=stream.scrollHeight-stream.scrollTop-stream.clientHeight<90;
  for(const [op,item] of outgoing){
   if(item.thread!==thread)continue;
-  const echo=rows.find(m=>m.who==='Bạn'&&!m.peer&&m.pos>item.after&&!seen.has(m.pos)&&(m.text||'').trim()===item.text.trim()&&(!item.names.length||m.images||m.files?.length));
+  const echo=rows.find(m=>m.who==='Bạn'&&!m.peer&&m.pos>item.after&&!seen.has(m.pos)&&((m.text||'').trim()===item.text.trim()||m.blocks?.length&&JSON.stringify(m.blocks)===JSON.stringify(CockdexQuotes.blocks(item.text)))&&(!item.names.length||m.images||m.files?.length));
   if(echo){
    seen.add(echo.pos);outgoing.delete(op);
    for(const next of outgoing.values())if(next.thread===thread&&next.text===item.text)next.after=Math.max(next.after,echo.pos);
@@ -835,7 +835,7 @@ function paintOutgoing(thread,rows=[]){
   const row=el('article','','mine optimistic');row.setAttribute('role','status');
   row.append(el('small','Đang gửi'));
   for(const name of item.names)row.append(el('span',name,'historyFile'));
-  if(item.text)row.append(el('div',item.text,'plain'));
+  if(item.text){const [quotes,text]=CockdexQuotes.parse(item.text),b=el('div','','replyBody');for(const q of quotes)b.append(el('blockquote',q));b.append(el('span',text));row.append(b)}
   stream.append(row);
  }
  if(near)stream.scrollTop=stream.scrollHeight;
@@ -876,19 +876,19 @@ async function refresh(){const gen=version,thread=selected?.id;if(!setup.hidden|
 async function reconcile(thread,known){const row=uncertain.get(thread);if(!row||row.checking)return;row.checking=true;
  try{const r=known||await rpc({action:'receipt',thread,operation:row.operation});if(uncertain.get(thread)!==row)return;if(r.receipt==='rejected'){finishReceipt(thread,row.operation,false);if(selected?.id===thread)show(r.error||'Codex đã từ chối thao tác.')}else if(r.receipt==='accepted'||r.receipt==='inspected'){const same=(row.action==='send'||row.action==='compact')&&!!row.text&&Cockdex.draft(thread)===row.text;if(r.receipt==='accepted'){
   if(row.sentFiles&&fileDrafts.get(thread)===row.sentFiles)storeFiles(thread,[]);
-  if(same){drafts.delete(thread);if(selected?.id===thread){draft.value='';resizeDraft()}}
+  if(same){drafts.delete(thread);if(selected?.id===thread){draft.value='';CockdexQuotes.restore(quoteTray,'');resizeDraft()}}
  }finishReceipt(thread,row.operation,r.receipt==='accepted'&&same);if(selected?.id===thread)show(r.receipt==='accepted'?'Đã nhận biên nhận gửi thành công.':'Đã kiểm tra trên PC. Hãy xem hội thoại trước khi gửi tiếp.')}else if(selected?.id===thread)show('Chưa xác nhận kết quả. Không tự gửi lại; kiểm tra trên PC.',true);
  }finally{row.checking=false;if(selected?.id===thread)buttons()}}
 const commands=[['/compact','Thu gọn ngữ cảnh'],['/goal','Mục tiêu'],['/model','Chọn model'],['/effort','Mức suy luận'],['/context','Cửa sổ ngữ cảnh'],['/agents','Agent'],['/search','Tìm trong chat'],['/stop','Dừng tác vụ'],['/resume','Tiếp tục']];
 function commandAllowed(c){return c==='/stop'?state?.status==='active':c==='/compact'?state?.status!=='active':c==='/resume'?state?.status!=='active'&&!!(state?.resume_turn||canGoal()):true}
 function canGoal(){return ['blocked','paused','usage_limited','usageLimited'].includes(state?.goal?.status)}
-function slash(){return !files.length&&/^\/[^\s/]*$/.test(draft.value.trim())}
+function slash(){return !quoteTray.childElementCount&&!files.length&&/^\/[^\s/]*$/.test(draft.value.trim())}
 function commandMenu(){hints.replaceChildren();hints.hidden=true;if(!slash()||!selected||composing)return;for(const [cmd,name] of commands){if(!cmd.startsWith(draft.value.trim().toLowerCase()))continue;const b=el('button');b.append(el('b',cmd),el('small',name));b.disabled=working||!state||!commandAllowed(cmd);b.onclick=()=>{draft.value=cmd;draft.oninput();if(!['/stop','/compact','/resume'].includes(cmd))runCommand(cmd)};hints.append(b)}hints.hidden=!hints.children.length}
 function runCommand(c){if(!commandAllowed(c))return;if(c==='/compact')return act('compact');if(c==='/stop'||c==='/resume'){draft.value='';draft.oninput();return c==='/stop'?act('stop'):resumeChat()}const fn={'/goal':goalView,'/context':contextView,'/agents':()=>sessionSheet(),'/model':()=>model.click(),'/effort':()=>model.click(),'/search':()=>find.click()}[c];if(fn){draft.value='';draft.oninput();fn()}}
 function resumeChat(){if(canGoal())return act('goal',{enabled:true});if(state?.resume_turn)return act('resume',{turn:state.resume_turn})}
 function contextView(){panel.hidden=false;const {used,window:w}=state?.context||savedContext||{};const label=el('span','','contextSnapshot');label.textContent=Number.isFinite(used)&&w>0?used.toLocaleString('vi-VN')+' / '+w.toLocaleString('vi-VN')+' token · '+contextMeter.dataset.usage+(savedContext?.saved?' · Lần ghi gần nhất trong lịch sử':''):'Codex chưa báo lượng ngữ cảnh của phiên này.';panel.replaceChildren(label)}
 contextMeter.onclick=()=>panel.hidden?contextView():panel.hidden=true;
-function buttons(){commandMenu();const {used,window:w}=state?.context||savedContext||{};contextMeter.dataset.usage=w>0&&Number.isFinite(used)?Math.min(100,Math.round(used*100/w))+'%':'—';contextMeter.replaceChildren();contextMeter.title='Cửa sổ ngữ cảnh · '+contextMeter.dataset.usage;contextMeter.setAttribute('aria-label',contextMeter.title);contextMeter.style.setProperty('--usage',contextMeter.dataset.usage==='—'?'0%':contextMeter.dataset.usage);contextMeter.disabled=(!state&&!savedContext)||working;if(!panel.hidden&&panel.querySelector('.contextSnapshot'))contextView();const active=state?.status==='active',can=canGoal()||!!state?.resume_turn,typed=!!draft.value.trim()||files.length>0;
+function buttons(){commandMenu();const {used,window:w}=state?.context||savedContext||{};contextMeter.dataset.usage=w>0&&Number.isFinite(used)?Math.min(100,Math.round(used*100/w))+'%':'—';contextMeter.replaceChildren();contextMeter.title='Cửa sổ ngữ cảnh · '+contextMeter.dataset.usage;contextMeter.setAttribute('aria-label',contextMeter.title);contextMeter.style.setProperty('--usage',contextMeter.dataset.usage==='—'?'0%':contextMeter.dataset.usage);contextMeter.disabled=(!state&&!savedContext)||working;if(!panel.hidden&&panel.querySelector('.contextSnapshot'))contextView();const active=state?.status==='active',can=canGoal()||!!state?.resume_turn,typed=!!draft.value.trim()||quoteTray.childElementCount||files.length>0;
  send.disabled=!!incomingImage||(slash()&&!commands.some(([cmd])=>cmd===draft.value.trim().toLowerCase()&&commandAllowed(cmd)))||working||!state||composing||uncertain.has(selected?.id)||(!typed&&!can&&!active);send.textContent=typed?'↑':active?'■':can?'▶':'↑';send.setAttribute('aria-label',typed?'Gửi tin nhắn':active?'Dừng tác vụ':can?'Tiếp tục mục tiêu':'Gửi tin nhắn');const modelName=displayModel(state?.model)||(!state?'Đang kết nối…':'Model'),level=effortName(state?.effort);
  const label=[modelName,level].filter(Boolean).join(' · ');
  if(model.getAttribute('aria-label')!==label){
@@ -953,7 +953,7 @@ async function act(action,extra={},baseline=state){if(incomingImage||working||co
   paintOutgoing(thread);stream.scrollTop=stream.scrollHeight;
  }
  try{const refs=action==='send'?await uploadFiles(thread):[];uncertain.set(thread,{operation,thread,action,text:extra.text||'',sentFiles:action==='send'?files:null});const r=await rpc({action,thread,epoch:snapshot.epoch,operation,goal:snapshot.goal,...extra,...(action==='send'?{files:refs}:{})});
- if(r.receipt==='accepted'){Cockdex.resolveOperation(operation,action==='send'||action==='compact');uncertain.delete(thread);if(action==='send'||action==='compact'){draft.value='';drafts.delete(thread);if(action==='send')storeFiles(thread,[]);resizeDraft()}panel.hidden=true;show()}
+ if(r.receipt==='accepted'){Cockdex.resolveOperation(operation,action==='send'||action==='compact');uncertain.delete(thread);if(action==='send'||action==='compact'){draft.value='';CockdexQuotes.restore(quoteTray,'');drafts.delete(thread);if(action==='send')storeFiles(thread,[]);resizeDraft()}panel.hidden=true;show()}
  else if(r.notDispatched){Cockdex.resolveOperation(operation,false);uncertain.delete(thread);show(r.error)}
  else{const result=await rpc({action:'receipt',thread,operation});if(result.receipt==='rejected'||result.receipt==='accepted'||result.receipt==='inspected')await reconcile(thread,{...result,error:r.error});else if(r.rejected===true&&!result.error&&result.receipt===null){Cockdex.resolveOperation(operation,false);uncertain.delete(thread);show(r.error||'Thao tác chưa thực hiện.')}else show(r.error||'Chưa xác nhận kết quả.',true)}
  }catch(e){show(e.message||'Chưa gửi được tệp.')}finally{
@@ -1111,13 +1111,25 @@ function questionCards(body,r,thread,gen){
  if(!card.can_answer){section.append(el('p','Yêu cầu này cần xử lý trực tiếp trong Codex.'));continue}
  if(card.delivery){section.append(el('p',card.delivery==='accepted'?'Đã gửi câu trả lời.':'Đang chờ xác nhận. Không gửi lại.'));continue}
  const fields=new Map();
- for(const q of card.questions){section.append(el('p',q.question));const field=el('textarea');field.rows=2;field.placeholder='Nhập câu trả lời';field.setAttribute('aria-label',q.question);fields.set(q.id,field);const buttons=[];
- for(const label of q.options){const b=el('button',label);buttons.push(b);b.onclick=()=>{field.value=label;field.oninput()};section.append(b)}
- field.oninput=()=>buttons.forEach(b=>b.setAttribute('aria-pressed',String(b.textContent===field.value)));section.append(field)}
+ for(const q of card.questions){
+  section.append(el('p',q.question));
+  const buttons=[],chosen=new Set(),field=el(q.isSecret?'input':'textarea');
+  if(q.isSecret){field.type='password';field.autocomplete='off'}else field.rows=2;
+  field.placeholder='Nhập câu trả lời';field.setAttribute('aria-label',q.question);
+  const paint=()=>buttons.forEach(b=>b.setAttribute('aria-pressed',String(chosen.has(b.textContent))));
+  for(const label of q.options){
+   const b=el('button',label);buttons.push(b);
+   b.onclick=()=>{field.value='';if(!q.multiSelect)chosen.clear();if(chosen.has(label))chosen.delete(label);else chosen.add(label);paint()};
+   section.append(b)
+  }
+  paint();
+  if(q.isOther||!buttons.length){field.oninput=()=>{chosen.clear();paint()};section.append(field)}
+  fields.set(q.id,()=>{if(chosen.size)return [...chosen];if(field.value.trim())return [field.value];(field.isConnected?field:buttons[0])?.focus();return []})
+ }
  const submit=el('button','Gửi câu trả lời','primary'),feedback=el('p');section.append(submit,feedback);
  submit.onclick=async()=>{if(gen!==sheetVersion||thread!==selected?.id||submit.disabled)return;const answers=Object.create(null);
- for(const [id,f] of fields){if(!f.value.trim()){f.focus();return}answers[id]={answers:[f.value]}}
- for(const c of section.querySelectorAll('button,textarea'))c.disabled=true;feedback.textContent='Đang gửi…';
+ for(const [id,read] of fields){const values=read();if(!values.length)return;answers[id]={answers:values}}
+ for(const c of section.querySelectorAll('button,textarea,input'))c.disabled=true;feedback.textContent='Đang gửi…';
  const out=await rpc({action:'answer',thread,signature:card.signature,response:{answers}});if(gen!==sheetVersion)return;
  feedback.textContent=out.state==='accepted'?'Đã gửi câu trả lời.':out.error||'Chưa xác nhận được. Kiểm tra trên máy tính trước khi gửi lại.'};
  }}
@@ -1504,16 +1516,16 @@ model.onclick=async()=>{
  buttons()
 };
 function resizeDraft(){draft.style.height='auto';draft.style.height=Math.min(draft.scrollHeight,160)+'px'}
-draft.oninput=()=>{if(!selected)return;drafts.set(selected.id,draft.value);Cockdex.saveDraft(selected.id,draft.value);resizeDraft();buttons()};
+draft.oninput=()=>{if(!selected)return;const raw=CockdexQuotes.prefix(quoteTray)+draft.value;drafts.set(selected.id,raw);Cockdex.saveDraft(selected.id,raw);resizeDraft();buttons()};
 draft.addEventListener('compositionstart',()=>{composing=true;buttons()});draft.addEventListener('compositionend',()=>{composing=false;buttons()});
 // Keep the phone's soft keyboard multiline. A hardware keyboard matches desktop.
 draft.addEventListener('keydown',e=>{
  if(e.key!=='Enter'||e.shiftKey||e.isComposing||composing||e.keyCode===229||!e.code||e.code==='Unidentified')return;
  e.preventDefault();
- if(!e.repeat&&(draft.value.trim()||files.length)&&!send.disabled)send.click();
+ if(!e.repeat&&(draft.value.trim()||quoteTray.childElementCount||files.length)&&!send.disabled)send.click();
 });
 compose.addEventListener('pointerdown',e=>{if(e.target.closest('button,.thumb'))e.preventDefault()});
-send.onclick=()=>{if(composing)return;const t=draft.value.trim();if(slash())return runCommand(t.toLowerCase());if(t||files.length)return act('send',{text:draft.value});if(state?.status==='active')act('stop');else resumeChat()};
+send.onclick=()=>{if(composing)return;const t=draft.value.trim();if(slash())return runCommand(t.toLowerCase());if(t||quoteTray.childElementCount||files.length)return act('send',{text:CockdexQuotes.prefix(quoteTray)+draft.value});if(state?.status==='active')act('stop');else resumeChat()};
 let previews=[];
 function releasePreviews(){
  if(!nodes.viewer.hidden)nodes.viewer.click();
