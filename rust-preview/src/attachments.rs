@@ -245,7 +245,7 @@ pub fn VideoAttachment(name: String, source: VideoSource) -> Element {
     }
 }
 pub fn pick(source: Source) -> Res<Vec<Arc<Attached>>> {
-    let paths = if std::env::args().any(|a| a == "--smoke") {
+    let paths = if std::env::args().any(|a| a == "--smoke") && !(matches!(source, Source::Paste) && std::env::var_os("COCKDEX_QA_LOCAL_CLIPBOARD").is_some()) {
         let home = PathBuf::from(std::env::var_os("COCKDEX_TEST_HOME").ok_or("Thiếu thư mục thử")?);
         match source {
             Source::Images => vec![home.join("demo.png")],
@@ -271,7 +271,7 @@ pub fn pick(source: Source) -> Res<Vec<Arc<Attached>>> {
                     if let Ok(paths) = get_clipboard::<Vec<String>, _>(formats::FileList) && !paths.is_empty() {
                         paths.into_iter().map(PathBuf::from).collect()
                     } else {
-                        if clipboard_win::raw::is_format_avail(formats::CF_UNICODETEXT){return Ok(vec![])}
+                        if clipboard_win::raw::is_format_avail(formats::CF_UNICODETEXT) && !clipboard_win::raw::is_format_avail(formats::CF_BITMAP){return Ok(vec![])}
                         let bmp: Vec<u8> = get_clipboard(formats::Bitmap)
                             .map_err(|_| "Không đọc được ảnh đã sao chép.")?;
                         let img = image::load_from_memory_with_format(&bmp, ImageFormat::Bmp)

@@ -7,6 +7,10 @@ use std::{collections::HashMap, time::Duration};
 
 fn split_quote(raw:&str)->(&str,&str){
     const SEP:&str="\n\n## My request:\n";
+    if raw.starts_with("# Response annotations:\n<response-annotations>\n")
+        && let Some(i)=raw.find("\n</response-annotations>\n\n## My request:\n"){
+        return raw.split_at(i+"\n</response-annotations>\n\n## My request:\n".len())
+    }
     if raw.starts_with("# Quoted message\n> ") && let Some(i)=raw.find(SEP){
         return raw.split_at(i+SEP.len())
     }
@@ -119,6 +123,7 @@ pub fn Composer(
     let waiting = pending.is_some();
     let file_id = id.clone();
     let file_id_for_paste=id.clone();
+    let paste_buffer=use_hook(||std::rc::Rc::new(std::cell::RefCell::new(String::new())));
     let attach = use_callback(move |source: Source| {
         if busy() || waiting {
             return;
@@ -372,7 +377,21 @@ pub fn Composer(
     input{r#type:"hidden",class:"pasteImage",oninput:move|e|{
         if busy()||waiting{return}
         let key=file_id_for_paste.clone();
-        let data=e.value();
+        let frame=e.value();
+        let Some((part,chunk))=frame.split_once(':') else{return};
+        let mut buf=paste_buffer.borrow_mut();
+        if part=="0"{buf.clear()}
+        if part!="end"{
+            if part.parse::<usize>()==Ok(buf.len()) && buf.len()+chunk.len()<=48*1024*1024{
+                buf.push_str(chunk);
+            }else{buf.clear()}
+            return
+        }
+        if buf.is_empty()||chunk.parse::<usize>()!=Ok(buf.len()){
+            buf.clear();notice.set("Không nhận đủ ảnh từ clipboard.".into());return
+        }
+        let data=std::mem::take(&mut *buf);
+        drop(buf);
         busy.set(true);
         spawn(async move{
             match tokio::task::spawn_blocking(move||attachments::pasted_image(data)).await {

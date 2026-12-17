@@ -18,6 +18,11 @@ with tempfile.TemporaryDirectory() as tmp:
     db.commit()
     db.close()
     (meta/'accounts_meta.json').write_text(json.dumps({str(i):{'workspace':f'Workshop {i}'} for i in range(40)}))
+    with closing(sqlite3.connect(tools/'codex_local_access_logs.sqlite')) as logs:
+        logs.executescript("""CREATE TABLE request_display_summaries(log_id,client_thread_id);
+            CREATE TABLE request_logs(id INTEGER PRIMARY KEY,account_id,timestamp,model_id,http_status,success,error_category,latency_ms,output_tokens,output_generation_ms);""")
+        logs.executemany("INSERT INTO request_logs VALUES(?, '0', ?, 'mock',200,1,'',20,40,100)",[(k,1797409729000-k) for k in range(110)])
+        logs.commit()
     movie = ''
     if os.environ.get('COCKDEX_QA_VIDEO'):
         import shutil
@@ -106,13 +111,16 @@ with tempfile.TemporaryDirectory() as tmp:
                    env={**os.environ,'CODEX_HOME':tmp,'COCKDEX_TEST_HOME':tmp},creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),capture_output=True,timeout=120 if sys.platform=="darwin" else 60)
     print(run.stderr.decode(errors="replace")[-700:])
     run.check_returncode()
+    if os.environ.get('COCKDEX_QA_LOCAL_CLIPBOARD'):
+        assert not any(item.get('action')=='send' for item in seen if isinstance(item,dict))
+        sys.exit(0)
     audit=sqlite3.connect(root/'rust-preview/recovery.sqlite')
     assert audit.execute('SELECT state FROM operations').fetchall()==[('submitted',)]
     audit.close()
     if os.environ.get("COCKDEX_QA_REOPEN"):
         with closing(sqlite3.connect(root/'rust-preview/drafts.sqlite')) as saved:
             data=[v[0] for v in saved.execute('SELECT text FROM drafts')]
-            assert any(t.startswith('# Quoted message') and 'Edited quote' in t and t.endswith('Offline note') for t in data), data
+            assert any(t.startswith('# Response annotations:') and 'Edited reply' in t and t.endswith('Offline note') for t in data), data
         again=subprocess.run(run.args,env={**os.environ,'CODEX_HOME':tmp,'COCKDEX_TEST_HOME':tmp,'COCKDEX_REOPEN_ONLY':'1'},
                              creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),capture_output=True,timeout=25)
         print(again.stderr.decode(errors="replace")[-500:])

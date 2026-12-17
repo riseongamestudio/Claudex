@@ -70,7 +70,7 @@ def launch(root, target, android=False):
                         with (root/'sessions'/f'rollout-{target}.jsonl').open('a',encoding='utf8') as log:
                             log.write(json.dumps(dict(type='response_item',timestamp='2026-12-16T00:00:00Z',payload=dict(type='message',role='user',content=[dict(type='input_text',text=body['text'])])))+'\n')
                     else:
-                        assert body['text'].endswith('# Quoted message\n> second\n\n> secondx\n\n## My request:\nXin chào'), body.keys()
+                        assert body['text'].endswith('# Response annotations:\n<response-annotations>\n[{"text":"second","annotation":"Answer 0"},{"text":"secondx","annotation":"Answer 1"}]\n</response-annotations>\n\n## My request:\nXin chào'), body.keys()
                         assert str(root/"Ghi chú.txt") in body['text']
                         assert len(body['images'])==1 and body['images'][0].startswith('data:image/png;base64,')
                     Handler.status='active'

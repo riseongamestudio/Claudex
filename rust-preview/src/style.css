@@ -210,7 +210,7 @@ button[aria-expanded=true]>.foldIcon,.in .peerFold[aria-expanded=true]>.foldIcon
 /* Shared insets for nested lists and menus, including overlay scrollbars. */
 :is(.minirows,.sheetRows,.hints,.native-questions,.acctList){padding-inline-end:10px}
 @media (forced-colors:none){
-  main :is(.accountBars,.accountModelList,.sheetRows,.minirows,.popover,.hints,.native-questions,.acctList,.pairing-panel,.prefDialog,nav,.stream,.accountPageBody,.attachments){
+  main :is(.accountBars,.accountModelList,.logViewport,.sheetRows,.minirows,.popover,.hints,.native-questions,.acctList,.pairing-panel,.prefDialog,nav,.stream,.accountPageBody,.attachments){
     scrollbar-width:auto;scrollbar-color:auto;scrollbar-gutter:stable;
   }
   main ::-webkit-scrollbar{width:6px;height:6px}

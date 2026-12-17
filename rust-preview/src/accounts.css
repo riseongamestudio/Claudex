@@ -101,7 +101,9 @@
 .sessionPreview b{font-size:12px;color:var(--sub);font-weight:600;margin-right:5px}
 .accountPreview{max-height:87px;grid-auto-rows:19px}
 
-.accountPageBody:has(.logViewport){display:flex;flex-direction:column;overflow:hidden;padding-bottom:8px}.logViewport{overflow-y:auto;flex:1;min-height:0;scrollbar-gutter:stable}.logViewport .accountRequest{content-visibility:auto;contain-intrinsic-height:66px}
+.accountPageBody:has(.logViewport){--inset:clamp(18px,3vw,42px);display:flex;flex-direction:column;overflow:clip;scrollbar-gutter:auto;padding-inline:var(--inset);padding-bottom:0}
+@media(max-width:620px){.accountPageBody:has(.logViewport){--inset:14px}}
+.logViewport{overflow-y:auto;flex:1;min-height:0;scrollbar-gutter:stable;margin-inline-end:calc(-1 * var(--inset));padding-inline-end:calc(var(--inset) - 6px);padding-bottom:8px}.logViewport .accountRequest{content-visibility:auto;contain-intrinsic-height:66px}
 
 .dashboardSlot.inactivePage{display:none!important}
 .dashboardSlot.visiblePage{display:contents}

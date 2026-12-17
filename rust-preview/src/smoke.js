@@ -14,7 +14,7 @@ const until=async f=>{
 };
 if(window.reopenOnly){
  if(!await until(()=>one('.composer > textarea')?.value==='Offline note'&&one('.attachment .thumb img')?.naturalWidth>0&&one('.filename')?.textContent.includes('Ghi chú')))return 'persisted text/image/file missing '+JSON.stringify([one('.composer > textarea')?.value,one('.attachment .thumb img')?.naturalWidth,one('.filename')?.textContent,one('.quoteTray')?.textContent]);
- if(document.querySelectorAll('.quoteItem').length!==2||one('.quoteEdit').textContent!=='Edited quote')return 'quote restore';
+ if(document.querySelectorAll('.quoteItem').length!==2||one('.quotePair textarea').value!=='Edited reply')return 'quote restore';
  one('.quoteItem button:last-child').click();if(document.querySelectorAll('.quoteItem').length!==1)return 'quote remove';
  one('nav button:last-child').click();
  if(!await until(()=>!one('.quoteItem')&&one('.composer > textarea')?.value==='lost'&&!one('.attachment')))return 'second draft isolation';
@@ -194,10 +194,17 @@ const pasteEvent=files=>{
  Object.defineProperty(e,'clipboardData',{value:{files,types:['Files']}});
  pasteBox.dispatchEvent(e);
 };
-const canvas=document.createElement('canvas');canvas.width=8;canvas.height=8;
+if(window.localClipboardOnly){
+ pasteEvent([]);
+ if(!await until(()=>one('.attachment .thumb img')?.naturalWidth>0&&!one('.remove').disabled))return 'local clipboard decode failed';
+ one('.remove').click();if(!await until(()=>!one('.attachment')))return 'local cleanup';
+ return 'local-clipboard-ok'
+}
+const canvas=document.createElement('canvas');canvas.width=1080;canvas.height=1920;
+const ctx=canvas.getContext('2d');for(let i=0;i<1920;i+=20)ctx.fillText('Screenshot '+i+' □ Ảnh chụp màn hình',12,i);
 const png=await new Promise(r=>canvas.toBlob(r,'image/png'));
 pasteEvent([new File([png],'image.png',{type:'image/png'})]);
-if(!await until(()=>one('.attachment .thumb')&&!one('.remove').disabled))return 'paste image without key';
+if(!await until(()=>one('.attachment .thumb')&&!one('.remove').disabled))return 'paste image without key '+JSON.stringify([png.size,one('.composer .notice')?.textContent,one('.composer')?.innerText.slice(-160),one('.pasteFiles')?.disabled]);
 if(document.activeElement!==pasteBox)return 'paste lost focus';
 one('.remove').click();
 if(!await until(()=>!one('.attachment')))return 'paste cleanup';
@@ -206,7 +213,7 @@ if(!await until(()=>document.querySelectorAll('.attachment').length===2&&!one('.
 const chip=one('.remove').getBoundingClientRect(),tray=one('.attachments').getBoundingClientRect();
 if(chip.top<tray.top||chip.right>tray.right)return 'clipped remove';
 async function enter(text){
- const box=one('textarea');box.value=text;box.dispatchEvent(new Event("input",{bubbles:true}));
+ const box=one('.composer > textarea');box.value=text;box.dispatchEvent(new Event("input",{bubbles:true}));
  await new Promise(r=>setTimeout(r,120));if(!await until(()=>!one('.send').disabled&&one('.send').title==='Gửi'))return false;
  if(text==='Xin chào'){
   const key=opts=>box.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...opts}));
@@ -220,7 +227,9 @@ for(let i=0;i<2;i++){
  const r=document.createRange();r.setStart(excerpt.firstChild,0);r.setEnd(excerpt.firstChild,6+i);
  const sel=getSelection();sel.removeAllRanges();sel.addRange(r);document.dispatchEvent(new Event('selectionchange'));
  if(!one('.quoteAction.shown'))return 'reply action';
- one('.quoteAction').click()
+ one('.quoteAction').click();
+ const reply=one('.quoteItem:last-child textarea');if(!reply||document.activeElement!==reply)return 'reply focus';
+ reply.value='Answer '+i;reply.dispatchEvent(new Event('input',{bubbles:true}))
 }
 if(!await enter('Xin chào')||!await until(()=>one('.send')?.title==='Dừng'))return 'send';
 if(document.querySelectorAll('.optimistic blockquote').length!==2||one('.quoteItem')||!one('.optimistic')?.textContent.includes('Xin chào'))return 'outgoing lost before history';
@@ -246,6 +255,11 @@ for(const tab of document.querySelectorAll('.destinations button')){
   panel().querySelector('.facetPanel button').click();
   if(!await until(()=>one('.visiblePage .facetButton').textContent.trim()==='Bộ lọc'&&document.querySelectorAll('.visiblePage .accountWorkspace').length===41))return 'clear facets';
   toggle();if(!await until(()=>panel()?.dataset.open==='false'&&panel().inert))return 'filter close';
+  one('.visiblePage .requestAction').click();
+  if(!await until(()=>one('.visiblePage .logViewport')))return 'request scrollport';
+  const log=one('.visiblePage .logViewport'),end=log.getBoundingClientRect().right;
+  if(Math.abs(end-log.closest('.accountPageBody').getBoundingClientRect().right)>2||parseFloat(getComputedStyle(log).paddingRight)<8)return 'request scrollbar inset';
+  one('.visiblePage .accountPageHeader button').click();if(!await until(()=>one('.visiblePage .requestAction')))return 'account back';
  }
  if(tab.textContent.trim()==='Phiên'){
   const card=()=>Array.from(document.querySelectorAll('.visiblePage .desktopSessionCard')).find(n=>n.querySelector('.sessionOpen')?.textContent==='Chat 0')?.querySelector('.sessionChat');
@@ -286,8 +300,8 @@ if(window.saveForReopen){
  const pick=async node=>{const r=document.createRange();r.selectNodeContents(node);const s=getSelection();s.removeAllRanges();s.addRange(r);document.dispatchEvent(new Event('selectionchange'));const b=one('.quoteAction.shown');if(!b)return false;b.click();return true};
  const texts=[...document.querySelectorAll('.stream article .md,.stream article.mine > div')].filter(n=>n.textContent.trim()&&n.getBoundingClientRect().height);
  if(texts.length<2||!await pick(texts[0])||!await pick(texts[1])||document.querySelectorAll('.quoteItem').length!==2)return 'select two quotes '+texts.length;
- one('.quoteEdit').click();const editor=one('.quoteItem textarea');editor.value='Edited quote';editor.dispatchEvent(new Event('input',{bubbles:true}));editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
- if(one('.quoteEdit').textContent!=='Edited quote'||one('.composer > textarea').value!=='Offline note')return 'edit selected quote '+JSON.stringify([one('.quoteEdit').textContent,one('.composer > textarea').value]);
+ const original=one('.quotePair blockquote').textContent;const editor=one('.quoteItem textarea');editor.value='Edited reply';editor.dispatchEvent(new Event('input',{bubbles:true}));editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+ if(one('.quotePair textarea').value!=='Edited reply'||one('.composer > textarea').value!=='Offline note')return 'reply body isolation';if(one('.quotePair blockquote').textContent!==original||one('.quotePair blockquote').isContentEditable)return 'quote changed';
  one('.addImage').click();
  if(!await until(()=>one('.thumb img')?.naturalWidth>0&&!one('.addFile').disabled))return 'draft image';
  one('.addFile').click();

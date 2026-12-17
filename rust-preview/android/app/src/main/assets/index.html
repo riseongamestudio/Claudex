@@ -835,7 +835,7 @@ function paintOutgoing(thread,rows=[]){
   const row=el('article','','mine optimistic');row.setAttribute('role','status');
   row.append(el('small','Đang gửi'));
   for(const name of item.names)row.append(el('span',name,'historyFile'));
-  if(item.text){const [quotes,text]=CockdexQuotes.parse(item.text),b=el('div','','replyBody');for(const q of quotes)b.append(el('blockquote',q));b.append(el('span',text));row.append(b)}
+  if(item.text){const b=el('div','','replyBody');for(const [quoted,text] of CockdexQuotes.blocks(item.text))b.append(el(quoted?'blockquote':'span',text));row.append(b)}
   stream.append(row);
  }
  if(near)stream.scrollTop=stream.scrollHeight;

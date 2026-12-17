@@ -289,7 +289,14 @@ document.addEventListener('paste',e=>{
  reader.onloadend=()=>{
   delete composer.dataset.pasting;
   if(!field.isConnected)return;
-  if(!reader.result){paste.click();return}field.value=reader.result;
+  if(!reader.result){paste.click();return}
+  // Avoid handing a whole screenshot to a single desktop form event.
+  const data=reader.result, size=8192;
+  for(let i=0;i<data.length;i+=size){
+   field.value=i+':'+data.slice(i,i+size);
+   field.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  field.value='end:'+data.length;
   field.dispatchEvent(new Event('input',{bubbles:true}));
   field.value='';
  };

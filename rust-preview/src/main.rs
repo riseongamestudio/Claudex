@@ -356,7 +356,9 @@ fn App() -> Element {
     use_future(move || async move {
         if std::env::args().any(|a| a == "--smoke") {
             tokio::time::sleep(Duration::from_millis(350)).await;
-            let script=if std::env::var_os("COCKDEX_REOPEN_ONLY").is_some(){
+            let script=if std::env::var_os("COCKDEX_QA_LOCAL_CLIPBOARD").is_some(){
+                format!("window.localClipboardOnly=true;{}",include_str!("smoke.js"))
+            }else if std::env::var_os("COCKDEX_REOPEN_ONLY").is_some(){
                 format!("window.reopenOnly=true;{}",include_str!("smoke.js"))
             }else if std::env::var_os("COCKDEX_QA_REOPEN").is_some(){
                 format!("window.saveForReopen=true;{}",include_str!("smoke.js"))
@@ -372,7 +374,7 @@ fn App() -> Element {
             });
             let result=document::eval(&script).await;
             eprintln!("Smoke: {result:?}");
-            std::process::exit(if matches!(result,Ok(ref v) if v==if std::env::var_os("COCKDEX_QA_VIDEO").is_some() && std::env::var_os("COCKDEX_REOPEN_ONLY").is_none(){"pass-video"}else{"pass"}) {
+            std::process::exit(if matches!(result,Ok(ref v) if v==if std::env::var_os("COCKDEX_QA_LOCAL_CLIPBOARD").is_some(){"local-clipboard-ok"}else if std::env::var_os("COCKDEX_QA_VIDEO").is_some() && std::env::var_os("COCKDEX_REOPEN_ONLY").is_none(){"pass-video"}else{"pass"}) {
                 0
             } else {
                 1
