@@ -36,7 +36,33 @@ use std::{
     time::{Duration, Instant},
 };
 const CSS: &str = include_str!("style.css");
+#[cfg(windows)]
+fn refresh_pip_glass(window:&dioxus::desktop::tao::window::Window) {
+    use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+    #[repr(C)]
+    struct Blur { flags:u32, enable:i32, region:isize, transition:i32 }
+    #[link(name="dwmapi")]
+    unsafe extern "system" {fn DwmEnableBlurBehindWindow(hwnd:isize, blur:*const Blur)->i32;}
+    #[link(name="gdi32")]
+    unsafe extern "system" {
+        fn CreateRectRgn(left:i32,top:i32,right:i32,bottom:i32)->isize;
+        fn DeleteObject(object:isize)->i32;
+    }
+    // Reapply Tao's transparent client area after replacing the native frame.
+    unsafe {
+        let region=CreateRectRgn(0,0,-1,-1);
+        if region!=0 {
+            let blur=Blur{flags:3,enable:1,region,transition:0};
+            DwmEnableBlurBehindWindow(window.hwnd(),&blur);
+            DeleteObject(region);
+        }
+    }
+}
 fn main() {
+    // Set WebView2's clear color before any worker or browser process starts.
+    #[cfg(windows)]
+    unsafe {std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR","00000000")};
+
     let args: Vec<_> = std::env::args().collect();
     if let Some(flag @ ("--quota5-notify" | "--quota5-inspect")) = args.get(1).map(String::as_str) {
         if quota_notify::run(flag == "--quota5-inspect").is_err() { std::process::exit(1); }
@@ -62,6 +88,10 @@ fn main() {
                     let total = |name: &str| rows.iter().filter_map(|r| r[name].as_i64()).sum::<i64>();
                     println!("{key} at={} count={} failed={} tokens={}",data["now"],total("count"),total("failed"),total("tokens"));
                 }
+            }
+            if page=="sessions" {
+                let sessions=data["sessions"].as_array().unwrap();
+                println!("preview coverage={}/{} bytes={}",sessions.iter().filter(|v|v["messages"].as_array().is_some_and(|a|!a.is_empty())).count(),sessions.len(),data.to_string().len());
             }
             let count = |key: &str| data[key].as_array().map_or(0, Vec::len);
             println!("{page}: accounts={} sessions={} days={} models={} requests={} warnings={} ms={}",
@@ -552,9 +582,20 @@ fn App() -> Element {
             w.set_decorations(false);
             w.set_inner_size(dioxus::desktop::LogicalSize::new(342., 224.));
             w.set_always_on_top(true);
+            #[cfg(windows)]
+            {
+                use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+                refresh_pip_glass(w);
+                let _=w.set_skip_taskbar(true);
+            }
         } else if let Some((size, pos, was)) = original.write().take() {
             w.set_always_on_top(false);
             w.set_decorations(true);
+            #[cfg(windows)]
+            if w.is_visible() {
+                use dioxus::desktop::tao::platform::windows::WindowExtWindows;
+                let _=w.set_skip_taskbar(false);
+            }
             w.set_min_inner_size(Some(dioxus::desktop::LogicalSize::new(420., 480.)));
             w.set_inner_size(size);
             if let Some(pos) = pos {

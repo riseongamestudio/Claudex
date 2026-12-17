@@ -22,6 +22,8 @@ struct Account {
 }
 #[derive(Clone, PartialEq, serde::Serialize)]
 struct Log {
+    stamp:i64,
+    rowid:i64,
     time: String,
     chat: String,
     detail: String,
@@ -116,7 +118,7 @@ fn read_accounts(
         let state = ro(&history::home().join("state_5.sqlite"));
         let mut names = HashMap::new();
         for row in &mut rows {
-            row.preview = activity_data(logs,state.as_ref(),&mut names,Some(&row.id),3).unwrap_or_default();
+            row.preview = activity_data(logs,state.as_ref(),&mut names,Some(&row.id),16,None).unwrap_or_default();
         }
     }
     Ok((rows, vec![]))
@@ -182,6 +184,7 @@ struct Session {
     kind: String,
     model: String,
     running: bool,
+    messages: Vec<(String,String)>,
     updated: i64,
 }
 #[derive(Clone, Default, serde::Serialize)]
@@ -227,13 +230,52 @@ fn activity(home: &std::path::Path, account: Option<&str>, limit: i64) -> Res<Ve
         .ok_or("Chưa có nhật ký yêu cầu")?;
     let state = ro(&history::home().join("state_5.sqlite"));
     let mut names = HashMap::<String, String>::new();
-    activity_data(&db,state.as_ref(),&mut names,account,limit)
+    activity_data(&db,state.as_ref(),&mut names,account,limit,None)
 }
-fn activity_data(db:&rusqlite::Connection,state:Option<&rusqlite::Connection>,names:&mut HashMap<String,String>,account:Option<&str>,limit:i64)->Res<Vec<Log>> {
+fn older_requests(id:&str, stamp:i64, rowid:i64)->Res<Vec<Log>>{
+    let home=dashboard_home()?;
+    let db=ro(&home.join(".cockpit_tools/codex_local_access_logs.sqlite")).ok_or("Chưa có nhật ký")?;
+    let state=ro(&history::home().join("state_5.sqlite"));
+    activity_data(&db,state.as_ref(),&mut HashMap::new(),Some(id),100,Some((stamp,rowid)))
+}
+
+fn use_log_pages(head:&[Log], initial:usize)->(Vec<Log>,EventHandler<ScrollEvent>){
+    let mut tail=use_signal(Vec::<Log>::new);
+    let mut loading=use_signal(||false);
+    let mut end=use_signal(||false);
+    let mut frozen=use_signal(||None::<Vec<Log>>);
+    let mut rows=frozen.read().clone().unwrap_or_else(||head.to_vec());
+    rows.extend(tail.read().iter().cloned());
+    let snapshot=rows.iter().take(initial).cloned().collect::<Vec<_>>();
+    let cursor=rows.last().map(|r|(r.account.clone(),r.stamp,r.rowid));
+    let more=rows.len()>=initial;
+    let scroll=EventHandler::new(move|e:ScrollEvent|{
+        if e.scroll_top()<=0. {
+            if frozen.peek().is_some() { frozen.set(None);tail.write().clear();end.set(false); }
+            return
+        }
+        if frozen.peek().is_none(){frozen.set(Some(snapshot.clone()));}
+        if !more || *loading.peek() || *end.peek() || (e.scroll_height()-e.client_height()) as f64-e.scroll_top()>160. {return}
+        let Some((id,t,k))=cursor.clone() else{return};
+        loading.set(true);
+        let snapshot_copy=snapshot.clone();
+        spawn(async move{
+            if let Ok(Ok(page))=tokio::task::spawn_blocking(move||older_requests(&id,t,k)).await{
+                if frozen.peek().as_ref()==Some(&snapshot_copy){
+                end.set(page.len()<100);
+                tail.write().extend(page);
+                }
+            }
+            loading.set(false);
+        });
+    });
+    (rows,scroll)
+}
+fn activity_data(db:&rusqlite::Connection,state:Option<&rusqlite::Connection>,names:&mut HashMap<String,String>,account:Option<&str>,limit:i64,before:Option<(i64,i64)>)->Res<Vec<Log>> {
     let filter = if account.is_some() { "r.account_id=?1" } else { "?1 IS NULL" };
-    let mut q=db.prepare_cached(&format!("SELECT r.timestamp,coalesce(d.client_thread_id,''),r.model_id,r.http_status,r.success,r.error_category,r.latency_ms,r.account_id FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE {filter} ORDER BY r.timestamp DESC,r.id DESC LIMIT ?2")).map_err(|e|e.to_string())?;
+    let mut q=db.prepare_cached(&format!("SELECT r.timestamp,coalesce(d.client_thread_id,''),r.model_id,r.http_status,r.success,r.error_category,r.latency_ms,r.account_id,r.id FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE {filter} AND (r.timestamp,r.id)<(?3,?4) ORDER BY r.timestamp DESC,r.id DESC LIMIT ?2")).map_err(|e|e.to_string())?;
     let rows = q
-        .query_map(rusqlite::params![account, limit], |r| {
+        .query_map(rusqlite::params![account, limit,before.unwrap_or((i64::MAX,0)).0,before.unwrap_or((0,i64::MAX)).1], |r| {
             let stamp = r.get::<_, i64>(0)?;
             let thread_id = r.get::<_, String>(1).unwrap_or_default();
             let chat = names
@@ -253,6 +295,7 @@ fn activity_data(db:&rusqlite::Connection,state:Option<&rusqlite::Connection>,na
                 detail.push_str(&format!(" · {err}"));
             }
             Ok(Log {
+                stamp,rowid:r.get(8)?,
                 time: chrono::DateTime::from_timestamp_millis(stamp)
                     .map(|t| {
                         t.with_timezone(&chrono::Local)
@@ -277,15 +320,57 @@ fn activity_data(db:&rusqlite::Connection,state:Option<&rusqlite::Connection>,na
         .map_err(|e| e.to_string())?;
     Ok(rows)
 }
+// Read only recent displayable messages. Avoid building 1,000 full search indexes.
+fn snippets(path:&std::path::Path) -> Vec<(String,String)> {
+    use std::{io::{Read,Seek,SeekFrom},sync::{Mutex,OnceLock}};
+    type Entry=(u64,std::time::SystemTime,Vec<(String,String)>);
+    static CACHE:OnceLock<Mutex<HashMap<std::path::PathBuf,Entry>>>=OnceLock::new();
+    let cache=CACHE.get_or_init(Default::default);
+    let Ok(meta)=path.metadata() else{return vec![]};
+    let Ok(stamp)=meta.modified() else{return vec![]};
+    if let Ok(map)=cache.lock() {
+        if let Some((len,t,rows))=map.get(path) {
+            if *len==meta.len() && *t==stamp {return rows.clone()}
+        }
+    }
+    let Ok(mut file)=std::fs::File::open(path) else{return vec![]};
+    let mut rows=vec![];
+    let mut end=meta.len();
+    let mut buf=Vec::new();
+    for size in [32768,131072,524288] {
+        let from=end.saturating_sub(size);
+        if file.seek(SeekFrom::Start(from)).is_err(){break}
+        buf.clear();
+        if (&mut file).take(end-from).read_to_end(&mut buf).is_err(){break}
+        let first=if from==0{0}else{memchr::memchr(b'\n',&buf).map_or(buf.len(),|p|p+1)};
+        for line in buf[first..].rsplit(|b|*b==b'\n') {
+            if ![b"\"message\"".as_slice(),b"agent_message",b"send_message_to_thread"].iter().any(|k|memchr::memmem::find(line,k).is_some()){continue}
+            let Some(m)=history::extract(line,0) else{continue};
+            if m.tool.is_some()||m.who==history::SWITCH_NOTICE{continue}
+            let text=crate::markup::visible_text(&m.text.chars().take(700).collect::<String>());
+            let mut body=text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if body.is_empty() {if m.images>0 {body="Ảnh đính kèm".into()}else{continue}}
+            if let Some((i,_))=body.char_indices().nth(150){body.truncate(i);body.push('…')}
+            rows.push((m.who,body));
+            if rows.len()>=5{break}
+        }
+        if from==0||rows.len()>=2{break}
+        if first==buf.len(){continue}
+        end=from+first as u64;
+    }
+    if let Ok(mut map)=cache.lock(){if map.len()>=2048{map.clear()}map.insert(path.into(),(meta.len(),stamp,rows.clone()));}
+    rows
+}
 fn overview(days: i64, page: AccountView) -> Res<Overview> {
     let home = dashboard_home()?;
     let mut out = Overview::default();
     if page == AccountView::Sessions {
         if let Some(db) = ro(&history::home().join("state_5.sqlite")) {
             let sessions = (|| -> Res<Vec<Session>> {
+                let root=history::home().join("sessions").canonicalize().ok();
                 let fields = if db.prepare("SELECT model,reasoning_effort FROM threads LIMIT 0").is_ok() {"model,reasoning_effort"} else {"NULL,NULL"};
                 let mut q=db.prepare(&format!("SELECT id,coalesce(thread_source,''),coalesce(source,''),updated_at,CASE WHEN thread_source='subagent' THEN coalesce(nullif(agent_nickname,''),name) WHEN source='vscode' THEN coalesce(nullif(name,''),substr(title,1,90)) ELSE name END,{fields},rollout_path FROM threads WHERE rowid IN (SELECT rowid FROM threads WHERE archived=0 ORDER BY updated_at DESC,id DESC LIMIT 1000) ORDER BY updated_at DESC,id DESC")).map_err(|e|e.to_string())?;
-                let rows = q
+                let mut rows = q
                     .query_map([], |r| {
                         let id = r.get::<_, String>(0)?;
                         let source = r.get::<_, String>(2).unwrap_or_default();
@@ -299,12 +384,9 @@ fn overview(days: i64, page: AccountView) -> Res<Overview> {
                         .to_string();
                         let model = [5,6].into_iter().filter_map(|i|r.get::<_,String>(i).ok())
                             .filter(|v|!v.is_empty()).collect::<Vec<_>>().join(" · ");
-                        let running = r.get::<_,String>(7).ok()
-                            .map(std::path::PathBuf::from)
-                            .filter(|p|p.starts_with(history::home().join("sessions")) && p.to_string_lossy().ends_with(&format!("-{id}.jsonl")))
-                            .and_then(|p|monitor::running(&p,chrono::Utc::now().timestamp())).unwrap_or(false);
-                        Ok(Session {
-                            model, running,
+                        let path=r.get::<_,String>(7).ok().map(std::path::PathBuf::from);
+                        Ok((path,Session {
+                            model, running:false, messages:vec![],
                             name: r.get::<_, String>(4).ok()
                                 .map(|s| s.trim().to_owned())
                                 .filter(|s| !s.is_empty() && s!="/root" && !s.starts_with("/root/"))
@@ -312,12 +394,27 @@ fn overview(days: i64, page: AccountView) -> Res<Overview> {
                             id,
                             kind,
                             updated: r.get(3)?,
-                        })
+                        }))
                     })
                     .map_err(|e| e.to_string())?
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|e| e.to_string())?;
-                Ok(rows)
+                drop(q);
+                // Release SQLite before touching individual logs. Bound concurrent disk reads.
+                std::thread::scope(|scope| {
+                    let root=root.as_deref();
+                    let chunk=rows.len().div_ceil(4).max(1);
+                    for batch in rows.chunks_mut(chunk) {
+                        scope.spawn(move||for (path,session) in batch {
+                            let Some(root)=root else{continue};
+                            let Some(path)=path.as_ref().filter(|p|p.to_string_lossy().ends_with(&format!("-{}.jsonl",session.id)))
+                                .and_then(|p|p.canonicalize().ok()).filter(|p|p.starts_with(root)) else{continue};
+                            session.messages=snippets(&path);
+                            session.running=monitor::running(&path,chrono::Utc::now().timestamp()).unwrap_or(false);
+                        });
+                    }
+                });
+                Ok(rows.into_iter().map(|(_,session)|session).collect())
             })();
             match sessions {
                 Ok(v) => out.sessions = v,
@@ -549,11 +646,10 @@ pub fn AccountsPage(
                                     p {class:"accountHint","{rows.len()} / {total} tài khoản"}
                                     div {class:match layout(){1=>"accountGrid asList",2=>"accountGrid asTable",_=>"accountGrid"},
                                     if layout()==2 {div {class:"accountCols",span{"Tài khoản"}span{"Trạng thái"}span{"5 giờ"}span{"Tuần"}span{"Tốc độ"}}}
-                                    for a in rows.iter().cloned(){AccountCard{account:a,now:now(),onselect:move|v|selected.set(Some(v))}}}
+                                    for a in rows.iter().cloned(){AccountCard{key:"{a.id}",account:a,now:now(),onselect:move|v|selected.set(Some(v))}}}
                                     if rows.is_empty(){EmptyState{title:"Không có tài khoản phù hợp",detail:"Thử thay từ khóa hoặc trạng thái lọc."}}
                                 } else {
-                                    p {class:"accountHint","100 yêu cầu gần nhất · Dữ liệu nhật ký cục bộ"}
-                                    RequestList{logs,filter:needle.clone(),onchat}
+                                    PagedRequests{key:"{key:?}",logs,filter:needle.clone(),onchat}
                                 }
                             }
                         },
@@ -582,10 +678,13 @@ pub fn AccountsPage(
                                         if sessions_view()==2 {div{class:"sessionColumns",span{"Loại"}span{"Tên phiên"}span{"Model · Effort"}span{"Cập nhật"}}}
                                         for s in data.sessions.iter(){
                                         button {class:"accountSession",key:"{s.id}",onclick:{let id=s.id.clone();move|_|onchat.call(id.clone())},
-                                            span{class:"sessionKind",if s.running{i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}}" {s.kind}"}
+                                            span{class:"sessionKind","{s.kind}"}
                                             strong{title:"{s.name} · {s.id}",{s.name.strip_prefix(&format!("{} ",s.kind)).filter(|v|*v==short_id(&s.id)).unwrap_or(&s.name)}}
                                             if sessions_view()!=1 {span{class:"sessionModel",if !s.model.is_empty(){"{s.model}"}else{"—"}}}
-                                            small{ {crate::ui::timestamp(&date(s.updated))} }
+                                            small{class:"sessionWhen",if s.running{i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}} {crate::ui::timestamp(&date(s.updated))} }
+                                            if sessions_view()==0 {
+                                                div{class:"sessionPreview",if s.messages.is_empty(){span{"Chưa có tin nhắn hiển thị"}} for (who,body) in &s.messages{div{b{"{who}"} " {body}"}}}
+                                            }
                                         }
                                     }}
                                     if data.sessions.is_empty(){EmptyState{title:"Không có phiên phù hợp",detail:"Thử từ khóa hoặc loại phiên khác."}}
@@ -626,6 +725,7 @@ fn Metric(label: String, value: String, detail: String) -> Element {
 #[component]
 fn AccountCard(account: Account, now: i64, onselect: EventHandler<(String, String)>) -> Element {
     let a = account;
+    let (preview,scroll)=use_log_pages(&a.preview,16);
     let auth = a.auth.filter(|_| a.auth_until.is_some_and(|t| t > now));
     let recent_error = a.last == Some(false) && a.last_until.is_some_and(|t| t > now);
     let label = if auth == Some(true) {
@@ -646,11 +746,16 @@ fn AccountCard(account: Account, now: i64, onselect: EventHandler<(String, Strin
         div{class:"accountQuotaGrid",for(i,label)in ["5 giờ","Tuần"].iter().enumerate(){
             {let value=a.quota[i].filter(|_|a.reset[i].is_none_or(|t|t>now));rsx!{div{div{span{"{label}"}strong{if let Some(v)=value{"{v:.0}%"}else{"—"}}}div{class:"accountQuotaTrack",span{style:"width:{value.unwrap_or(0.).clamp(0.,100.)}%"}}small{"Đặt lại: {left(a.reset[i],now)}"}}}}
         }}
-        if !a.preview.is_empty(){div{class:"accountPreview",for log in a.preview.iter(){
-            div{title:"{log.detail}",time{{log.time.split_once('·').map_or(log.time.as_str(),|v|v.1.trim()).to_string()}} span{"{log.chat}"} b{class:if log.ok{"good"}else{"attention"},"{log.code}"}}
+        if !preview.is_empty(){div{class:"accountPreview",onscroll:move|e|scroll.call(e),for log in preview.iter(){
+            div{key:"{log.rowid}",title:"{log.time} · {log.detail}",time{{log.time.split_once('·').map_or(log.time.as_str(),|v|v.1.trim()).to_string()}} span{"{log.chat}"} b{class:if log.ok{"good"}else{"attention"},"{log.code}"}}
         }}}
         div{class:"accountCardFoot",if let Some(v)=speed{span{"{v:.1} token/s"}}else{span{"Chưa có tốc độ gần đây"}}button{class:"requestAction",aria_label:"Xem yêu cầu của {a.name}",onclick:move|_|onselect.call((selected_id.clone(),selected_name.clone())),"Xem yêu cầu" Icon{name:"forward"}}}
     }}
+}
+#[component]
+fn PagedRequests(logs:Vec<Log>,filter:String,onchat:EventHandler<String>)->Element{
+    let (logs,scroll)=use_log_pages(&logs,100);
+    rsx!{p {class:"accountHint","Lịch sử yêu cầu"} div{class:"logViewport",onscroll:move|e|scroll.call(e),RequestList{logs,filter,onchat}}}
 }
 #[component]
 fn RequestList(logs: Vec<Log>, filter: String, onchat: EventHandler<String>) -> Element {
@@ -671,6 +776,10 @@ fn RequestList(logs: Vec<Log>, filter: String, onchat: EventHandler<String>) -> 
     }
 }
 
+pub fn mobile_page(id:&str,t:i64,k:i64)->Res<serde_json::Value>{
+    if id.is_empty() || id.len()>256{return Err("Mã tài khoản không hợp lệ".into())}
+    Ok(serde_json::json!({"requests":older_requests(id,t,k)?}))
+}
 pub fn mobile(selected: Option<String>) -> Res<serde_json::Value> {
     if selected
         .as_ref()

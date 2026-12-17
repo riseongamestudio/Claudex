@@ -111,6 +111,9 @@ pub fn dispatch(v: &Value) -> Res<Value> {
     if op == "overview" {
         return crate::accounts::mobile_overview(v["page"].as_str().unwrap_or(""), v["days"].as_i64().unwrap_or(7));
     }
+    if op=="accounts" && let (Some(id),Some(t),Some(k))=(v["account"].as_str(),v["before_stamp"].as_i64(),v["before_id"].as_i64()){
+        return crate::accounts::mobile_page(id,t,k)
+    }
     if op=="accounts" {return crate::accounts::mobile(v["account"].as_str().map(str::to_owned));}
     let chats = history::list(&history::home())?;
     if op=="notices" {return crate::mobile_notices::poll(&chats,v["cursor"].as_str().unwrap_or(""));}
@@ -183,6 +186,7 @@ pub fn dispatch(v: &Value) -> Res<Value> {
             let needle = if v["excerpts"] == true && after.is_none() { history::fold(query) } else { String::new() };
             let mut out = vec![];
             let mut bytes = 0;
+            let timings=if needle.is_empty(){crate::activity::summaries(&chat.path,&rows)}else{Default::default()};
             let mut truncated = false;
             for i in 0..rows.len() {
                 let m = &rows[if after.is_some() { i } else { rows.len()-1-i }];
@@ -205,7 +209,7 @@ pub fn dispatch(v: &Value) -> Res<Value> {
                     truncated = true;
                     break;
                 }
-                out.push(json!({"pos":m.pos,"who":m.who,"routing":m.who==history::SWITCH_NOTICE,"peer":peer,"at":m.at,"text":text,"files":m.filenames,"images":m.images,"tool":m.tool.as_ref().map(|t|t.kind)}));
+                out.push(json!({"pos":m.pos,"who":m.who,"routing":m.who==history::SWITCH_NOTICE,"peer":peer,"at":m.at,"text":text,"files":m.filenames,"images":m.images,"seconds":m.tool.as_ref().and_then(|t|timings.get(&t.call)).and_then(|v|v.seconds),"tool":m.tool.as_ref().map(|t|t.kind)}));
             }
             if after.is_none(){out.reverse();}
             Ok(json!({"thread":id,"messages":out,"more":progress.is_none() && (more||truncated),"progress":progress}))

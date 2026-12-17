@@ -506,17 +506,20 @@ pub(crate) fn running(path: &Path, _now: i64) -> Option<bool> {
     use std::sync::{Mutex, OnceLock};
     static CACHE:OnceLock<Mutex<HashMap<std::path::PathBuf,RolloutActivity>>>=OnceLock::new();
     let stamp=rollout_stamp(path)?;
-    let mut cache=CACHE.get_or_init(Default::default).lock().ok()?;
+    let cache=CACHE.get_or_init(Default::default).lock().ok()?;
     if let Some(old)=cache.get(path) { if old.stamp==stamp { return old.running; } }
     let old=cache.get(path);
     let appended=old.is_some_and(|c|c.stamp.created==stamp.created && stamp.len>c.stamp.len);
     let from=if appended { old.unwrap().complete.saturating_sub(1) } else { 0 };
     let before=if appended { old.and_then(|c|c.running) } else { None };
+    drop(cache);
     let mut file=std::fs::File::open(path).ok()?;
     let complete=last_complete(&mut file,stamp.len).ok()?;
     let value=last_boundary(&mut file,from,complete).ok()?.or(before);
     // A turn can run for hours without another lifecycle marker. Neither file
     // age nor tail size implies that it completed.
+    let mut cache=CACHE.get()?.lock().ok()?;
+    if cache.get(path).is_some_and(|old|old.stamp!=stamp) && rollout_stamp(path)?!=stamp {return value}
     if cache.len()>2048 { cache.clear(); }
     cache.insert(path.to_owned(),RolloutActivity {stamp,complete,running:value});
     value
@@ -699,9 +702,9 @@ pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<his
     if failed(){small{"Không lưu được tùy chọn"}}
     }}else{
     div{class:"meters",title:"Tổng điểm phần trăm quỹ 5h đã tiêu hao trong 1 giờ qua; ≥ khi dữ liệu chưa đầy đủ",for (i,(label,val)) in values.into_iter().enumerate(){div{class:if i==3&&s.auth.unwrap_or(0)>0{"bad"}else{""},small{"{label}"} b{"{val}"}}}}
-    div{class:"minirows",for (id,name,running,updated) in rows{div{key:"{id}",if running{span{title:"Đang chạy"}}else{i{}} strong{title:"{name}","{name}"} if !running{small{class:"lastSeen",{crate::ui::since(now,updated)}}}}}
+    div{class:"minirows",for (id,name,running,updated) in rows{div{key:"{id}",strong{title:"{name}","{name}"} if running{span{title:"Đang chạy",aria_label:"Đang chạy"}}else{small{class:"lastSeen",{crate::ui::since(now,updated)}}}}}
     if list.as_ref().is_err(){small{"Không đọc được danh sách"}}else if list.as_ref().is_ok_and(|v|v.is_empty()){small{"Chưa có cuộc trò chuyện"}}}
-    if s.waiting>0{small{class:"incomplete","Đang chờ cập nhật · {s.waiting} tài khoản"}}else if s.partial{small{class:"incomplete","Dữ liệu chưa đầy đủ"}}}
+    }
     }}
 }
 #[cfg(test)]

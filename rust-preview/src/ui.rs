@@ -95,12 +95,17 @@ pub fn Steps(rows: Vec<Arc<Msg>>, path: PathBuf, located: bool) -> Element {
             }
         }
     }));
+    let (count,seconds) = rows.iter().filter_map(|r|summaries.read().get(&r.tool.as_ref()?.call)?.seconds)
+        .fold((0usize,0.),|(n,t),v|(n+1,t+v));
+    let duration = format!("{}{}",if count<n {"≥ "}else{""},crate::activity::duration(seconds));
     rsx! {
     div{class:"steps",
     if n>=2{
     button{class:"groupToggle",aria_expanded:expanded(),onclick:move|_|expanded.toggle(),
     Icon{name:"steps"} b{"{n} thao tác"} if patches>0{span{class:"patchCount","{patches} lần sửa"}}
-    if !expanded(){span{class:"last","{last}"}} Icon{name:"fold"}}
+    if !expanded(){span{class:"last","{last}"}}
+    if count>0{small{class:"groupTime",title:"Tổng thời lượng các thao tác đã đo","{duration}"}}
+    Icon{name:"fold"}}
     }
     if n<2||expanded()||located{
     div{class:"timeline",for row in rows.iter(){Activity{key:"{row.pos}-{located}",row:row.clone(),path:path.clone(),located,summary:summaries.read().get(&row.tool.as_ref().unwrap().call).cloned()}}}

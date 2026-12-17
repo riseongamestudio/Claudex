@@ -2,7 +2,7 @@ use crate::history::Msg;
 use crate::{markup, ui::Icon};
 #[path = "activity_summary.rs"]
 mod summary;
-pub use summary::{ToolSummary, summaries};
+pub use summary::{ToolSummary, summaries, duration};
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::{

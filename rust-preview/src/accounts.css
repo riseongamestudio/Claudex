@@ -29,7 +29,7 @@
 .activeFilter[aria-pressed=true]{background:var(--wash);color:var(--accent);border-color:var(--accent)}
 .activeFilter .liveDot{animation:none}
 .sessionKind{display:inline-flex;justify-content:center;align-items:center;gap:5px;flex-basis:82px}
-.sessionKind:has(.liveDot){color:var(--plus);background:var(--plusbg)}
+.accountSession small.sessionWhen{display:inline-flex;align-items:center;gap:8px;min-width:0}.sessionWhen time{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.sessionTable .sessionWhen{justify-content:flex-end}
 .sessionModel{font-size:12px;color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .accountSessions.sessionCards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,255px),1fr));border:0;gap:12px;overflow:visible}
 .sessionCards .accountSession{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 6px;min-height:140px;align-content:start;border-radius:15px;border:1px solid var(--edge);padding:16px;content-visibility:auto;contain-intrinsic-height:108px}
@@ -62,3 +62,10 @@
 .asList .accountPreview,.asTable .accountPreview{display:none}
 .accountCardFoot{margin-top:auto}.accountCardFoot .requestAction{cursor:pointer;min-height:32px}
 @media(min-width:760px){.asTable .accountCardFoot{flex-direction:column;align-items:flex-start;gap:3px}.asTable .requestAction{font-size:11px;white-space:nowrap;padding:4px 6px}}
+
+.accountPreview,.sessionPreview{max-height:85px;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:var(--sub) transparent;align-content:start}
+.sessionPreview{grid-column:1/-1;display:grid;gap:6px;min-width:0;max-height:116px;font-size:13px;line-height:1.5;color:var(--fg);font-weight:400;padding:9px 8px 9px 10px;background:var(--rail);border-radius:10px;overflow-wrap:anywhere;text-align:start}
+.sessionPreview b{font-size:12px;color:var(--sub);font-weight:600;margin-right:5px}
+.accountPreview{max-height:87px;grid-auto-rows:19px}
+
+.accountPageBody:has(.logViewport){display:flex;flex-direction:column;overflow:hidden;padding-bottom:8px}.logViewport{overflow-y:auto;flex:1;min-height:0;scrollbar-gutter:stable}.logViewport .accountRequest{content-visibility:auto;contain-intrinsic-height:66px}

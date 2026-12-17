@@ -1,6 +1,31 @@
 (() => {
  if (window.__cockdexFolds) return;
  window.__cockdexFolds=true;
+// Keep the disclosure out of layout unless the actual text exceeds two lines.
+{
+ const selector='.peerRow > .peerText,.peerRow > .plain';
+ const check=text=>{
+  if(!text.isConnected||!text.clientWidth)return;
+  const row=text.closest('.peerRow');
+  const line=parseFloat(getComputedStyle(text).lineHeight);
+  row?.toggleAttribute('data-foldable',text.scrollHeight>line*2+1);
+ };
+ const watcher=new ResizeObserver(batch=>batch.forEach(e=>check(e.target)));
+ const watch=node=>{
+  if(node.nodeType!==1)return;
+  if(node.matches(selector)){watcher.observe(node);check(node)}
+  node.querySelectorAll(selector).forEach(t=>{watcher.observe(t);check(t)});
+ };
+ watch(document.body);
+ new MutationObserver(batch=>{
+  for(const e of batch){
+   if(e.type==='characterData'){if(e.target.parentElement?.matches(selector))check(e.target.parentElement);continue}
+   e.addedNodes.forEach(watch);
+   if(e.target.matches?.(selector))check(e.target);
+  }
+ }).observe(document.body,{childList:true,subtree:true,characterData:true});
+}
+
  // Only animate navigation. Streaming edits and quota refreshes keep their scroll position.
  let currentPane, currentRoute;
  const onRoute=()=>{

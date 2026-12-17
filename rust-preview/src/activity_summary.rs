@@ -7,6 +7,7 @@ pub struct ToolSummary {
     pub state: &'static str,
     pub label: &'static str,
     pub duration: Option<String>,
+    pub seconds: Option<f64>,
 }
 
 fn nested<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
@@ -33,7 +34,7 @@ fn seconds(text: &str) -> Option<f64> {
     let line = text.lines().find_map(|line|line.strip_prefix("Wall time: "))?;
     line.split_whitespace().next()?.parse::<f64>().ok().filter(|v|v.is_finite() && *v>=0.)
 }
-fn duration(seconds: f64) -> String {
+pub fn duration(seconds: f64) -> String {
     if seconds < 1. { format!("{:.0} ms", seconds * 1000.) }
     else if seconds < 60. { format!("{seconds:.1} s") }
     else { format!("{}m {:02}s", seconds as u64 / 60, seconds as u64 % 60) }
@@ -55,7 +56,7 @@ fn summarize(data: &Value, started: Option<i64>, ended: Option<i64>) -> ToolSumm
         .or_else(||metric(&v,"duration_ms").map(|v|v/1000.))
         .or_else(||seconds(text))
         .or_else(|| Some((ended? - started?) as f64 / 1000.).filter(|v|*v>=0.));
-    ToolSummary { state, label, duration: elapsed.map(duration) }
+    ToolSummary { state, label, duration: elapsed.map(duration), seconds:elapsed }
 }
 
 /// One sequential read per visible operation group, not one scan per header.
@@ -64,7 +65,7 @@ fn summarize(data: &Value, started: Option<i64>, ended: Option<i64>) -> ToolSumm
 pub fn summaries(path: &Path, rows: &[Arc<Msg>]) -> HashMap<String, ToolSummary> {
     let wanted = rows.iter().filter_map(|r|r.tool.as_ref().map(|t|(t.call.as_str(),t.started_at))).collect::<HashMap<_,_>>();
     let mut found = HashMap::new();
-    let Some(pos) = rows.iter().map(|r|r.pos).min() else { return found };
+    let Some(pos) = rows.iter().filter(|r|r.tool.is_some()).map(|r|r.pos).min() else { return found };
     let Ok(mut file) = File::open(path) else { return found };
     if file.seek(SeekFrom::Start(pos)).is_err() { return found; }
     let mut reader = BufReader::new(file.take(64*1024*1024));
@@ -134,7 +135,7 @@ mod tests {
     fn only_explicit_result_fields_claim_success() {
         assert_eq!(summarize(&json!({"output":"0 failed tests"}),None,None).state,"complete");
         assert_eq!(summarize(&json!({"agents":[{"error":"agent failed"}]}),None,None).state,"complete");
-        assert_eq!(summarize(&json!({"exit_code":0,"wall_time_seconds":1.25}),None,None),ToolSummary{state:"success",label:"Thành công",duration:Some("1.2 s".into())});
+        assert_eq!(summarize(&json!({"exit_code":0,"wall_time_seconds":1.25}),None,None),ToolSummary{state:"success",label:"Thành công",seconds:Some(1.25),duration:Some("1.2 s".into())});
         assert_eq!(summarize(&json!({"exit_code":1}),None,None).state,"failure");
         assert_eq!(summarize(&json!({"isError":true}),None,None).state,"failure");
         assert_eq!(summarize(&json!("Process exited with code 7"),None,None).state,"failure");

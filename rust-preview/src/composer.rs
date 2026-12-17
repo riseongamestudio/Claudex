@@ -22,6 +22,8 @@ pub fn Composer(
     let mut zoom = use_signal(|| None::<String>);
     let mut notice = use_signal(String::new);
     let mut menu = use_signal(|| false);
+    let mut pending_model=use_signal(String::new);
+    let mut names=use_signal(HashMap::<String,String>::new);
     let mut context = use_signal(|| false);
     let mut goal = use_signal(|| false);
     use_future(move || async move {
@@ -55,9 +57,13 @@ pub fn Composer(
             if !open {
                 return Ok(Value::Null);
             }
-            tokio::task::spawn_blocking(move || relay::read(&id, true))
+            let result=tokio::task::spawn_blocking(move || relay::read(&id, true))
                 .await
-                .unwrap_or_else(|_| Err("Không đọc được model".into()))
+                .unwrap_or_else(|_| Err("Không đọc được model".into()));
+            if let Ok(v)=&result {
+                names.set(v["models"].as_array().into_iter().flatten().filter_map(|m|Some((m["model"].as_str()?.into(),model_label(m["model"].as_str()?,m["name"].as_str())))).collect());
+            }
+            result
         }
     });
     let (snapshot_data, meter) = status.read().clone().map(|(data, meter)| (Some(data), meter)).unwrap_or_default();
@@ -128,6 +134,7 @@ pub fn Composer(
     let model = state["model"].as_str().unwrap_or("Model");
     let effort = state["effort"].as_str().unwrap_or("—");
     let effort_label = effort_name(effort);
+    let model_name=names.read().get(model).cloned().unwrap_or_else(||model_label(model,None));
     let objective = state["goal"]["objective"]
         .as_str()
         .unwrap_or("Chưa có goal");
@@ -219,6 +226,7 @@ pub fn Composer(
             return;
         }
         drafts.write().remove(&command_id);
+        pending_model.set(String::new());
         menu.set(matches!(name, "/model" | "/effort"));
         goal.set(name == "/goal");
         context.set(name == "/context");
@@ -248,18 +256,39 @@ pub fn Composer(
     }
     }
     if menu()&&!disconnected{
-    div{class:"popover",
+    div{class:"popover modelPicker",
     match models.read().as_ref(){
-    Some(Ok(v)) if v["models"].is_array()=>rsx!{
-    for item in v["models"].as_array().unwrap(){
-    div{class:"modelRow",strong{{item["name"].as_str().unwrap_or_default()}}
-    for choice in item["efforts"].as_array().into_iter().flatten(){
-    button{disabled:locked,class:if item["model"]==model&&choice["value"]==effort{"current"}else{""},
-    onclick:{let m=item["model"].as_str().unwrap_or_default().to_owned();let e=choice["value"].as_str().unwrap_or_default().to_owned();move|_|send.call(Action::Configure(m.clone(),e.clone()))},
-    {effort_name(choice["value"].as_str().unwrap_or_default())}}
-    }
-    }
-    }
+    Some(Ok(v)) if v["models"].is_array()=>{
+        let list=v["models"].as_array().unwrap();
+        let selected=pending_model();
+        let selected=if selected.is_empty(){model}else{selected.as_str()};
+        let chosen=list.iter().find(|m|m["model"]==selected).or_else(||list.first());
+        rsx!{
+            div{class:"modelPane",
+                small{"Model"}
+                for item in list{
+                    {let code=item["model"].as_str().unwrap_or_default().to_owned();
+                     let title=model_label(&code,item["name"].as_str());
+                     let keep=item["efforts"].as_array().is_some_and(|a|a.iter().any(|e|e["value"]==effort));
+                     let level=effort.to_owned();
+                     rsx!{button{disabled:locked,aria_pressed:code==selected,
+                         onclick:move|_|{
+                             if keep {send.call(Action::Configure(code.clone(),level.clone()))}
+                             else {pending_model.set(code.clone())}
+                         },"{title}"}}}
+                }
+            }
+            div{class:"modelPane modelRow",
+                small{"Effort"}
+                if let Some(item)=chosen{
+                    for choice in item["efforts"].as_array().into_iter().flatten(){
+                        button{disabled:locked,aria_pressed:item["model"]==model&&choice["value"]==effort,
+                            onclick:{let m=item["model"].as_str().unwrap_or_default().to_owned();let e=choice["value"].as_str().unwrap_or_default().to_owned();move|_|send.call(Action::Configure(m.clone(),e.clone()))},
+                            {effort_name(choice["value"].as_str().unwrap_or_default())}}
+                    }
+                }
+            }
+        }
     },
     Some(Err(e))=>rsx!{p{"{e}"}},_=>rsx!{small{"Đang tải…"}}
     }
@@ -294,8 +323,8 @@ pub fn Composer(
     button{class:"icon addImage",disabled:locked,title:"Chọn ảnh",aria_label:"Chọn ảnh",onclick:move|_|attach.call(Source::Images),Icon{name:"image"}}
     button{class:"icon addFile",disabled:locked,title:"Đính kèm tệp",aria_label:"Đính kèm tệp",onclick:move|_|attach.call(Source::Files),Icon{name:"file"}}
     button{class:"goalToggle icon",disabled:controls_locked,title:"Goal",aria_label:"Goal",onclick:move|_|{goal.toggle();menu.set(false);context.set(false)},Icon{name:"goal"}}
-    button{class:"contextUse",disabled:busy(),aria_label:"Cửa sổ ngữ cảnh",title:"{summary}",onclick:move|_|{context.toggle();goal.set(false);menu.set(false)},"{percent}"}
-    button{class:"models",disabled:controls_locked,onclick:move|_|{menu.toggle();goal.set(false);context.set(false)},"{model} · {effort_label}" Icon{name:"chevron"}}
+    button{class:"contextUse",disabled:busy(),aria_label:"Cửa sổ ngữ cảnh",title:"{summary}",onclick:move|_|{context.toggle();goal.set(false);menu.set(false)}, "data-usage":"{percent}",span{class:"contextRing",style:"--usage:{ratio.unwrap_or(0)}%;"}}
+    button{class:"models",disabled:controls_locked,onclick:move|_|{pending_model.set(String::new());menu.toggle();goal.set(false);context.set(false)},"{model_name} · {effort_label}" Icon{name:"chevron"}}
     button{class:"send",title:label,aria_label:label,disabled:controls_locked||(empty&&!active&&!can_resume&&!interrupted)||(hint&&!exact),
     onclick:move|_|{
     if hint{if let Some(name)=selected_command{run.call(name)}}
@@ -379,6 +408,14 @@ fn GoalEditor(state: Value, locked: bool, on_action: EventHandler<Action>) -> El
     }
 }
 
+fn model_label(code:&str,name:Option<&str>)->String {
+    let raw=name.filter(|s|!s.is_empty()).unwrap_or(code);
+    if !raw.to_ascii_lowercase().starts_with("gpt-"){return raw.to_owned()}
+    raw.split('-').map(|v|match v.to_ascii_lowercase().as_str(){
+        "gpt"=>"GPT".into(),"astra"=>"Astra".into(),"sol"=>"Sol".into(),"terra"=>"Terra".into(),
+        _=>v.to_owned(),
+    }).collect::<Vec<String>>().join(" ")
+}
 fn effort_name(value: &str) -> &str {
     match value {
         "minimal" => "Minimal",
