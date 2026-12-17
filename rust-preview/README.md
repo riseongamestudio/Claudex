@@ -1,8 +1,14 @@
 # Cockdex Rust Preview · Windows, macOS và Android
 
-[Máy tính 0.2.9](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.9) · [Android 0.2.10](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.10)
+[Windows, macOS và Android 0.2.14](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.14)
 
 Cockdex dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trên macOS, Tokio và SQLite. Windows chạy từ thư mục giải nén. Chỉ bật một bộ tự thử lại cho mỗi phiên và kiểm tra thiết lập relay trước khi chuyển hẳn. APK phát hành dùng cùng ID với bản ổn định và cần ghép nối lại. Bản debug có ID riêng. Cần relay Cockdex đang chạy để điều khiển chat. Khi mất relay, lịch sử trên máy vẫn đọc được.
+
+## Theo dõi hoạt động
+
+Trên Android, chạm vào dải hạn mức phía trên danh sách chat để mở Tài khoản, Phiên và Thống kê. Dùng Cockdex 0.2.14 trở lên trên cả máy tính và điện thoại để xem đủ ba trang. Chọn tài khoản để xem tối đa 100 yêu cầu gần nhất. Có thể mở các cuộc trò chuyện Desktop khả dụng từ tên phiên trong danh sách yêu cầu.
+
+Mức tiêu hao là tổng điểm phần trăm hạn mức 5 giờ đã dùng trong 60 phút qua. Dấu ≥ cho biết các mẫu chỉ bao phủ một phần khoảng thời gian. Khi chưa đủ mẫu, chỉ số hiển thị dấu gạch ngang. Thống kê theo ngày và model dùng cùng khoảng thời gian và cùng dữ liệu. Nhật ký bên dưới luôn hiển thị tối đa 200 yêu cầu gần nhất.
 
 ## Dùng thử
 

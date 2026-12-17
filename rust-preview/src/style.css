@@ -193,3 +193,17 @@ button[aria-expanded=true]>.foldIcon,.in .peerFold[aria-expanded=true]>.foldIcon
 .toolStatus.success::before,.toolStatus.failure::before{content:"";display:inline-block;width:12px;height:12px;margin-right:4px;vertical-align:-1px;background:currentColor;clip-path:polygon(0 50%,13% 36%,39% 63%,87% 12%,100% 26%,39% 89%)}
 .toolStatus.failure::before{clip-path:polygon(12% 0,50% 38%,88% 0,100% 12%,62% 50%,100% 88%,88% 100%,50% 62%,12% 100%,0 88%,38% 50%,0 12%)}
 @media(min-width:661px){.accountPage .accountTabs{display:none}}
+
+/* Native select menus and keyboard input, with the same inset on both sides. */
+@media (forced-colors:none){
+  main select:not([multiple]):not([size]){
+    -webkit-appearance:none;appearance:none;
+    padding-inline:12px 34px;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2370655c' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat:no-repeat;background-position:right 12px center;background-size:10px 6px;
+    text-overflow:ellipsis;
+  }
+  main[data-mode=dark] select:not([multiple]):not([size]){
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23bfb0a2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+}

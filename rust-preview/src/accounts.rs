@@ -29,11 +29,22 @@ struct Log {
     thread_id: String,
     account: String,
 }
-fn query(selected: Option<String>) -> Res<(Vec<Account>, Vec<Log>)> {
-    if crate::preferences::sandbox() {
-        return Err("Không đọc tài khoản thật trong chế độ thử.".into());
+fn dashboard_home() -> Res<std::path::PathBuf> {
+    if !crate::preferences::sandbox() {
+        return std::env::home_dir().ok_or_else(|| "Không tìm thấy thư mục cá nhân".into());
     }
-    let home = std::env::home_dir().ok_or("Không tìm thấy thư mục cá nhân")?;
+    // The loopback Android QA host serves only its generated fixture database.
+    let home = history::home();
+    if std::env::args().any(|s|s=="--sync-fixture")
+        && std::env::var_os("COCKDEX_TEST_HOME").as_deref()==Some(home.as_os_str())
+        && home.join("fixture-only").is_file()
+    {
+        return Ok(home.join("dashboard"));
+    }
+    Err("Không đọc dữ liệu thật trong chế độ thử.".into())
+}
+fn query(selected: Option<String>) -> Res<(Vec<Account>, Vec<Log>)> {
+    let home = dashboard_home()?;
     read_accounts(&home, selected, chrono::Utc::now().timestamp())
 }
 
@@ -153,14 +164,14 @@ impl AccountView {
         }
     }
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 struct Session {
     id: String,
     name: String,
     kind: String,
     updated: i64,
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize)]
 struct Daily {
     label: String,
     count: i64,
@@ -198,7 +209,8 @@ fn activity(home: &std::path::Path, account: Option<&str>, limit: i64) -> Res<Ve
         .ok_or("Chưa có nhật ký yêu cầu")?;
     let state = ro(&history::home().join("state_5.sqlite"));
     let mut names = HashMap::<String, String>::new();
-    let mut q=db.prepare("SELECT r.timestamp,coalesce(d.client_thread_id,''),r.model_id,r.http_status,r.success,r.error_category,r.latency_ms,r.account_id FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE (?1 IS NULL OR r.account_id=?1) ORDER BY r.timestamp DESC,r.id DESC LIMIT ?2").map_err(|e|e.to_string())?;
+    let filter = if account.is_some() { "r.account_id=?1" } else { "?1 IS NULL" };
+    let mut q=db.prepare(&format!("SELECT r.timestamp,coalesce(d.client_thread_id,''),r.model_id,r.http_status,r.success,r.error_category,r.latency_ms,r.account_id FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE {filter} ORDER BY r.timestamp DESC,r.id DESC LIMIT ?2")).map_err(|e|e.to_string())?;
     let rows = q
         .query_map(rusqlite::params![account, limit], |r| {
             let stamp = r.get::<_, i64>(0)?;
@@ -244,86 +256,107 @@ fn activity(home: &std::path::Path, account: Option<&str>, limit: i64) -> Res<Ve
         .map_err(|e| e.to_string())?;
     Ok(rows)
 }
-fn overview(days: i64) -> Res<Overview> {
-    if crate::preferences::sandbox() {
-        return Err("Không đọc dữ liệu thật trong chế độ thử.".into());
-    }
-    let home = std::env::home_dir().ok_or("Không tìm thấy thư mục cá nhân")?;
+fn overview(days: i64, page: AccountView) -> Res<Overview> {
+    let home = dashboard_home()?;
     let mut out = Overview::default();
-    if let Some(db) = ro(&history::home().join("state_5.sqlite")) {
-        let sessions = (|| -> Res<Vec<Session>> {
-            let mut q=db.prepare("SELECT id,coalesce(thread_source,''),coalesce(source,''),updated_at FROM threads WHERE archived=0 ORDER BY updated_at DESC LIMIT 1000").map_err(|e|e.to_string())?;
-            let rows = q
-                .query_map([], |r| {
-                    let id = r.get::<_, String>(0)?;
-                    let source = r.get::<_, String>(2).unwrap_or_default();
-                    let kind = if r.get::<_, String>(1).unwrap_or_default() == "subagent" {
-                        "Agent"
-                    } else if source == "exec" || source == "cli" {
-                        "CLI"
-                    } else {
-                        "Desktop"
-                    }
-                    .to_string();
-                    Ok(Session {
-                        name: source_label(Some(&db), &id),
-                        id,
-                        kind,
-                        updated: r.get(3)?,
+    if page == AccountView::Sessions {
+        if let Some(db) = ro(&history::home().join("state_5.sqlite")) {
+            let sessions = (|| -> Res<Vec<Session>> {
+                let mut q=db.prepare("SELECT id,coalesce(thread_source,''),coalesce(source,''),updated_at,CASE WHEN thread_source='subagent' THEN coalesce(nullif(agent_nickname,''),name) WHEN source='vscode' THEN coalesce(nullif(name,''),substr(title,1,90)) ELSE name END FROM threads WHERE rowid IN (SELECT rowid FROM threads WHERE archived=0 ORDER BY updated_at DESC,id DESC LIMIT 1000) ORDER BY updated_at DESC,id DESC").map_err(|e|e.to_string())?;
+                let rows = q
+                    .query_map([], |r| {
+                        let id = r.get::<_, String>(0)?;
+                        let source = r.get::<_, String>(2).unwrap_or_default();
+                        let kind = if r.get::<_, String>(1).unwrap_or_default() == "subagent" {
+                            "Agent"
+                        } else if source == "exec" || source == "cli" {
+                            "CLI"
+                        } else {
+                            "Desktop"
+                        }
+                        .to_string();
+                        Ok(Session {
+                            name: r.get::<_, String>(4).ok()
+                                .map(|s| s.trim().to_owned())
+                                .filter(|s| !s.is_empty() && s!="/root" && !s.starts_with("/root/"))
+                                .unwrap_or_else(|| format!("{kind} {}",id.chars().take(8).collect::<String>())),
+                            id,
+                            kind,
+                            updated: r.get(3)?,
+                        })
                     })
-                })
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            Ok(rows)
-        })();
-        match sessions {
-            Ok(v) => out.sessions = v,
-            Err(e) => out.warnings.push(e),
+                    .map_err(|e| e.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| e.to_string())?;
+                Ok(rows)
+            })();
+            match sessions {
+                Ok(v) => out.sessions = v,
+                Err(e) => out.warnings.push(e),
+            }
+        } else {
+            out.warnings
+                .push("Chưa tìm thấy danh sách phiên trên máy này.".into());
         }
-    } else {
-        out.warnings
-            .push("Chưa tìm thấy danh sách phiên trên máy này.".into());
+        return Ok(out);
     }
     match activity(&home, None, 200) {
         Ok(v) => out.logs = v,
         Err(e) => out.warnings.push(e),
     }
     if let Some(db) = ro(&home.join(".cockpit_tools/codex_local_access_logs.sqlite")) {
-        let since = (chrono::Utc::now().timestamp() - days * 86400) * 1000;
-        let read = |group: &str| -> Res<Vec<Daily>> {
-            let sql = format!(
-                "SELECT {group},count(*),sum(CASE WHEN success=1 AND http_status BETWEEN 200 AND 299 AND coalesce(error_category,'')='' THEN 0 ELSE 1 END),coalesce(sum(output_tokens),0) FROM request_logs WHERE timestamp>=?1 AND timestamp<=?2 GROUP BY 1 ORDER BY 1 DESC"
-            );
-            let mut q = db.prepare(&sql).map_err(|e| e.to_string())?;
-            let rows = q
-                .query_map(
-                    rusqlite::params![since, chrono::Utc::now().timestamp_millis()],
-                    |r| {
-                        Ok(Daily {
-                            label: r.get::<_, String>(0).unwrap_or_else(|_| "Không rõ".into()),
-                            count: r.get(1)?,
-                            failed: r.get(2)?,
-                            tokens: r.get(3)?,
-                        })
-                    },
-                )
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-            Ok(rows)
+        let until = chrono::Utc::now().timestamp_millis();
+        let since = until - days * 86_400_000;
+        // Read both breakdowns in the same SQLite snapshot. Group once, then
+        // merge small day/model buckets rather than re-reading all requests.
+        let tx = db.unchecked_transaction().map_err(|e|e.to_string())?;
+        // Use Cockpit's minute rollups only for whole minutes. Check coverage
+        // against its indexed log inside this read transaction. Older providers,
+        // maintenance and partial backfills all use the raw query instead.
+        let start = ((since + 59_999) / 60_000) * 60_000;
+        let end = until / 60_000 * 60_000;
+        let complete = tx.query_row(
+            "SELECT coalesce((SELECT complete FROM request_usage_v1_state WHERE id=1),0)=1
+             AND (SELECT count(*) FROM request_logs WHERE timestamp>=?1 AND timestamp<?2)
+                 = (SELECT sum(request_count) FROM request_usage_v1_buckets
+                    WHERE timestamp>=?1 AND timestamp<?2)",
+            [start,end], |row| row.get::<_,bool>(0)
+        ).unwrap_or(false);
+        let raw = "SELECT timestamp, model_id, 1 AS n,
+                   CASE WHEN success=1 AND http_status BETWEEN 200 AND 299
+                   AND coalesce(error_category,'')='' THEN 0 ELSE 1 END AS failed,
+                   output_tokens AS tokens FROM request_logs";
+        let source = if complete {
+            format!("{raw} WHERE timestamp>=?1 AND timestamp<?3
+                      UNION ALL SELECT timestamp,model_id,request_count,failure_count,output_tokens
+                      FROM request_usage_v1_buckets WHERE timestamp>=?3 AND timestamp<?4
+                      UNION ALL {raw} WHERE timestamp BETWEEN ?4 AND ?2")
+        } else {
+            format!("{raw} WHERE timestamp BETWEEN ?1 AND ?2")
         };
-        match read("strftime('%Y-%m-%d',timestamp/1000,'unixepoch','localtime')") {
-            Ok(v) => out.days = v,
-            Err(e) => out.warnings.push(e),
-        }
-        match read("coalesce(model_id,'Không rõ')") {
-            Ok(mut v) => {
-                v.sort_by_key(|r| std::cmp::Reverse(r.count));
-                out.models = v
+        let sql = format!("SELECT strftime('%Y-%m-%d',timestamp/1000,'unixepoch','localtime'),
+                        coalesce(nullif(model_id,''),'Không rõ'),sum(n),sum(failed),
+                        coalesce(sum(tokens),0) FROM ({source}) GROUP BY 1,2");
+        let mut stmt = tx.prepare(&sql).map_err(|e|e.to_string())?;
+        let mut dates = std::collections::BTreeMap::new();
+        let mut models = std::collections::BTreeMap::new();
+        let params = [since,until,start,end];
+        let mut rows = stmt.query(rusqlite::params_from_iter(&params[..if complete {4} else {2}])).map_err(|e|e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e|e.to_string())? {
+            let count = row.get::<_,i64>(2).map_err(|e|e.to_string())?;
+            let failed = row.get::<_,i64>(3).map_err(|e|e.to_string())?;
+            let tokens = row.get::<_,i64>(4).map_err(|e|e.to_string())?;
+            for (index, totals) in [&mut dates, &mut models].into_iter().enumerate() {
+                let label = row.get::<_,String>(index).map_err(|e|e.to_string())?;
+                let bucket = totals.entry(label.clone()).or_insert_with(|| Daily { label, ..Daily::default() });
+                bucket.count += count;
+                bucket.failed += failed;
+                bucket.tokens += tokens;
             }
-            Err(e) => out.warnings.push(e),
         }
+        out.days = dates.into_values().rev().collect();
+        out.models = models.into_values().collect();
+        out.models.sort_by_key(|r| std::cmp::Reverse(r.count));
     }
     Ok(out)
 }
@@ -376,6 +409,7 @@ pub fn AccountsPage(
     let mut due = use_signal(|| None::<i64>);
     use_future(move || async move {
         let mut last = std::env::home_dir().map(|h| source_stamps(&h));
+        let mut next_overview = chrono::Utc::now().timestamp() + 30;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             now.set(chrono::Utc::now().timestamp());
@@ -386,6 +420,14 @@ pub fn AccountsPage(
                 continue;
             };
             let stamps = source_stamps(&home);
+            if *page.peek() != AccountView::Accounts {
+                if now() >= next_overview || next_overview > now()+30 {
+                    next_overview = now() + 30;
+                    revision += 1;
+                }
+                continue;
+            }
+            next_overview = now() + 30;
             if last.as_ref() != Some(&stamps) || due.peek().is_some_and(|t| t <= now()) {
                 due.set(None);
                 revision += 1;
@@ -396,7 +438,9 @@ pub fn AccountsPage(
     let result = use_resource(move || {
         let _ = revision();
         let id = selected().map(|v| v.0);
+        let tab = page();
         async move {
+            if tab != AccountView::Accounts { return Ok((None, (vec![], vec![]))) }
             let result = tokio::task::spawn_blocking(move || query(id.clone()).map(|v| (id, v)))
                 .await
                 .unwrap_or_else(|_| Err("Không tải được dữ liệu".into()));
@@ -413,7 +457,7 @@ pub fn AccountsPage(
         let tab=page();
         async move {
             if tab==AccountView::Accounts { return Ok(Overview::default()) }
-            tokio::task::spawn_blocking(move || overview(days))
+            tokio::task::spawn_blocking(move || overview(days,tab))
                 .await
                 .unwrap_or_else(|_| Err("Không đọc được thống kê".into()))
         }
@@ -593,4 +637,19 @@ pub fn mobile(selected: Option<String>) -> Res<serde_json::Value> {
     let revision = change_token();
     let (accounts, requests) = query(selected)?;
     Ok(serde_json::json!({"revision":revision,"accounts":accounts,"requests":requests,"now":now}))
+}
+
+pub fn mobile_overview(page: &str, days: i64) -> Res<serde_json::Value> {
+    let tab = match page {
+        "sessions" => AccountView::Sessions,
+        "statistics" if matches!(days, 1 | 7 | 30) => AccountView::Statistics,
+        _ => return Err("Trang hoặc khoảng thời gian không hợp lệ".into()),
+    };
+    let revision = change_token();
+    let info = overview(days, tab)?;
+    Ok(serde_json::json!({
+        "now": chrono::Utc::now().timestamp(), "revision": revision,
+        "sessions":info.sessions, "days":info.days, "models":info.models,
+        "requests":info.logs, "warnings":info.warnings
+    }))
 }

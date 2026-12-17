@@ -1,11 +1,18 @@
 """Render synthetic Rust SSR demo only, with an isolated headless browser."""
 from pathlib import Path
 from playwright.sync_api import sync_playwright
-import subprocess
+import os, subprocess, tempfile
 
 root = Path(__file__).resolve().parent
-html = subprocess.check_output([root/'target/release/cockdex-preview.exe','--demo-html'],
-                               creationflags=subprocess.CREATE_NO_WINDOW,timeout=20).decode()
+def demo(*options):
+    # Never let an installed user's saved PiP transparency alter the fixture.
+    with tempfile.TemporaryDirectory() as home:
+        return subprocess.check_output(
+            [root/'target/release/cockdex-preview.exe', '--demo-html', *options],
+            env={**os.environ, 'USERPROFILE':home, 'HOME':home, 'COCKDEX_TEST_HOME':home},
+            creationflags=subprocess.CREATE_NO_WINDOW,timeout=20).decode()
+
+html = demo()
 assert 'Thiết kế giao diện' in html
 with sync_playwright() as pw:
     browser = pw.chromium.launch(channel='msedge',headless=True)
@@ -20,7 +27,7 @@ with sync_playwright() as pw:
         assert page.locator('.stream').evaluate('el=>el.scrollWidth<=el.clientWidth')
         page.screenshot(path=root/f'target/preview-{width}.png')
         page.close()
-    mini=subprocess.check_output([root/'target/release/cockdex-preview.exe','--demo-html','--mini-html'],creationflags=subprocess.CREATE_NO_WINDOW,timeout=20).decode()
+    mini=demo('--mini-html')
     for scheme in ('light','dark'):
         page=browser.new_page(viewport=dict(width=342,height=224),color_scheme=scheme)
         page.set_content(mini)

@@ -108,6 +108,9 @@ pub fn dispatch(v: &Value) -> Res<Value> {
         };
         return Ok(json!({"entries":entries,"enabled":enabled,"health":health}));
     }
+    if op == "overview" {
+        return crate::accounts::mobile_overview(v["page"].as_str().unwrap_or(""), v["days"].as_i64().unwrap_or(7));
+    }
     if op=="accounts" {return crate::accounts::mobile(v["account"].as_str().map(str::to_owned));}
     let chats = history::list(&history::home())?;
     if op=="notices" {return crate::mobile_notices::poll(&chats,v["cursor"].as_str().unwrap_or(""));}

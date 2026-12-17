@@ -49,6 +49,27 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(String::as_str) == Some("--dashboard-check") {
+        for page in ["accounts", "sessions", "statistics"] {
+            let now = std::time::Instant::now();
+            let data = sync_host::dispatch(&serde_json::json!({
+                "action": if page == "accounts" { "accounts" } else { "overview" },
+                "page": page, "days": 7
+            })).expect("dashboard read failed");
+            if page == "statistics" {
+                for key in ["days", "models"] {
+                    let rows = data[key].as_array().unwrap();
+                    let total = |name: &str| rows.iter().filter_map(|r| r[name].as_i64()).sum::<i64>();
+                    println!("{key} at={} count={} failed={} tokens={}",data["now"],total("count"),total("failed"),total("tokens"));
+                }
+            }
+            let count = |key: &str| data[key].as_array().map_or(0, Vec::len);
+            println!("{page}: accounts={} sessions={} days={} models={} requests={} warnings={} ms={}",
+                count("accounts"), count("sessions"), count("days"), count("models"),
+                count("requests"), count("warnings"), now.elapsed().as_millis());
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--metrics-check") {
         let s = monitor::sample();
         println!(
