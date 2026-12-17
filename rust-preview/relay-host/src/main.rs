@@ -32,6 +32,7 @@ struct Host {
     usage: Mutex<HashMap<String, Value>>,
     pending: Mutex<HashMap<String, mpsc::SyncSender<Reply>>>,
     questions: Mutex<questions::Questions>,
+    initialize_id: Mutex<Option<Value>>,
     ready: AtomicBool,
     operations: std::path::PathBuf,
     writes: Mutex<()>,
@@ -78,6 +79,24 @@ impl Host {
                 let _ = tx.send(answer);
             }
             return false;
+        }
+        // Desktop may proceed immediately after the initialize response,
+        // without a separate initialized notification. Match its exact RPC.
+        if !self.ready.load(Ordering::Acquire) {
+            if v.get("method").is_none() && v.get("id").is_some() {
+                let mut pending = self.initialize_id.lock().unwrap();
+                if pending.as_ref() == v.get("id") {
+                    pending.take();
+                    if v.get("error").is_none() && v["result"]["userAgent"].is_string() {
+                        self.ready.store(true, Ordering::Release);
+                    }
+                }
+            } else if matches!(v["method"].as_str(), Some("turn/started" | "thread/started" | "thread/tokenUsage/updated"))
+                && v["params"]["threadId"].as_str().is_some_and(|id| Uuid::parse_str(id).is_ok())
+            {
+                // Native post-handshake traffic is also proof of an initialized engine.
+                self.ready.store(true, Ordering::Release);
+            }
         }
         if v["method"] == "thread/tokenUsage/updated"
             && let Some(id) = v["params"]["threadId"].as_str()
@@ -279,6 +298,9 @@ fn pump(reader: impl Read, host: &Host, from_engine: bool) -> io::Result<()> {
                 if !qs.allow_desktop(v) {
                     continue;
                 }
+                if v["method"] == "initialize" && (v["id"].is_string() || v["id"].is_number()) {
+                    *host.initialize_id.lock().unwrap() = Some(v["id"].clone());
+                }
                 qs.desktop(v)
             }
             drop(qs);
@@ -363,6 +385,7 @@ fn run() -> io::Result<i32> {
         usage: Mutex::default(),
         pending: Mutex::default(),
         questions: Mutex::default(),
+        initialize_id: Mutex::new(None),
         ready: AtomicBool::new(false),
         operations: plan
             .registry
