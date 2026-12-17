@@ -159,7 +159,7 @@ pub fn Welcome(mut prefs: Signal<Prefs>, mut opened: Signal<bool>) -> Element {
         });
     });
     rsx! {
-        div{class:"prefShade",onclick:move|_|finish.call(false),onkeydown:move|e|if e.key()==Key::Escape{finish.call(false)},
+        div{class:"prefShade","data-closing":!opened(),onclick:move|_|finish.call(false),onkeydown:move|e|if e.key()==Key::Escape{finish.call(false)},
             div{class:"prefDialog",role:"dialog",aria_modal:"true",aria_label:"Thiết lập Cockdex",onclick:move|e|e.stop_propagation(),
                 div{class:"prefHeader",strong{"Thiết lập Cockdex"}button{class:"icon",disabled:saving(),aria_label:"Để sau",onclick:move|_|finish.call(false),Icon{name:"close"}}}
                 for (name,mut value) in [("Khởi động ở khay khi đăng nhập",startup),("Báo câu hỏi và kết quả",notices),("Thử lại khi chat gặp lỗi",retry)]{
@@ -240,7 +240,7 @@ pub fn Settings(
         ("Thu vào khay khi đóng", p.tray),
     ];
     rsx! {
-    div{class:"prefShade",onclick:move|_|opened.set(false),onkeydown:move|e|if e.key()==Key::Escape{opened.set(false)},
+    div{class:"prefShade","data-closing":!opened(),onclick:move|_|opened.set(false),onkeydown:move|e|if e.key()==Key::Escape{opened.set(false)},
     div{class:"prefDialog",role:"dialog",aria_modal:"true",aria_label:"Cài đặt",onclick:move|e|e.stop_propagation(),
     div{class:"prefHeader",strong{"Cài đặt"}button{class:"icon",aria_label:"Đóng",onmounted:move|e|async move{let _=e.set_focus(true).await;},onclick:move|_|opened.set(false),Icon{name:"close"}}}
     if update_first {UpdateSettings{}}
@@ -292,7 +292,7 @@ pub(crate) fn recovery_entries() -> rusqlite::Result<Vec<RecoveryEntry>> {
         let state: String = r.get(2)?;
         let reason: String = r.get(3)?;
         let clock = |seconds: f64| chrono::DateTime::from_timestamp(seconds as i64,0)
-            .map(|t| t.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string())
+            .map(|t| t.with_timezone(&chrono::Local).format("%d/%m · %H:%M").to_string())
             .unwrap_or_default();
         let label = match state.as_str() {
             "accepted" => "Codex đã nhận yêu cầu tiếp tục",
@@ -342,7 +342,7 @@ fn RecoveryLog(chats: Signal<crate::history::Res<Vec<crate::history::Chat>>>) ->
                     let name=chats.read().as_ref().ok().and_then(|list|list.iter()
                         .find(|chat|chat.id==row.thread).map(|chat|chat.name.clone()))
                         .unwrap_or_else(||format!("Chat …{}",row.thread.chars().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<String>()));
-                    rsx!{div{class:"retryItem","data-state":row.state,strong{"{name}"} time{"{row.at}"} span{"{row.label}"}}}
+                    rsx!{div{class:"retryItem","data-state":row.state,strong{"{name}"} {crate::ui::timestamp(&row.at)} span{"{row.label}"}}}
                 }
             }
         }

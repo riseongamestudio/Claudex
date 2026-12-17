@@ -1,8 +1,8 @@
-.pairing{border-top:1px solid var(--edge);padding:8px 10px;flex:none;font-size:13px;min-width:0}
-.pairing .pairing-toggle{width:100%;padding:9px 8px;gap:9px;font-size:13px;color:var(--sub)}
+.pairing{display:contents;font-size:13px}
+.pairing .pairing-toggle{grid-area:1/1;min-width:0;min-height:36px;padding:8px 10px;gap:9px;font-size:13px;color:var(--sub)}
 .pairing-dot{height:7px;width:7px;background:var(--sub);border-radius:50%;flex:none;opacity:.55}
-.pairing-dot.on{background:var(--plus);opacity:1}.pairing-chevron{margin-left:auto}
-.pairing-panel{padding:2px 8px 9px;max-height:54vh;overflow:auto;overflow-wrap:anywhere}
+.pairing-dot.on{background:var(--plus);opacity:1}.pairing-toggle>.foldIcon{margin-left:auto}
+.pairing-panel{grid-column:1/-1;min-width:0;padding:2px 8px 9px;max-height:54vh;overflow:auto;overflow-wrap:anywhere}
 .pairing-panel p{margin:7px 0;color:var(--sub);line-height:1.5}
 .pairing-panel label{display:block;font-size:12px;color:var(--sub);margin:9px 0}
 .pairing-panel input,.pairing-panel select,.pairing-panel textarea{display:block;width:100%;margin-top:5px;padding:7px 9px;border:1px solid var(--edge);border-radius:8px;background:var(--paper);color:var(--fg);font:inherit;min-width:0}

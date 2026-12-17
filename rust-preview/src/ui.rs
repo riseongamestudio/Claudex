@@ -3,6 +3,15 @@ use dioxus::prelude::*;
 use std::{path::PathBuf, sync::Arc};
 #[component]
 pub fn Icon(name: &'static str) -> Element {
+    if name == "logo" {
+        use base64::Engine;
+        static LOGO: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let src = LOGO.get_or_init(|| {
+            let data = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../assets/cockdex.svg"));
+            format!("data:image/svg+xml;base64,{data}")
+        });
+        return rsx! { img { class: "appLogo", alt: "", draggable: "false", src: src.as_str() } };
+    }
     let d = match name {
         "account" => {
             "M15.5 8a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0 M5 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v1"
@@ -12,7 +21,9 @@ pub fn Icon(name: &'static str) -> Element {
         }
         "mini" => "M21 9V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3 M13 12h6a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z",
         "expand" => "M9 4H5a2 2 0 0 0-2 2v3 M15 4h4a2 2 0 0 1 2 2v3 M3 15v3a2 2 0 0 0 2 2h4 M21 15v3a2 2 0 0 1-2 2h-4",
-        "logo" => "M19 7 12 3 4 7.5v9L12 21l7-4 M16 10l-4-2-3.5 2v4l3.5 2 4-2",
+        "clock" => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
+        "filter" => "M3 6h18M6 12h12M9 18h6",
+        "sidebar" => "M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M9 4v16",
         "chat" => {
             "M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z M8 9h8 M8 13h5"
         }
@@ -86,12 +97,12 @@ pub fn Steps(rows: Vec<Arc<Msg>>, path: PathBuf, located: bool) -> Element {
     }));
     rsx! {
     div{class:"steps",
-    if n>2{
+    if n>=2{
     button{class:"groupToggle",aria_expanded:expanded(),onclick:move|_|expanded.toggle(),
     Icon{name:"steps"} b{"{n} thao tác"} if patches>0{span{class:"patchCount","{patches} lần sửa"}}
     if !expanded(){span{class:"last","{last}"}} Icon{name:"fold"}}
     }
-    if n<=2||expanded(){
+    if n<2||expanded()||located{
     div{class:"timeline",for row in rows.iter(){Activity{key:"{row.pos}-{located}",row:row.clone(),path:path.clone(),located,summary:summaries.read().get(&row.tool.as_ref().unwrap().call).cloned()}}}
     }
     }
@@ -119,10 +130,11 @@ pub fn PeerMessage(row:Arc<Msg>,path:PathBuf,peer:serde_json::Value,expanded:boo
         article{class:if outgoing{"peerRow"}else{"peerRow in"},
             div{class:"peerHead",
                 if !row.text.is_empty(){button{class:"peerFold",aria_expanded:open(),aria_label:if open(){"Thu gọn"}else{"Mở rộng"},onclick:move|_|open.toggle(),Icon{name:"fold"}}}
-                span{"{label}"}
-                if !name.is_empty(){span{"·"} if let Some(id)=target{button{class:"peerName",onclick:move|_|onopen.call(id.clone()),"{name}"}}else{span{"{name}"}}}
+                if name.is_empty(){span{"{label}"}}else{
+                    span{class:"peerKind",title:"{label}",Icon{name:match label{"Agent"=>"account","Hẹn giờ"=>"clock",_=>"chat"}} span{"{label}"}}
+                    if let Some(id)=target{button{class:"peerName",onclick:move|_|onopen.call(id.clone()),"{name}"}}else{span{"{name}"}}}
                 if let Some(warning)=peer["warning"].as_str(){span{class:"peerWarn","{warning}"}}
-                small{"{row.at}"}
+                small{{timestamp(&row.at)}}
             }
             if !row.text.is_empty(){div{class:if open(){"peerText"}else{"peerText folded"},"{row.text}"}}
             if row.images>0{crate::attachments::Gallery{path,pos:row.pos}}
@@ -137,9 +149,30 @@ pub fn SearchHit(row: Arc<Msg>, query: String, peer: Option<serde_json::Value>, 
     let Some([left, hit, right]) = crate::history::excerpt(&row, &crate::history::fold(&query)) else { return rsx!{} };
     rsx! {
         article { class:"searchHit",
-            small { "{label} · {row.at}" }
+            small { "{label} · " {timestamp(&row.at)} }
             div { "{left}" mark { "{hit}" } "{right}" }
             button { class:"context", onclick:move |_|open.call(()), "Xem trong hội thoại →" }
         }
     }
+}
+
+pub fn timestamp(at: &str) -> Element {
+    if let Some((day, time)) = at.split_once(" · ") {
+        rsx! { time { "{time}" span { class:"stampDay", " {day}" } } }
+    } else {
+        rsx! { time { "{at}" } }
+    }
+}
+
+pub fn use_minutes() -> i64 {
+    let mut clock=use_signal(||chrono::Utc::now().timestamp());
+    use_future(move || async move {loop{
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        clock.set(chrono::Utc::now().timestamp());
+    }});
+    clock()
+}
+pub fn since(now:i64, at:i64)->String{
+    let t=now.saturating_sub(at);
+    if at<=0 {String::new()} else if t<60 {"Vừa xong".into()} else if t<3600 {format!("{} phút trước",t/60)} else if t<86400 {format!("{} giờ trước",t/3600)} else {format!("{} ngày trước",t/86400)}
 }

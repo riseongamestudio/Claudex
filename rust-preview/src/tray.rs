@@ -64,7 +64,7 @@ fn build() -> Option<trayicon::TrayIcon> {
     let show = MenuItem::with_id("cockdex.open", "Mở Cockdex", true, None);
     let exit = MenuItem::with_id("cockdex.quit", "Thoát Cockdex", true, None);
     menu.append_items(&[&show, &exit]).ok()?;
-    let image = image::load_from_memory(include_bytes!("../../app/monitor.ico"))
+    let image = image::load_from_memory(include_bytes!("../assets/cockdex.ico"))
         .ok()?
         .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
         .into_rgba8();

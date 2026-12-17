@@ -266,6 +266,78 @@ pub fn at(path: &Path, pos: u64) -> Res<Msg> {
 }
 pub const SWITCH_NOTICE: &str = "Đổi tài khoản";
 
+// Decode only complete Desktop envelopes. Leave ordinary messages and pasted
+// code untouched, including indentation and literal XML examples.
+fn quoted_pairs(raw: &str, quote: &str, comment: &str, request: &str) -> Option<String> {
+    let rows = serde_json::from_str::<Vec<Value>>(raw).ok()?;
+    let mut blocks = Vec::new();
+    for row in rows {
+        let selected = row[quote].as_str()?.trim();
+        let reply = row[comment].as_str()?.trim();
+        match (selected.is_empty(), reply.is_empty()) {
+            (false, false) => blocks.push(format!("“{selected}”\n{reply}")),
+            (false, true) => blocks.push(format!("“{selected}”")),
+            (true, false) => blocks.push(reply.to_owned()),
+            _ => {}
+        }
+    }
+    if !request.trim().is_empty() {
+        blocks.push(request.trim().to_owned());
+    }
+    Some(blocks.join("\n\n"))
+}
+
+fn display_reply(text: &str) -> Option<String> {
+    let s = text.trim();
+    if let Some(header) = s.strip_prefix("# Response annotations:") {
+        let (_, body) = header.split_once("<response-annotations>")?;
+        let (raw, rest) = body.rsplit_once("</response-annotations>")?;
+        let request = rest.trim_start().strip_prefix("## My request:")?;
+        return quoted_pairs(raw, "text", "annotation", request);
+    }
+    if let Some(raw) = s.strip_prefix("<send_user_message_question_reply>") {
+        return quoted_pairs(raw.strip_suffix("</send_user_message_question_reply>")?,
+                            "question", "answer", "");
+    }
+    if let Some(body) = s.strip_prefix("# Quoted message") {
+        let (quote, request) = body.split_once("## My request:")?;
+        let selected = quote.trim().lines().map(|s| s.strip_prefix('>').map(str::trim_start))
+            .collect::<Option<Vec<_>>>()?.join("\n");
+        return Some(format!("“{selected}”\n{}", request.trim()).trim_end().to_owned());
+    }
+    None
+}
+
+fn display_assistant(text: &mut String) {
+    if let Some((body, footer)) = text.rsplit_once("\n<oai-mem-citation>")
+        && footer.trim_start().starts_with("<citation_entries>")
+        && footer.trim_end().ends_with("</oai-mem-citation>")
+    {
+        text.truncate(body.trim_end().len());
+    }
+    if !text.contains(":codex-annotation{") { return; }
+    static MARKER: OnceLock<regex::Regex> = OnceLock::new();
+    let marker = MARKER.get_or_init(|| regex::Regex::new(
+        r#":codex-annotation\{index="[0-9]+"(?: id="[A-Za-z0-9_-]+")?\}"#
+    ).unwrap());
+    let mut code = false;
+    let mut ranges = Vec::new();
+    for (event, span) in pulldown_cmark::Parser::new(text).into_offset_iter() {
+        use pulldown_cmark::{Event, Tag, TagEnd};
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => code = true,
+            Event::End(TagEnd::CodeBlock) => code = false,
+            Event::Text(_) if !code => {
+                ranges.extend(marker.find_iter(&text[span.clone()])
+                    .map(|m| span.start + m.start()..span.start + m.end()));
+            }
+            _ => {}
+        }
+    }
+    for range in ranges.into_iter().rev() { text.replace_range(range, ""); }
+    text.truncate(text.trim_end().len());
+}
+
 fn is_switch_notice(p: &Value) -> bool {
     p["role"] == "assistant" && p["id"].as_str()
         .and_then(|id| id.strip_prefix("msg_cockpit_switch_"))
@@ -329,11 +401,19 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
         "assistant" => ("Codex", "output_text"),
         _ => return None,
     };
-    let mut text = p["content"]
-        .as_array()?
-        .iter()
-        .filter(|v| v["type"] == kind)
-        .filter_map(|v| v["text"].as_str())
+    let parts = p["content"].as_array()?;
+    let mut text = parts.iter().enumerate().filter_map(|(i,part)| {
+        if part["type"] != kind {return None}
+        let t=part["text"].as_str()?;
+        // Desktop wraps each image in separate text nodes. Only omit metadata
+        // adjoining a structured image, never tags typed into ordinary prose.
+        if who=="Bạn" && ((t.trim().starts_with("<image ") && t.trim().ends_with('>')
+            && parts.get(i+1).is_some_and(|v|v["type"]=="input_image"))
+            || (t.trim()=="</image>" && i>0 && parts[i-1]["type"]=="input_image")) {
+            return None
+        }
+        Some(t)
+    })
         .collect::<Vec<_>>()
         .join("\n");
     let mut filenames = vec![];
@@ -348,15 +428,17 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
     };
     let mut label = if is_switch_notice(p) { SWITCH_NOTICE } else { who }.to_owned();
     if who == "Bạn" {
-        if text.trim_start().starts_with("<codex_internal_context ")
-            || text.trim_start().starts_with("<codex_internal_context>")
-            || text.starts_with("<environment_context>")
-            || text.starts_with("# AGENTS.md instructions")
-            || text.starts_with("<permissions instructions>")
+        let start = text.trim_start();
+        if start.starts_with("<codex_internal_context ")
+            || start.starts_with("<codex_internal_context>")
+            || start.starts_with("<environment_context>")
+            || start.starts_with("# AGENTS.md instructions")
+            || start.starts_with("<permissions instructions>")
+            || start.starts_with("<external_goal_objective>")
         {
             return None;
         }
-        if text.starts_with("# Files mentioned by the user:") {
+        if start.starts_with("# Files mentioned by the user:") {
             if let Some((header, s)) = text.split_once("## My request:") {
                 filenames = header
                     .lines()
@@ -369,23 +451,9 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
                 text = s.trim().to_owned()
             }
         }
-        if text.starts_with("# Response annotations:") {
-            if let Some((_, s)) = text.split_once("<response-annotations>") {
-                if let Some((j, rest)) = s.split_once("</response-annotations>") {
-                    if let Ok(rows) = serde_json::from_str::<Vec<Value>>(j) {
-                        text = rows
-                            .iter()
-                            .filter_map(|v| v["annotation"].as_str())
-                            .chain(std::iter::once(
-                                rest.trim().trim_start_matches("## My request:").trim(),
-                            ))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    }
-                }
-            }
-        }
-        if text.starts_with("<external_automation_run>") {
+        if let Some(reply) = display_reply(&text) {
+            text = reply;
+        } else if text.trim_start().starts_with("<external_automation_run>") {
             label = "Hẹn giờ".into();
             text = text
                 .split_once("<instructions>")?
@@ -394,6 +462,8 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
                 .0
                 .to_string()
         }
+    } else {
+        display_assistant(&mut text);
     }
     if text.trim().is_empty() && filenames.is_empty() && images == 0 {
         return None;

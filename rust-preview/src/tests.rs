@@ -12,6 +12,13 @@ fn accents() {
 }
 #[test]
 fn roles() {
+    let annotated = "\r\n# Response annotations:\r\nEach item contains text selected...\n<response-annotations>\n[{\"text\":\"A\",\"annotation\":\"Một\"},{\"text\":\"B\",\"annotation\":\"Hai\"}]\n</response-annotations>\n\n## My request:\nThêm";
+    assert_eq!(extract(entry("user",annotated).as_bytes(),0).unwrap().text,
+               "“A”\nMột\n\n“B”\nHai\n\nThêm");
+    let directive = r#":codex-annotation{index="1" id="abc-123"}"#;
+    let literal = format!("{}{}{}", char::from(96),directive,char::from(96));
+    assert_eq!(extract(entry("assistant",&format!("{literal} Ví dụ {directive}")).as_bytes(),0).unwrap().text,
+               format!("{literal} Ví dụ"));
     let goal = entry("user", r#"<codex_internal_context source="goal">Continue working</codex_internal_context>"#);
     assert!(extract(goal.as_bytes(), 0).is_none());
     for r in ["system", "developer", "tool"] {
@@ -122,7 +129,7 @@ fn cancellation_reuses_complete_prefix() {
 #[test]
 fn attachment_only_history_is_searchable() {
     let path = std::env::temp_dir().join(format!("history-{}.jsonl", uuid::Uuid::new_v4()));
-    let text = "# Files mentioned by the user:\n\n## Ghi chú.txt: C:/fixture/Ghi chú.txt\n\n## My request:\n";
+    let text = "\n# Files mentioned by the user:\n\n## Ghi chú.txt: C:/fixture/Ghi chú.txt\n\n## My request:\n";
     std::fs::write(&path, entry("user", text)).unwrap();
     let hits = messages(&path, "ghi chu.txt", 60).unwrap().0;
     assert_eq!(hits.len(), 1);
@@ -133,7 +140,10 @@ fn attachment_only_history_is_searchable() {
     let first = std::fs::metadata(&path).unwrap().len();
     let mut writer = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
     let url = format!("data:image/png;base64,{}", "AQID".repeat(70000));
-    let mut parts = vec![serde_json::json!({"type":"input_image","image_url":url})];
+    let mut parts = vec![
+        serde_json::json!({"type":"input_text","text":"<image name=[Image #1] path=fixture>"}),
+        serde_json::json!({"type":"input_image","image_url":url}),
+        serde_json::json!({"type":"input_text","text":"</image>"})];
     parts.push(serde_json::json!({"type":"input_text","text":"Ảnh đẹp"}));
     let record = serde_json::json!({"type":"response_item","timestamp":"2026-12-16T00:00:00Z","payload":{"type":"message","role":"user","content":parts}});
     writeln!(writer, "{record}").unwrap();
@@ -141,6 +151,7 @@ fn attachment_only_history_is_searchable() {
     writer.write_all(entry("assistant", "Sau ảnh").as_bytes()).unwrap();
     drop(writer);
     let rows = messages(&path, "anh", 60).unwrap().0;
+    assert_eq!(rows[0].text, "Ảnh đẹp");
     assert_eq!((rows[0].pos, rows[0].images, rows[1].pos), (first, 1, following));
     assert_eq!(crate::attachments::read_images(path.clone(), first, 0).unwrap(), (vec![url], None));
     std::fs::remove_file(path).unwrap();

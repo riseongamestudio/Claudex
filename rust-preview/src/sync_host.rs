@@ -150,7 +150,7 @@ pub fn dispatch(v: &Value) -> Res<Value> {
             let row = history::at(&chat.path, pos)?;
             let tool = row.tool.ok_or("Không có thao tác")?;
             // As on desktop, these rows are complete in the input record.
-            let (output, image) = if matches!(tool.kind, "patch" | "peer") {
+            let (output, image) = if matches!(tool.kind, "patch" | "peer" | "sleep") {
                 (String::new(), None)
             } else {
                 crate::activity::output(chat.path, pos, &tool.call).unwrap_or_else(|e| (e, None))

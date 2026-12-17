@@ -160,7 +160,7 @@ fn main() {
         .with_background_color((0, 0, 0, 0))
         .with_window(window)
         .with_icon({
-            let pixels = image::load_from_memory(include_bytes!("../../app/monitor.ico"))
+            let pixels = image::load_from_memory(include_bytes!("../assets/cockdex.ico"))
                 .expect("embedded Cockdex icon")
                 .resize_exact(32,32,image::imageops::FilterType::Lanczos3)
                 .into_rgba8();
@@ -298,6 +298,21 @@ fn demo_msgs(idx: &str, q: &str) -> Vec<Arc<Msg>> {
         })
         .collect()
 }
+// Keep mounted through exit, including Escape, backdrop and successful actions.
+fn use_presence(open: Signal<bool>) -> bool {
+    let mut retained = use_signal(|| *open.peek());
+    use_effect(move || {
+        if open() {
+            retained.set(true);
+        } else if *retained.peek() {
+            spawn(async move {
+                tokio::time::sleep(Duration::from_millis(155)).await;
+                if !*open.peek() { retained.set(false); }
+            });
+        }
+    });
+    open() || retained()
+}
 #[component]
 fn App() -> Element {
     preferences::use_relay_progress();
@@ -342,9 +357,21 @@ fn App() -> Element {
     let prefs_error = use_signal(String::new);
     let health = use_signal(String::new);
     let mut accounts = use_signal(|| false);
+    let mut rail = use_signal(|| false);
+    let mut peek_rail = use_signal(|| false);
+    let sessions_view = use_signal(|| 0usize);
     let mut readonly = use_signal(||false);
     let mut missing_source = use_signal(||false);
     let mut inspector = use_signal(|| false);
+    let mut opts=use_signal(||false);
+    let mut state_filter=use_signal(||0usize);
+    let mut order=use_signal(||0usize);
+    let mut density=use_signal(||1usize);
+    let mut grouping=use_signal(||0usize);
+    let show_opts=use_presence(opts);
+    let show_welcome=use_presence(welcome);
+    let show_settings=use_presence(settings);
+    let show_inspector=use_presence(inspector);
     let mut search = use_signal(|| false);
     let mut dark = use_signal(|| "auto");
     let mut away = use_signal(|| false);
@@ -440,6 +467,27 @@ fn App() -> Element {
         }
     });
     let needle = fold(&filter());
+    let active = monitor_stats.read().active_ids.clone().unwrap_or_default();
+    let mut visible_chats=chats.read().as_ref().cloned().unwrap_or_default();
+    let now=ui::use_minutes();
+    visible_chats.retain(|c|{
+        let running=active.contains(&c.id);
+        let recent=now.saturating_sub(c.updated)<=1800;
+        (needle.is_empty()||fold(&c.name).contains(&needle)||c.id.contains(&needle)) &&
+            match state_filter(){1=>running,2=>!running,3=>recent&&!running,4=>recent||running,_=>true}
+    });
+    match order(){
+        1=>visible_chats.sort_by_cached_key(|c|fold(&c.name)),
+        2=>visible_chats.sort_by_key(|c|!active.contains(&c.id)),
+        3=>visible_chats.sort_by_key(|c|std::cmp::Reverse(c.updated)),
+        _=>{}
+    }
+    let group=|c:&Chat|match grouping(){
+        1=>if active.contains(&c.id){"Đang chạy"}else{"Đang nghỉ"},
+        2=>if now.saturating_sub(c.updated)<86400{"Gần đây"}else{"Trước đó"},
+        _=>""
+    };
+    if grouping()!=0 {visible_chats.sort_by_key(|c|match group(c){"Đang chạy"|"Gần đây"=>0,_=>1});}
     let cur = selected();
     let id = cur.as_ref().map(|c| c.id.clone()).unwrap_or_default();
     let path = cur.as_ref().map(|c| c.path.clone()).unwrap_or_default();
@@ -474,10 +522,21 @@ fn App() -> Element {
     let mut mini = use_signal(|| {
         std::env::args().any(|a| a == "--mini-html") && std::env::args().any(|a| a == "--demo-html")
     });
+    let mut displayed_mini=use_signal(||*mini.peek());
+    let mut transitioning=use_signal(||false);
+    use_effect(move||{
+        let target=mini();
+        if target==*displayed_mini.peek(){transitioning.set(false);return}
+        transitioning.set(true);
+        spawn(async move{
+            tokio::time::sleep(Duration::from_millis(130)).await;
+            if *mini.peek()==target { displayed_mini.set(target);transitioning.set(false); }
+        });
+    });
     let landing_key=landing() as u8;
     let mut original = use_signal(|| None);
     use_effect(move || {
-        let enabled = mini();
+        let enabled = displayed_mini();
         if !enabled && original.peek().is_none() {
             return;
         }
@@ -509,36 +568,56 @@ fn App() -> Element {
     let layout = if mobile() { "reader" } else { "library" };
     rsx! {
     style {"{CSS}"}
-    main {class:layout,"data-mode":dark(),"data-mini":if mini(){"yes"}else{"no"},
+    main {class:layout,"data-rail":if !rail(){"wide"}else if peek_rail(){"peek"}else{"small"},"data-mode":dark(),"data-switching":transitioning(),"data-mini":if displayed_mini(){"yes"}else{"no"},
     if !preferences::sandbox(){tray::Tray{hide:prefs().tray,mini} services::Background{prefs,chats,health}}
-    if welcome(){preferences::Welcome{prefs,opened:welcome}}
+    if show_welcome{preferences::Welcome{prefs,opened:welcome}}
 
-    if settings(){preferences::Settings{prefs,opened:settings,health,chats,saving:saving_prefs,failure:prefs_error}}
-    if mini(){monitor::Panel{expanded:mini,stats:monitor_stats}}
+    if show_settings{preferences::Settings{prefs,opened:settings,health,chats,saving:saving_prefs,failure:prefs_error}}
+    if displayed_mini(){monitor::Panel{expanded:mini,stats:monitor_stats,chats}}
     aside{
-    header {span{class:"brand",Icon{name:"logo"}} strong{"Cockdex"} button{class:"icon shrink",title:"Cửa sổ nổi",aria_label:"Cửa sổ nổi",onclick:move|_|mini.set(true),Icon{name:"mini"}} button{class:"icon theme",title:"Đổi giao diện",aria_label:"Đổi giao diện",onclick:move|_|{let mode=match dark(){"auto"=>"dark","dark"=>"light",_=>"auto"};dark.set(mode)},Icon{name:"theme"}}}
+    onmouseenter:move|_|{if rail(){peek_rail.set(true)}},
+    onmouseleave:move|_|{if !opts(){peek_rail.set(false)}},
+    onkeydown:move|e|{if rail()&&e.key()==Key::Escape {peek_rail.set(false)}},
+    header {button{class:"icon railToggle",title:if rail(){"Ghim thanh bên"}else{"Thu gọn thanh bên"},aria_label:if rail(){"Ghim thanh bên"}else{"Thu gọn thanh bên"},aria_pressed:rail(),onclick:move|_|{rail.toggle();peek_rail.set(false)},Icon{name:"sidebar"}} span{class:"brand",Icon{name:"logo"}} strong{"Cockdex"} button{class:"icon shrink",title:"Cửa sổ nổi",aria_label:"Cửa sổ nổi",onclick:move|_|mini.set(true),Icon{name:"mini"}} button{class:"icon theme",title:"Đổi giao diện",aria_label:"Đổi giao diện",onclick:move|_|{let mode=match dark(){"auto"=>"dark","dark"=>"light",_=>"auto"};dark.set(mode)},Icon{name:"theme"}}}
     Overview{stats:monitor_stats}
     div{class:"destinations",
       for (view,label,icon) in [(accounts::AccountView::Accounts,"Tài khoản","account"),(accounts::AccountView::Sessions,"Phiên","sessions"),(accounts::AccountView::Statistics,"Thống kê","chart")] {
         button{title:label,aria_label:label,class:if accounts() && landing()==view{"current"}else{""},onclick:move|_|{landing.set(view);missing_source.set(false);accounts.set(true);mobile.set(true)},Icon{name:icon} "{label}"}
       }
     }
-    div{class:"field",Icon{name:"find"} input{placeholder:"Tìm cuộc trò chuyện", value:filter, oninput:move|e|filter.set(e.value())}}
-    div{class:"eyebrow","Cuộc trò chuyện"} nav{
-    match &*chats.read(){
-    Err(e)=>rsx!{p{"Không đọc được danh sách. {e}"}},
-    Ok(list)=>rsx!{
-    for c in list.iter().filter(|c|fold(&c.name).contains(&needle)).cloned(){
-    button{disabled:busy(),key:"{c.id}",class:if !accounts()&&c.id==id{"current"}else{""},onclick:move|_|{accounts.set(false);readonly.set(false);selected.set(Some(c.clone()));q.set(String::new());limit.set(60);focus.set(None);mobile.set(true);search.set(false);away.set(false)}, if monitor_stats.read().active_ids.as_ref().is_some_and(|ids|ids.contains(&c.id)){i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}} span{"{c.name}"} }
+    div{class:"sideSearch",onkeydown:move|e|if e.key()==Key::Escape{opts.set(false)},
+        div{class:"field",Icon{name:"find"} input{placeholder:"Tìm cuộc trò chuyện",value:filter,oninput:move|e|filter.set(e.value())}
+            button{class:"icon listOptions",title:"Tùy chỉnh danh sách",aria_label:"Tùy chỉnh danh sách",aria_expanded:opts(),onclick:move|_|opts.toggle(),Icon{name:"filter"}}
+        }
+        if show_opts{
+            div{class:"listShade","data-closing":!opts(),onclick:move|_|opts.set(false)}
+            div{class:"listPanel",role:"dialog",aria_label:"Tùy chỉnh danh sách","data-closing":!opts(),
+                for (name,mut value,labels) in [
+                    ("Trạng thái",state_filter,vec!["Tất cả","Đang chạy","Đang nghỉ","Vừa cập nhật · 30 phút","Đang chạy + gần đây"]),
+                    ("Nhóm theo",grouping,vec!["Không nhóm","Trạng thái","Thời gian"]),
+                    ("Sắp xếp",order,vec!["Theo Codex","Tên A–Z","Đang chạy trước","Hoạt động gần nhất"]),
+                    ("Mật độ",density,vec!["Rộng","Vừa","Gọn"])
+                ]{
+                    label{"{name}" select{aria_label:name,value:"{value}",onchange:move|e|value.set(e.value().parse().unwrap_or_default()),
+                        for (i,label) in labels.iter().enumerate(){option{value:"{i}","{label}"}}
+                    }}
+                }
+                button{onclick:move|_|{state_filter.set(0);grouping.set(0);order.set(0);density.set(1);filter.set(String::new())},"Đặt lại"}
+            }
+        }
     }
-    if !list.iter().any(|c|fold(&c.name).contains(&needle)){p{"Không có phiên phù hợp"}}
-    }
+    nav{"data-density":"{density}",
+    if chats.read().is_err(){p{"Không đọc được danh sách."}}
+    else if visible_chats.is_empty(){p{"Không có phiên phù hợp"}}
+    for (idx,c) in visible_chats.iter().cloned().enumerate(){
+    if grouping()!=0&&(idx==0||group(&visible_chats[idx-1])!=group(&c)){small{class:"sideGroup",{group(&c)}}}
+    button{disabled:busy(),class:if !accounts()&&c.id==id{"current"}else{""},onclick:move|_|{accounts.set(false);readonly.set(false);selected.set(Some(c.clone()));q.set(String::new());limit.set(60);focus.set(None);mobile.set(true);search.set(false);away.set(false)}, if monitor_stats.read().active_ids.as_ref().is_some_and(|ids|ids.contains(&c.id)){i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}}else{small{class:"lastSeen",{ui::since(now,c.updated)}}} span{"{c.name}"} }
     }
     }
     footer{pairing::Pairing{} button{class:"icon prefOpen",class:if update_available {"updateAvailable"},aria_label:settings_label,title:settings_label,onclick:move|_|settings.set(true),Icon{name:"adjust"}}}
     }
     if accounts(){
-        accounts::AccountsPage{key:"{landing_key}",open:accounts,initial:landing(),missing_source:missing_source(),onchat:move|target:String|{
+        accounts::AccountsPage{key:"{landing_key}",open:accounts,stats:monitor_stats,sessions_view,initial:landing(),missing_source:missing_source(),onchat:move|target:String|{
             let next=chats.peek().as_ref().ok().and_then(|list|list.iter().find(|c|c.id==target)).cloned();
             let external=next.is_none();
             let next=next.or_else(||accounts::local_source(&target));
@@ -546,12 +625,12 @@ fn App() -> Element {
             if let Some(c)=next{accounts.set(false);readonly.set(external);selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);mobile.set(true);search.set(false);away.set(false)}
         }}
     }
-    section{class:if accounts(){"chatHidden"}else{"chatPane"},
+    section{"data-route":"{id}",class:if accounts(){"chatHidden"}else{"chatPane"},
     header{button{class:"icon back",aria_label:"Quay lại",onclick:move|_|mobile.set(false),Icon{name:"back"}} strong{"{title}"}
     button{class:"icon shrink smallScreen",title:"Cửa sổ nổi",aria_label:"Cửa sổ nổi",onclick:move|_|mini.set(true),Icon{name:"mini"}} button{class:"icon find",aria_label:"Tìm trong chat",title:"Tìm trong chat",disabled:busy(),onclick:move|_|{search.toggle();q.set(String::new());limit.set(60);focus.set(None)}, if search(){Icon{name:"close"}}else{Icon{name:"find"}}}
     button{class:"icon inspect",aria_label:"Trạng thái chat",title:"Trạng thái chat",disabled:busy()||readonly()||id.is_empty(),onclick:move|_|inspector.set(true),Icon{name:"more"}}
     }
-    if inspector() {status::Inspector{key:"{id}",id:id.clone(),visible:inspector,chats:chats.read().as_ref().cloned().unwrap_or_default(),onopen:move|target:String|{
+    if show_inspector {status::Inspector{key:"{id}",id:id.clone(),visible:inspector,chats:chats.read().as_ref().cloned().unwrap_or_default(),onopen:move|target:String|{
         let next=chats.peek().as_ref().ok().and_then(|list|list.iter().find(|c|c.id==target)).cloned();
         if !busy(){if let Some(c)=next{readonly.set(false);inspector.set(false);selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
     }}}
@@ -594,7 +673,7 @@ fn App() -> Element {
         if !busy(){if let Some(c)=next{readonly.set(false);selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
     }}
     }else if m.tool.is_some(){div{key:"{pos}",class:"toolBlock",ui::Steps{rows:group,path:path.clone(),located:focus()==Some(pos)}}}else{article{key:"{m.pos}",class:if m.who=="Bạn"{"mine"}else if m.who=="Codex"{"other"}else{"incoming"},
-    small{"{m.who} · {m.at}"}
+    small{"{m.who} · " {ui::timestamp(&m.at)}}
     if m.images>0{attachments::Gallery{path:path.clone(),pos:m.pos}}
     for filename in m.filenames.iter(){span{class:"historyFile",Icon{name:"file"} "{filename}"}}
 
@@ -618,7 +697,7 @@ fn App() -> Element {
 fn Overview(stats:Signal<monitor::Stats>)->Element{
     let s=stats.read();
     let percent=|n:Option<f64>| n.map(|v|format!("{v:.0}%")).unwrap_or_else(||"—".into());
-    let rate=s.speed.map(|v|format!("{}{v:.1}%",if s.depletion_partial{"≥"}else{""})).unwrap_or_else(||"—".into());
+    let rate=s.speed.map(|v|format!("{}{v:.1}%",if s.depletion_partial{"≥ "}else{""})).unwrap_or_else(||"—".into());
     let auth=s.auth.map(|n|n.to_string()).unwrap_or_else(||"—".into());
     rsx!{div{class:"overview",
         for (label,value,tip) in [("5 giờ",percent(s.hours),"Tổng hạn mức 5 giờ còn lại"),("Tuần",percent(s.week),"Tổng hạn mức tuần còn lại"),("5h / giờ",rate,"Mức tiêu hao hạn mức 5 giờ trong 60 phút qua"),("Lỗi auth",auth,"Số tài khoản lỗi xác thực")]{

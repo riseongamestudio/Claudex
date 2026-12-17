@@ -227,7 +227,29 @@ pub(crate) fn inputs(home: &Path) -> Option<Value> {
         return None;
     }
     let raw = std::fs::read_to_string(path).ok()?;
-    let meta: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    let mut meta: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    // Cockpit records changes between smart-reset exports. Keep auth and reset
+    // boundaries from the export, and only overlay strictly newer observations.
+    if let Some(db) = ro(&home.join(".cockpit_tools/codex-quota-history-v1.sqlite")) {
+        if let Ok(mut query) = db.prepare("SELECT observed_at,short_remaining,weekly_remaining FROM quota_samples WHERE account_id=?1 AND observed_at>?2 ORDER BY observed_at DESC LIMIT 1") {
+            let data = if meta.get("accounts").is_some() { &mut meta["accounts"] } else { &mut meta };
+            if let Some(accounts) = data.as_object_mut() {
+                for (id, a) in accounts {
+                    let Some(at) = a["usage_updated_at"].as_f64() else { continue };
+                    let Ok((ms,h,w)) = query.query_row(rusqlite::params![id,(at.floor()+1.)*1000.-1.], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,Option<i64>>(1)?,r.get::<_,Option<i64>>(2)?))) else { continue };
+                    if ms > chrono::Utc::now().timestamp_millis()+60000 { continue }
+                    for (key,value) in [("hourly",h),("weekly",w)] {
+                        if let Some(n) = value.filter(|v|(0..=100).contains(v)) {
+                            if a[format!("{key}_window_present")] != false {
+                                a[format!("{key}_percentage")] = n.into();
+                                if key=="hourly" { a["usage_updated_at"] = (ms as f64/1000.).into(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     Some(meta)
 }
 fn deadline(ids: &[String], data: &Value, now: i64) -> i64 {
@@ -251,9 +273,10 @@ const QUOTA: u8 = 1;
 const RATE: u8 = 2;
 const CHAT: u8 = 4;
 const ALL: u8 = 7;
+const SAMPLE_CHANGE:u8 = 8;
 fn kind(path: &Path) -> u8 {
     match path.file_name().and_then(|n| n.to_str()).unwrap_or("") {
-        "accounts_meta.json" | "codex_accounts.sqlite" | "codex_accounts.sqlite-wal" => QUOTA,
+        "codex-quota-history-v1.sqlite" | "codex-quota-history-v1.sqlite-wal" | "accounts_meta.json" | "codex_accounts.sqlite" | "codex_accounts.sqlite-wal" => QUOTA | SAMPLE_CHANGE,
         "quota_history.sqlite" | "quota_history.sqlite-wal" => RATE,
         "state_5.sqlite" | "state_5.sqlite-wal" => CHAT,
         _ => 0,
@@ -277,13 +300,13 @@ impl Monitor {
             ".cockpit-smart-reset/accounts_meta.json",
             ".cockpit_tools/codex_accounts.sqlite",
             ".cockpit_tools/codex_accounts.sqlite-wal",
-            ".cockpit_tools/codex_local_access_logs.sqlite",
-            ".cockpit_tools/codex_local_access_logs.sqlite-wal",
+            ".cockpit_tools/codex-quota-history-v1.sqlite",
+            ".cockpit_tools/codex-quota-history-v1.sqlite-wal",
         ]
         .iter()
         .enumerate()
         {
-            if flags & (if i < 3 { QUOTA } else { RATE }) == 0 {
+            if flags & QUOTA == 0 {
                 continue;
             }
             let stamp = home
@@ -294,6 +317,7 @@ impl Monitor {
             dirty[i] = self.stamps[i] != stamp;
             self.stamps[i] = stamp;
         }
+        dirty[0] |= dirty[3] || dirty[4] || flags & SAMPLE_CHANGE != 0;
         let mut rates = flags & RATE != 0 || now >= self.next_rate;
         if dirty[0] || dirty[1] || dirty[2] || now >= self.next_quota {
             let mut retry = false;
@@ -374,7 +398,7 @@ async fn observe(mut stats: Signal<Stats>) {
     let mut safety = tokio::time::Instant::now() + Duration::from_secs(90);
     let mut chats = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
-        if flags == ALL {
+        if flags & ALL == ALL {
             if let Some(w) = watch.as_mut() {
                 for dir in [
                     home.join(".cockpit-smart-reset"),
@@ -417,7 +441,7 @@ async fn observe(mut stats: Signal<Stats>) {
         }
         let at = tokio::time::Instant::now();
         if at >= chats {
-            flags |= CHAT;
+            flags |= CHAT | QUOTA;
             chats = at + Duration::from_secs(3);
         }
         if at >= safety {
@@ -493,7 +517,7 @@ pub(crate) fn running(path: &Path, _now: i64) -> Option<bool> {
     let value=last_boundary(&mut file,from,complete).ok()?.or(before);
     // A turn can run for hours without another lifecycle marker. Neither file
     // age nor tail size implies that it completed.
-    if cache.len()>512 { cache.clear(); }
+    if cache.len()>2048 { cache.clear(); }
     cache.insert(path.to_owned(),RolloutActivity {stamp,complete,running:value});
     value
 }
@@ -564,7 +588,7 @@ pub fn mobile() -> Value {
         // Share the expensive activity scan across phones and PiP refreshes.
         let mut flags = QUOTA | RATE;
         if now >= m.next_mobile_chats || m.next_mobile_chats > now + 15 {
-            flags |= CHAT;
+            flags |= CHAT | QUOTA;
             m.next_mobile_chats = now + 15;
         }
         m.refresh(&home, flags, now);
@@ -634,14 +658,19 @@ pub fn use_stats(demo: bool) -> Signal<Stats> {
     stats
 }
 #[component]
-pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>) -> Element {
+pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<history::Res<Vec<history::Chat>>>) -> Element {
     let mut level = use_signal(alpha);
     let mut settings = use_signal(|| false);
     let mut failed = use_signal(|| false);
     let s = stats();
-    let rows = s.active.unwrap_or_default();
+    let active=s.active_ids.as_deref().unwrap_or_default();
+    let now=crate::ui::use_minutes();
+    let list=chats.read();
+    let mut rows: Vec<_> = list.as_ref().map(|v|v.iter().map(|chat|
+        (chat.id.as_str(),chat.name.as_str(),active.contains(&chat.id),chat.updated)).collect()).unwrap_or_default();
+    rows.sort_by_key(|row| !row.2);
     let count = if stats.read().active.is_some() {
-        rows.len().to_string()
+        active.len().to_string()
     } else {
         "—".into()
     };
@@ -650,14 +679,14 @@ pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>) -> Element {
         ("Tuần", percent(s.week)),
         (
             "Tiêu hao 5h",
-            s.speed.map(|n| format!("{}{n:.1}%", if s.depletion_partial { "≥" } else { "" })).unwrap_or("—".into()),
+            s.speed.map(|n| format!("{}{n:.1}%", if s.depletion_partial { "≥ " } else { "" })).unwrap_or("—".into()),
         ),
         (
             "Lỗi auth",
             s.auth.map(|n| n.to_string()).unwrap_or("—".into()),
         ),
     ];
-    rsx! {div{class:"mini",style:"--alpha:{level()}%;",
+    rsx! {div{class:"mini","data-clear":if level()<65{"yes"}else{"no"},style:"--alpha:{level()}%;",
     div{class:"minihead",div{class:"grip",onmousedown:move|_|{let _=dioxus::desktop::window().window.drag_window();},Icon{name:"logo"} strong{"Cockdex"} span{"Đang chạy · {count}"}}
     button{class:"icon pipSettings",aria_label:"Độ đục nền",title:"Độ đục nền",onclick:move|_|settings.toggle(),Icon{name:"adjust"}}
     button{class:"icon restore",title:"Mở rộng",aria_label:"Mở rộng",onclick:move|_|expanded.set(false),Icon{name:"expand"}}}
@@ -670,8 +699,8 @@ pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>) -> Element {
     if failed(){small{"Không lưu được tùy chọn"}}
     }}else{
     div{class:"meters",title:"Tổng điểm phần trăm quỹ 5h đã tiêu hao trong 1 giờ qua; ≥ khi dữ liệu chưa đầy đủ",for (i,(label,val)) in values.into_iter().enumerate(){div{class:if i==3&&s.auth.unwrap_or(0)>0{"bad"}else{""},small{"{label}"} b{"{val}"}}}}
-    div{class:"minirows",for name in rows.iter(){div{span{} strong{title:"{name}","{name}"}}}
-    if rows.is_empty(){small{if count=="—"{"Chưa có dữ liệu phiên"}else{"Không có phiên đang chạy"}}}}
+    div{class:"minirows",for (id,name,running,updated) in rows{div{key:"{id}",if running{span{title:"Đang chạy"}}else{i{}} strong{title:"{name}","{name}"} if !running{small{class:"lastSeen",{crate::ui::since(now,updated)}}}}}
+    if list.as_ref().is_err(){small{"Không đọc được danh sách"}}else if list.as_ref().is_ok_and(|v|v.is_empty()){small{"Chưa có cuộc trò chuyện"}}}
     if s.waiting>0{small{class:"incomplete","Đang chờ cập nhật · {s.waiting} tài khoản"}}else if s.partial{small{class:"incomplete","Dữ liệu chưa đầy đủ"}}}
     }}
 }
@@ -714,6 +743,17 @@ mod tests {
         m.refresh(&dir, 0, 2201);
         assert_eq!(m.stats.auth, None);
         assert_eq!(m.stats.hours, None);
+        d["a"]["usage_updated_at"]=1100.into();
+        std::fs::write(&p,d.to_string()).unwrap();
+        Connection::open(tools.join("codex-quota-history-v1.sqlite")).unwrap().execute_batch(
+            "CREATE TABLE quota_samples(account_id TEXT,observed_at INTEGER,short_remaining INTEGER,weekly_remaining INTEGER);
+             INSERT INTO quota_samples VALUES('a',1102000,82,59),('a',1099000,90,60);").unwrap();
+        m.refresh(&dir,QUOTA|SAMPLE_CHANGE,1103);
+        assert_eq!((m.stats.hours,m.stats.week),(Some(122.),Some(134.)));
+        d["a"]["usage_updated_at"]=1104.into();
+        std::fs::write(&p,d.to_string()).unwrap();
+        m.refresh(&dir,QUOTA|SAMPLE_CHANGE,1104);
+        assert_eq!(m.stats.hours,Some(140.));
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]

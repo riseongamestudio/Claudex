@@ -21,12 +21,22 @@ if(!await until(()=>one('.historyPhoto')&&one('.historyFile')?.textContent.inclu
 if(document.querySelectorAll('.prefDialog [role=switch][aria-checked=true]').length!==3)return 'initial choices';
 one('.setupActions button').click();
 if(!await until(()=>!one('.setupActions')))return 'portable first launch';
+one('.railToggle').click();
+if(!await until(()=>one('main').dataset.rail==='small'))return 'collapse sidebar';
+one('.railToggle').click();
+if(!await until(()=>one('main').dataset.rail==='wide'))return 'pin sidebar';
+const pair=one('.pairing-toggle');
+if(!pair?.querySelector('svg.foldIcon')||pair.getBoundingClientRect().right>one('.prefOpen').getBoundingClientRect().left-5)return 'pairing hit areas';
+pair.click();
+if(!await until(()=>one('.pairing-panel')&&pair.getAttribute('aria-expanded')==='true'))return 'pairing expand';
+pair.click();
+if(!await until(()=>!one('.pairing-panel')&&pair.getAttribute('aria-expanded')==='false'))return 'pairing fold';
 one('.prefOpen').click();
 if(!await until(()=>one('.prefRow[role=switch]')))return 'settings';
 if(one('.prefRow[role=switch]').getAttribute('aria-checked')!=='false')return 'desktop default';
 if(!await until(()=>one('.retryLog summary')))return 'recovery history';
 one('.retryLog summary').click();
-if(!await until(()=>one('.retryLog[open] .retryItem strong')?.textContent==='Chat 0'&&one('.retryItem[data-state=tool_stall] span')?.textContent.includes('45 phút')&&one('.retryItem[data-state=submitted] span')?.textContent.includes('biên nhận')))return 'recovery details';
+if(!await until(()=>one('.retryLog[open] .retryItem strong')?.textContent==='Chat 0'&&one('.retryItem[data-state=tool_stall] > span')?.textContent.includes('45 phút')&&one('.retryItem[data-state=submitted] > span')?.textContent.includes('biên nhận')))return 'recovery details';
 one('.prefRow[role=switch]').click();
 one('.prefShade').click();
 if(!await until(()=>!one('.prefShade')))return 'dismiss during settings save';
@@ -72,8 +82,11 @@ one('.groupToggle').click();
 if(!await until(()=>document.querySelectorAll('.operation').length===3))return 'steps';
 for(const b of document.querySelectorAll('.operation'))b.click();
 if(!await until(()=>one('.diff .add')&&one('.diff .del')&&one('.photo img')&&one('.result')?.textContent==='result-ok'))return 'tool presentation';
+// Synthetic clicks can all finish in one frame. Finish disclosure motion before
+// scrolling, as a real pointer or wheel gesture would.
+one('.stream').dispatchEvent(new WheelEvent('wheel',{bubbles:true}));
 one('.stream').scrollTop=-one('.stream').scrollHeight;
-if(!await until(()=>count()===83))return "older";
+if(!await until(()=>count()===83))return "older "+JSON.stringify([count(),one(".stream").scrollTop,one(".stream").scrollHeight,one(".stream").clientHeight]);
 if(!await until(()=>one('.offlineDraft')&&one('.composer textarea')))return 'offline composer';
 if(!await until(()=>one('.contextUse')?.textContent==='50%'&&!one('.contextUse').disabled))return 'saved context';
 one('.contextUse').click();
@@ -150,7 +163,7 @@ for(const tab of document.querySelectorAll('.destinations button')){
 one('.accountPageHeader button').click();
 if(!await until(()=>!one('.accountPage')))return 'back from statistics';
 one('aside .shrink').click();
-if(!await until(()=>one('.minirows strong')?.textContent==='Thiết kế giao diện' && document.querySelectorAll('.minirows strong').length===3 && one('.meters')?.textContent.includes('62.5%') && !one('.meters')?.textContent.includes('tok/s') && one('.meters')?.textContent.includes('325%')))return 'mini '+JSON.stringify([one('.mini')?.textContent,one('main')?.dataset.mini,one('aside .shrink')?.disabled]);
+if(!await until(()=>one('.minirows strong')?.textContent==='Chat 0' && document.querySelectorAll('.minirows strong').length===2 && one('.meters')?.textContent.includes('62.5%') && !one('.meters')?.textContent.includes('tok/s') && one('.meters')?.textContent.includes('325%')))return 'mini '+JSON.stringify([one('.mini')?.textContent,one('main')?.dataset.mini,one('aside .shrink')?.disabled]);
 one('.pipSettings').click();
 if(!await until(()=>one('#opacity')?.value==='88'))return 'default alpha';
 const range=one('#opacity');range.value='67';

@@ -78,7 +78,7 @@ pub fn Pairing() -> Element {
                 onclick: move |_| { expanded.toggle(); reveal.set(false); },
                 span { class: if ready { "pairing-dot on" } else { "pairing-dot" } }
                 span { "Kết nối điện thoại" }
-                span { class: "pairing-chevron", if expanded() { "⌃" } else { "⌄" } }
+                crate::ui::Icon { name: "fold" }
             }
             if expanded() {
                 div { class: "pairing-panel",

@@ -1,7 +1,23 @@
 (() => {
  if (window.__cockdexFolds) return;
  window.__cockdexFolds=true;
+ // Only animate navigation. Streaming edits and quota refreshes keep their scroll position.
+ let currentPane, currentRoute;
+ const onRoute=()=>{
+  const pane=document.querySelector('main > section[data-route]:not(.chatHidden)');
+  const route=pane?.dataset.route;
+  if(!pane || (pane===currentPane && route===currentRoute))return;
+  currentPane=pane;currentRoute=route;
+  if(!reduce.matches) pane.animate([{opacity:.35,transform:'translateY(7px)'},{opacity:1,transform:'none'}],
+   {duration:190,easing:'cubic-bezier(.2,.75,.3,1)'});
+ };
  const reduce=matchMedia('(prefers-reduced-motion: reduce)');
+ const root=document.querySelector('main');
+ if(root){
+  new MutationObserver(onRoute).observe(root,{childList:true});
+  new MutationObserver(onRoute).observe(root,{subtree:true,attributes:true,attributeFilter:['data-route']});
+  onRoute();
+ }
  let clear=()=>{};
  document.addEventListener('click',event=>{
   const btn=event.target.closest('button[aria-expanded],summary');
@@ -18,26 +34,34 @@
     if(Math.abs(dy)>.5) pane.scrollTop+=dy;
   };
   const stop=()=>{
-    done=true; observer.disconnect(); resize.disconnect();
+    done=true; box.removeEventListener("load",retarget,true); observer.disconnect(); resize.disconnect();
     clearTimeout(timer);cancelAnimationFrame(raf);
     anim?.cancel(); box.style.removeProperty('overflow');
     for(const e of ['wheel','touchstart','keydown','pointerdown']) pane.removeEventListener(e,stop);
   };
   clear=stop;
-  const resize=new ResizeObserver(anchor);
-  const observer=new MutationObserver(()=>{
-    observer.disconnect();
-    const after=box.getBoundingClientRect().height;
-    if(!reduce.matches && Math.abs(after-before)>1){
+  let target=before;
+  const retarget=()=>{
+    if(done||!box.isConnected)return;
+    const start=anim?.playState==='running'?box.getBoundingClientRect().height:target;
+    anim?.cancel();
+    target=box.getBoundingClientRect().height;
+    if(!reduce.matches && Math.abs(target-start)>1){
       box.style.overflow='clip';
-      anim=box.animate([{height:before+'px'},{height:after+'px'}],{duration:185,easing:'cubic-bezier(.2,.75,.3,1)'});
+      anim=box.animate([{height:start+'px'},{height:target+'px'}],{duration:190,easing:'cubic-bezier(.2,.75,.3,1)'});
       anim.onfinish=()=>{box.style.removeProperty('overflow');anchor()};
-    }
-    anchor();resize.observe(box);
-    raf=requestAnimationFrame(anchor);
-  });
-  observer.observe(box,{attributes:true,attributeFilter:['aria-expanded','open'],childList:true,subtree:true});
+    }else box.style.removeProperty('overflow');
+    anchor();
+    cancelAnimationFrame(raf);raf=requestAnimationFrame(anchor);
+  };
+  const resize=new ResizeObserver(anchor);
+  resize.observe(box);
+  // Output, diffs and agent rows arrive after the click. Keep tracking
+  // their intrinsic height through subsequent commits and image loads.
+  const observer=new MutationObserver(retarget);
+  observer.observe(box,{attributes:true,attributeFilter:['aria-expanded','open'],characterData:true,childList:true,subtree:true});
+  box.addEventListener('load',retarget,true);
   for(const e of ['wheel','touchstart','keydown','pointerdown']) pane.addEventListener(e,stop,{once:true,passive:true});
-  timer=setTimeout(stop,1600);
+  timer=setTimeout(stop,12000);
  },true);
 })();

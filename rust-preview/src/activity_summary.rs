@@ -50,7 +50,7 @@ fn summarize(data: &Value, started: Option<i64>, ended: Option<i64>) -> ToolSumm
         || ["Error:", "Rejected", "Tool execution failed", "js execution timed out"].iter().any(|prefix|text.trim_start().starts_with(prefix));
     let success = exit==Some(0) || nested(&v,"success").and_then(Value::as_bool)==Some(true);
     let state = if failure { "failure" } else if success { "success" } else { "complete" };
-    let label = if failure { "Lỗi" } else if success { "Thành công" } else { "Đã trả kết quả" };
+    let label = if text.contains("Sleep interrupted by new input.") { "Có tin mới" } else if failure { "Lỗi" } else if success { "Thành công" } else { "Đã trả kết quả" };
     let elapsed = metric(&v,"wall_time_seconds").or_else(||metric(&v,"elapsed_seconds"))
         .or_else(||metric(&v,"duration_ms").map(|v|v/1000.))
         .or_else(||seconds(text))

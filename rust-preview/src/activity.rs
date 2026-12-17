@@ -102,6 +102,8 @@ fn script_title(raw: &str) -> (&'static str, String) {
         "goals__get_goal" => ("goal", "Xem mục tiêu", "thread_id"),
         "goals__update_goal" => ("goal", "Cập nhật mục tiêu", "status"),
         "clock__curr_time" => ("wait", "Kiểm tra thời gian", ""),
+        "mcp__codex_app__update_up_next" => ("goal","Cập nhật tiến độ","status"),
+        "mcp__codex_app__send_message_to_thread" => ("peer_action","Gửi tin nhắn","threadId"),
         "mcp__codex_app__read_thread" => ("read", "Đọc hội thoại", "thread_id"),
         "mcp__codex_app__list_threads" => ("find", "Tìm hội thoại", "query"),
         _ => ("code", "Chạy mã", ""),
@@ -165,6 +167,19 @@ pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
             text("message"),
         ),
         "list_agents" => ("agents", "Kiểm tra danh sách agent".into(), text("path_prefix")),
+        "sleep" => {
+            let ms=a["duration_ms"].as_u64().or_else(||p["arguments"]["duration_ms"].as_u64());
+            let label=match ms {
+                Some(n) if n%60000==0 && n>0=>format!("Tạm chờ {} phút",n/60000),
+                Some(n) if n%1000==0=>format!("Tạm chờ {} giây",n/1000),
+                Some(n)=>format!("Tạm chờ {n} ms"),
+                None=>"Tạm chờ".into()
+            };
+            ("sleep",label,String::new())
+        },
+        "request_user_input_async" => ("question","Hỏi người dùng".into(),a["questions"].as_array().into_iter().flatten().filter_map(|q|q["title"].as_str()).collect::<Vec<_>>().join("\n")),
+        "send_message_to_user_async" => ("question","Báo cho người dùng".into(),text("message")),
+        "curr_time" => ("wait","Xem giờ hiện tại".into(),String::new()),
         "wait_agent" => ("wait", "Chờ agent".into(), String::new()),
         "write_stdin" => ("wait", format!("Theo dõi tiến trình · {}", a["session_id"]), String::new()),
         "exec_command" => {
@@ -208,7 +223,7 @@ pub fn parse(p: &Value, pos: u64) -> Option<Msg> {
             ("code",title,code)
         },
         "wait" => ("wait", format!("Chờ kết quả · {}", text("cell_id")), String::new()),
-        "interrupt_agent" => ("agent", "Dừng agent".into(), text("target")),
+        "interrupt_agent" => ("agent",format!("Dừng agent · {}",text("target").rsplit('/').next().unwrap_or("").replace('_'," ")),String::new()),
         "get_goal" => ("goal", "Xem mục tiêu".into(), String::new()),
         "update_goal" => ("goal", "Cập nhật mục tiêu".into(), text("status")),
         "web_search" | "run" => {
@@ -305,6 +320,16 @@ pub(crate) fn output(
 pub fn Activity(row: Arc<Msg>, path: PathBuf, located: bool, #[props(default)] summary: Option<ToolSummary>) -> Element {
     let tool = row.tool.as_ref().unwrap();
     let kind = tool.kind;
+    if kind=="sleep" {
+        return rsx!{div{class:"activity",div{class:"operation passive",
+            Icon{name:"clock"}span{class:"operationTitle","{tool.title}"}
+            if let Some(info)=summary.as_ref(){
+                if info.label=="Có tin mới"{small{"Có tin mới"}}
+                if info.state=="failure"{small{class:"toolStatus failure","Bị gián đoạn"}}
+                else if let Some(duration)=&info.duration{small{class:"toolDuration","Đã chờ {duration}"}}
+            }
+        }}}
+    }
     let mut open = use_signal(|| located);
     let mut zoom = use_signal(|| false);
     let id = tool.call.clone();
@@ -335,7 +360,9 @@ pub fn Activity(row: Arc<Msg>, path: PathBuf, located: bool, #[props(default)] s
         "wait" => "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
         "agent" | "agents" | "peer" => "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 6 0 1 1 16 0",
         "test" => "M3 12l6 6L21 5",
-        _ => "M4 6l6 6-6 6M12 18h8",
+        "shell" => "M4 6l6 6-6 6M12 18h8",
+        "question" => "M4 4h16v13H9l-5 4z M9 9a3 3 0 1 1 5 2l-2 1m0 2v.1",
+        _ => "M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 15h7v6h-7z",
     };
     let title = &tool.title;
     rsx! {

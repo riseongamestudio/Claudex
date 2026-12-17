@@ -37,13 +37,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>NSLocalNetworkUsageDescription</key><string>Ghép nối với điện thoại của bạn trên mạng nội bộ.</string>
 </dict></plist>
 PLIST
-if [ -f ../app/monitor.ico ]; then
+if [ -f assets/cockdex.png ]; then
   iconset="$stage/Cockdex.iconset"
   mkdir -p "$iconset"
   for size in 16 32 128 256 512; do
-    sips -s format png -z "$size" "$size" ../app/monitor.ico --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    sips -s format png -z "$size" "$size" assets/cockdex.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
     double=$((size * 2))
-    sips -s format png -z "$double" "$double" ../app/monitor.ico --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+    sips -s format png -z "$double" "$double" assets/cockdex.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
   done
   iconutil -c icns "$iconset" -o "$app/Contents/Resources/Cockdex.icns"
   plutil -insert CFBundleIconFile -string Cockdex.icns "$app/Contents/Info.plist"

@@ -21,7 +21,7 @@ fn date(n: i64) -> String {
     chrono::DateTime::from_timestamp_millis(n)
         .map(|v| {
             v.with_timezone(&chrono::Local)
-                .format("%d/%m · %H:%M:%S")
+                .format("%H:%M:%S · %d/%m")
                 .to_string()
         })
         .unwrap_or_default()
@@ -223,7 +223,7 @@ fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, ono
                     div{key:"tool-{m.pos}",class:"toolBlock",crate::ui::Steps{rows:group,path:p.chat.path.clone(),located:false}}
                 } else {
                     article{key:"msg-{m.pos}",class:if m.who=="Codex"{"other"}else{"incoming"},
-                        small{if m.who=="Bạn"{"Chat cha"}else{"{m.who}"} if !m.at.is_empty(){" · {m.at}"}}
+                        small{if m.who=="Bạn"{"Chat cha"}else{"{m.who}"} if !m.at.is_empty(){" · " {crate::ui::timestamp(&m.at)}}}
                         if m.images>0{crate::attachments::Gallery{path:p.chat.path.clone(),pos:m.pos}}
                         for filename in m.filenames.iter(){span{class:"historyFile",Icon{name:"file"} "{filename}"}}
                         if m.who=="Codex"{div{class:"md",dangerous_inner_html:crate::markup::html_text(&m.text)}}else if !m.text.is_empty(){div{"{m.text}"}}
@@ -285,18 +285,18 @@ pub fn Inspector(id: String, mut visible: Signal<bool>, chats: Vec<history::Chat
         });
     });
     let choices = ["Agent", "Hẹn giờ", "Yêu cầu", "Goal"];
-    rsx! {div{class:"sheetShade",onclick:move|_|if !sending(){visible.set(false)},
+    rsx! {div{class:"sheetShade","data-closing":!visible(),onclick:move|_|if !sending(){visible.set(false)},
     div{class:"sheet",role:"dialog",aria_label:"Trạng thái chat",onclick:move|e|e.stop_propagation(),
     div{class:"sheetBar",
     if let Some((_,name))=agent(){button{class:"icon",disabled:sending(),aria_label:"Quay lại",onclick:move|_|{confirm_stop.set(false);agent.set(None);body.set(String::new());note.set(String::new())},Icon{name:"back"}} strong{"{name}"}}
     else{strong{"Trạng thái chat"}}
     button{class:"icon",disabled:sending(),aria_label:"Đóng",onclick:move|_|visible.set(false),Icon{name:"close"}}}
-    if agent().is_none(){div{class:"sheetTabs",for (i,label) in choices.iter().enumerate(){button{class:if tab()==i{"chosen"}else{""},onclick:move|_|tab.set(i),"{label}"}}}
+    if agent().is_none(){div{class:"sheetTabs",style:"--tab:{tab};",for (i,label) in choices.iter().enumerate(){button{aria_pressed:tab()==i,class:if tab()==i{"chosen"}else{""},onclick:move|_|tab.set(i),"{label}"}}}
     if tab()==0{button{class:"sortAgents",aria_label:"Sắp xếp agent",onclick:move|_|order.set((order()+1)%3),{["Gần đây","Tên · A–Z","Đang chạy trước"][order()]}}}}
     if let Some((key,_))=agent(){
         AgentHistory{key:"{key}",parent:id.clone(),agent_id:key,chats,onopen:move |target|if !sending(){onopen.call(target)}}
     }else{
-    div{class:"sheetRows",match rows.read().as_ref(){
+    div{class:"sheetRows",key:"tab-{tab}",match rows.read().as_ref(){
     None=>rsx!{small{"Đang đọc…"}},Some(Err(e))=>rsx!{small{"{e}"}},Some(Ok(list))=>{
     let mut list=list.clone();if tab()==0&&order()==1{list.sort_by_key(|v|history::fold(v["name"].as_str().unwrap_or_default()))}
     if tab()==0&&order()==2{list.sort_by_key(|v|v["running"]!=true)}

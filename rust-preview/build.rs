@@ -1,7 +1,7 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
-    println!("cargo:rerun-if-changed=../app/monitor.ico");
+    println!("cargo:rerun-if-changed=assets/cockdex.ico");
     println!("cargo:rerun-if-changed=Cargo.toml");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
@@ -15,7 +15,7 @@ fn main() {
         .map(|part| part.parse::<u16>().unwrap().to_string())
         .collect::<Vec<_>>()
         .join(",");
-    fs::copy("../app/monitor.ico", out.join("Cockdex.ico")).expect("Cockdex icon");
+    fs::copy("assets/cockdex.ico", out.join("Cockdex.ico")).expect("Cockdex icon");
     let rc = format!(
         r#"
 1 ICON "Cockdex.ico"

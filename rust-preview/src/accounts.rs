@@ -1,6 +1,6 @@
 use crate::{
     history::{self, Res},
-    monitor::{inputs, quota_state, recent, ro, valid},
+    monitor::{self, inputs, quota_state, recent, ro, valid},
     ui::Icon,
 };
 use dioxus::prelude::*;
@@ -10,6 +10,7 @@ struct Account {
     id: String,
     name: String,
     plan: String,
+    preview: Vec<Log>,
     quota: [Option<f64>; 2],
     reset: [Option<i64>; 2],
     auth: Option<bool>,
@@ -69,7 +70,7 @@ fn read_accounts(
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
     let mut q=db.prepare("SELECT account_id,coalesce(nullif(email,''),name),plan_type FROM summaries GROUP BY account_id ORDER BY min(position)").map_err(|e|e.to_string())?;
-    let rows = q
+    let mut rows = q
         .query_map([], |r| {
             let id = r.get::<_, String>(0)?;
             let a = &meta[&id];
@@ -94,6 +95,7 @@ fn read_accounts(
                 .filter(|_| available)
                 .and_then(|r| r.speed());
             Ok(Account {
+                preview: Vec::new(),
                 id,
                 name: r.get(1).unwrap_or_else(|_| "Tài khoản".into()),
                 plan: r.get(2).unwrap_or_default(),
@@ -110,11 +112,20 @@ fn read_accounts(
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
+    if let Some(logs) = logs.as_ref() {
+        let state = ro(&history::home().join("state_5.sqlite"));
+        let mut names = HashMap::new();
+        for row in &mut rows {
+            row.preview = activity_data(logs,state.as_ref(),&mut names,Some(&row.id),3).unwrap_or_default();
+        }
+    }
     Ok((rows, vec![]))
 }
-fn source_stamps(home: &std::path::Path) -> [Option<std::time::SystemTime>; 5] {
+fn source_stamps(home: &std::path::Path) -> [Option<std::time::SystemTime>; 7] {
     [
         ".cockpit-smart-reset/accounts_meta.json",
+        ".cockpit_tools/codex-quota-history-v1.sqlite",
+        ".cockpit_tools/codex-quota-history-v1.sqlite-wal",
         ".cockpit_tools/codex_accounts.sqlite-wal",
         ".cockpit_tools/codex_local_access_logs.sqlite-wal",
         ".cockpit_tools/codex_accounts.sqlite",
@@ -169,6 +180,8 @@ struct Session {
     id: String,
     name: String,
     kind: String,
+    model: String,
+    running: bool,
     updated: i64,
 }
 #[derive(Clone, Default, serde::Serialize)]
@@ -187,11 +200,16 @@ struct Overview {
     warnings: Vec<String>,
 }
 
+fn short_id(id: &str) -> &str {
+    // UUIDv7 shares its leading timestamp across nearby sessions.
+    id.get(id.len().saturating_sub(8)..).unwrap_or(id)
+}
+
 fn source_label(db: Option<&rusqlite::Connection>, thread: &str) -> String {
     if thread.is_empty() {
         return "Chưa xác định phiên".into();
     }
-    let short: String = thread.chars().take(8).collect();
+    let short = short_id(thread);
     db.and_then(|db| db.query_row(
         "SELECT CASE WHEN thread_source='subagent' THEN coalesce(nullif(agent_nickname,''),nullif(name,'')) WHEN source='vscode' THEN coalesce(nullif(name,''),nullif(substr(title,1,90),'')) ELSE nullif(name,'') END,coalesce(thread_source,''),coalesce(source,'') FROM threads WHERE id=?",
         [thread], |r| {
@@ -209,15 +227,18 @@ fn activity(home: &std::path::Path, account: Option<&str>, limit: i64) -> Res<Ve
         .ok_or("Chưa có nhật ký yêu cầu")?;
     let state = ro(&history::home().join("state_5.sqlite"));
     let mut names = HashMap::<String, String>::new();
+    activity_data(&db,state.as_ref(),&mut names,account,limit)
+}
+fn activity_data(db:&rusqlite::Connection,state:Option<&rusqlite::Connection>,names:&mut HashMap<String,String>,account:Option<&str>,limit:i64)->Res<Vec<Log>> {
     let filter = if account.is_some() { "r.account_id=?1" } else { "?1 IS NULL" };
-    let mut q=db.prepare(&format!("SELECT r.timestamp,coalesce(d.client_thread_id,''),r.model_id,r.http_status,r.success,r.error_category,r.latency_ms,r.account_id FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE {filter} ORDER BY r.timestamp DESC,r.id DESC LIMIT ?2")).map_err(|e|e.to_string())?;
+    let mut q=db.prepare_cached(&format!("SELECT r.timestamp,coalesce(d.client_thread_id,''),r.model_id,r.http_status,r.success,r.error_category,r.latency_ms,r.account_id FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE {filter} ORDER BY r.timestamp DESC,r.id DESC LIMIT ?2")).map_err(|e|e.to_string())?;
     let rows = q
         .query_map(rusqlite::params![account, limit], |r| {
             let stamp = r.get::<_, i64>(0)?;
             let thread_id = r.get::<_, String>(1).unwrap_or_default();
             let chat = names
                 .entry(thread_id.clone())
-                .or_insert_with(|| source_label(state.as_ref(), &thread_id))
+                .or_insert_with(|| source_label(state, &thread_id))
                 .clone();
             let code = r.get::<_, i64>(3).unwrap_or_default();
             let err = r.get::<_, String>(5).unwrap_or_default();
@@ -235,7 +256,7 @@ fn activity(home: &std::path::Path, account: Option<&str>, limit: i64) -> Res<Ve
                 time: chrono::DateTime::from_timestamp_millis(stamp)
                     .map(|t| {
                         t.with_timezone(&chrono::Local)
-                            .format("%d/%m %H:%M:%S")
+                            .format("%d/%m · %H:%M:%S")
                             .to_string()
                     })
                     .unwrap_or_default(),
@@ -262,7 +283,8 @@ fn overview(days: i64, page: AccountView) -> Res<Overview> {
     if page == AccountView::Sessions {
         if let Some(db) = ro(&history::home().join("state_5.sqlite")) {
             let sessions = (|| -> Res<Vec<Session>> {
-                let mut q=db.prepare("SELECT id,coalesce(thread_source,''),coalesce(source,''),updated_at,CASE WHEN thread_source='subagent' THEN coalesce(nullif(agent_nickname,''),name) WHEN source='vscode' THEN coalesce(nullif(name,''),substr(title,1,90)) ELSE name END FROM threads WHERE rowid IN (SELECT rowid FROM threads WHERE archived=0 ORDER BY updated_at DESC,id DESC LIMIT 1000) ORDER BY updated_at DESC,id DESC").map_err(|e|e.to_string())?;
+                let fields = if db.prepare("SELECT model,reasoning_effort FROM threads LIMIT 0").is_ok() {"model,reasoning_effort"} else {"NULL,NULL"};
+                let mut q=db.prepare(&format!("SELECT id,coalesce(thread_source,''),coalesce(source,''),updated_at,CASE WHEN thread_source='subagent' THEN coalesce(nullif(agent_nickname,''),name) WHEN source='vscode' THEN coalesce(nullif(name,''),substr(title,1,90)) ELSE name END,{fields},rollout_path FROM threads WHERE rowid IN (SELECT rowid FROM threads WHERE archived=0 ORDER BY updated_at DESC,id DESC LIMIT 1000) ORDER BY updated_at DESC,id DESC")).map_err(|e|e.to_string())?;
                 let rows = q
                     .query_map([], |r| {
                         let id = r.get::<_, String>(0)?;
@@ -275,11 +297,18 @@ fn overview(days: i64, page: AccountView) -> Res<Overview> {
                             "Desktop"
                         }
                         .to_string();
+                        let model = [5,6].into_iter().filter_map(|i|r.get::<_,String>(i).ok())
+                            .filter(|v|!v.is_empty()).collect::<Vec<_>>().join(" · ");
+                        let running = r.get::<_,String>(7).ok()
+                            .map(std::path::PathBuf::from)
+                            .filter(|p|p.starts_with(history::home().join("sessions")) && p.to_string_lossy().ends_with(&format!("-{id}.jsonl")))
+                            .and_then(|p|monitor::running(&p,chrono::Utc::now().timestamp())).unwrap_or(false);
                         Ok(Session {
+                            model, running,
                             name: r.get::<_, String>(4).ok()
                                 .map(|s| s.trim().to_owned())
                                 .filter(|s| !s.is_empty() && s!="/root" && !s.starts_with("/root/"))
-                                .unwrap_or_else(|| format!("{kind} {}",id.chars().take(8).collect::<String>())),
+                                .unwrap_or_else(|| format!("{kind} {}",short_id(&id))),
                             id,
                             kind,
                             updated: r.get(3)?,
@@ -393,6 +422,8 @@ pub fn local_source(id:&str)->Option<history::Chat>{
 pub fn AccountsPage(
     mut open: Signal<bool>,
     missing_source:bool,
+    stats: Signal<monitor::Stats>,
+    mut sessions_view: Signal<usize>,
     #[props(default)] initial: AccountView,
     #[props(default)] onchat: EventHandler<String>,
 ) -> Element {
@@ -401,6 +432,7 @@ pub fn AccountsPage(
     let mut filter = use_signal(String::new);
     let mut status = use_signal(|| 0usize);
     let mut layout = use_signal(|| 0usize);
+    let mut running_only = use_signal(|| false);
     let mut sort = use_signal(|| 0usize);
     let mut reverse = use_signal(|| false);
     let mut days = use_signal(|| 7i64);
@@ -421,8 +453,9 @@ pub fn AccountsPage(
             };
             let stamps = source_stamps(&home);
             if *page.peek() != AccountView::Accounts {
-                if now() >= next_overview || next_overview > now()+30 {
-                    next_overview = now() + 30;
+                let period = if *page.peek()==AccountView::Sessions { 5 } else { 30 };
+                if now() >= next_overview || next_overview > now()+period {
+                    next_overview = now() + period;
                     revision += 1;
                 }
                 continue;
@@ -470,7 +503,7 @@ pub fn AccountsPage(
         .unwrap_or_else(|| page().title().into());
     rsx! {
         style { {include_str!("accounts.css")} }
-        section { class:"accountPage", aria_label:page().title(),
+        section { class:"accountPage", "data-route":format!("{}-{}",page().title(),selected().is_some()), aria_label:page().title(),
             header { class:"accountPageHeader",
                 button { class:"icon", aria_label:if selected().is_some(){"Quay lại tài khoản"}else{"Quay lại cuộc trò chuyện"}, onclick:move|_|{if selected().is_some(){selected.set(None)}else{open.set(false)}}, Icon{name:"back"} }
                 div { h1 {"{title}"} p {"Quản lý mức sử dụng và hoạt động trên máy này"} }
@@ -492,6 +525,10 @@ pub fn AccountsPage(
                             for (i,label) in ["Thứ tự Cockpit","Còn lại 5h","Còn lại tuần","Đặt lại 5h","Đặt lại tuần","Token/s","Tên tài khoản"].iter().enumerate(){option{value:"{i}","{label}"}}
                         }
                     } else if page()==AccountView::Sessions {
+                        select { aria_label:"Bố cục phiên",value:"{sessions_view}",onchange:move|e|sessions_view.set(e.value().parse().unwrap_or_default()),
+                            option{value:"0","Thẻ lớn"} option{value:"1","Danh sách"} option{value:"2","Bảng"}
+                        }
+                        button{class:"activeFilter",aria_pressed:running_only(),title:"Chỉ hiện phiên đang chạy",onclick:move|_|running_only.toggle(),i{class:"liveDot"}"Đang chạy"}
                         select { aria_label:"Loại phiên", value:"{status}", onchange:move|e|status.set(e.value().parse().unwrap_or(0)), option{value:"0","Mọi loại phiên"} option{value:"1","Desktop"} option{value:"2","CLI"} option{value:"3","Agent"} }
                         select { aria_label:"Sắp xếp phiên", value:"{sort}", onchange:move|e|sort.set(e.value().parse().unwrap_or(0)), option{value:"0","Cập nhật gần nhất"} option{value:"1","Tên phiên"} }
                     } else if page()==AccountView::Statistics {
@@ -509,7 +546,7 @@ pub fn AccountsPage(
                             rows.retain(|a| history::fold(&format!("{} {}",a.name,a.plan)).contains(&needle) && match status(){1=>a.auth==Some(false)&&a.quota.iter().all(|q|q.is_some_and(|v|v>0.)),2=>a.auth!=Some(false)||a.last==Some(false)||a.quota.iter().flatten().any(|q|*q<=0.),_=>true});
                             rsx!{
                                 if selected().is_none() {
-                                    p {class:"accountHint","{rows.len()} / {total} tài khoản · Chọn tài khoản để xem 100 yêu cầu gần nhất"}
+                                    p {class:"accountHint","{rows.len()} / {total} tài khoản"}
                                     div {class:match layout(){1=>"accountGrid asList",2=>"accountGrid asTable",_=>"accountGrid"},
                                     if layout()==2 {div {class:"accountCols",span{"Tài khoản"}span{"Trạng thái"}span{"5 giờ"}span{"Tuần"}span{"Tốc độ"}}}
                                     for a in rows.iter().cloned(){AccountCard{account:a,now:now(),onselect:move|v|selected.set(Some(v))}}}
@@ -529,7 +566,11 @@ pub fn AccountsPage(
                             let count=data.days.iter().map(|v|v.count).sum::<i64>();let failed=data.days.iter().map(|v|v.failed).sum::<i64>();let tokens=data.days.iter().map(|v|v.tokens).sum::<i64>();
                             let max=data.days.iter().map(|v|v.count).max().unwrap_or(1).max(1);
                             if page()==AccountView::Sessions {
-                                data.sessions.retain(|s|history::fold(&format!("{} {}",s.name,s.id)).contains(&needle) && match status(){1=>s.kind=="Desktop",2=>s.kind=="CLI",3=>s.kind=="Agent",_=>true});
+                                let monitor=stats.read();
+                                for s in &mut data.sessions {
+                                    if s.kind=="Desktop" && let Some(ids)=monitor.active_ids.as_ref() { s.running=ids.contains(&s.id); }
+                                }
+                                data.sessions.retain(|s|(!running_only()||s.running) && (needle.is_empty()||history::fold(&format!("{} {} {} {}",s.kind,s.name,s.id,s.model)).contains(&needle)) && match status(){1=>s.kind=="Desktop",2=>s.kind=="CLI",3=>s.kind=="Agent",_=>true});
                                 if sort()==1{data.sessions.sort_by_key(|s|history::fold(&s.name));}
                                 if reverse(){data.sessions.reverse();}
                             }
@@ -537,12 +578,14 @@ pub fn AccountsPage(
                                 for warning in &data.warnings{p{class:"accountNotice","{warning}"}}
                                 if page()==AccountView::Sessions {
                                     p {class:"accountHint","{data.sessions.len()} phiên phù hợp · Tối đa 1.000 phiên chưa lưu trữ"}
-                                    div {class:"accountSessions",for s in data.sessions.iter(){
+                                    div {class:match sessions_view(){1=>"accountSessions",2=>"accountSessions sessionTable",_=>"accountSessions sessionCards"},
+                                        if sessions_view()==2 {div{class:"sessionColumns",span{"Loại"}span{"Tên phiên"}span{"Model · Effort"}span{"Cập nhật"}}}
+                                        for s in data.sessions.iter(){
                                         button {class:"accountSession",key:"{s.id}",onclick:{let id=s.id.clone();move|_|onchat.call(id.clone())},
-                                            span{class:"accountSessionIcon",Icon{name:{if s.kind=="Agent"{"steps"}else{"chat"}}}}
-                                            div{strong{"{s.name}"}small{"{s.id}"}}
-                                            div{class:"accountSessionMeta",span{class:"accountPill","{s.kind}"}small{ {date(s.updated)} }}
-                                            span{class:"accountChevron","↗"}
+                                            span{class:"sessionKind",if s.running{i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}}" {s.kind}"}
+                                            strong{title:"{s.name} · {s.id}",{s.name.strip_prefix(&format!("{} ",s.kind)).filter(|v|*v==short_id(&s.id)).unwrap_or(&s.name)}}
+                                            if sessions_view()!=1 {span{class:"sessionModel",if !s.model.is_empty(){"{s.model}"}else{"—"}}}
+                                            small{ {crate::ui::timestamp(&date(s.updated))} }
                                         }
                                     }}
                                     if data.sessions.is_empty(){EmptyState{title:"Không có phiên phù hợp",detail:"Thử từ khóa hoặc loại phiên khác."}}
@@ -597,13 +640,16 @@ fn AccountCard(account: Account, now: i64, onselect: EventHandler<(String, Strin
     let speed = a.speed.filter(|_| a.refresh_at.is_none_or(|t| t > now));
     let selected_id = a.id.clone();
     let selected_name = a.name.clone();
-    rsx! {button{class:"accountCard",onclick:move|_|onselect.call((selected_id.clone(),selected_name.clone())),
-        div{class:"accountCardTop",span{class:"accountAvatar",Icon{name:"account"}}div{strong{"{a.name}"}small{"{a.plan}"}}span{class:"accountChevron","↗"}}
+    rsx! {div{class:"accountCard",
+        div{class:"accountCardTop",div{strong{"{a.name}"}small{"{a.plan}"}}}
         span{class:if auth==Some(false)&&!recent_error{"accountHealth good"}else{"accountHealth attention"},span{class:"accountHealthDot"}"{label}"}
         div{class:"accountQuotaGrid",for(i,label)in ["5 giờ","Tuần"].iter().enumerate(){
             {let value=a.quota[i].filter(|_|a.reset[i].is_none_or(|t|t>now));rsx!{div{div{span{"{label}"}strong{if let Some(v)=value{"{v:.0}%"}else{"—"}}}div{class:"accountQuotaTrack",span{style:"width:{value.unwrap_or(0.).clamp(0.,100.)}%"}}small{"Đặt lại: {left(a.reset[i],now)}"}}}}
         }}
-        div{class:"accountCardFoot",if let Some(v)=speed{span{"{v:.1} token/s"}}else{span{"Chưa có tốc độ gần đây"}}span{"Xem yêu cầu →"}}
+        if !a.preview.is_empty(){div{class:"accountPreview",for log in a.preview.iter(){
+            div{title:"{log.detail}",time{{log.time.split_once('·').map_or(log.time.as_str(),|v|v.1.trim()).to_string()}} span{"{log.chat}"} b{class:if log.ok{"good"}else{"attention"},"{log.code}"}}
+        }}}
+        div{class:"accountCardFoot",if let Some(v)=speed{span{"{v:.1} token/s"}}else{span{"Chưa có tốc độ gần đây"}}button{class:"requestAction",aria_label:"Xem yêu cầu của {a.name}",onclick:move|_|onselect.call((selected_id.clone(),selected_name.clone())),"Xem yêu cầu" Icon{name:"forward"}}}
     }}
 }
 #[component]
@@ -620,7 +666,7 @@ fn RequestList(logs: Vec<Log>, filter: String, onchat: EventHandler<String>) -> 
         div{class:"accountRequests",for (i,l) in rows.into_iter().enumerate(){div{class:"accountRequest",key:"{i}",
             span{class:if l.ok{"accountResult good"}else{"accountResult bad"},"{l.code}"}
             div{class:"accountRequestContent",button{class:"accountSource",disabled:l.thread_id.is_empty(),title:"Mở phiên nguồn",onclick:{let id=l.thread_id.clone();move|_|onchat.call(id.clone())},"{l.chat}"}small{"{l.detail}"}}
-            time{"{l.time}"}
+            {crate::ui::timestamp(&l.time)}
         }}}
     }
 }
