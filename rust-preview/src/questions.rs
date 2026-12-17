@@ -408,7 +408,12 @@ fn pending_snapshot_ids(client: &relay::Client) -> Res<Vec<String>> {
             let changed = previous.get(&chat.id).is_none_or(|v|(v.0,v.1)!=stamp);
             if changed && (scanned < 4 || previous.get(&chat.id).is_some_and(|v|v.2)) {
                 scanned += 1;
-                let pending = async_cards_chat(&chat).is_ok_and(|cards|!cards.is_empty());
+                // A partial write is transient. Do not cache it as a resolved question.
+                let Ok(cards)=async_cards_chat(&chat) else {
+                    if previous.get(&chat.id).is_some_and(|v|v.2){ids.push(chat.id);}
+                    continue;
+                };
+                let pending = !cards.is_empty();
                 previous.insert(chat.id.clone(),(stamp.0,stamp.1,pending,chrono::Utc::now().timestamp()));
             }
             if previous.get(&chat.id).is_some_and(|v|v.2) { ids.push(chat.id); }
@@ -555,9 +560,10 @@ fn project_async(cards: &mut Vec<Value>, v: &Value, id: &str) -> Res<()> {
     };
     if let Some(text) = text {
         let text = text.trim();
-        // A free-form user steer supersedes the preceding async prompt.
-        // Tool output, cross-chat envelopes and structured replies are not free text.
-        if !text.is_empty() && !text.starts_with('<') && !text.starts_with("# Response annotations:") && !text.starts_with("# Files mentioned by the user:"){
+        // Free text has no per-question key. Never dismiss multiple outstanding
+        // requests or a multi-part card on an ambiguous steer.
+        if cards.len()==1 && cards[0]["params"]["questions"].as_array().is_some_and(|qs|qs.len()==1)
+            && !text.is_empty() && !text.starts_with('<') && !text.starts_with("# Response annotations:") && !text.starts_with("# Files mentioned by the user:"){
             cards.clear();
         }
         if text.starts_with(REPLY_START) && text.ends_with(REPLY_END) {
@@ -737,6 +743,11 @@ mod tests {
             cards[0]["params"]["questions"][0]["options"][0]["label"],
             "Option full text"
         );
+        let mut other=item.clone();
+        other["payload"]["item"]["id"]=json!("other");
+        project_async(&mut cards,&other,"t").unwrap();
+        project_async(&mut cards,&json!({"type":"event_msg","payload":{"type":"user_message","message":"Unrelated note"}}),"t").unwrap();
+        assert_eq!(cards.len(),2);
         let text = format!(
             "{REPLY_START}\n{}\n{REPLY_END}",
             json!([{"questionItemId":id,"question":"A long title","answer":"Option full text"}])
@@ -747,6 +758,9 @@ mod tests {
             "t",
         )
         .unwrap();
+        assert_eq!(cards.len(),1);
+        assert!(cards[0]["params"]["questions"][0]["id"].as_str().unwrap().contains("other"));
+        project_async(&mut cards,&json!({"type":"event_msg","payload":{"type":"user_message","message":"Free reply"}}),"t").unwrap();
         assert!(cards.is_empty());
     }
 }

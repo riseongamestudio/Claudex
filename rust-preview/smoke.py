@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 if n==0 and i==77:
                     print(json.dumps(dict(type='response_item',timestamp='2026-12-15T00:00:00Z',payload=dict(
                         type='agent_message',author='/root/fixture_agent',recipient='/root',
-                        content=[dict(type='input_text',text='Agent report')]))),file=out)
+                        content=[dict(type='input_text',text='Message Type: FINAL_ANSWER\nTask name: /root\nSender: /root/fixture_agent\nPayload:\nAgent report')]))),file=out)
                     continue
                 if n==0 and i==78:
                     print(json.dumps(dict(type='response_item',timestamp='2026-12-15T00:00:00Z',payload=dict(

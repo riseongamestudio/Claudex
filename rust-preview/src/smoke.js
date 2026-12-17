@@ -70,7 +70,7 @@ one('.prefOpen').click();
 if(!await until(()=>one('.prefRow[role=switch]:not(.railPlacement,.monitorInput)')?.getAttribute('aria-checked')==='true'))return 'settings change';
 one('.prefShade').click();if(!await until(()=>!one('.prefShade')))return 'settings backdrop';
 const authorLink=one('.stream button.peerName');
-if(authorLink?.textContent!=='fixture agent')return 'sender link';
+if(authorLink?.textContent!=='fixture agent'||authorLink.closest('article').querySelector('.peerText')?.textContent!=='Agent report')return 'sender link';
 authorLink.click();
 if(!await until(()=>document.activeElement===one('.sheet textarea')&&one('.agentStream')?.textContent.includes('Parent note 84')&&one('.sheetBar')?.textContent.includes('Ada')))return 'sender history';
 one('.sheetShade').click();if(!await until(()=>!one('.sheet')))return 'close sender history';

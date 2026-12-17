@@ -371,9 +371,19 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
     }
     if r.r#type=="response_item" && p["type"]=="agent_message"{
         let author=p["author"].as_str()?;
-        p["recipient"].as_str()?;
+        let recipient=p["recipient"].as_str()?;
         let text=p["content"].as_array()?.iter().map(|v|matches!(v["type"].as_str(),Some("input_text"|"output_text"|"text")).then(||v["text"].as_str()).flatten()).collect::<Option<Vec<_>>>()?.join("\n");
-        return peer(if author=="/root"{"Chat cha"}else{"Agent"},author,text)
+        // Only unwrap a transport header matching both native endpoints.
+        // Never strip a similar-looking quotation inside the actual payload.
+        let mut lines=text.splitn(5,'\n');
+        let mut field=||lines.next().map(|line|line.trim_end_matches('\r'));
+        let body=if matches!(field(),Some("Message Type: MESSAGE"|"Message Type: FINAL_ANSWER"))
+            && field().and_then(|v|v.strip_prefix("Task name: "))==Some(recipient)
+            && field().and_then(|v|v.strip_prefix("Sender: "))==Some(author)
+            && field()==Some("Payload:") {
+            lines.next().unwrap_or(&text)
+        }else{&text};
+        return peer(if author=="/root"{"Chat cha"}else{"Agent"},author,body.to_owned())
     }
     if r.r#type != "response_item" {
         return None;
