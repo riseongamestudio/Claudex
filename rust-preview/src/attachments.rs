@@ -122,6 +122,118 @@ impl Attached {
         self.inline.as_deref()
     }
 }
+// Video bytes are read only after an explicit preview click, never during indexing.
+pub const MAX_VIDEO_BYTES: u64 = 32 * 1024 * 1024;
+pub fn is_video_name(name: &str) -> bool {
+    video_mime(std::path::Path::new(name)).is_some()
+}
+fn video_mime(path: &std::path::Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "ogv" => Some("video/ogg"),
+        _ => None,
+    }
+}
+fn video_data(path: &std::path::Path, name: &str) -> Res<String> {
+    use std::io::Read;
+    if !path.is_absolute() || path.components().any(|c|matches!(c,std::path::Component::ParentDir)) || path.file_name().and_then(|n|n.to_str()) != Some(name)
+        || path.to_string_lossy().contains(['\r','\n','\0']) {
+        return Err("Đường dẫn video đính kèm không hợp lệ".into());
+    }
+    let mime = video_mime(path).ok_or("Chưa hỗ trợ định dạng video này")?;
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "Video không còn ở vị trí đính kèm")?;
+    if !meta.is_file() || meta.file_type().is_symlink() { return Err("Video không phải tệp thường".into()); }
+    if meta.len() == 0 || meta.len() > MAX_VIDEO_BYTES { return Err("Chỉ xem trước video tối đa 32 MiB; tệp vẫn được gửi nguyên dạng".into()); }
+    let file = std::fs::File::open(path).map_err(|_| "Không đọc được video đính kèm")?;
+    let mut bytes=Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_VIDEO_BYTES+1).read_to_end(&mut bytes).map_err(|_| "Không đọc được video đính kèm")?;
+    if bytes.len() as u64 > MAX_VIDEO_BYTES { return Err("Video vượt giới hạn xem trước 32 MiB".into()); }
+    let valid = match mime {
+        "video/mp4" => bytes.get(4..8)==Some(b"ftyp".as_slice()),
+        "video/webm" => bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]),
+        "video/ogg" => bytes.starts_with(b"OggS"),
+        _ => false,
+    };
+    if !valid { return Err("Nội dung không khớp định dạng video".into()); }
+    Ok(format!("data:{mime};base64,{}",STANDARD.encode(bytes)))
+}
+/// Index is the position in the genuine user message's file header, not a path
+/// supplied by an RPC caller. Never accept assistant/tool text as attachments.
+fn history_video_path(path: PathBuf, pos: u64, index: usize) -> Res<(String,PathBuf)> {
+    let mut reader=crate::rollout_media::reader(&path,pos)?;
+    let mut line=Vec::new();
+    crate::rollout_media::record(&mut reader,&mut line,None).map_err(|e|e.to_string())?;
+    let v:Value=serde_json::from_slice(&line).map_err(|_|"Không đọc được tin đính kèm")?;
+    let p=&v["payload"];
+    if v["type"]!="response_item" || p["type"]!="message" || p["role"]!="user" || p["channel"]=="analysis" {
+        return Err("Chỉ xem video do người dùng đính kèm".into());
+    }
+    let text=p["content"].as_array().ok_or("Không có nội dung đính kèm")?.iter()
+        .filter(|part|part["type"]=="input_text").filter_map(|part|part["text"].as_str()).collect::<Vec<_>>().join("\n");
+    let header=text.trim_start().strip_prefix("# Files mentioned by the user:")
+        .and_then(|body|body.split_once("## My request:").map(|(head,_)|head)).ok_or("Không có tệp đính kèm trong tin gốc")?;
+    let images=p["content"].as_array().into_iter().flatten().any(|part|inline_url(part).is_some());
+    let (name,file)=header.lines().filter_map(|line|line.strip_prefix("## ")?.split_once(": "))
+        .filter(|(name,_)|!images || !name.strip_prefix("codex-clipboard-")
+            .and_then(|v|v.strip_suffix(".png")).is_some_and(|v|Uuid::parse_str(v).is_ok()))
+        .nth(index).ok_or("Không tìm thấy video đính kèm")?;
+    Ok((name.to_owned(),PathBuf::from(file)))
+}
+pub fn read_video(path: PathBuf, pos: u64, index: usize) -> Res<String> {
+    let (name,file)=history_video_path(path,pos,index)?;
+    video_data(&file,&name)
+}
+/// Phone callers never supply paths. The selected thread binds both the rollout
+/// and its received-file root; OS recordings are the only other accepted root.
+pub fn read_video_for_phone(path: PathBuf, pos: u64, index: usize, thread: &str) -> Res<String> {
+    let id=Uuid::parse_str(thread).map_err(|_|"Phiên không hợp lệ")?;
+    let (name,file)=history_video_path(path,pos,index)?;
+    if file.components().any(|c|matches!(c,std::path::Component::ParentDir)) { return Err("Đường dẫn video không hợp lệ".into()); }
+    let canonical=file.canonicalize().map_err(|_|"Video không còn ở vị trí đính kèm")?;
+    let mut roots=vec![crate::relay::base()?.join("rust-preview/received").join(id.to_string())];
+    if let Some(local)=std::env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(local).join("Packages/Microsoft.ScreenSketch_8wekyb3d8bbwe/TempState/Recordings"));
+    }
+    if !roots.into_iter().filter_map(|root|root.canonicalize().ok()).any(|root|canonical.starts_with(root)) {
+        return Err("Video ngoài thư mục đính kèm được phép xem trên điện thoại".into());
+    }
+    video_data(&file,&name)
+}
+#[derive(Clone, PartialEq)]
+pub enum VideoSource {
+    Draft(Arc<Attached>),
+    History { path: PathBuf, pos: u64, index: usize },
+}
+#[component]
+pub fn VideoAttachment(name: String, source: VideoSource) -> Element {
+    let mut open=use_signal(||false);
+    let mut failed=use_signal(||false);
+    let media=use_resource(move||{
+        let source=source.clone();let show=open();
+        async move {
+            if !show {return None}
+            Some(tokio::task::spawn_blocking(move||match source {
+                VideoSource::Draft(file)=>file.path.as_ref().ok_or_else(||"Không có tệp video".to_string()).and_then(|path|video_data(path,&file.name)),
+                VideoSource::History{path,pos,index}=>read_video(path,pos,index),
+            }).await.unwrap_or_else(|_|Err("Không đọc được video".into())))
+        }
+    });
+    rsx! {
+        style {{include_str!("video-preview.css")}}
+        div {class:"videoAttachment",
+            if !open(){button{r#type:"button",class:"videoPreview",aria_label:format!("Xem trước video {name}"),onclick:move|_|{failed.set(false);open.set(true)},crate::ui::Icon{name:"play"} span{"{name}"} small{"Video · nhấn để xem"}}}
+            else {
+                div{class:"videoHeading",span{"{name}"} button{r#type:"button",aria_label:"Đóng video",onclick:move|_|open.set(false),"×"}}
+                match media.read().as_ref(){
+                    Some(Some(Ok(url)))=>rsx!{video{src:"{url}",controls:true,preload:"metadata",playsinline:true,onerror:move|_|failed.set(true)} if failed(){small{role:"status","Thiết bị không phát được codec của video này. Tệp đính kèm vẫn được giữ."}}},
+                    Some(Some(Err(error)))=>rsx!{small{role:"status","{error}"}},
+                    _=>rsx!{small{role:"status","Đang tải video…"}},
+                }
+            }
+        }
+    }
+}
 pub fn pick(source: Source) -> Res<Vec<Arc<Attached>>> {
     let paths = if std::env::args().any(|a| a == "--smoke") {
         let home = PathBuf::from(std::env::var_os("COCKDEX_TEST_HOME").ok_or("Thiếu thư mục thử")?);
@@ -371,6 +483,28 @@ pub(crate) fn read_images(path: PathBuf, offset: u64, first: usize) -> Res<(Vec<
     Ok((batch, None))
 }
 use dioxus::prelude::*;
+
+#[component]
+pub fn ImageViewer(src: String, onclose: EventHandler<()>) -> Element {
+    rsx! {
+        style { {include_str!("image-viewer.css")} }
+        div { class:"photo zoom imageViewer", "data-image-viewer":"", role:"dialog", aria_modal:"true", aria_label:"Xem ảnh", tabindex:0,
+            onclick:move|_|onclose.call(()),
+            onkeydown:move|e|if e.key()==Key::Escape{onclose.call(())},
+            onmounted:move|e|async move{let _=e.set_focus(true).await;},
+            img { src:"{src}", alt:"Ảnh đính kèm", draggable:"false", onclick:move|e|e.stop_propagation() }
+            div { class:"viewerTools", onclick:move|e|e.stop_propagation(),
+                button { r#type:"button", "data-viewer-action":"out", aria_label:"Thu nhỏ", "−" }
+                output { "data-viewer-scale":"", "100%" }
+                button { r#type:"button", "data-viewer-action":"in", aria_label:"Phóng to", "+" }
+                button { r#type:"button", "data-viewer-action":"fit", "Vừa màn hình" }
+                button { r#type:"button", "data-viewer-action":"actual", "1:1" }
+                button { r#type:"button", "data-viewer-action":"close", aria_label:"Đóng ảnh", onclick:move|_|onclose.call(()), "×" }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn Gallery(path: PathBuf, pos: u64) -> Element {
     let mut zoom = use_signal(|| None::<usize>);
@@ -398,7 +532,7 @@ pub fn Gallery(path: PathBuf, pos: u64) -> Element {
        }
        if let Some(cursor)=*next {button{onclick:move|_|pages.write().push(cursor),"Ảnh tiếp theo"}}
        if let Some(src)=zoom().and_then(|i|rows.get(i)){
-         button{class:"photo zoom",aria_label:"Đóng ảnh",onclick:move|_|zoom.set(None),onkeydown:move|e|if e.key()==Key::Escape{zoom.set(None)},onmounted:move|e|async move{let _=e.set_focus(true).await;},img{src:"{src}",alt:"Ảnh đính kèm"}}
+         ImageViewer{src:src.clone(),onclose:move|_|zoom.set(None)}
        }}else if let Err(e)=result{small{"{e}"}}}
     }
 }
@@ -406,6 +540,31 @@ pub fn Gallery(path: PathBuf, pos: u64) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn video_preview_requires_user_attachment_and_bounded_video() {
+        let dir=std::env::temp_dir().join(format!("video-preview-{}",Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let file=dir.join("clip.mp4");
+        std::fs::write(&file,b"\0\0\0\x18ftypisom").unwrap();
+        assert!(video_data(&file,"other.mp4").is_err());
+        assert!(video_data(&file,"clip.mp4").unwrap().starts_with("data:video/mp4;base64,"));
+        let text=format!("# Files mentioned by the user:\n\n## clip.mp4: {}\n\n## My request:\nWatch",file.display());
+        let log=dir.join("rollout.jsonl");
+        let row=|role|json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"type":"input_text","text":text}]}}).to_string()+"\n";
+        std::fs::write(&log,row("assistant")).unwrap();
+        assert!(read_video(log.clone(),0,0).is_err());
+        std::fs::write(&log,row("user")).unwrap();
+        assert!(read_video(log.clone(),0,0).is_ok());
+        assert!(read_video(log.clone(),0,1).is_err());
+        assert!(read_video_for_phone(log,0,0,&Uuid::new_v4().to_string()).is_err());
+        std::fs::write(&file,b"This is not a video").unwrap();
+        assert!(video_data(&file,"clip.mp4").is_err());
+        let f=std::fs::File::create(&file).unwrap();f.set_len(MAX_VIDEO_BYTES+1).unwrap();drop(f);
+        assert!(video_data(&file,"clip.mp4").is_err());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_file(dir.join("rollout.jsonl")).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+    }
     #[test]
     fn batch_filenames_and_stale_file() {
         let dir = std::env::temp_dir().join(format!("attachment-{}", Uuid::new_v4()));

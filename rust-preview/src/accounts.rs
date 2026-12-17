@@ -1,10 +1,10 @@
 use crate::{
     history::{self, Res},
-    monitor::{self, inputs, quota_state, recent, ro, valid},
+    monitor::{self, inputs, quota_state, recent, ro},
     ui::Icon,
 };
 use dioxus::prelude::*;
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 #[derive(Clone, PartialEq, serde::Serialize)]
 struct Account {
     id: String,
@@ -38,7 +38,7 @@ fn dashboard_home() -> Res<std::path::PathBuf> {
     }
     // The loopback Android QA host serves only its generated fixture database.
     let home = history::home();
-    if std::env::args().any(|s|s=="--sync-fixture")
+    if std::env::args().any(|s|s=="--sync-fixture"||s=="--smoke")
         && std::env::var_os("COCKDEX_TEST_HOME").as_deref()==Some(home.as_os_str())
         && home.join("fixture-only").is_file()
     {
@@ -76,12 +76,12 @@ fn read_accounts(
         .query_map([], |r| {
             let id = r.get::<_, String>(0)?;
             let a = &meta[&id];
-            let (auth, _, _, available) = quota_state(a, now);
+            let (auth, short, weekly, available) = quota_state(a, now);
             let auth_until = a["auth_checked_at"]
                 .as_i64()
                 .and_then(|t| t.checked_add(1201));
             let last_until = recent.get(&id).map(|v| v.last_until);
-            let quota = ["hourly", "weekly"].map(|k| valid(a, k, now));
+            let quota = [short.filter(|_|a["hourly_window_present"]!=false),weekly];
             let reset = ["hourly_reset_time", "weekly_reset_time"]
                 .map(|k| a[k].as_i64().filter(|t| *t > 0));
             let last = recent.get(&id).map(|v| v.last);
@@ -177,14 +177,17 @@ impl AccountView {
         }
     }
 }
-#[derive(Clone, serde::Serialize)]
-struct Session {
+#[derive(Clone, PartialEq, serde::Serialize)]
+pub(crate) struct Session {
     id: String,
     name: String,
     kind: String,
     model: String,
     running: bool,
     messages: Vec<(String,String)>,
+    /// Local path stays out of the mobile JSON contract.
+    #[serde(skip)]
+    path: Option<PathBuf>,
     updated: i64,
 }
 #[derive(Clone, Default, serde::Serialize)]
@@ -361,7 +364,7 @@ fn snippets(path:&std::path::Path) -> Vec<(String,String)> {
     if let Ok(mut map)=cache.lock(){if map.len()>=2048{map.clear()}map.insert(path.into(),(meta.len(),stamp,rows.clone()));}
     rows
 }
-fn overview(days: i64, page: AccountView) -> Res<Overview> {
+fn overview(days: i64, page: AccountView, snippets_needed:bool) -> Res<Overview> {
     let home = dashboard_home()?;
     let mut out = Overview::default();
     if page == AccountView::Sessions {
@@ -386,7 +389,7 @@ fn overview(days: i64, page: AccountView) -> Res<Overview> {
                             .filter(|v|!v.is_empty()).collect::<Vec<_>>().join(" · ");
                         let path=r.get::<_,String>(7).ok().map(std::path::PathBuf::from);
                         Ok((path,Session {
-                            model, running:false, messages:vec![],
+                            model, running:false, messages:vec![], path:None,
                             name: r.get::<_, String>(4).ok()
                                 .map(|s| s.trim().to_owned())
                                 .filter(|s| !s.is_empty() && s!="/root" && !s.starts_with("/root/"))
@@ -409,7 +412,11 @@ fn overview(days: i64, page: AccountView) -> Res<Overview> {
                             let Some(root)=root else{continue};
                             let Some(path)=path.as_ref().filter(|p|p.to_string_lossy().ends_with(&format!("-{}.jsonl",session.id)))
                                 .and_then(|p|p.canonicalize().ok()).filter(|p|p.starts_with(root)) else{continue};
-                            session.messages=snippets(&path);
+                            if snippets_needed {session.messages=snippets(&path);}
+                            // Do not scan every one of the 1,000 sessions while
+                            // building the overview.  The card fetches its
+                            // first real page only when its body is opened.
+                            session.path=Some(path.clone());
                             session.running=monitor::running(&path,chrono::Utc::now().timestamp()).unwrap_or(false);
                         });
                     }
@@ -515,6 +522,61 @@ pub fn local_source(id:&str)->Option<history::Chat>{
     Some(history::Chat{id:id.into(),name:source_label(Some(&db),id),path,updated})
 }
 
+// Own the snapshots at app scope. Navigation never starts a fresh cold query.
+#[derive(Clone,Copy)]
+struct Dashboard {
+    accounts:Signal<Option<Res<(Vec<Account>,Vec<Log>)>>>,
+    sessions:Signal<Option<Res<Overview>>>,
+    statistics:Signal<Option<Res<Overview>>>,
+    days:Signal<i64>,
+}
+pub fn use_dashboard(){
+    let mut accounts=use_signal(||None);
+    let mut sessions=use_signal(||None);
+    let mut statistics=use_signal(||None);
+    let days=use_signal(||match crate::viewprefs::get("statistics-days",7){1=>1i64,30=>30,_=>7});
+    use_context_provider(move||Dashboard{accounts,sessions,statistics,days});
+    use_future(move||async move{
+        let mut last=None;
+        let mut due=0;
+        loop{
+            let stamp=std::env::home_dir().map(|h|source_stamps(&h));
+            let now=chrono::Utc::now().timestamp();
+            if stamp!=last || now>=due {
+                last=stamp;
+                let next=tokio::task::spawn_blocking(||query(None)).await.unwrap_or_else(|_|Err("Không tải được tài khoản".into()));
+                due=next.as_ref().ok().and_then(|(a,_)|a.iter().filter_map(|r|r.refresh_at).min()).unwrap_or(now+30);
+                if next.is_ok()||!accounts.peek().as_ref().is_some_and(Result::is_ok){accounts.set(Some(next))}
+                else{due=now+2;}
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    use_future(move||async move{
+        let root=history::home();
+        let mut last=None;
+        let mut check=0;
+        loop{
+            let now=chrono::Utc::now().timestamp();
+            let stamp=["state_5.sqlite","state_5.sqlite-wal"].map(|n|root.join(n).metadata().and_then(|v|v.modified()).ok());
+            if last!=Some(stamp)||now>=check{
+                last=Some(stamp);check=now+30;
+                let next=tokio::task::spawn_blocking(||overview(7,AccountView::Sessions,false)).await.unwrap_or_else(|_|Err("Không đọc được phiên".into()));
+                if next.is_ok()||!sessions.peek().as_ref().is_some_and(Result::is_ok){sessions.set(Some(next))}
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+    use_resource(move||{
+        let span=days();
+        async move{loop{
+            let next=tokio::task::spawn_blocking(move||overview(span,AccountView::Statistics,false)).await.unwrap_or_else(|_|Err("Không đọc được thống kê".into()));
+            if next.is_ok()||!statistics.peek().as_ref().is_some_and(Result::is_ok){statistics.set(Some(next))}
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }}
+    });
+}
+
 #[component]
 pub fn AccountsPage(
     mut open: Signal<bool>,
@@ -527,12 +589,22 @@ pub fn AccountsPage(
     let mut page = use_signal(move || initial);
     let mut selected = use_signal(|| None::<(String, String)>);
     let mut filter = use_signal(String::new);
-    let mut status = use_signal(|| 0usize);
-    let mut layout = use_signal(|| 0usize);
-    let mut running_only = use_signal(|| false);
-    let mut sort = use_signal(|| 0usize);
-    let mut reverse = use_signal(|| false);
-    let mut days = use_signal(|| 7i64);
+    let mut status = use_signal(move || crate::viewprefs::get(if initial==AccountView::Sessions{"sessions-status"}else{"accounts-status"},0));
+    let mut layout = use_signal(|| crate::viewprefs::get("accounts-layout",0).min(2));
+    let mut running_only = use_signal(|| crate::viewprefs::get("sessions-running",0)==1);
+    let mut sort = use_signal(move || crate::viewprefs::get(if initial==AccountView::Sessions{"sessions-sort"}else{"accounts-sort"},0));
+    let mut reverse = use_signal(move || crate::viewprefs::get(if initial==AccountView::Sessions{"sessions-reverse"}else{"accounts-reverse"},0)==1);
+    let Dashboard{accounts,sessions,statistics,mut days}=use_context::<Dashboard>();
+    use_effect(move || {
+        let prefix=if page()==AccountView::Sessions{"sessions"}else{"accounts"};
+        crate::viewprefs::set(&format!("{prefix}-status"),status());
+        crate::viewprefs::set(&format!("{prefix}-sort"),sort());
+        crate::viewprefs::set(&format!("{prefix}-reverse"),reverse() as usize);
+        crate::viewprefs::set("accounts-layout",layout());
+        crate::viewprefs::set("sessions-running",running_only() as usize);
+        crate::viewprefs::set("sessions_view",sessions_view());
+        crate::viewprefs::set("statistics-days",days() as usize);
+    });
     let mut now = use_signal(|| chrono::Utc::now().timestamp());
     let mut revision = use_signal(|| 0u64);
     let mut due = use_signal(|| None::<i64>);
@@ -570,7 +642,7 @@ pub fn AccountsPage(
         let id = selected().map(|v| v.0);
         let tab = page();
         async move {
-            if tab != AccountView::Accounts { return Ok((None, (vec![], vec![]))) }
+            if tab != AccountView::Accounts || id.is_none() { return Ok((None, (vec![], vec![]))) }
             let result = tokio::task::spawn_blocking(move || query(id.clone()).map(|v| (id, v)))
                 .await
                 .unwrap_or_else(|_| Err("Không tải được dữ liệu".into()));
@@ -581,20 +653,15 @@ pub fn AccountsPage(
             result
         }
     });
-    let summary = use_resource(move || {
-        let _ = revision();
-        let days = days();
-        let tab=page();
-        async move {
-            if tab==AccountView::Accounts { return Ok(Overview::default()) }
-            tokio::task::spawn_blocking(move || overview(days,tab))
-                .await
-                .unwrap_or_else(|_| Err("Không đọc được thống kê".into()))
-        }
-    });
     let needle = history::fold(&filter());
-    let view = result.read().clone();
-    let overview = summary.read().clone();
+    let view = if page()!=AccountView::Accounts{None}else if selected().is_none(){
+        accounts.read().clone().map(|r|r.map(|v|(None,v)))
+    }else{result.read().clone()};
+    let overview = match page(){
+        AccountView::Sessions=>sessions.read().clone(),
+        AccountView::Statistics=>statistics.read().clone(),
+        _=>None
+    };
     let title = selected()
         .map(|v| v.1)
         .unwrap_or_else(|| page().title().into());
@@ -602,13 +669,13 @@ pub fn AccountsPage(
         style { {include_str!("accounts.css")} }
         section { class:"accountPage", "data-route":format!("{}-{}",page().title(),selected().is_some()), aria_label:page().title(),
             header { class:"accountPageHeader",
-                button { class:"icon", aria_label:if selected().is_some(){"Quay lại tài khoản"}else{"Quay lại cuộc trò chuyện"}, onclick:move|_|{if selected().is_some(){selected.set(None)}else{open.set(false)}}, Icon{name:"back"} }
+                button { class:"icon", aria_label:if selected().is_some(){"Quay lại tài khoản"}else{"Quay lại phiên"}, onclick:move|_|{if selected().is_some(){selected.set(None)}else{open.set(false)}}, Icon{name:"back"} }
                 div { h1 {"{title}"} p {"Quản lý mức sử dụng và hoạt động trên máy này"} }
 
             }
             div { class:"accountTabs", role:"tablist", aria_label:"Quản lý Cockdex",
                 for tab in [AccountView::Accounts,AccountView::Sessions,AccountView::Statistics] {
-                    button { role:"tab", aria_selected:page()==tab, class:if page()==tab{"current"}else{""}, onclick:move|_|{page.set(tab);selected.set(None);filter.set(String::new());status.set(0);sort.set(0);reverse.set(false)}, "{tab.title()}" }
+                    button { role:"tab", aria_selected:page()==tab, class:if page()==tab{"current"}else{""}, onclick:move|_|{page.set(tab);selected.set(None);filter.set(String::new());let prefix=if tab==AccountView::Sessions{"sessions"}else{"accounts"};status.set(crate::viewprefs::get(&format!("{prefix}-status"),0));sort.set(crate::viewprefs::get(&format!("{prefix}-sort"),0));reverse.set(crate::viewprefs::get(&format!("{prefix}-reverse"),0)==1)}, "{tab.title()}" }
                 }
             }
             div { class:"accountPageBody",
@@ -677,16 +744,15 @@ pub fn AccountsPage(
                                     div {class:match sessions_view(){1=>"accountSessions",2=>"accountSessions sessionTable",_=>"accountSessions sessionCards"},
                                         if sessions_view()==2 {div{class:"sessionColumns",span{"Loại"}span{"Tên phiên"}span{"Model · Effort"}span{"Cập nhật"}}}
                                         for s in data.sessions.iter(){
-                                        button {class:"accountSession",key:"{s.id}",onclick:{let id=s.id.clone();move|_|onchat.call(id.clone())},
-                                            span{class:"sessionKind","{s.kind}"}
-                                            strong{title:"{s.name} · {s.id}",{s.name.strip_prefix(&format!("{} ",s.kind)).filter(|v|*v==short_id(&s.id)).unwrap_or(&s.name)}}
-                                            if sessions_view()!=1 {span{class:"sessionModel",if !s.model.is_empty(){"{s.model}"}else{"—"}}}
-                                            small{class:"sessionWhen",if s.running{i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}} {crate::ui::timestamp(&date(s.updated))} }
-                                            if sessions_view()==0 {
-                                                div{class:"sessionPreview",if s.messages.is_empty(){span{"Chưa có tin nhắn hiển thị"}} for (who,body) in &s.messages{div{b{"{who}"} " {body}"}}}
+                                            DesktopSessionCard{
+                                                key:"{s.id}",
+                                                session:s.clone(),
+                                                pending:stats.read().pending_ids.contains(&s.id),
+                                                compact:sessions_view()!=0,
+                                                onopen:onchat
                                             }
                                         }
-                                    }}
+                                    }
                                     if data.sessions.is_empty(){EmptyState{title:"Không có phiên phù hợp",detail:"Thử từ khóa hoặc loại phiên khác."}}
                                 } else {
                                     div {class:"accountMetrics",
@@ -722,6 +788,153 @@ fn EmptyState(title: String, detail: String) -> Element {
 fn Metric(label: String, value: String, detail: String) -> Element {
     rsx! {div{class:"accountMetric",span{"{label}"}strong{"{value}"}small{"{detail}"}}}
 }
+
+/// A session body starts loading as soon as it enters the viewport.  Other
+/// cards have no full-history reads until visible.  Reverse flex preserves the
+/// current position when older messages are inserted, just like the main chat.
+#[component]
+pub(crate) fn SessionCardBody(
+    chat: history::Chat,
+    #[props(default)] chats: Vec<history::Chat>,
+    #[props(default)] revision: i64,
+    #[props(default)] onopen: EventHandler<String>,
+) -> Element {
+    let mut visible = use_signal(|| false);
+    let mut rows = use_signal(Vec::<Arc<history::Msg>>::new);
+    let mut older = use_signal(|| true);
+    let mut loading = use_signal(|| true);
+    let mut load_error = use_signal(|| None::<String>);
+    let identity=use_signal(||uuid::Uuid::new_v4().to_string());
+    let id = format!("session-chat-{}-{}", chat.id,identity());
+    let element_id = id.clone();
+    let observe = move |_| {
+        let target = serde_json::to_string(&element_id).unwrap_or_default();
+        spawn(async move {
+            let eval = document::eval(&format!(r#"return await new Promise(resolve => {{
+                const element=document.getElementById({target});
+                if(!element) {{ resolve(false); return; }}
+                const observer=new IntersectionObserver(entries=>{{
+                    if(entries.some(entry=>entry.isIntersecting)) {{ observer.disconnect(); resolve(true); }}
+                }},{{rootMargin:'100px'}});
+                observer.observe(element);
+            }})"#));
+            if matches!(eval.await,Ok(v) if v==true) { visible.set(true); }
+        });
+    };
+    let refresh_path = chat.path.clone();
+    use_resource(use_reactive!(|refresh_path, revision| {
+        let _=revision;
+        let shown = visible();
+        let path = refresh_path.clone();
+        let last = rows.peek().last().map(|r|r.pos);
+        async move {
+            if !shown { return; }
+            let result = tokio::task::spawn_blocking(move || -> Res<(Vec<Arc<history::Msg>>,bool)> {
+                if let Some(mut cursor)=last {
+                    let mut all=Vec::new();
+                    loop {
+                        let (page,more)=history::after_page(&path,60,cursor)?;
+                        let Some(next)=page.last().map(|row|row.pos) else {break};
+                        all.extend(page);
+                        if !more||next<=cursor {break;}
+                        cursor=next;
+                    }
+                    Ok((all,false))
+                } else { history::messages(&path,"",60) }
+            })
+                .await.map_err(|e|e.to_string()).and_then(|r|r);
+            match result {
+                Ok((head,has_more)) => {
+                    let mut current=rows.write();
+                    if current.is_empty() { *current=head; older.set(has_more); }
+                    else {
+                        // Keep every loaded older record while appending fresh
+                        // complete messages. Stable rollout byte positions are
+                        // the identity; snapshots never reset the scrollback.
+                        let last=current.last().map(|r|r.pos);
+                        current.extend(head.into_iter().filter(|row|last.is_none_or(|p|row.pos>p)));
+                    }
+                    load_error.set(None);
+                }
+                Err(error) => load_error.set(Some(error)),
+            }
+            loading.set(false);
+        }
+    }));
+    let page_path=chat.path.clone();
+    let load_older=EventHandler::new(move |_:()| {
+        if !*older.peek() || *loading.peek() { return; }
+        let Some(first)=rows.peek().first().cloned() else {return};
+        let path=page_path.clone();
+        loading.set(true);
+        spawn(async move {
+            let result=tokio::task::spawn_blocking(move||history::before_page(&path,"",60,Some(first.pos)))
+                .await.map_err(|e|e.to_string()).and_then(|r|r);
+            match result {
+                Ok((page,more))=>{ older.set(more&&!page.is_empty()); rows.write().splice(0..0,page); }
+                Err(error)=>load_error.set(Some(error)),
+            }
+            loading.set(false);
+        });
+    });
+    let scroll=move |event:ScrollEvent| {
+        let offset=event.scroll_top().abs();
+        let remaining=(event.scroll_height()-event.client_height()) as f64-offset;
+        if remaining<240.&&offset>0. {load_older.call(())}
+    };
+    let first=rows.read().first().map(|r|r.pos).unwrap_or(0);
+    let edge_id=format!("session-older-{}-{}-{first}",chat.id,identity());
+    let edge_target=edge_id.clone();
+    let observe_edge=move |_| {
+        let target=serde_json::to_string(&edge_target).unwrap_or_default();
+        spawn(async move {
+            let eval=document::eval(&format!(r#"return await new Promise(resolve => {{
+                const element=document.getElementById({target});
+                if(!element){{resolve(false);return;}}
+                const observer=new IntersectionObserver(entries=>{{
+                    if(entries.some(entry=>entry.isIntersecting)){{observer.disconnect();resolve(true);}}
+                }},{{root:element.parentElement,rootMargin:'150px'}});
+                observer.observe(element);
+            }})"#));
+            if matches!(eval.await,Ok(v) if v==true){load_older.call(())}
+        });
+    };
+    let empty=rows.read().is_empty();
+    rsx! {
+        div{class:"sessionChat",id,onmounted:observe,onscroll:scroll,
+            for group in crate::ui::groups(rows(),false).into_iter().rev(){
+                crate::ui::ChatGroup{key:"{group[0].pos}",rows:group,path:chat.path.clone(),chats:chats.clone(),onopen}
+            }
+            if loading(){div{class:"sessionPageStatus",role:"status","Đang đọc lịch sử…"}}
+            if let Some(error)=load_error.read().as_ref(){div{class:"sessionPageStatus error",role:"alert","{error}"}}
+            if empty&&!loading(){div{class:"sessionChatEmpty","Chưa có tin nhắn hiển thị"}}
+            if !empty&&older()&&!loading(){div{key:"edge-{first}",id:edge_id,class:"sessionPageEdge",onmounted:observe_edge}}
+            if !empty&&!older(){div{class:"sessionPageStatus","Đầu phiên"}}
+        }
+    }
+}
+
+#[component]
+fn DesktopSessionCard(session:Session,pending:bool,compact:bool,onopen:EventHandler<String>) -> Element {
+    let status=if pending{"Cần phản hồi"}else if session.running{"Đang chạy"}else{"Đã dừng"};
+    let chat=session.path.clone().map(|path|history::Chat{id:session.id.clone(),name:session.name.clone(),path,updated:session.updated});
+    let open_id=session.id.clone();
+    rsx! {
+        article{class:"accountSession desktopSessionCard",
+            div{class:"desktopSessionHead",
+                span{class:"sessionKind","{session.kind}"}
+                button{class:"sessionOpen",onclick:move |_|onopen.call(open_id.clone()),strong{title:"{session.name} · {session.id}","{session.name}"}}
+                small{class:"sessionWhen",if pending{span{class:"pendingDot",title:"Cần phản hồi",aria_label:"Cần phản hồi"}}else if session.running{i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}} "{status} · " {crate::ui::timestamp(&date(session.updated))}}
+            }
+            if !session.model.is_empty(){div{class:"sessionModel","{session.model}"}}
+            if !compact{
+                if let Some(chat)=chat{SessionCardBody{chat,revision:session.updated,onopen}}
+                else{div{class:"sessionChatEmpty","Không tìm thấy lịch sử của phiên này"}}
+            }
+        }
+    }
+}
+
 #[component]
 fn AccountCard(account: Account, now: i64, onselect: EventHandler<(String, String)>) -> Element {
     let a = account;
@@ -744,7 +957,11 @@ fn AccountCard(account: Account, now: i64, onselect: EventHandler<(String, Strin
         div{class:"accountCardTop",div{strong{"{a.name}"}small{"{a.plan}"}}}
         span{class:if auth==Some(false)&&!recent_error{"accountHealth good"}else{"accountHealth attention"},span{class:"accountHealthDot"}"{label}"}
         div{class:"accountQuotaGrid",for(i,label)in ["5 giờ","Tuần"].iter().enumerate(){
-            {let value=a.quota[i].filter(|_|a.reset[i].is_none_or(|t|t>now));rsx!{div{div{span{"{label}"}strong{if let Some(v)=value{"{v:.0}%"}else{"—"}}}div{class:"accountQuotaTrack",span{style:"width:{value.unwrap_or(0.).clamp(0.,100.)}%"}}small{"Đặt lại: {left(a.reset[i],now)}"}}}}
+            {let value=a.quota[i].filter(|_|a.reset[i].is_none_or(|t|t>now));
+             let total=value.unwrap_or(0.).clamp(0.,100.);
+             let usable=if i==0 {a.quota[1].filter(|_|a.reset[1].is_none_or(|t|t>now)).map_or(total,|w|total.min((7.*w).max(0.)))}else{total};
+             let locked=total-usable;
+             let tip=if locked>0.{format!("Dùng được {usable:.1}% · Giới hạn bởi tuần {locked:.1}%")}else{String::new()};rsx!{div{div{span{"{label}"}strong{if let Some(v)=value{"{v:.0}%"}else{"—"}}}div{class:"accountQuotaTrack",title:"{tip}",aria_label:"{tip}",span{style:"width:{usable}%"} if locked>0.{span{class:"weekLocked",style:"width:{locked}%"}}}small{"Đặt lại: {left(a.reset[i],now)}"}}}}
         }}
         if !preview.is_empty(){div{class:"accountPreview",onscroll:move|e|scroll.call(e),for log in preview.iter(){
             div{key:"{log.rowid}",title:"{log.time} · {log.detail}",time{{log.time.split_once('·').map_or(log.time.as_str(),|v|v.1.trim()).to_string()}} span{"{log.chat}"} b{class:if log.ok{"good"}else{"attention"},"{log.code}"}}
@@ -801,7 +1018,7 @@ pub fn mobile_overview(page: &str, days: i64) -> Res<serde_json::Value> {
         _ => return Err("Trang hoặc khoảng thời gian không hợp lệ".into()),
     };
     let revision = change_token();
-    let info = overview(days, tab)?;
+    let info = overview(days, tab,true)?;
     Ok(serde_json::json!({
         "now": chrono::Utc::now().timestamp(), "revision": revision,
         "sessions":info.sessions, "days":info.days, "models":info.models,

@@ -213,7 +213,8 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   settings.setJavaScriptEnabled(true);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
   // Only user-selected document URIs are granted by ACTION_OPEN_DOCUMENT.
   settings.setAllowContentAccess(true);
-  settings.setBlockNetworkLoads(true);settings.setDomStorageEnabled(false);settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
+  // Persist local presentation choices under the fixed cockdex.invalid asset origin.
+  settings.setBlockNetworkLoads(true);settings.setDomStorageEnabled(true);settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
   view.setWebViewClient(new WebViewClient(){
     @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
     @Override public void onPageFinished(WebView v,String url){gallery.install(v);openNoticeTarget();deliverQrPayload();if(updates!=null)updates.attach(MainActivity.this);}

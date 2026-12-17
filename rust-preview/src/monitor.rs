@@ -18,6 +18,7 @@ pub struct Stats {
     pub depletion_partial: bool,
     pub depletion_seconds: i64,
     pub active_ids: Option<Vec<String>>,
+    pub pending_ids: Vec<String>,
     pub partial: bool,
     pub waiting: usize,
     pub active: Option<Vec<String>>,
@@ -37,6 +38,9 @@ pub(crate) fn valid(a: &Value, k: &str, now: i64) -> Option<f64> {
 pub(crate) fn quota_state(a: &Value, now: i64) -> (Option<bool>, Option<f64>, Option<f64>, bool) {
     let auth = a["auth_error"].as_bool().filter(|_| a["auth_checked_at"]
         .as_i64().is_some_and(|t| (0..=1200).contains(&now.saturating_sub(t))));
+    let auth=auth.filter(|error|*error || a["auth_http_status"].as_i64().is_none_or(|code|code==200));
+    let fresh=a["usage_updated_at"].as_f64().is_none_or(|t|(-5.0..=1200.0).contains(&(now as f64-t)));
+    if !fresh {return (auth,None,None,false)}
     let week = valid(a, "weekly", now);
     let h = if a["hourly_window_present"] == false {
         week.map(|v| v * 7.)
@@ -74,7 +78,8 @@ fn totals(ids: &[String], meta: &Value, now: i64) -> (Stats, HashSet<String>) {
                 s.hours.get_or_insert(0.);
             } else if auth == Some(false) && (week.is_some() || a["weekly_window_present"] == false)
             {
-                *s.hours.get_or_insert(0.) += v;
+                // A positive weekly balance may cover only part of the short window.
+                *s.hours.get_or_insert(0.) += week.map_or(v,|w|v.min(w*7.));
                 if available {
                     eligible.insert(id.clone());
                 }
@@ -257,6 +262,7 @@ fn deadline(ids: &[String], data: &Value, now: i64) -> i64 {
         .flat_map(|id| {
             let a = &data[id];
             [
+                a["usage_updated_at"].as_f64().map(|t|t as i64+1201),
                 a["weekly_reset_time"].as_i64(),
                 a["hourly_reset_time"].as_i64(),
                 a["auth_checked_at"]
@@ -353,6 +359,7 @@ impl Monitor {
                 next.depletion_partial = self.stats.depletion_partial;
                 next.depletion_seconds = self.stats.depletion_seconds;
                 next.active_ids = self.stats.active_ids.take();
+                next.pending_ids = std::mem::take(&mut self.stats.pending_ids);
                 self.stats = next;
             } else {
                 self.stats.partial = true;
@@ -371,6 +378,7 @@ impl Monitor {
             let chats = active(now);
             self.stats.active_ids = chats.as_ref().map(|v|v.iter().map(|c|c.id.clone()).collect());
             self.stats.active = chats.map(|v|v.into_iter().map(|c|c.name).collect());
+            self.stats.pending_ids = crate::questions::pending_status_ids();
         }
     }
 }
@@ -652,6 +660,7 @@ pub fn use_stats(demo: bool) -> Signal<Stats> {
                 depletion_partial: false,
                 depletion_seconds: 3600,
                 active_ids: Some(vec!["0".into(), "1".into(), "2".into()]),
+                pending_ids: vec![],
             }
         } else {
             Stats::default()
@@ -671,7 +680,7 @@ pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<his
     let list=chats.read();
     let mut rows: Vec<_> = list.as_ref().map(|v|v.iter().map(|chat|
         (chat.id.as_str(),chat.name.as_str(),active.contains(&chat.id),chat.updated)).collect()).unwrap_or_default();
-    rows.sort_by_key(|row| !row.2);
+    rows.sort_by_key(|row| (!s.pending_ids.iter().any(|id|id==row.0), !row.2));
     let count = if stats.read().active.is_some() {
         active.len().to_string()
     } else {
@@ -690,9 +699,9 @@ pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<his
         ),
     ];
     rsx! {div{class:"mini","data-clear":if level()<65{"yes"}else{"no"},style:"--alpha:{level()}%;",
-    div{class:"minihead",div{class:"grip",onmousedown:move|_|{let _=dioxus::desktop::window().window.drag_window();},Icon{name:"logo"} strong{"Cockdex"} span{"Đang chạy · {count}"}}
+    div{class:"minihead",div{class:"grip",onmousedown:move|_|{let _=dioxus::desktop::window().window.drag_window();},Icon{name:"logo"} strong{"Stats Monitor"} span{"Đang chạy · {count}"}}
     button{class:"icon pipSettings",aria_label:"Độ đục nền",title:"Độ đục nền",onclick:move|_|settings.toggle(),Icon{name:"adjust"}}
-    button{class:"icon restore",title:"Mở rộng",aria_label:"Mở rộng",onclick:move|_|expanded.set(false),Icon{name:"expand"}}}
+    button{class:"icon restore",title:"Đóng Stats Monitor",aria_label:"Đóng Stats Monitor",onclick:move|_|expanded.set(false),Icon{name:"close"}}}
     if settings(){div{class:"opacityPanel",label{r#for:"opacity","Độ đục nền" b{"{level()}%"}}
     input{id:"opacity",r#type:"range",min:"0",max:"100",step:"1",value:"{level()}",
         oninput:move|e|if let Ok(v)=e.value().parse::<u8>(){level.set(v.min(100))},
@@ -702,8 +711,8 @@ pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<his
     if failed(){small{"Không lưu được tùy chọn"}}
     }}else{
     div{class:"meters",title:"Tổng điểm phần trăm quỹ 5h đã tiêu hao trong 1 giờ qua; ≥ khi dữ liệu chưa đầy đủ",for (i,(label,val)) in values.into_iter().enumerate(){div{class:if i==3&&s.auth.unwrap_or(0)>0{"bad"}else{""},small{"{label}"} b{"{val}"}}}}
-    div{class:"minirows",for (id,name,running,updated) in rows{div{key:"{id}",strong{title:"{name}","{name}"} if running{span{title:"Đang chạy",aria_label:"Đang chạy"}}else{small{class:"lastSeen",{crate::ui::since(now,updated)}}}}}
-    if list.as_ref().is_err(){small{"Không đọc được danh sách"}}else if list.as_ref().is_ok_and(|v|v.is_empty()){small{"Chưa có cuộc trò chuyện"}}}
+    div{class:"minirows",for (id,name,running,updated) in rows{div{key:"{id}",strong{title:"{name}","{name}"} if s.pending_ids.iter().any(|pending|pending==id){small{class:"pendingStatus","Cần phản hồi"}}else if running{span{title:"Đang chạy",aria_label:"Đang chạy"}}else{small{class:"lastSeen",{crate::ui::since(now,updated)}}}}}
+    if list.as_ref().is_err(){small{"Không đọc được danh sách"}}else if list.as_ref().is_ok_and(|v|v.is_empty()){small{"Chưa có phiên"}}}
     }
     }}
 }
@@ -772,6 +781,8 @@ mod tests {
             (Some(50.), Some(96.), Some(1), 1)
         );
         assert!(s.partial);
+        m["a"]["weekly_percentage"]=5.into();
+        assert_eq!(totals(&["a".into()],&m,4100).0.hours,Some(35.));
     }
     #[test]
     fn depletion_sums_accounts_and_ignores_refills_and_gaps() {

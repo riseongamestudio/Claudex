@@ -5,7 +5,7 @@ main[data-mode=dark]{color-scheme:dark;--paper:#201d1a;--rail:#191714;--fg:#f6ef
 @media(prefers-color-scheme:dark){main[data-mode=auto]{color-scheme:dark;--paper:#201d1a;--rail:#191714;--fg:#f6efe6;--sub:#bfb0a2;--edge:#413a33;--accent:#f2ae79;--wash:#493122;--hover:#342d27;--plus:#98e3bc;--plusbg:#17382c;--minus:#ffadb8;--minusbg:#43252d;--shade:0 8px 30px #0002}}
 aside,section{min-width:0;min-height:0;display:flex;flex-direction:column}
 aside{background:var(--rail);border-right:1px solid var(--edge)}
-header,footer,.actions,.field,.operation,.groupToggle,.modelRow,button,nav button,.scan,.brand{display:flex;align-items:center;gap:10px}
+header,footer,.actions,.field,.operation,.groupToggle,.modelRow,button,nav>button,.scan,.brand{display:flex;align-items:center;gap:10px}
 header{min-height:64px;padding:0 22px}section header{border-bottom:1px solid var(--edge);padding:0 24px}
 header strong{font-size:17px;letter-spacing:-.4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:620}
 aside header strong{font-size:20px;font-weight:700;letter-spacing:-.8px}
@@ -25,9 +25,9 @@ section .field{margin:12px var(--space);animation:rise .18s ease-out}
 footer{border-top:1px solid var(--edge);min-height:50px;padding:0 22px}.dot{border-radius:50%;width:7px;height:7px;background:var(--accent)}
 nav,.stream{min-height:0;flex:1;overflow-y:auto;overscroll-behavior:contain}
 *{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--sub) 56%,transparent) transparent}
-nav{padding:0 11px}nav button{width:100%;margin:2px 0;gap:11px;font-size:14px;padding:10px 12px}
-nav button span,.operation span:first-of-type,.last{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-nav button svg{color:var(--sub)}nav .current svg{color:inherit}
+nav{padding:0 11px}nav>button{width:100%;margin:2px 0;gap:11px;font-size:14px;padding:10px 12px}
+nav>button span,.operation span:first-of-type,.last{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+nav>button svg{color:var(--sub)}nav .current svg{color:inherit}
 .current,.current:hover:not(:disabled){color:var(--accent);font-weight:600;background:var(--wash)}
 .stream{display:flex;flex-direction:column-reverse;gap:22px;padding:26px var(--space) 20px;scrollbar-gutter:stable both-edges}
 .stream>*,article{flex:none;min-width:0;max-width:100%}
@@ -184,7 +184,7 @@ aside footer .prefOpen{grid-area:1/2;position:relative;width:36px;height:36px}
 .overview div{display:flex;flex-direction:column;min-width:0}.overview small{font-size:12px}.overview b{font-size:16px;font-weight:620;line-height:1.35}.overview div:first-child b{color:var(--accent)}.authAlert{color:var(--minus)}
 .destinations{display:flex;gap:3px;padding:0 12px 8px}.destinations button{font-size:12px;line-height:1.4;flex:1;flex-direction:column;gap:4px;justify-content:center;padding:6px 2px;white-space:nowrap}.destinations svg{width:18px;height:18px}
 .liveDot{flex:none;width:8px;height:8px;background:var(--plus);border-radius:50%;animation:livePulse 1.8s ease-in-out infinite}
-aside nav button{justify-content:space-between;flex-direction:row-reverse}aside nav button span{text-align:left;flex:1}
+aside nav>button{justify-content:space-between;flex-direction:row-reverse}aside nav>button span{text-align:left;flex:1}
 .pageEdge{height:1px;pointer-events:none}
 .stream,.agentStream{overflow-anchor:none}
 .stream .timeline,.agentStream .timeline,.activity>.detail{animation:none}
@@ -282,7 +282,7 @@ button[aria-expanded=true]>.foldIcon,.in .peerFold[aria-expanded=true]>.foldIcon
 .listPanel select{display:block;width:100%;min-width:0;max-width:100%;margin-top:3px;background:var(--rail);color:var(--fg);padding:7px;border-radius:8px;border:1px solid var(--edge);font:inherit}
 .listPanel button{padding:4px 6px;font-size:13px;color:var(--accent);justify-content:center}
 .sideGroup{display:block;padding:8px 11px 2px;color:var(--sub)}
-nav[data-density="0"] button{padding-block:15px}nav[data-density="2"] button{padding-block:5px;margin:0}
+nav[data-density="0"]>button{padding-block:15px}nav[data-density="2"]>button{padding-block:5px;margin:0}
 .stampDay{font-size:.89em;opacity:.72;margin-inline-start:3px;font-weight:400}.operation.passive{display:flex;align-items:center}.passive svg{height:16px;width:16px}
 @keyframes shadeIn{from{opacity:0}to{opacity:1}}
 @keyframes dialogOut{to{opacity:0;transform:translateY(6px) scale(.98)}}
@@ -311,14 +311,19 @@ main[data-mini=yes] .minirows{margin:0 -15px;padding:2px 0 4px;scroll-padding-bl
 .minirows strong{padding-inline:2px}
 .mini .meters,.minihead{flex-shrink:0}
 
-aside header .brand{order:-2;flex:none}
-aside header .brand .appLogo{width:25px;height:25px}
-aside header strong{order:-1;font-size:16px;letter-spacing:-.45px;margin-right:auto}
-aside header .railToggle{order:3}
-aside header .theme{order:1}
-aside header .shrink{order:2;margin-left:0}
 aside header .icon{flex:none}
-main[data-rail=small] aside header{justify-content:center}
+aside header .prefOpen{position:relative}
+aside header .railToggle{margin-right:auto}
+main[data-rail=small] aside header{justify-content:flex-start}
+.prefTabs{display:flex;gap:4px;padding:4px;background:var(--rail);border-radius:13px;margin-bottom:12px}
+.prefTabs button{flex:1;justify-content:center;font-size:14px;padding:7px}
+.prefTabs [aria-selected=true]{background:var(--paper);color:var(--accent);box-shadow:var(--shade)}
+@media(prefers-reduced-motion:no-preference){.prefTabBody{animation:prefEnter .18s ease-out}}
+.pendingStatus{flex:none;font-size:11px;color:var(--accent);font-weight:600}
+@media(forced-colors:none){
+  html,body,main,main *{scrollbar-width:auto!important;scrollbar-color:auto!important}
+  ::-webkit-scrollbar-button,main ::-webkit-scrollbar-button:single-button{display:none!important;height:0!important;width:0!important}
+}
 .contextRing{display:block;flex:none;width:18px;height:18px;border-radius:50%;background:conic-gradient(var(--accent) var(--usage),var(--edge) 0);mask:radial-gradient(circle,transparent 46%,#000 51%)}
 .contextUse{width:36px;padding-inline:6px}
 .contextUse[data-usage="—"] .contextRing{background:none;mask:none;border:2px dashed var(--sub)}
@@ -330,3 +335,40 @@ main[data-rail=small] aside header{justify-content:center}
 .modelPane button[aria-pressed=true]{color:var(--accent);background:var(--wash);font-weight:600}
 .modelPane button[aria-pressed=true]:after{content:"";width:5px;height:9px;border:solid currentColor;border-width:0 1.6px 1.6px 0;transform:rotate(45deg);margin-right:3px;flex:none}
 @media(prefers-reduced-motion:no-preference){main:not([data-rail=small])>aside>:not(header){animation:railContent .18s ease-out} @keyframes railContent{from{opacity:.2;transform:translateX(-5px)}to{opacity:1;transform:none}}}
+
+aside nav .sessionChat{width:100%;max-height:230px;min-height:135px;margin:0 0 12px}
+aside nav .sideKind{color:var(--sub);font-size:10px}
+.minirows .pendingStatus{margin-left:auto}
+.accountCard .accountQuotaTrack{display:flex}
+.accountCard .accountQuotaTrack>span:has(+.weekLocked){border-radius:10px 0 0 10px}
+.accountCard .accountQuotaTrack>.weekLocked{border-radius:0 10px 10px 0;background:repeating-linear-gradient(125deg,color-mix(in srgb,var(--accent) 52%,var(--rail)) 0 3px,var(--hover) 3px 5px)}
+
+main .prefDialog{display:flex;flex-direction:column;overflow:hidden;padding:0;scrollbar-gutter:auto;max-height:min(90dvh,860px)}
+.prefDialog .prefHeader{position:static;margin:0;padding:12px 20px}
+.prefDialog .prefTabs{margin:12px 16px 4px;flex:none}
+.prefScroll{min-height:0;overflow:auto;scrollbar-gutter:stable;overscroll-behavior:contain;padding:8px 14px 18px 20px}
+.prefScroll::-webkit-scrollbar-track{margin-block:6px 22px}
+.stream[aria-busy=true]>.historyWait{opacity:0;animation:waitFade .15s .4s forwards}
+@keyframes waitFade{to{opacity:1}}
+@media(prefers-reduced-motion:no-preference){.stream[aria-busy=false]{animation:chatReady .15s ease-out}}
+@keyframes chatReady{from{opacity:.5}to{opacity:1}}
+
+.railGrip{display:none}
+@media(min-width:661px){
+ main[data-side]{--rail-size:clamp(244px,var(--drag-width,var(--rail-request)),min(640px,100vw - 410px));--rail-track:var(--rail-size);grid-template-columns:var(--rail-track) minmax(0,1fr)}
+ main[data-side]:is([data-rail=small],[data-rail=peek]){--rail-track:52px}
+ main[data-side] > aside{position:relative;grid-row:1;grid-column:1}
+ main[data-side]:is([data-rail=wide],[data-rail=peek])>aside{width:var(--rail-size)}
+ main[data-side=right]{grid-template-columns:minmax(0,1fr) var(--rail-track)}
+ main[data-side=right]>aside{grid-column:2;justify-self:end;border-right:none;border-left:1px solid var(--edge)}
+ main[data-side=right][data-rail=peek]>aside{box-shadow:-10px 0 26px #140d061f}
+ main[data-side=right] aside header{flex-direction:row-reverse}
+ main[data-side=right] aside header .railToggle{margin:0 0 0 auto}
+ main[data-side=right] aside header .shrink{margin:0 auto 0 0}
+ main[data-rail=wide] .railGrip{display:block;position:absolute;z-index:6;inset:0 0 0 auto;width:7px;touch-action:none;cursor:col-resize}
+ main[data-side=right] .railGrip{left:0;right:auto}
+ .railGrip:after{content:"";position:absolute;inset:4px 2px;background:var(--accent);border-radius:3px;opacity:0;transition:opacity .14s}
+ .railGrip:is(:hover,:focus-visible):after,main.resizing .railGrip:after{opacity:.65}
+ main.resizing,main.resizing>aside{transition:none!important;cursor:col-resize;user-select:none}
+}
+@media(max-width:660px){.railPlacement{display:none}}

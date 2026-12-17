@@ -123,13 +123,17 @@ pub fn dispatch(v: &Value) -> Res<Value> {
         );
     }
     let id = v["thread"].as_str().ok_or("Thiếu phiên")?;
-    let chat = chats
-        .iter().cloned()
-        .find(|c| c.id == id)
-        .ok_or("Phiên không còn khả dụng")?;
+    // Session cards are read-only and resolve only indexed, unarchived rollout
+    // files under the Codex sessions root. Never accept a phone-supplied path.
+    let session_read = v["session"] == true && matches!(op,"history" | "photo" | "detail" | "video");
+    let chat = if session_read {
+        crate::accounts::local_source(id).ok_or("Phiên không còn khả dụng")?
+    } else {
+        chats.iter().cloned().find(|c|c.id==id).ok_or("Phiên không còn khả dụng")?
+    };
     let chat = if let Some(agent) = v["agent"]
         .as_str()
-        .filter(|_| matches!(op, "history" | "photo" | "detail"))
+        .filter(|_| matches!(op, "history" | "photo" | "detail" | "video"))
     {
         crate::status::child(id, agent)?
     } else {
@@ -143,6 +147,14 @@ pub fn dispatch(v: &Value) -> Res<Value> {
         "answer" => crate::questions::mobile_answer(id,v["signature"].as_str().ok_or("Thiếu mã câu hỏi")?,&v["response"]),
         "upload" => crate::incoming::upload(id, v),
         "upload_status" => crate::incoming::upload_status(id, v),
+        "video" => {
+            let pos=v["pos"].as_u64().ok_or("Thiếu vị trí")?;
+            let index=v["index"].as_u64().filter(|n|*n<256).ok_or("Thiếu vị trí tệp")? as usize;
+            // No caller paths. The helper revalidates a genuine user attachment
+            // and permits only this thread's received files or ScreenSketch.
+            let data=crate::attachments::read_video_for_phone(chat.path,pos,index,&chat.id)?;
+            Ok(json!({"video":data}))
+        }
         "photo" | "detail" => {
             let pos = v["pos"].as_u64().ok_or("Thiếu vị trí")?;
             if op == "photo" {

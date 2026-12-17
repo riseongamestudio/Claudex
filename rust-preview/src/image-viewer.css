@@ -1,0 +1,10 @@
+
+.imageViewer.photo.zoom,#viewer.imageViewer{position:fixed;inset:0;z-index:1000;display:block;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;border-radius:0;background:#080b13f2;overflow:hidden;touch-action:none;overscroll-behavior:contain;cursor:default;color:#fff}
+.imageViewer.photo.zoom>img,#viewer.imageViewer>img{position:absolute;left:50%;top:50%;max-width:none!important;max-height:none!important;margin:0;border-radius:0;object-fit:contain;user-select:none;-webkit-user-drag:none;touch-action:none;transform-origin:center;cursor:grab;will-change:transform}
+.imageViewer.photo.zoom>img:active,#viewer.imageViewer>img:active{cursor:grabbing}
+.imageViewer .viewerTools,#viewer.imageViewer .viewerTools{position:absolute;z-index:2;left:50%;bottom:max(18px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;align-items:center;gap:5px;padding:7px;border:1px solid #ffffff30;border-radius:14px;background:#171d2bea;box-shadow:0 8px 32px #0008;white-space:nowrap;max-width:calc(100% - 16px)}
+.imageViewer .viewerTools button,#viewer.imageViewer .viewerTools button{position:static;inset:auto;display:inline-flex;align-items:center;justify-content:center;min-width:42px;min-height:42px;padding:7px 10px;border:0;border-radius:8px;background:transparent;color:#fff;font-size:15px;line-height:1;cursor:pointer}
+.imageViewer .viewerTools button:hover,#viewer.imageViewer .viewerTools button:hover{background:#ffffff20}
+.imageViewer .viewerTools button:focus-visible,#viewer.imageViewer .viewerTools button:focus-visible{outline:2px solid #94bdff;outline-offset:1px}
+.imageViewer .viewerTools output{min-width:46px;text-align:center;font:13px system-ui;font-variant-numeric:tabular-nums;color:#dce5f6}
+@media(max-width:420px){.imageViewer .viewerTools,#viewer.imageViewer .viewerTools{gap:1px;padding:4px}.imageViewer .viewerTools button,#viewer.imageViewer .viewerTools button{min-width:38px;padding:7px}.imageViewer .viewerTools output{min-width:40px}}

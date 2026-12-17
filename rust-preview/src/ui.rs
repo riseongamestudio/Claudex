@@ -124,6 +124,40 @@ pub fn RoutingNotice(row: Arc<Msg>) -> Element {
     }
 }
 
+/// One full conversation group, shared by the main reader and session cards.
+#[component]
+pub fn ChatGroup(
+    rows: Vec<Arc<Msg>>,
+    path: PathBuf,
+    #[props(default)] chats: Vec<crate::history::Chat>,
+    #[props(default)] located: bool,
+    #[props(default)] expanded: bool,
+    #[props(default)] onopen: EventHandler<String>,
+) -> Element {
+    let Some(row) = rows.first().cloned() else { return rsx!{} };
+    if row.who == crate::history::SWITCH_NOTICE {
+        return rsx!{ RoutingNotice{row} };
+    }
+    if let Some(peer) = crate::history::peer_label(&row, &chats) {
+        return rsx!{ PeerMessage{row,path,peer,expanded:expanded||located,onopen} };
+    }
+    if row.tool.is_some() {
+        return rsx!{div{class:"toolBlock",Steps{rows,path,located}}};
+    }
+    rsx! {
+        article{class:if row.who=="Bạn"{"mine"}else if row.who=="Codex"{"other"}else{"incoming"},
+            small{"{row.who} · " {timestamp(&row.at)}}
+            if row.images>0{crate::attachments::Gallery{path:path.clone(),pos:row.pos}}
+            for (index,filename) in row.filenames.iter().enumerate(){
+                if crate::attachments::is_video_name(filename){crate::attachments::VideoAttachment{name:filename.clone(),source:crate::attachments::VideoSource::History{path:path.clone(),pos:row.pos,index}}}
+                else{span{class:"historyFile",Icon{name:"file"} "{filename}"}}
+            }
+            if row.who=="Codex"{div{class:"md",dangerous_inner_html:crate::markup::html_text(&row.text)}}
+            else if !row.text.is_empty(){div{"{row.text}"}}
+        }
+    }
+}
+
 #[component]
 pub fn PeerMessage(row:Arc<Msg>,path:PathBuf,peer:serde_json::Value,expanded:bool,onopen:EventHandler<String>)->Element{
     let mut open=use_signal(||expanded);
@@ -142,8 +176,11 @@ pub fn PeerMessage(row:Arc<Msg>,path:PathBuf,peer:serde_json::Value,expanded:boo
                 small{{timestamp(&row.at)}}
             }
             if !row.text.is_empty(){div{class:if open(){"peerText"}else{"peerText folded"},"{row.text}"}}
-            if row.images>0{crate::attachments::Gallery{path,pos:row.pos}}
-            for filename in row.filenames.iter(){span{class:"historyFile",Icon{name:"file"} "{filename}"}}
+            if row.images>0{crate::attachments::Gallery{path:path.clone(),pos:row.pos}}
+            for (index,filename) in row.filenames.iter().enumerate(){
+                if crate::attachments::is_video_name(filename){crate::attachments::VideoAttachment{name:filename.clone(),source:crate::attachments::VideoSource::History{path:path.clone(),pos:row.pos,index}}}
+                else{span{class:"historyFile",Icon{name:"file"} "{filename}"}}
+            }
         }
     }
 }

@@ -1,0 +1,30 @@
+const one=s=>document.querySelector(s);
+// Hidden WebKit windows throttle timers. React to DOM changes immediately,
+// and keep a bounded fallback for image decoding and property-only updates.
+const until=async f=>{
+  if(f())return true;
+  return new Promise((resolve,reject)=>{
+    const done=(value,error)=>{observer.disconnect();clearInterval(poll);clearTimeout(limit);document.removeEventListener('load',check,true);if(error)reject(error);else resolve(value)};
+    const check=()=>{try{if(f())done(true)}catch(error){done(false,error)}};
+    const observer=new MutationObserver(check);
+    observer.observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true});
+    document.addEventListener('load',check,true);
+    const poll=setInterval(check,80),limit=setTimeout(()=>done(false),6000);
+  });
+};
+if(!await until(()=>one('.minirows strong')?.textContent==='Chat 0' && document.querySelectorAll('.minirows strong').length===2 && one('.meters')?.textContent.includes('62.5%') && !one('.meters')?.textContent.includes('tok/s') && one('.meters')?.textContent.includes('325%')))return 'mini '+JSON.stringify([one('.mini')?.textContent,one('main')?.dataset.mini,one('aside .shrink')?.disabled]);
+if(one('.mini .incomplete')||one('.minirows>div>span:first-child'))return 'PiP status layout';
+{
+ const panel=one('.mini'),box=one('.minirows');
+ if(box.offsetWidth<panel.clientWidth-1||box.offsetTop+box.offsetHeight<panel.clientHeight-1)return 'inset PiP list';
+ panel.style.setProperty('--alpha','0%');
+ for(let n=panel;n;n=n.parentElement)if(!['transparent','rgba(0, 0, 0, 0)'].includes(getComputedStyle(n).backgroundColor)&&!getComputedStyle(n).backgroundColor.endsWith(', 0)')&&!getComputedStyle(n).backgroundColor.endsWith(' / 0)'))return 'opaque '+n.tagName+' '+getComputedStyle(n).backgroundColor;
+ panel.style.setProperty('--alpha','88%');
+}
+one('.pipSettings').click();
+if(!await until(()=>one('#opacity')?.value==='88'))return 'default alpha';
+const range=one('#opacity');range.value='67';
+for(const type of ['input','change'])range.dispatchEvent(new Event(type,{bubbles:true}));
+if(!await until(()=>one('.mini').style.getPropertyValue('--alpha').trim()==='67%'))return 'change alpha';
+one('.restore').click();
+return "pass";

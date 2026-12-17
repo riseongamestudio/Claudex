@@ -19,21 +19,24 @@ fn pairing_qr(address: &str, code: &str) -> Result<String, String> {
         .build())
 }
 
-/// Sidebar footer. No vault access/listener in SSR, demo, or smoke mode.
-#[component]
-pub fn Pairing() -> Element {
+// Keep the listener alive while the settings page is closed.
+pub fn use_host() {
     let inactive = std::env::args()
         .any(|a| matches!(a.as_str(), "--demo" | "--demo-html" | "--smoke" | "--check"))
         || try_consume_context::<dioxus::desktop::DesktopContext>().is_none();
-    let controller = use_hook(move || {
+    use_context_provider(move || {
         if inactive {
             None
         } else {
             Some(Controller::new())
         }
     });
+}
+#[component]
+pub fn Pairing() -> Element {
+    let controller=use_context::<Option<Controller>>();
+    let inactive=controller.is_none();
     let mut view = use_signal(View::default);
-    let mut expanded = use_signal(|| false);
     let mut reveal = use_signal(|| false);
     let mut show_lan = use_signal(|| false);
     let mut reveal_deadline = use_signal(|| None::<std::time::Instant>);
@@ -63,7 +66,6 @@ pub fn Pairing() -> Element {
     } else {
         selected.read().clone()
     };
-    let ready = current.endpoint.is_some() || current.online;
     let auto = current.remote && current.online && (!show_lan() || current.endpoint.is_none());
     let destination = if auto { Some("auto".to_owned()) } else { current.endpoint.clone() };
     let remote = controller.clone();
@@ -74,13 +76,6 @@ pub fn Pairing() -> Element {
     rsx! {
         style { {include_str!("pairing.css")} }
         div { class: "pairing",
-            button { class: "pairing-toggle", r#type: "button", "aria-expanded": expanded(),
-                onclick: move |_| { expanded.toggle(); reveal.set(false); },
-                span { class: if ready { "pairing-dot on" } else { "pairing-dot" } }
-                span { "Kết nối điện thoại" }
-                crate::ui::Icon { name: "fold" }
-            }
-            if expanded() {
                 div { class: "pairing-panel",
                     p { "Chỉ mở khi bạn bật. Thiết bị có mã ghép đôi có thể xem và điều khiển các phiên trên PC." }
                     if current.enabled {
@@ -139,7 +134,6 @@ pub fn Pairing() -> Element {
                     if let Some(error) = current.error { p { class: "pairing-error", role: "status", "{error}" } }
                     p { class: "pairing-note", "Mã được giữ trong kho khóa Windows/macOS. Địa chỉ được cập nhật khi mạng này đổi IP." }
                 }
-            }
         }
     }
 }

@@ -337,16 +337,91 @@ pub fn answer(id: &str, request: &Value, response: &Value) -> Res<Value> {
     }
 }
 
+// Shared by desktop and mobile monitors. Slow/unavailable relay I/O and async
+// history projection run on one worker, never while rendering or holding a
+// monitor lock. Only thread IDs leave this cache.
+#[derive(Default)]
+struct PendingStatus {
+    epoch: String,
+    ids: Vec<String>,
+    busy: bool,
+    checked: Option<std::time::Instant>,
+}
+pub fn pending_status_ids() -> Vec<String> {
+    use std::sync::Arc;
+    static STATUS: OnceLock<Arc<Mutex<PendingStatus>>> = OnceLock::new();
+    let shared = STATUS.get_or_init(|| Arc::new(Mutex::new(PendingStatus::default()))).clone();
+    let Ok(client) = relay::Client::open() else { return vec![] };
+    let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+    if state.epoch != client.epoch {
+        state.epoch = client.epoch.clone(); state.ids.clear(); state.checked = None;
+    }
+    if !state.busy && state.checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(3)) {
+        state.busy = true;
+        let target = shared.clone();
+        std::thread::spawn(move || {
+            let result = pending_snapshot_ids(&client);
+            let mut state = target.lock().unwrap_or_else(|e| e.into_inner());
+            if state.epoch == client.epoch {
+                // Do not display a stale attention marker after disconnect.
+                state.ids = result.unwrap_or_default();
+                state.checked = Some(std::time::Instant::now());
+            }
+            state.busy = false;
+        });
+    }
+    state.ids.clone()
+}
+fn pending_snapshot_ids(client: &relay::Client) -> Res<Vec<String>> {
+    let snapshot = client.call("/v1/pending", None)?;
+    if snapshot["alive"] != true || snapshot["epoch"] != client.epoch {
+        return Err("Kết nối câu hỏi Desktop chưa sẵn sàng".into());
+    }
+    let mut ids = snapshot["pending"].as_array().ok_or("Danh sách câu hỏi không hợp lệ")?
+        .iter().filter(|r|r["state"].as_str().is_none_or(|s|s=="pending"))
+        .filter_map(|r|r["thread_id"].as_str())
+        .filter(|id|uuid::Uuid::parse_str(id).is_ok()).map(str::to_owned).collect::<Vec<_>>();
+    if snapshot["async_questions"] == true {
+        // One indexed chat listing, then metadata-cache hits for unchanged
+        // rollouts. No per-chat relay calls or answer-ledger reads.
+        type AsyncStatus = HashMap<String, (u64, Option<SystemTime>, bool, i64)>;
+        static ASYNC: OnceLock<Mutex<AsyncStatus>> = OnceLock::new();
+        let mut previous = ASYNC.get_or_init(Mutex::default).lock().map_err(|_| "Không đọc được câu hỏi")?;
+        let mut chats = history::list(&history::home())?;
+        chats.sort_by_key(|chat| (previous.get(&chat.id).map_or(0,|v|v.3), std::cmp::Reverse(chat.updated)));
+        let current: HashSet<_> = chats.iter().map(|chat|chat.id.clone()).collect();
+        previous.retain(|id,_|current.contains(id.as_str()));
+        let mut scanned = 0;
+        for chat in chats {
+            let Ok(meta) = std::fs::metadata(&chat.path) else { previous.remove(&chat.id); continue };
+            let stamp = (meta.len(),meta.modified().ok());
+            let changed = previous.get(&chat.id).is_none_or(|v|(v.0,v.1)!=stamp);
+            if changed && scanned < 4 {
+                scanned += 1;
+                let pending = async_cards_chat(&chat).is_ok_and(|cards|!cards.is_empty());
+                previous.insert(chat.id.clone(),(stamp.0,stamp.1,pending,chrono::Utc::now().timestamp()));
+            }
+            if previous.get(&chat.id).is_some_and(|v|v.2) { ids.push(chat.id); }
+        }
+    }
+    ids.sort_unstable(); ids.dedup();
+    Ok(ids)
+}
+
 // Selected-chat metadata only; cached including empty results. Native server revalidates
 // every async question against current original history before admitting its answer.
 type CardCache = HashMap<String, (u64, Option<SystemTime>, Vec<Value>)>;
 fn async_cards(id: &str) -> Res<Vec<Value>> {
-    static CACHE: OnceLock<Mutex<CardCache>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Mutex::default);
     let chat = history::list(&history::home())?
         .into_iter()
         .find(|c| c.id == id)
         .ok_or("Không tìm thấy chat Desktop gốc")?;
+    async_cards_chat(&chat)
+}
+fn async_cards_chat(chat: &history::Chat) -> Res<Vec<Value>> {
+    static CACHE: OnceLock<Mutex<CardCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    let id = chat.id.as_str();
     let before = std::fs::metadata(&chat.path).map_err(|_| "Không đọc được câu hỏi")?;
     let stamp = (before.len(), before.modified().ok());
     if let Some((size, time, cards)) = cache.lock().map_err(|_| "Không đọc được câu hỏi")?.get(id)
@@ -389,7 +464,7 @@ fn async_cards(id: &str) -> Res<Vec<Value>> {
         return Err("Câu hỏi đang được cập nhật".into());
     }
     let mut cache = cache.lock().map_err(|_| "Không đọc được câu hỏi")?;
-    if cache.len() > 16 {
+    if cache.len() > 2048 {
         cache.clear()
     }
     cache.insert(id.into(), (stamp.0, stamp.1, cards.clone()));

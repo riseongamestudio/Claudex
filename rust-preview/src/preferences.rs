@@ -162,19 +162,21 @@ pub fn Welcome(mut prefs: Signal<Prefs>, mut opened: Signal<bool>) -> Element {
         div{class:"prefShade","data-closing":!opened(),onclick:move|_|finish.call(false),onkeydown:move|e|if e.key()==Key::Escape{finish.call(false)},
             div{class:"prefDialog",role:"dialog",aria_modal:"true",aria_label:"Thiết lập Cockdex",onclick:move|e|e.stop_propagation(),
                 div{class:"prefHeader",strong{"Thiết lập Cockdex"}button{class:"icon",disabled:saving(),aria_label:"Để sau",onclick:move|_|finish.call(false),Icon{name:"close"}}}
+                div{class:"prefScroll",
                 for (name,mut value) in [("Khởi động ở khay khi đăng nhập",startup),("Báo câu hỏi và kết quả",notices),("Thử lại khi chat gặp lỗi",retry)]{
                     button{class:"prefRow",role:"switch",aria_checked:value(),disabled:saving(),onclick:move|_|value.toggle(),span{"{name}"}span{class:"switchTrack"}}
                 }
                 small{"Chỉ thử lại lỗi mới. Giữ nguyên model, effort và các phiên bạn đã chủ động dừng."}
                 if !error().is_empty(){p{role:"alert","{error}"}}
                 div{class:"setupActions",button{disabled:saving(),onclick:move|_|finish.call(false),"Để sau"}
-                    button{disabled:saving(),onclick:move|_|finish.call(true),"Bắt đầu"}}
+                    button{disabled:saving(),onclick:move|_|finish.call(true),"Bắt đầu"}}}
             }
         }
     }
 }
 #[component]
 pub fn Settings(
+    mut rail_right: Signal<bool>,
     mut prefs: Signal<Prefs>,
     mut opened: Signal<bool>,
     health: Signal<String>,
@@ -184,6 +186,7 @@ pub fn Settings(
 ) -> Element {
     // Freeze section order for this opening so a background check cannot move a tap target.
     let checks = use_context::<Signal<crate::updates::CheckState>>();
+    let mut phone = use_signal(||false);
     let update_first = use_hook(move || checks.peek().available.is_some());
     let p = prefs();
     let change = use_callback(move |i: usize| {
@@ -243,6 +246,17 @@ pub fn Settings(
     div{class:"prefShade","data-closing":!opened(),onclick:move|_|opened.set(false),onkeydown:move|e|if e.key()==Key::Escape{opened.set(false)},
     div{class:"prefDialog",role:"dialog",aria_modal:"true",aria_label:"Cài đặt",onclick:move|e|e.stop_propagation(),
     div{class:"prefHeader",strong{"Cài đặt"}button{class:"icon",aria_label:"Đóng",onmounted:move|e|async move{let _=e.set_focus(true).await;},onclick:move|_|opened.set(false),Icon{name:"close"}}}
+    div{class:"prefTabs",role:"tablist",
+      for (label,is_phone) in [("Chung",false),("Điện thoại",true)]{
+        button{role:"tab",aria_selected:phone()==is_phone,onclick:move|_|{phone.set(is_phone);let _=document::eval("document.querySelector('.prefScroll').scrollTop=0");},"{label}"}
+      }
+    }
+    div{class:"prefScroll",
+    if phone(){div{class:"prefTabBody",crate::pairing::Pairing{}}}else{
+    div{class:"prefTabBody",
+    button{class:"prefRow railPlacement",role:"switch",aria_checked:rail_right(),onclick:move|_|{
+        rail_right.toggle();crate::viewprefs::set("rail-right",rail_right() as usize);
+    },span{"Thanh bên ở bên phải"}span{class:"switchTrack"}}
     if update_first {UpdateSettings{}}
     RelayStatus{}
     RelaySetup{}
@@ -258,8 +272,10 @@ pub fn Settings(
     RecoveryLog{chats}}
     }
     if !update_first {UpdateSettings{}}
+    }}
     if !health().is_empty(){p{role:"status","{health}"}}
     if !failure().is_empty(){p{role:"alert","{failure}"}}
+    }
     }
     }
     }

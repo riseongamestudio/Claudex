@@ -74,9 +74,9 @@ pub fn Composer(
     let offline = match &snapshot_data {
         Some(Ok(_)) => None,
         Some(Err(e)) => Some(format!("{e} · Đang kết nối lại. Bạn vẫn có thể soạn nháp.")),
-        None => Some("Đang kết nối…".to_string()),
+        None => None,
     };
-    let disconnected = offline.is_some();
+    let disconnected = snapshot_data.is_none() || offline.is_some();
     let target = id.clone();
     let snapshot = state.clone();
     let waiting = pending.is_some();
@@ -305,12 +305,13 @@ pub fn Composer(
       div{class:"attachment",key:"{file.key}",title:"{file.name}",
       if let Some(thumbnail)=&file.preview{
         button{class:"thumb",aria_label:"Xem ảnh",onclick:{let file=file.clone();move|_|zoom.set(file.view().map(str::to_owned))},img{src:"{thumbnail}",alt:"{file.name}"}}
-      }else{span{class:"filename",Icon{name:"file"} span{"{file.name}"}}}
+      }else if attachments::is_video_name(&file.name){attachments::VideoAttachment{name:file.name.clone(),source:attachments::VideoSource::Draft(file.clone())}}
+      else{span{class:"filename",Icon{name:"file"} span{"{file.name}"}}}
       button{class:"remove",disabled:locked,aria_label:"Gỡ tệp",onclick:{let key=file.key;let chat=remove_id.clone();move|_|{if let Some(items)=files.write().get_mut(&chat){items.retain(|f|f.key!=key)}}},Icon{name:"close"}}
       }
     }
     }}
-    if let Some(src)=zoom(){button{class:"photo zoom",aria_label:"Đóng ảnh",onclick:move|_|zoom.set(None),onkeydown:move|e|if e.key()==Key::Escape{zoom.set(None)},onmounted:move|e|async move{let _=e.set_focus(true).await;},img{src:"{src}",alt:"Ảnh đã gắn"}}}
+    if let Some(src)=zoom(){attachments::ImageViewer{src,onclose:move|_|zoom.set(None)}}
     textarea{rows:2,onkeydown:move|e|{
       if e.key()==Key::Escape{context.set(false);menu.set(false);goal.set(false)}
       if e.key()==Key::Enter && !e.modifiers().contains(Modifiers::SHIFT)&&hint&&exact{e.prevent_default();if !e.is_auto_repeating(){if let Some(name)=selected_command{run.call(name)}}}

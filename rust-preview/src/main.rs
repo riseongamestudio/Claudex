@@ -21,6 +21,8 @@ mod services;
 mod tray;
 mod updates;
 mod ui;
+mod viewprefs;
+mod stats_window;
 mod watchdog;
 use ui::Icon;
 mod quota_notify;
@@ -36,28 +38,6 @@ use std::{
     time::{Duration, Instant},
 };
 const CSS: &str = include_str!("style.css");
-#[cfg(windows)]
-fn refresh_pip_glass(window:&dioxus::desktop::tao::window::Window) {
-    use dioxus::desktop::tao::platform::windows::WindowExtWindows;
-    #[repr(C)]
-    struct Blur { flags:u32, enable:i32, region:isize, transition:i32 }
-    #[link(name="dwmapi")]
-    unsafe extern "system" {fn DwmEnableBlurBehindWindow(hwnd:isize, blur:*const Blur)->i32;}
-    #[link(name="gdi32")]
-    unsafe extern "system" {
-        fn CreateRectRgn(left:i32,top:i32,right:i32,bottom:i32)->isize;
-        fn DeleteObject(object:isize)->i32;
-    }
-    // Reapply Tao's transparent client area after replacing the native frame.
-    unsafe {
-        let region=CreateRectRgn(0,0,-1,-1);
-        if region!=0 {
-            let blur=Blur{flags:3,enable:1,region,transition:0};
-            DwmEnableBlurBehindWindow(window.hwnd(),&blur);
-            DeleteObject(region);
-        }
-    }
-}
 fn main() {
     // Set WebView2's clear color before any worker or browser process starts.
     #[cfg(windows)]
@@ -186,6 +166,13 @@ fn main() {
         .with_title("Cockdex")
         .with_min_inner_size(dioxus::desktop::LogicalSize::new(420., 480.))
         .with_inner_size(dioxus::desktop::LogicalSize::new(1050., 720.));
+    // Leave the WebView2 composition surface unobstructed, including after
+    // switching decorations. An opaque host bitmap defeats per-pixel alpha.
+    #[cfg(windows)]
+    let window = {
+        use dioxus::desktop::tao::platform::windows::WindowBuilderExtWindows;
+        window.with_no_redirection_bitmap(true)
+    };
     let config = dioxus::desktop::Config::new()
         .with_background_color((0, 0, 0, 0))
         .with_window(window)
@@ -345,6 +332,8 @@ fn use_presence(open: Signal<bool>) -> bool {
 }
 #[component]
 fn App() -> Element {
+    pairing::use_host();
+    accounts::use_dashboard();
     preferences::use_relay_progress();
     let update_state = updates::use_background_updates();
     let update_available = update_state.read().available.is_some();
@@ -353,7 +342,7 @@ fn App() -> Element {
     use_future(move || async move {
         if std::env::args().any(|a| a == "--smoke") {
             tokio::time::sleep(Duration::from_millis(350)).await;
-            let result = document::eval(include_str!("smoke.js")).await;
+            let result=document::eval(include_str!("smoke.js")).await;
             eprintln!("Smoke: {result:?}");
             std::process::exit(if matches!(result,Ok(ref v) if v=="pass") {
                 0
@@ -387,27 +376,46 @@ fn App() -> Element {
     let prefs_error = use_signal(String::new);
     let health = use_signal(String::new);
     let mut accounts = use_signal(|| false);
-    let mut rail = use_signal(|| false);
+    let mut rail = use_signal(|| viewprefs::get("rail",0)==1);
+    let mut rail_right=use_signal(||viewprefs::get("rail-right",0)==1);
+    let mut rail_width=use_signal(||viewprefs::get("rail-width",0));
+    let requested_width=match rail_width(){0=>"clamp(244px,25vw,314px)".to_owned(),w=>format!("{}px",w.clamp(244,640))};
     let mut peek_rail = use_signal(|| false);
-    let sessions_view = use_signal(|| 0usize);
+    let sessions_view = use_signal(|| viewprefs::get("sessions_view",0).min(2));
     let mut readonly = use_signal(||false);
     let mut missing_source = use_signal(||false);
     let mut inspector = use_signal(|| false);
     let mut opts=use_signal(||false);
-    let mut state_filter=use_signal(||0usize);
-    let mut order=use_signal(||0usize);
-    let mut density=use_signal(||1usize);
-    let mut grouping=use_signal(||0usize);
+    let mut state_filter=use_signal(||viewprefs::get("state_filter",0).min(5));
+    let mut order=use_signal(||viewprefs::get("order",0).min(3));
+    let mut density=use_signal(||viewprefs::get("density",1).min(2));
+    let mut grouping=use_signal(||viewprefs::get("grouping",0).min(2));
     let show_opts=use_presence(opts);
     let show_welcome=use_presence(welcome);
     let show_settings=use_presence(settings);
     let show_inspector=use_presence(inspector);
     let mut search = use_signal(|| false);
-    let mut dark = use_signal(|| "auto");
+    let mut dark = use_signal(|| ["auto","dark","light"][viewprefs::get("theme",0).min(2)]);
+    let mut source=use_signal(||viewprefs::get("sidebar_source",1).min(3));
+    let mut reverse=use_signal(||viewprefs::get("sidebar_reverse",0).min(1));
+    let mut view=use_signal(||viewprefs::get("sidebar_layout",0).min(2));
+    use_effect(move||{
+        for (k,v) in [("rail",rail() as usize),("theme",match dark(){"dark"=>1,"light"=>2,_=>0}),
+            ("state_filter",state_filter()),("order",order()),("density",density()),("grouping",grouping()),
+            ("sidebar_source",source()),("sidebar_reverse",reverse()),("sidebar_layout",view()),("sessions_view",sessions_view())]{
+            viewprefs::set(k,v);
+        }
+    });
+    let mut tick = use_signal(|| 0u64);
+    let extra=use_resource(move||{
+        let kind=source(); let _=tick();
+        async move { if kind==1||demo {return vec![]}
+            tokio::task::spawn_blocking(move||viewprefs::extras(kind)).await.unwrap_or_default()
+        }
+    });
     let mut away = use_signal(|| false);
     let mut mobile = use_signal(|| false);
     let mut focus = use_signal(|| None::<u64>);
-    let mut tick = use_signal(|| 0u64);
     use_future(move || async move {
         if demo {
             return;
@@ -442,7 +450,10 @@ fn App() -> Element {
     let mut partial =
         use_signal(|| None::<((String, String, usize, Option<u64>), u64, Vec<Arc<Msg>>)>);
     let pages = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<(String,Vec<Arc<Msg>>,bool)>)));
+    let recent_pages=use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(std::collections::VecDeque::<(String,Vec<Arc<Msg>>,bool)>::new())));
+    let saved_pages=recent_pages.clone();
     let results = use_resource(move || {
+        let recent_pages=saved_pages.clone();
         let pages=pages.clone();
         let chat = selected();
         let query = q();
@@ -473,6 +484,13 @@ fn App() -> Element {
                     let path=c.path.clone();
                     let (mut batch,more)=tokio::task::spawn_blocking(move|| history::before_page(&path,"",60,cursor)).await.map_err(|e|e.to_string())??;
                     if let Some((_,rows,_))=prior{batch.extend(rows)}
+                    {
+                        let mut cache=recent_pages.borrow_mut();
+                        cache.retain(|v|v.0!=c.id);
+                        let start=batch.len().saturating_sub(60);
+                        cache.push_front((c.id.clone(),batch[start..].to_vec(),more||start!=0));
+                        cache.truncate(8);
+                    }
                     *pages.borrow_mut()=Some((c.id,batch.clone(),more));
                     return Ok((batch,more,false));
                 }
@@ -499,12 +517,22 @@ fn App() -> Element {
     let needle = fold(&filter());
     let active = monitor_stats.read().active_ids.clone().unwrap_or_default();
     let mut visible_chats=chats.read().as_ref().cloned().unwrap_or_default();
+    let external=extra.read();
+    if source()>1 {visible_chats.clear()}
+    let mut active=active;
+    if source()!=1 && let Some(data)=external.as_ref(){
+        for (kind,chat,running) in data{
+            if source()!=0 && source()!=*kind {continue}
+            if *running {active.push(chat.id.clone());}
+            visible_chats.push(chat.clone());
+        }
+    }
     let now=ui::use_minutes();
     visible_chats.retain(|c|{
         let running=active.contains(&c.id);
         let recent=now.saturating_sub(c.updated)<=1800;
         (needle.is_empty()||fold(&c.name).contains(&needle)||c.id.contains(&needle)) &&
-            match state_filter(){1=>running,2=>!running,3=>recent&&!running,4=>recent||running,_=>true}
+            match state_filter(){1=>running,2=>!running,3=>recent&&!running,4=>recent||running,5=>monitor_stats.read().pending_ids.contains(&c.id),_=>true}
     });
     match order(){
         1=>visible_chats.sort_by_cached_key(|c|fold(&c.name)),
@@ -512,6 +540,7 @@ fn App() -> Element {
         3=>visible_chats.sort_by_key(|c|std::cmp::Reverse(c.updated)),
         _=>{}
     }
+    if reverse()==1 {visible_chats.reverse();}
     let group=|c:&Chat|match grouping(){
         1=>if active.contains(&c.id){"Đang chạy"}else{"Đang nghỉ"},
         2=>if now.saturating_sub(c.updated)<86400{"Gần đây"}else{"Trước đó"},
@@ -524,7 +553,7 @@ fn App() -> Element {
     let title = cur
         .as_ref()
         .map(|c| c.name.clone())
-        .unwrap_or("Chọn cuộc trò chuyện".into());
+        .unwrap_or("Chọn phiên".into());
     let panel = if demo {
         Some(Ok((demo_msgs(&id, &q()), false, false)))
     } else {
@@ -535,6 +564,10 @@ fn App() -> Element {
             .map(|(_, page)| page.clone())
     };
 
+    let panel=panel.or_else(|| {
+        if !q().is_empty()||focus().is_some(){return None}
+        recent_pages.borrow().iter().find(|v|v.0==id).map(|v|Ok((v.1.clone(),v.2,false)))
+    });
     let mut progress = None;
     let panel = panel.or_else(|| {
         let value = partial.read();
@@ -549,77 +582,30 @@ fn App() -> Element {
         Some(Ok((_,older,newer))) if progress.is_none() && results.read().as_ref().is_some_and(|(tag,_)|tag.2==limit()) => (*older,*newer),
         _=>(false,false)
     };
-    let mut mini = use_signal(|| {
-        std::env::args().any(|a| a == "--mini-html") && std::env::args().any(|a| a == "--demo-html")
-    });
-    let mut displayed_mini=use_signal(||*mini.peek());
-    let mut transitioning=use_signal(||false);
-    use_effect(move||{
-        let target=mini();
-        if target==*displayed_mini.peek(){transitioning.set(false);return}
-        transitioning.set(true);
-        spawn(async move{
-            tokio::time::sleep(Duration::from_millis(130)).await;
-            if *mini.peek()==target { displayed_mini.set(target);transitioning.set(false); }
-        });
-    });
+    let waiting_history=panel.is_none();
+    let inline=std::env::args().any(|a|a=="--mini-html") && demo;
+    let mut mini=stats_window::use_monitor(monitor_stats,chats,dark);
     let landing_key=landing() as u8;
-    let mut original = use_signal(|| None);
-    use_effect(move || {
-        let enabled = displayed_mini();
-        if !enabled && original.peek().is_none() {
-            return;
-        }
-        let ctx = dioxus::desktop::window();
-        let w = &ctx.window;
-        if enabled {
-            let was = w.is_maximized();
-            original.set(Some((w.inner_size(), w.outer_position().ok(), was)));
-            if was {
-                w.set_maximized(false)
-            }
-            w.set_min_inner_size(Some(dioxus::desktop::LogicalSize::new(342., 202.)));
-            w.set_decorations(false);
-            w.set_inner_size(dioxus::desktop::LogicalSize::new(342., 224.));
-            w.set_always_on_top(true);
-            #[cfg(windows)]
-            {
-                use dioxus::desktop::tao::platform::windows::WindowExtWindows;
-                refresh_pip_glass(w);
-                let _=w.set_skip_taskbar(true);
-            }
-        } else if let Some((size, pos, was)) = original.write().take() {
-            w.set_always_on_top(false);
-            w.set_decorations(true);
-            #[cfg(windows)]
-            if w.is_visible() {
-                use dioxus::desktop::tao::platform::windows::WindowExtWindows;
-                let _=w.set_skip_taskbar(false);
-            }
-            w.set_min_inner_size(Some(dioxus::desktop::LogicalSize::new(420., 480.)));
-            w.set_inner_size(size);
-            if let Some(pos) = pos {
-                w.set_outer_position(pos)
-            }
-            if was {
-                w.set_maximized(true)
-            }
-        }
-    });
     let layout = if mobile() { "reader" } else { "library" };
     rsx! {
     style {"{CSS}"}
-    main {class:layout,"data-rail":if !rail(){"wide"}else if peek_rail(){"peek"}else{"small"},"data-mode":dark(),"data-switching":transitioning(),"data-mini":if displayed_mini(){"yes"}else{"no"},
-    if !preferences::sandbox(){tray::Tray{hide:prefs().tray,mini} services::Background{prefs,chats,health}}
+    if view()==1 && !accounts(){style{{include_str!("accounts.css")}}}
+    main {class:layout,style:"--rail-request:{requested_width}","data-side":if rail_right(){"right"}else{"left"},"data-rail":if !rail(){"wide"}else if peek_rail(){"peek"}else{"small"},"data-mode":dark(),"data-mini":if inline{"yes"}else{"no"},
+    if !preferences::sandbox(){tray::Tray{hide:prefs().tray} services::Background{prefs,chats,health}}
     if show_welcome{preferences::Welcome{prefs,opened:welcome}}
 
-    if show_settings{preferences::Settings{prefs,opened:settings,health,chats,saving:saving_prefs,failure:prefs_error}}
-    if displayed_mini(){monitor::Panel{expanded:mini,stats:monitor_stats,chats}}
+    if show_settings{preferences::Settings{rail_right,prefs,opened:settings,health,chats,saving:saving_prefs,failure:prefs_error}}
+    if inline{monitor::Panel{expanded:mini,stats:monitor_stats,chats}}
     aside{
     onmouseenter:move|_|{if rail(){peek_rail.set(true)}},
     onmouseleave:move|_|{if !opts(){peek_rail.set(false)}},
     onkeydown:move|e|{if rail()&&e.key()==Key::Escape {peek_rail.set(false)}},
-    header {button{class:"icon railToggle",title:if rail(){"Ghim thanh bên"}else{"Thu gọn thanh bên"},aria_label:if rail(){"Ghim thanh bên"}else{"Thu gọn thanh bên"},aria_pressed:rail(),onclick:move|_|{rail.toggle();peek_rail.set(false)},Icon{name:"sidebar"}} span{class:"brand",Icon{name:"logo"}} strong{"Cockdex"} button{class:"icon shrink",title:"Cửa sổ nổi",aria_label:"Cửa sổ nổi",onclick:move|_|mini.set(true),Icon{name:"mini"}} button{class:"icon theme",title:"Đổi giao diện",aria_label:"Đổi giao diện",onclick:move|_|{let mode=match dark(){"auto"=>"dark","dark"=>"light",_=>"auto"};dark.set(mode)},Icon{name:"theme"}}}
+    div{class:"railGrip",role:"separator",tabindex:"0",aria_orientation:"vertical",aria_label:"Độ rộng thanh bên",title:"Kéo để đổi độ rộng · Nhấp đúp để đặt lại",
+        input{r#type:"text",hidden:true,oninput:move|e|{
+            if let Ok(w)=e.value().parse::<usize>(){rail_width.set(w);viewprefs::set("rail-width",w)}
+        }}
+    }
+    header {button{class:"icon railToggle",title:if rail(){"Ghim thanh bên"}else{"Thu gọn thanh bên"},aria_label:if rail(){"Ghim thanh bên"}else{"Thu gọn thanh bên"},aria_pressed:rail(),onclick:move|_|{rail.toggle();peek_rail.set(false)},Icon{name:"sidebar"}} button{class:"icon shrink",title:"Stats Monitor",aria_label:"Stats Monitor",aria_pressed:mini(),onclick:move|_|mini.toggle(),Icon{name:"mini"}} button{class:"icon theme",title:"Đổi giao diện",aria_label:"Đổi giao diện",onclick:move|_|{let mode=match dark(){"auto"=>"dark","dark"=>"light",_=>"auto"};dark.set(mode)},Icon{name:"theme"}} button{class:"icon prefOpen",class:if update_available {"updateAvailable"},aria_label:settings_label,title:settings_label,onclick:move|_|settings.set(true),Icon{name:"adjust"}}}
     Overview{stats:monitor_stats}
     div{class:"destinations",
       for (view,label,icon) in [(accounts::AccountView::Accounts,"Tài khoản","account"),(accounts::AccountView::Sessions,"Phiên","sessions"),(accounts::AccountView::Statistics,"Thống kê","chart")] {
@@ -627,35 +613,44 @@ fn App() -> Element {
       }
     }
     div{class:"sideSearch",onkeydown:move|e|if e.key()==Key::Escape{opts.set(false)},
-        div{class:"field",Icon{name:"find"} input{placeholder:"Tìm cuộc trò chuyện",value:filter,oninput:move|e|filter.set(e.value())}
+        div{class:"field",Icon{name:"find"} input{placeholder:"Tìm phiên",value:filter,oninput:move|e|filter.set(e.value())}
             button{class:"icon listOptions",title:"Tùy chỉnh danh sách",aria_label:"Tùy chỉnh danh sách",aria_expanded:opts(),onclick:move|_|opts.toggle(),Icon{name:"filter"}}
         }
         if show_opts{
             div{class:"listShade","data-closing":!opts(),onclick:move|_|opts.set(false)}
             div{class:"listPanel",role:"dialog",aria_label:"Tùy chỉnh danh sách","data-closing":!opts(),
                 for (name,mut value,labels) in [
-                    ("Trạng thái",state_filter,vec!["Tất cả","Đang chạy","Đang nghỉ","Vừa cập nhật · 30 phút","Đang chạy + gần đây"]),
+                    ("Hiển thị",view,vec!["Danh sách","Thẻ lớn","Bảng"]),
+                    ("Loại phiên",source,vec!["Mọi loại phiên","Desktop","CLI","Agent"]),
+                    ("Trạng thái",state_filter,vec!["Tất cả","Đang chạy","Đang nghỉ","Vừa cập nhật · 30 phút","Đang chạy + gần đây","Cần phản hồi"]),
                     ("Nhóm theo",grouping,vec!["Không nhóm","Trạng thái","Thời gian"]),
                     ("Sắp xếp",order,vec!["Theo Codex","Tên A–Z","Đang chạy trước","Hoạt động gần nhất"]),
+                    ("Chiều sắp xếp",reverse,vec!["Mặc định","Đảo ngược"]),
                     ("Mật độ",density,vec!["Rộng","Vừa","Gọn"])
                 ]{
                     label{"{name}" select{aria_label:name,value:"{value}",onchange:move|e|value.set(e.value().parse().unwrap_or_default()),
                         for (i,label) in labels.iter().enumerate(){option{value:"{i}","{label}"}}
                     }}
                 }
-                button{onclick:move|_|{state_filter.set(0);grouping.set(0);order.set(0);density.set(1);filter.set(String::new())},"Đặt lại"}
+                button{onclick:move|_|{view.set(0);source.set(1);reverse.set(0);state_filter.set(0);grouping.set(0);order.set(0);density.set(1);filter.set(String::new())},"Đặt lại"}
             }
         }
     }
-    nav{"data-density":"{density}",
+    nav{"data-view":"{view}","data-density":"{density}",
     if chats.read().is_err(){p{"Không đọc được danh sách."}}
     else if visible_chats.is_empty(){p{"Không có phiên phù hợp"}}
     for (idx,c) in visible_chats.iter().cloned().enumerate(){
     if grouping()!=0&&(idx==0||group(&visible_chats[idx-1])!=group(&c)){small{class:"sideGroup",{group(&c)}}}
-    button{disabled:busy(),class:if !accounts()&&c.id==id{"current"}else{""},onclick:move|_|{accounts.set(false);readonly.set(false);selected.set(Some(c.clone()));q.set(String::new());limit.set(60);focus.set(None);mobile.set(true);search.set(false);away.set(false)}, if monitor_stats.read().active_ids.as_ref().is_some_and(|ids|ids.contains(&c.id)){i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}}else{small{class:"lastSeen",{ui::since(now,c.updated)}}} span{"{c.name}"} }
+    {let ext=!chats.read().as_ref().is_ok_and(|v|v.iter().any(|x|x.id==c.id));
+     let running=active.contains(&c.id);
+     let card=c.clone();
+     let kind=if !ext{"Desktop"}else if external.as_ref().is_some_and(|r|r.iter().any(|(k,x,_)|*k==3&&x.id==c.id)){"Agent"}else{"CLI"};
+     rsx!{
+    button{disabled:busy(),class:if !accounts()&&c.id==id{"current"}else{""},onclick:move|_|{accounts.set(false);readonly.set(ext);selected.set(Some(c.clone()));q.set(String::new());limit.set(60);focus.set(None);mobile.set(true);search.set(false);away.set(false)}, if monitor_stats.read().pending_ids.contains(&c.id){small{class:"pendingStatus","Cần phản hồi"}}else if running{i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}}else{small{class:"lastSeen",{ui::since(now,c.updated)}}} span{"{c.name}"} if view()==2||source()==0{small{class:"sideKind","{kind}"}} }
+    if view()==1{accounts::SessionCardBody{key:"side-{card.id}",revision:card.updated,chat:card}}
+    }}
     }
     }
-    footer{pairing::Pairing{} button{class:"icon prefOpen",class:if update_available {"updateAvailable"},aria_label:settings_label,title:settings_label,onclick:move|_|settings.set(true),Icon{name:"adjust"}}}
     }
     if accounts(){
         accounts::AccountsPage{key:"{landing_key}",open:accounts,stats:monitor_stats,sessions_view,initial:landing(),missing_source:missing_source(),onchat:move|target:String|{
@@ -668,7 +663,7 @@ fn App() -> Element {
     }
     section{"data-route":"{id}",class:if accounts(){"chatHidden"}else{"chatPane"},
     header{button{class:"icon back",aria_label:"Quay lại",onclick:move|_|mobile.set(false),Icon{name:"back"}} strong{"{title}"}
-    button{class:"icon shrink smallScreen",title:"Cửa sổ nổi",aria_label:"Cửa sổ nổi",onclick:move|_|mini.set(true),Icon{name:"mini"}} button{class:"icon find",aria_label:"Tìm trong chat",title:"Tìm trong chat",disabled:busy(),onclick:move|_|{search.toggle();q.set(String::new());limit.set(60);focus.set(None)}, if search(){Icon{name:"close"}}else{Icon{name:"find"}}}
+    button{class:"icon shrink smallScreen",title:"Stats Monitor",aria_label:"Stats Monitor",aria_pressed:mini(),onclick:move|_|mini.toggle(),Icon{name:"mini"}} button{class:"icon find",aria_label:"Tìm trong chat",title:"Tìm trong chat",disabled:busy(),onclick:move|_|{search.toggle();q.set(String::new());limit.set(60);focus.set(None)}, if search(){Icon{name:"close"}}else{Icon{name:"find"}}}
     button{class:"icon inspect",aria_label:"Trạng thái chat",title:"Trạng thái chat",disabled:busy()||readonly()||id.is_empty(),onclick:move|_|inspector.set(true),Icon{name:"more"}}
     }
     if show_inspector {status::Inspector{key:"{id}",id:id.clone(),visible:inspector,chats:chats.read().as_ref().cloned().unwrap_or_default(),onopen:move|target:String|{
@@ -678,14 +673,14 @@ fn App() -> Element {
     if search(){div{class:"field",Icon{name:"find"} input{onmounted:move|e|async move{let _=e.set_focus(true).await;},disabled:busy(),r#type:"search",placeholder:"Tìm trong toàn bộ hội thoại",value:q,oninput:move|e|{q.set(e.value());focus.set(None);limit.set(60)},onkeydown:move|e|if e.key()==Key::Escape{q.set(String::new());focus.set(None);search.set(false);limit.set(60)}}}}
     if focus().is_some(){button{class:"older",onclick:move|_|focus.set(None),"← Kết quả tìm kiếm"}}
     if let Some(pct)=progress{div{class:"scan",role:"status","Đang quét lịch sử · {pct}%" progress{max:"100",value:"{pct}"}}}
-    div{class:"stream",key:"{id}",onscroll:move|e|{let offset=e.scroll_top().abs();
+    div{class:"stream",key:"{id}",aria_busy:waiting_history,onscroll:move|e|{let offset=e.scroll_top().abs();
         let far=offset>180.;if far!=away(){away.set(far)}
         let top=(e.scroll_height()-e.client_height()) as f64-offset;
         if (has_older && top<480. && offset>0.) || (has_newer && offset<120. && top>0.) {
             if results.peek().as_ref().is_some_and(|(tag,_)|tag.2==*limit.peek()){limit+=60;}
         }},
     match panel{
-    None=>rsx!{p{"Đang đọc lịch sử…"}},
+    None=>rsx!{p{class:"historyWait","Đang đọc lịch sử…"}},
     Some(Err(e))=>rsx!{p{"Không đọc được hội thoại. {e}"}},
     Some(Ok((rows,more,newer)))=>rsx!{
     if newer{div{class:"pageEdge newerEdge"}}
@@ -707,19 +702,12 @@ fn App() -> Element {
     }
     if !demo && focus().is_none() && !fold(&q()).is_empty(){
         ui::SearchHit{key:"hit-{id}-{pos}",row:m.clone(),query:q(),peer:history::peer_label(&m,chats.read().as_deref().unwrap_or(&[])),open:move |_|{limit.set(60);focus.set(Some(pos))}}
-    }else if m.who==history::SWITCH_NOTICE{ui::RoutingNotice{key:"switch-{id}-{pos}",row:m.clone()}}
-    else if let Some(peer)=history::peer_label(&m,chats.read().as_deref().unwrap_or(&[])){
-    ui::PeerMessage{key:"peer-{id}-{pos}",path:path.clone(),row:m.clone(),peer,expanded:focus()==Some(pos)||(!q().is_empty()&&focus().is_none()),onopen:move|target:String|{
+    }else{
+        ui::ChatGroup{key:"{id}-{pos}",rows:group,path:path.clone(),chats:chats.read().as_ref().cloned().unwrap_or_default(),located:focus()==Some(pos),expanded:!q().is_empty()&&focus().is_none(),onopen:move|target:String|{
         let next=chats.peek().as_ref().ok().and_then(|list|list.iter().find(|c|c.id==target)).cloned();
         if !busy(){if let Some(c)=next{readonly.set(false);selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
-    }}
-    }else if m.tool.is_some(){div{key:"{pos}",class:"toolBlock",ui::Steps{rows:group,path:path.clone(),located:focus()==Some(pos)}}}else{article{key:"{m.pos}",class:if m.who=="Bạn"{"mine"}else if m.who=="Codex"{"other"}else{"incoming"},
-    small{"{m.who} · " {ui::timestamp(&m.at)}}
-    if m.images>0{attachments::Gallery{path:path.clone(),pos:m.pos}}
-    for filename in m.filenames.iter(){span{class:"historyFile",Icon{name:"file"} "{filename}"}}
-
-    if m.who=="Codex"{div{class:"md", dangerous_inner_html:markup::html_text(&m.text)}}else if !m.text.is_empty(){div{"{m.text}"}}
-    }}
+        }}
+    }
     }
     if more{div{class:"pageEdge olderEdge"}}
     }

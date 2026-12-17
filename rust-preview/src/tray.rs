@@ -84,7 +84,7 @@ fn restore() {
     ctx.window.set_focus();
 }
 #[component]
-pub fn Tray(hide: bool, mut mini: Signal<bool>) -> Element {
+pub fn Tray(hide: bool) -> Element {
     use_future(move || async move {
         let Ok(home) = crate::relay::base() else {
             return;
@@ -92,9 +92,6 @@ pub fn Tray(hide: bool, mut mini: Signal<bool>) -> Element {
         let root = home.join("rust-preview");
         loop {
             if consume_restore(&root).unwrap_or(false) {
-                if *mini.peek() {
-                    mini.set(false);
-                }
                 restore();
             }
             tokio::time::sleep(Duration::from_millis(600)).await;

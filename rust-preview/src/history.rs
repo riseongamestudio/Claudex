@@ -196,7 +196,7 @@ pub fn list(home: &Path) -> Res<Vec<Chat>> {
     .map_err(|e| e.to_string())?;
     db.busy_timeout(std::time::Duration::from_millis(350))
         .map_err(|e| e.to_string())?;
-    let mut stmt=db.prepare("SELECT id,coalesce(nullif(name,''),nullif(substr(title,1,90),''),'Cuộc trò chuyện'),rollout_path,updated_at,coalesce(originator,'') FROM threads WHERE archived=0 AND source='vscode' AND (originator LIKE 'Codex Desktop%' OR coalesce(originator,'')='') AND coalesce(attached_thread_parent_id,'')='' AND coalesce(thread_source,'') IN ('','user','agent_created_thread','agent_forked_thread') ORDER BY is_pinned DESC,updated_at DESC").map_err(|e|e.to_string())?;
+    let mut stmt=db.prepare("SELECT id,coalesce(nullif(name,''),nullif(substr(title,1,90),''),'Phiên'),rollout_path,updated_at,coalesce(originator,'') FROM threads WHERE archived=0 AND source='vscode' AND (originator LIKE 'Codex Desktop%' OR coalesce(originator,'')='') AND coalesce(attached_thread_parent_id,'')='' AND coalesce(thread_source,'') IN ('','user','agent_created_thread','agent_forked_thread') ORDER BY is_pinned DESC,updated_at DESC").map_err(|e|e.to_string())?;
     let rows = stmt
         .query_map([], |r| {
             Ok((
@@ -426,6 +426,15 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
     } else {
         0
     };
+    // Clipboard image names duplicate the image thumbnail; retain ordinary files.
+    if images > 0 {
+        text = text.lines().filter(|line| {
+            let name = line.trim();
+            !name.strip_prefix("codex-clipboard-")
+                .and_then(|v|v.strip_suffix(".png"))
+                .is_some_and(|v|uuid::Uuid::parse_str(v).is_ok())
+        }).collect::<Vec<_>>().join("\n");
+    }
     let mut label = if is_switch_notice(p) { SWITCH_NOTICE } else { who }.to_owned();
     if who == "Bạn" {
         let start = text.trim_start();
@@ -450,6 +459,11 @@ pub(crate) fn extract(line: &[u8], pos: u64) -> Option<Msg> {
                     .collect();
                 text = s.trim().to_owned()
             }
+        }
+        if images > 0 {
+            filenames.retain(|name| !name.strip_prefix("codex-clipboard-")
+                .and_then(|v|v.strip_suffix(".png"))
+                .is_some_and(|v|uuid::Uuid::parse_str(v).is_ok()));
         }
         if let Some(reply) = display_reply(&text) {
             text = reply;

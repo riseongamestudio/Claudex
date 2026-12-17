@@ -383,7 +383,7 @@ pub fn Activity(row: Arc<Msg>, path: PathBuf, located: bool, #[props(default)] s
     if !row.text.is_empty(){pre{"{row.text}"}}
     match response.read().as_ref().and_then(|v|v.as_ref()){
     Some(Ok((txt,img)))=>rsx!{
-    if let Some(src)=img{button{class:if zoom(){"photo zoom"}else{"photo"},onclick:move|_|zoom.toggle(),img{src:"{src}",alt:"Ảnh đã xem"}}}
+    if let Some(src)=img{button{class:"photo",onclick:move|_|zoom.set(true),img{src:"{src}",alt:"Ảnh đã xem"}} if zoom(){crate::attachments::ImageViewer{src:src.clone(),onclose:move|_|zoom.set(false)}}}
     if kind=="agents"{AgentList{text:txt.clone()}}
     else if !txt.is_empty(){pre{class:"result","{txt}"}}else if img.is_none(){small{"Không có nội dung trả về"}}},
     Some(Err(e))=>rsx!{small{"{e}"}},None=>rsx!{small{"Đang đọc kết quả…"}}
