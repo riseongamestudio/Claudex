@@ -495,6 +495,23 @@ fn observe_budget(
             if header.r#type == "compacted" { continue; }
         }
         let item: Value = serde_json::from_slice(line).map_err(|_| "source_record_invalid")?;
+        // Desktop can reapply its current settings while a quota retry is
+        // waiting. This snapshot alone is neither user input nor a new turn.
+        // Require the same thread and both effective settings. A mismatch
+        // cancels this retry even if a subsequent snapshot changes back.
+        let p = &item["payload"];
+        if state.status == "failed" && item["type"] == "event_msg"
+            && p["type"] == "thread_settings_applied"
+        {
+            let settings = &p["thread_settings"];
+            if p["thread_id"] != id
+                || state.model.as_deref().is_none_or(|m| settings["model"] != m)
+                || state.effort.as_deref().is_none_or(|e| settings["reasoning_effort"] != e)
+            {
+                state.blocked_by_input = true;
+            }
+            continue;
+        }
         state.feed(&item);
     }
     if stamp(&file.metadata().map_err(|_| "source_unavailable")?) != initial
@@ -797,6 +814,18 @@ mod tests {
         assert_eq!(observed["turn_id"], "b");
         assert_eq!(observed["terminal_goal"][2], "blocked");
         assert!(Candidate::parse(&observed).is_some());
+        let mut settings = json!({"timestamp":"2026-12-16T10:00:06Z","type":"event_msg",
+            "payload":{"type":"thread_settings_applied","thread_id":"t",
+            "thread_settings":{"model":"chosen","reasoning_effort":"xhigh"}}});
+        serde_json::to_writer(&mut bytes, &settings).unwrap();
+        bytes.push(b'\n');
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(observe(&path, "t", "o").unwrap().unwrap().row, observed);
+        settings["payload"]["thread_settings"]["reasoning_effort"] = json!("medium");
+        serde_json::to_writer(&mut bytes, &settings).unwrap();
+        bytes.push(b'\n');
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(observe(&path, "t", "o").unwrap().unwrap().row["status"], "superseded");
         bytes.pop();
         std::fs::write(&path, bytes).unwrap();
         assert!(observe(&path, "t", "o").unwrap().is_none());
