@@ -616,7 +616,8 @@ pub fn sample() -> Stats {
     }
     m.stats
 }
-const DEFAULT_ALPHA: u8 = 88;
+const DEFAULT_ALPHA: u8 = 20;
+const DEFAULT_BLUR: usize = 100;
 fn pref() -> Option<std::path::PathBuf> {
     let root = if std::env::args().any(|a| a == "--smoke") {
         std::env::var_os("COCKDEX_TEST_HOME")?.into()
@@ -672,6 +673,15 @@ pub fn use_stats(demo: bool) -> Signal<Stats> {
 #[component]
 pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<history::Res<Vec<history::Chat>>>) -> Element {
     let mut level = use_signal(alpha);
+    let mut blur=use_signal(||crate::viewprefs::get("monitor-blur",DEFAULT_BLUR).min(100));
+    let mut unsupported=use_signal(||false);
+    let backdrop=use_hook(||std::rc::Rc::new(std::cell::RefCell::new(None::<crate::backdrop::Backdrop>)));
+    use_effect(move||{
+        let amount=blur();
+        let mut state=backdrop.borrow_mut();
+        if amount!=0 && state.is_none(){*state=crate::backdrop::Backdrop::new();}
+        unsupported.set(match state.as_ref(){Some(b)=>!b.apply(amount),None=>amount!=0});
+    });
     let mut settings = use_signal(|| false);
     let mut failed = use_signal(|| false);
     let s = stats();
@@ -700,20 +710,26 @@ pub fn Panel(mut expanded: Signal<bool>, stats: Signal<Stats>, chats: Signal<his
     ];
     rsx! {div{class:"mini","data-clear":if level()<65{"yes"}else{"no"},style:"--alpha:{level()}%;",
     div{class:"minihead",div{class:"grip",onmousedown:move|_|{let _=dioxus::desktop::window().window.drag_window();},Icon{name:"logo"} strong{"Stats Monitor"} span{"Đang chạy · {count}"}}
-    button{class:"icon pipSettings",aria_label:"Độ đục nền",title:"Độ đục nền",onclick:move|_|settings.toggle(),Icon{name:"adjust"}}
+    button{class:"icon pipSettings",aria_label:"Độ đục nền",title:"Độ đục và mờ nền",aria_expanded:settings(),onclick:move|_|settings.toggle(),Icon{name:"adjust"}}
     button{class:"icon restore",title:"Đóng Stats Monitor",aria_label:"Đóng Stats Monitor",onclick:move|_|expanded.set(false),Icon{name:"close"}}}
-    if settings(){div{class:"opacityPanel",label{r#for:"opacity","Độ đục nền" b{"{level()}%"}}
+    div{class:"monitorLayers",div{class:"opacityPanel",aria_hidden:!settings(),inert:if !settings(){Some("inert")}else{None},label{r#for:"opacity","Độ đục nền" b{"{level()}%"}}
     input{id:"opacity",r#type:"range",min:"0",max:"100",step:"1",value:"{level()}",
         oninput:move|e|if let Ok(v)=e.value().parse::<u8>(){level.set(v.min(100))},
         onchange:move|e|if let Ok(v)=e.value().parse::<u8>(){failed.set(!save(v.min(100)))}
     }
-    button{onclick:move|_|{level.set(DEFAULT_ALPHA);failed.set(!save(DEFAULT_ALPHA))},"Mặc định · 88%"}
+    label{r#for:"blur","Mờ nền" b{"{blur}%"}}
+    input{id:"blur",r#type:"range",min:"0",max:"100",step:"1",value:"{blur}",
+        oninput:move|e|if let Ok(v)=e.value().parse::<usize>(){blur.set(v.min(100))},
+        onchange:move|_|crate::viewprefs::set("monitor-blur",blur())
+    }
+    if unsupported(){small{"Hệ thống chưa hỗ trợ làm mờ nền."}}
+    button{onclick:move|_|{blur.set(DEFAULT_BLUR);crate::viewprefs::set("monitor-blur",DEFAULT_BLUR);level.set(DEFAULT_ALPHA);failed.set(!save(DEFAULT_ALPHA))},"Mặc định"}
     if failed(){small{"Không lưu được tùy chọn"}}
-    }}else{
+    }div{class:"monitorReadings",aria_hidden:settings(),inert:if settings(){Some("inert")}else{None},
     div{class:"meters",title:"Tổng điểm phần trăm quỹ 5h đã tiêu hao trong 1 giờ qua; ≥ khi dữ liệu chưa đầy đủ",for (i,(label,val)) in values.into_iter().enumerate(){div{class:if i==3&&s.auth.unwrap_or(0)>0{"bad"}else{""},small{"{label}"} b{"{val}"}}}}
     div{class:"minirows",for (id,name,running,updated) in rows{div{key:"{id}",strong{title:"{name}","{name}"} if s.pending_ids.iter().any(|pending|pending==id){small{class:"pendingStatus","Cần phản hồi"}}else if running{span{title:"Đang chạy",aria_label:"Đang chạy"}}else{small{class:"lastSeen",{crate::ui::since(now,updated)}}}}}
     if list.as_ref().is_err(){small{"Không đọc được danh sách"}}else if list.as_ref().is_ok_and(|v|v.is_empty()){small{"Chưa có phiên"}}}
-    }
+    }}
     }}
 }
 #[cfg(test)]

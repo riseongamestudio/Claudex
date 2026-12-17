@@ -5,6 +5,22 @@ from pathlib import Path
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / 'sessions').mkdir()
+    (root / 'fixture-only').touch()
+    tools=root/'dashboard'/'.cockpit_tools'
+    tools.mkdir(parents=True)
+    meta=tools.parent/'.cockpit-smart-reset'
+    meta.mkdir()
+    db=sqlite3.connect(tools/'codex_accounts.sqlite')
+    db.execute('CREATE TABLE summaries(account_id,email,name,plan_type,position)')
+    db.executemany('INSERT INTO summaries VALUES(?,?,?,?,?)',[(str(i),f'QA{i}@example.invalid','Example','Plus',i) for i in range(41)])
+    db.commit()
+    db.close()
+    (meta/'accounts_meta.json').write_text(json.dumps({str(i):{'workspace':f'Workshop {i}'} for i in range(40)}))
+    movie = ''
+    if os.environ.get('COCKDEX_QA_VIDEO'):
+        import shutil
+        shutil.copyfile(os.environ['COCKDEX_QA_VIDEO'],root/'preview.mp4')
+        movie = f"## preview.mp4: {(root/'preview.mp4').as_posix()}\n"
     db = sqlite3.connect(root / 'state_5.sqlite')
     db.execute('CREATE TABLE threads(id,name,title,rollout_path,updated_at,archived,source,originator,attached_thread_parent_id,thread_source,is_pinned)')
     import base64,struct,zlib
@@ -41,7 +57,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     event(dict(type="function_call_output",call_id=call_id,output=out_data))
                 event(dict(type="message",role="assistant",content=[dict(type="output_text",text="| Tên | Giá trị |\n|---|---|\n| Mẫu | 42 |")]))
                 event(dict(type="message",role="user",content=[dict(type="input_image",image_url="data:image/png;base64,"+base64.b64encode(picture).decode())]))
-                event(dict(type="message",role="user",content=[dict(type="input_text",text="# Files mentioned by the user:\n\n## Hello.txt: C:/fixture/Hello.txt\n\n## My request:\n")]))
+                event(dict(type="message",role="user",content=[dict(type="input_text",text="# Files mentioned by the user:\n\n## Hello.txt: C:/fixture/Hello.txt\n"+movie+"\n## My request:\n")]))
                 event(dict(type="message",role="assistant",channel="analysis",content=[dict(type="output_text",text="PRIVATE_TEST")]))
     (root/"demo.png").write_bytes(picture)
     (root/"Ghi chú.txt").write_text("QA",encoding="utf8")

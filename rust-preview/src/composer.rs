@@ -26,6 +26,9 @@ pub fn Composer(
     let mut names=use_signal(HashMap::<String,String>::new);
     let mut context = use_signal(|| false);
     let mut goal = use_signal(|| false);
+    let show_goal=crate::use_presence(goal);
+    let show_menu=crate::use_presence(menu);
+    let show_context=crate::use_presence(context);
     use_future(move || async move {
         loop {
             tokio::time::sleep(Duration::from_secs(8)).await;
@@ -248,15 +251,15 @@ pub fn Composer(
     div{class:"warning","Chưa rõ kết quả · {op}"
     button{onclick:move|_|{if relay::acknowledge(&id,&op).is_ok(){notice.set(String::new());version+=1;}},"Đã kiểm tra trong Codex"}}
     }else if !notice().is_empty(){small{role:"status","{notice}"}}
-    if goal()&&!disconnected{
-    div{class:"popover",
+    if show_goal&&!disconnected{
+    div{class:"popover","data-closing":!goal(),inert:if !goal(){Some("inert")}else{None},
     strong{"Goal · {st}"} p{"{objective}"}
     if st=="active"||can_resume{button{class:"goalAction",disabled:locked,onclick:move|_|send.call(Action::Goal(can_resume)),if can_resume{"Tiếp tục goal"}else{"Tạm dừng goal"}}}
     GoalEditor{state:state.clone(),locked,on_action:move|action|send.call(action)}
     }
     }
-    if menu()&&!disconnected{
-    div{class:"popover modelPicker",
+    if show_menu&&!disconnected{
+    div{class:"popover modelPicker","data-closing":!menu(),inert:if !menu(){Some("inert")}else{None},
     match models.read().as_ref(){
     Some(Ok(v)) if v["models"].is_array()=>{
         let list=v["models"].as_array().unwrap();
@@ -294,7 +297,7 @@ pub fn Composer(
     }
     }
     }
-    if context(){div{class:"popover",strong{"Cửa sổ ngữ cảnh"}p{"{summary}"}if saved{small{"Lần ghi gần nhất trong lịch sử"}}}}
+    if show_context{div{class:"popover","data-closing":!context(),inert:if !context(){Some("inert")}else{None},strong{"Cửa sổ ngữ cảnh"}p{"{summary}"}if saved{small{"Lần ghi gần nhất trong lịch sử"}}}}
     if hint{
     div{class:"hints",for (name,desc) in options.into_iter().filter(|(n,_)|n.starts_with(cmd)){
     button{disabled:locked||!allowed(name),onclick:move|_|run.call(name),strong{"{name}"}span{"{desc}"}}

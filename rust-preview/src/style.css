@@ -303,7 +303,7 @@ main[data-switching=true]{animation:pipOut .13s ease-in forwards;pointer-events:
 .peerRow:not([data-foldable]) .peerFold{display:none}
 
 html,body,#main{background-color:transparent}
-main[data-mini=yes] .mini{background:color-mix(in srgb,var(--paper) var(--alpha,88%),transparent)}
+main[data-mini=yes] .mini{background:color-mix(in srgb,var(--paper) var(--alpha,20%),transparent)}
 .minirows>div{padding-inline:14px 9px;min-height:26px}
 .minirows>div>span{margin-inline-start:auto;flex:0 0 8px;width:8px;height:8px}
 .minirows .lastSeen{margin-inline-start:auto}
@@ -372,3 +372,34 @@ main .prefDialog{display:flex;flex-direction:column;overflow:hidden;padding:0;sc
  main.resizing,main.resizing>aside{transition:none!important;cursor:col-resize;user-select:none}
 }
 @media(max-width:660px){.railPlacement{display:none}}
+
+main[data-mini=yes] .opacityPanel{overflow:auto;padding:4px 3px;min-height:0}
+main[data-mini=yes] .opacityPanel label{font-size:13px}
+main[data-mini=yes] .opacityPanel input{display:block;margin:3px 0 7px;height:18px}
+main[data-mini=yes] .opacityPanel button{padding:4px 10px}
+@media(min-width:661px){
+ main[data-rail=wide] .railGrip{right:-4px;width:7px}
+ main[data-rail=wide][data-side=right] .railGrip{left:-4px;right:auto}
+ main[data-rail=wide]>aside{z-index:2}
+ main[data-rail=wide]>aside nav{margin-right:5px}
+ main[data-rail=wide][data-side=right]>aside nav{margin-right:0}
+ main[data-rail=wide] .railGrip:after{inset:0 2.5px;border-radius:0}
+}
+
+.disclosure{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;flex:none;min-height:0;transition:grid-template-rows .22s cubic-bezier(.2,.75,.3,1),opacity .16s ease,visibility 0s linear .22s}
+.disclosure[data-open=true]{grid-template-rows:1fr;visibility:visible;opacity:1;transition-delay:0s}
+.disclosureClip{min-height:0;overflow:hidden;display:flow-root}
+.disclosure[aria-hidden=true]{pointer-events:none}
+
+.monitorLayers{position:relative;min-height:0;flex:1}
+.monitorLayers>:is(.opacityPanel,.monitorReadings){position:absolute;inset:0;transition:opacity .16s ease,transform .2s ease,visibility 0s}
+.monitorReadings{display:flex;flex-direction:column}
+.monitorLayers>[aria-hidden=true]{pointer-events:none;visibility:hidden;opacity:0;transform:translateY(6px);transition-delay:0s,0s,.2s}
+.monitorLayers>.monitorReadings[aria-hidden=true]{transform:translateY(-6px)}
+@media(prefers-reduced-motion:no-preference){
+ .composer .popover{animation:panelIn .17s ease-out both}
+ .composer .popover[data-closing=true]{animation:panelOut .14s ease-in both;overflow:hidden}
+ @keyframes panelIn{from{opacity:0;transform:translateY(5px);max-height:0;padding-block:0;margin-block:0}}
+ @keyframes panelOut{to{opacity:0;transform:translateY(5px);max-height:0;padding-block:0;margin-block:0}}
+ .facetButton,.facetPanel button,.accountDirection,.destinations button,.actions button,.pipSettings,.modelPane button{transition:background-color .16s,color .16s,border-color .16s,box-shadow .16s,transform .16s}
+}

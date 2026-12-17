@@ -1,12 +1,22 @@
 # Cockdex Rust Preview · Windows, macOS và Android
 
-[Windows, macOS và Android 0.2.16](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.16)
+[Windows, macOS và Android 0.2.21](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.21)
 
 Cockdex dùng Dioxus Desktop, WebView2 trên Windows, WKWebView trên macOS, Tokio và SQLite. Windows chạy từ thư mục giải nén. Chỉ bật một bộ tự thử lại cho mỗi phiên và kiểm tra thiết lập relay trước khi chuyển hẳn. APK phát hành dùng cùng ID với bản ổn định và cần ghép nối lại. Bản debug có ID riêng. Cần relay Cockdex đang chạy để điều khiển chat. Khi mất relay, lịch sử trên máy vẫn đọc được.
 
+## Cửa sổ và thanh bên
+
+Bấm Stats Monitor trên thanh công cụ để bật hoặc tắt cửa sổ theo dõi độc lập. Nút × của cửa sổ này chỉ đóng monitor. Trong monitor, bấm nút điều chỉnh để đổi độ đục nền (mặc định 20%) và mức hòa trộn hiệu ứng làm mờ của hệ thống (mặc định 100%). Hiệu ứng phụ thuộc vào hỗ trợ của hệ điều hành và cấu hình hiển thị.
+
+Kéo cạnh trong của thanh bên để đổi chiều rộng hoặc nhấp đúp để đặt lại. Trong Cài đặt, bật **Thanh bên ở bên phải** để đổi vị trí. Khi thanh bên đã thu gọn, đưa chuột lên thanh để xem tạm.
+
+### Quy ước chuyển động
+
+Mọi thao tác mở, đóng, thu gọn, chuyển bảng hoặc đổi trạng thái đều có chuyển động cả hai chiều. Dùng chung `.disclosure` cho phần nội dung đẩy bố cục, giữ phần tử tới hết hiệu ứng đóng, khóa tương tác khi ẩn và cho phép đảo chiều ngay. Giữ vị trí dòng bấm. Tôn trọng cài đặt giảm chuyển động của hệ điều hành. Khi sửa một điều khiển, kiểm tra cả các điều khiển tương tự trên desktop và điện thoại.
+
 ## Theo dõi hoạt động
 
-Trên Android, chạm vào dải hạn mức phía trên danh sách chat để mở Tài khoản, Phiên và Thống kê. Dùng Cockdex 0.2.14 trở lên trên cả máy tính và điện thoại để xem đủ ba trang. Chọn tài khoản để xem tối đa 100 yêu cầu gần nhất. Có thể mở các cuộc trò chuyện Desktop khả dụng từ tên phiên trong danh sách yêu cầu.
+Trên Android, chạm vào dải hạn mức phía trên danh sách chat để mở Tài khoản, Phiên và Thống kê. Dùng Cockdex 0.2.14 trở lên trên cả máy tính và điện thoại để xem đủ ba trang. Bấm Xem yêu cầu rồi cuộn để đọc tiếp lịch sử. Bộ lọc kết hợp tài khoản, workspace, gói, xác thực và hạn mức. Có thể mở các cuộc trò chuyện Desktop khả dụng từ tên phiên trong danh sách yêu cầu.
 
 Mức tiêu hao là tổng điểm phần trăm hạn mức 5 giờ đã dùng trong 60 phút qua. Dấu ≥ cho biết các mẫu chỉ bao phủ một phần khoảng thời gian. Khi chưa đủ mẫu, chỉ số hiển thị dấu gạch ngang. Thống kê theo ngày và model dùng cùng khoảng thời gian và cùng dữ liệu. Nhật ký bên dưới luôn hiển thị tối đa 200 yêu cầu gần nhất.
 
@@ -24,7 +34,7 @@ Từ 0.2.2, nếu phiên bản đã cài được đánh dấu thử nghiệm tr
 
 Ứng dụng tìm bản cập nhật sau khi mở 15 giây và mỗi 6 giờ, chỉ tải ZIP khi bạn chọn. Khi GitHub báo hết hạn mức và cung cấp giờ đặt lại, ứng dụng hẹn kiểm tra lại sau mốc đó 5 giây. Trên Android, nếu ứng dụng đang chạy nền thì việc kiểm tra sẽ tiếp tục khi bạn mở lại. Trong Cài đặt, trạng thái kết nối với Codex Desktop tự cập nhật sau mỗi 10 giây. Có thể kiểm tra từ dòng lệnh bằng `Cockdex.exe --relay-status`. Khi kết nối hỏng trước lúc gửi, bộ phục hồi kiểm tra lại đúng lượt lỗi trước khi thử tiếp. Sau khi bắt đầu gửi, nếu phản hồi bị cắt hoặc mất, ứng dụng giữ biên nhận chưa rõ kết quả và không tự gửi trùng.
 
-Khi relay chưa có số liệu ngữ cảnh, Cockdex đọc bản ghi gần nhất trong 2 MiB cuối của lịch sử. Bấm phần trăm để xem số token và nguồn. Số liệu lưu có thể cũ hơn trạng thái hiện tại. Khi có bản ghi nén mới mà chưa có số liệu tiếp theo, ứng dụng hiển thị dấu gạch ngang.
+Khi relay chưa có số liệu ngữ cảnh, Cockdex đọc bản ghi gần nhất trong 2 MiB cuối của lịch sử. Bấm vòng tròn ngữ cảnh để xem số token và nguồn. Số liệu lưu có thể cũ hơn trạng thái hiện tại. Khi có bản ghi nén mới mà chưa có số liệu tiếp theo, ứng dụng hiển thị dấu gạch ngang.
 
 ## Chuyển bộ tự thử lại trên Windows
 

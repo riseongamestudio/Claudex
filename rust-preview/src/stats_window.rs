@@ -3,7 +3,7 @@ use dioxus::{desktop,prelude::*};
 use tokio::sync::watch;
 type Frame=(Stats,Res<Vec<Chat>>,&'static str);
 #[derive(Clone)]
-struct Feed{ updates:watch::Receiver<Frame>,closed:watch::Sender<bool>,smoke:bool }
+struct Feed{ updates:watch::Receiver<Frame>,closed:watch::Sender<bool>,smoke:bool,second:bool,ready:watch::Sender<bool> }
 
 fn panel(feed:Feed)->Element{
     let (first,list,mode)=feed.updates.borrow().clone();
@@ -11,6 +11,27 @@ fn panel(feed:Feed)->Element{
     let mut chats=use_signal(||list);
     let mut theme=use_signal(||mode);
     let open=use_signal(||true);
+    // Desktop applies the FIRST window's startup visibility to every new WebView.
+    // Restore the child only after its own first DOM mount, including tray starts.
+    let smoke=feed.smoke;
+    let mounted=move |_| {
+        let ctx=desktop::window();
+        #[cfg(windows)]
+        {
+            use desktop::tao::platform::windows::WindowExtWindows;
+            use windows::Win32::{Foundation::HWND,UI::WindowsAndMessaging::*};
+            let h=HWND(ctx.window.hwnd() as _);
+            unsafe {
+                let style=GetWindowLongW(h,GWL_EXSTYLE);
+                SetWindowLongW(h,GWL_EXSTYLE,(style & !(WS_EX_APPWINDOW.0 as i32)) | WS_EX_TOOLWINDOW.0 as i32);
+                let mut flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED;
+                if !smoke { flags|=SWP_SHOWWINDOW; }
+                let _=SetWindowPos(h,None,0,0,0,0,flags);
+            }
+        }
+        #[cfg(not(windows))]
+        if !smoke {ctx.window.set_visible(true);}
+    };
     let closed=feed.closed.clone();
     use_drop(move||{let _=closed.send(true);});
     use_future(move||{
@@ -24,17 +45,19 @@ fn panel(feed:Feed)->Element{
         }
     });
     use_effect(move||if !open(){desktop::window().close()});
-    use_future(move||async move{
+    use_future(move||{let ready=feed.ready.clone();async move{
         if feed.smoke {
             let js=include_str!("monitor-smoke.js");
             let js=if std::env::var_os("COCKDEX_COMPOSITOR_QA").is_some(){
-                js.replace(" panel.style.setProperty('--alpha','88%');", " for(const a of [0,50,100]){panel.style.setProperty('--alpha',a+'%');await new Promise(r=>setTimeout(r,1700))} panel.style.setProperty('--alpha','88%');")
+                js.replace(" panel.style.setProperty('--alpha','20%');", " for(const a of [0,50,100]){panel.style.setProperty('--alpha',a+'%');await new Promise(r=>setTimeout(r,1700))} panel.style.setProperty('--alpha','20%');")
             }else{js.to_string()};
+            let js=if feed.second { "document.querySelector('.restore').click();return 'pass'".to_string() }else{js};
             let result=document::eval(&js).await;
             if !matches!(result,Ok(ref v) if v=="pass"){eprintln!("Monitor: {result:?}");std::process::exit(1)}
+            let _=ready.send(true);
         }
-    });
-    rsx!{style{"{crate::CSS}"} main{"data-mode":theme(),"data-mini":"yes",monitor::Panel{expanded:open,stats,chats}}}
+    }});
+    rsx!{style{"{crate::CSS}"} main{onmounted:mounted,"data-mode":theme(),"data-mini":"yes",monitor::Panel{expanded:open,stats,chats}}}
 }
 
 pub fn use_monitor(stats:Signal<Stats>,chats:Signal<Res<Vec<Chat>>>,theme:Signal<&'static str>)->Signal<bool>{
@@ -49,7 +72,7 @@ pub fn use_monitor(stats:Signal<Stats>,chats:Signal<Res<Vec<Chat>>>,theme:Signal
         if !show{pipe.set(None);return}
         let smoke=std::env::args().any(|a|a=="--smoke");
         let window=desktop::WindowBuilder::new().with_title("Stats Monitor")
-            .with_visible(!smoke).with_focused(false).with_focusable(!smoke)
+            .with_visible(false).with_focused(false).with_focusable(!smoke)
             .with_decorations(false).with_transparent(true).with_always_on_top(true)
             .with_min_inner_size(desktop::LogicalSize::new(342.,202.))
             .with_inner_size(desktop::LogicalSize::new(342.,224.));
@@ -62,32 +85,17 @@ pub fn use_monitor(stats:Signal<Stats>,chats:Signal<Res<Vec<Chat>>>,theme:Signal
         let (tx,updates)=watch::channel((stats.peek().clone(),chats.peek().clone(),*theme.peek()));
         let (closed,mut done)=watch::channel(false);
         pipe.set(Some(tx));
-        let dom=VirtualDom::new_with_props(panel,Feed{updates,closed,smoke});
+        let second=smoke&&seq>2;
+        let (ready,mut tested)=watch::channel(false);
+        let dom=VirtualDom::new_with_props(panel,Feed{updates,closed,smoke,second,ready});
         let child=desktop::window().new_window(dom,config);
         spawn(async move{
             if let Ok(ctx)=child.try_resolve().await{
-                #[cfg(windows)]
-                {
-                    use desktop::tao::platform::windows::WindowExtWindows;
-                    // Make the monitor a tool window even when Explorer rebuilds its taskbar.
-                    #[link(name="user32")]
-                    unsafe extern "system" {
-                        fn GetWindowLongW(hwnd:isize,index:i32)->i32;
-                        fn SetWindowLongW(hwnd:isize,index:i32,value:i32)->i32;
-                        fn SetWindowPos(hwnd:isize,after:isize,x:i32,y:i32,w:i32,h:i32,flags:u32)->i32;
-                    }
-                    let hwnd=ctx.window.hwnd();
-                    unsafe {
-                        let style=GetWindowLongW(hwnd,-20);
-                        if style!=0 {
-                            SetWindowLongW(hwnd,-20,(style & !0x40000)|0x80);
-                            SetWindowPos(hwnd,0,0,0,0,0,0x37);
-                        }
-                    }
-                    let _=ctx.window.set_skip_taskbar(true);
-                }
                 drop(ctx);
+                if smoke {let _=document::eval("document.body.dataset.qaMonitor='open'").await;}
+                if smoke && !second && tested.changed().await.is_ok(){let _=document::eval("document.body.dataset.qaMonitor='tested'").await;}
                 let _=done.changed().await;
+                if smoke {let _=document::eval(if second{"document.body.dataset.qaMonitor='selfclosed'"}else{"document.body.dataset.qaMonitor='closed'"}).await;}
             }
             if *generation.peek()==seq {enabled.set(false);}
         });

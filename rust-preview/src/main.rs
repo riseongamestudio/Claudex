@@ -23,6 +23,7 @@ mod updates;
 mod ui;
 mod viewprefs;
 mod stats_window;
+mod backdrop;
 mod watchdog;
 use ui::Icon;
 mod quota_notify;
@@ -344,7 +345,7 @@ fn App() -> Element {
             tokio::time::sleep(Duration::from_millis(350)).await;
             let result=document::eval(include_str!("smoke.js")).await;
             eprintln!("Smoke: {result:?}");
-            std::process::exit(if matches!(result,Ok(ref v) if v=="pass") {
+            std::process::exit(if matches!(result,Ok(ref v) if v==if std::env::var_os("COCKDEX_QA_VIDEO").is_some(){"pass-video"}else{"pass"}) {
                 0
             } else {
                 1
@@ -377,7 +378,7 @@ fn App() -> Element {
     let health = use_signal(String::new);
     let mut accounts = use_signal(|| false);
     let mut rail = use_signal(|| viewprefs::get("rail",0)==1);
-    let mut rail_right=use_signal(||viewprefs::get("rail-right",0)==1);
+    let rail_right=use_signal(||viewprefs::get("rail-right",0)==1);
     let mut rail_width=use_signal(||viewprefs::get("rail-width",0));
     let requested_width=match rail_width(){0=>"clamp(244px,25vw,314px)".to_owned(),w=>format!("{}px",w.clamp(244,640))};
     let mut peek_rail = use_signal(|| false);
@@ -395,6 +396,7 @@ fn App() -> Element {
     let show_settings=use_presence(settings);
     let show_inspector=use_presence(inspector);
     let mut search = use_signal(|| false);
+    use_effect(move||if search(){let _=document::eval("document.querySelector('.chatPane .searchSlide input')?.focus({preventScroll:true})");});
     let mut dark = use_signal(|| ["auto","dark","light"][viewprefs::get("theme",0).min(2)]);
     let mut source=use_signal(||viewprefs::get("sidebar_source",1).min(3));
     let mut reverse=use_signal(||viewprefs::get("sidebar_reverse",0).min(1));
@@ -585,11 +587,11 @@ fn App() -> Element {
     let waiting_history=panel.is_none();
     let inline=std::env::args().any(|a|a=="--mini-html") && demo;
     let mut mini=stats_window::use_monitor(monitor_stats,chats,dark);
-    let landing_key=landing() as u8;
+
     let layout = if mobile() { "reader" } else { "library" };
     rsx! {
     style {"{CSS}"}
-    if view()==1 && !accounts(){style{{include_str!("accounts.css")}}}
+    style{{include_str!("accounts.css")}}
     main {class:layout,style:"--rail-request:{requested_width}","data-side":if rail_right(){"right"}else{"left"},"data-rail":if !rail(){"wide"}else if peek_rail(){"peek"}else{"small"},"data-mode":dark(),"data-mini":if inline{"yes"}else{"no"},
     if !preferences::sandbox(){tray::Tray{hide:prefs().tray} services::Background{prefs,chats,health}}
     if show_welcome{preferences::Welcome{prefs,opened:welcome}}
@@ -647,19 +649,21 @@ fn App() -> Element {
      let kind=if !ext{"Desktop"}else if external.as_ref().is_some_and(|r|r.iter().any(|(k,x,_)|*k==3&&x.id==c.id)){"Agent"}else{"CLI"};
      rsx!{
     button{disabled:busy(),class:if !accounts()&&c.id==id{"current"}else{""},onclick:move|_|{accounts.set(false);readonly.set(ext);selected.set(Some(c.clone()));q.set(String::new());limit.set(60);focus.set(None);mobile.set(true);search.set(false);away.set(false)}, if monitor_stats.read().pending_ids.contains(&c.id){small{class:"pendingStatus","Cần phản hồi"}}else if running{i{class:"liveDot",title:"Đang chạy",aria_label:"Đang chạy"}}else{small{class:"lastSeen",{ui::since(now,c.updated)}}} span{"{c.name}"} if view()==2||source()==0{small{class:"sideKind","{kind}"}} }
-    if view()==1{accounts::SessionCardBody{key:"side-{card.id}",revision:card.updated,chat:card}}
+    if view()==1{accounts::SessionCardBody{key:"side-{card.id}",revision:card.updated,running,pending:monitor_stats.read().pending_ids.contains(&card.id),chat:card}}
     }}
     }
     }
     }
-    if accounts(){
-        accounts::AccountsPage{key:"{landing_key}",open:accounts,stats:monitor_stats,sessions_view,initial:landing(),missing_source:missing_source(),onchat:move|target:String|{
+    for dest in [accounts::AccountView::Accounts,accounts::AccountView::Sessions,accounts::AccountView::Statistics]{
+      div{class:if accounts()&&landing()==dest{"dashboardSlot visiblePage"}else{"dashboardSlot inactivePage"},
+        accounts::AccountsPage{open:accounts,destination:landing,stats:monitor_stats,sessions_view,initial:dest,missing_source:missing_source(),onchat:move|target:String|{
             let next=chats.peek().as_ref().ok().and_then(|list|list.iter().find(|c|c.id==target)).cloned();
             let external=next.is_none();
             let next=next.or_else(||accounts::local_source(&target));
             missing_source.set(next.is_none());
             if let Some(c)=next{accounts.set(false);readonly.set(external);selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);mobile.set(true);search.set(false);away.set(false)}
         }}
+    }
     }
     section{"data-route":"{id}",class:if accounts(){"chatHidden"}else{"chatPane"},
     header{button{class:"icon back",aria_label:"Quay lại",onclick:move|_|mobile.set(false),Icon{name:"back"}} strong{"{title}"}
@@ -670,7 +674,7 @@ fn App() -> Element {
         let next=chats.peek().as_ref().ok().and_then(|list|list.iter().find(|c|c.id==target)).cloned();
         if !busy(){if let Some(c)=next{readonly.set(false);inspector.set(false);selected.set(Some(c));q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false)}}
     }}}
-    if search(){div{class:"field",Icon{name:"find"} input{onmounted:move|e|async move{let _=e.set_focus(true).await;},disabled:busy(),r#type:"search",placeholder:"Tìm trong toàn bộ hội thoại",value:q,oninput:move|e|{q.set(e.value());focus.set(None);limit.set(60)},onkeydown:move|e|if e.key()==Key::Escape{q.set(String::new());focus.set(None);search.set(false);limit.set(60)}}}}
+    div{class:"disclosure searchSlide","data-open":search(),aria_hidden:!search(),inert:if !search(){Some("inert")}else{None},div{class:"disclosureClip",div{class:"field",Icon{name:"find"} input{disabled:busy()||!search(),r#type:"search",placeholder:"Tìm trong toàn bộ hội thoại",value:q,oninput:move|e|{q.set(e.value());focus.set(None);limit.set(60)},onkeydown:move|e|if e.key()==Key::Escape{q.set(String::new());focus.set(None);search.set(false);limit.set(60)}}}}}
     if focus().is_some(){button{class:"older",onclick:move|_|focus.set(None),"← Kết quả tìm kiếm"}}
     if let Some(pct)=progress{div{class:"scan",role:"status","Đang quét lịch sử · {pct}%" progress{max:"100",value:"{pct}"}}}
     div{class:"stream",key:"{id}",aria_busy:waiting_history,onscroll:move|e|{let offset=e.scroll_top().abs();
@@ -683,6 +687,7 @@ fn App() -> Element {
     None=>rsx!{p{class:"historyWait","Đang đọc lịch sử…"}},
     Some(Err(e))=>rsx!{p{"Không đọc được hội thoại. {e}"}},
     Some(Ok((rows,more,newer)))=>rsx!{
+    if !search() && (active.contains(&id)||monitor_stats.read().pending_ids.contains(&id)){ui::ResponseStatus{pending:monitor_stats.read().pending_ids.contains(&id)}}
     if newer{div{class:"pageEdge newerEdge"}}
     if rows.is_empty()&&progress.is_none(){p{if q().is_empty(){"Chưa có tin nhắn văn bản"}else{"Không tìm thấy kết quả"}}}
     for (group,pos,m) in ui::groups(rows,!q().is_empty()).into_iter().rev().map(|g|{let m=g[0].clone();(g,m.pos,m)}){

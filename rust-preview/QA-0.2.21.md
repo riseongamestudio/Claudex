@@ -1,0 +1,7 @@
+## 0.2.21 — 2026-12-17
+
+- 64 Rust tests passed. WebView2 and macOS ARM64 WebKit exercised a disposable account database with 41 accounts, 40 workspace names, a filter open and close, session card history and jump, independent monitor, and sliders. Checked fresh 20% opacity and 100% blur, changed them to 67% and 35% and restored both defaults. Smoke runs in hidden windows. Windows also exercised embedded MP4 playback.
+- Headless Chromium measured the shared disclosure style at desktop and mobile widths. Heights in pixels at closed, opening, open, closing, closed were 0/121/164/43/0 and 0/118/143/37/0. Mid-transition reversal ended at full height on both. This is a component measurement, not a frame-rate benchmark.
+- Windows physical pointer simulation in a headless test page resized the left and right rails to 360 and 445 CSS px. A 670 px viewport preserved 410 px for chat. A clipped compositor test on the preceding 0.2.20 build measured background transmission at 0%, 50% and 100% opacity. Native blur is a system effect mixed by opacity, not a pixel radius.
+- The physical Android QA phone on 0.2.20 passed pairing to an isolated Rust host, account workspace, filters, requests, sessions, statistics, and search and return beyond 500 messages. The 0.2.21 disclosure change was tested in Chromium. Production Android upgraded in place to code 47 with original UID and first install time. No UI tests on the production phone.
+- macOS ARM64 bundle uses ad hoc signing. No notarization or measurement of the macOS background blur intensity.

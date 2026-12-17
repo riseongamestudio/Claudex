@@ -46,11 +46,11 @@
 .desktopSessionCard .sessionWhen{flex:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .pendingDot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent);animation:pulse 1.3s ease-in-out infinite}
 .sessionCards{grid-template-columns:repeat(auto-fill,minmax(min(100%,390px),1fr))!important}
-.sessionCards .desktopSessionCard{display:flex;flex-direction:column;min-height:390px;contain-intrinsic-height:390px}
+.sessionCards .desktopSessionCard{display:flex;flex-direction:column;min-height:0;contain-intrinsic-height:275px}
 .desktopSessionCard .desktopSessionHead{flex-wrap:wrap}
 .desktopSessionCard .sessionWhen{margin-left:auto;font-size:11px}
 .desktopSessionCard .sessionOpen strong{display:block;-webkit-line-clamp:unset;white-space:normal;overflow:visible}
-.sessionChat{display:flex;flex-direction:column-reverse;gap:16px;min-height:260px;height:330px;max-height:55vh;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:12px 6px 10px 2px;border-top:1px solid var(--edge);scrollbar-gutter:stable;overflow-anchor:none;text-align:start;cursor:text;-webkit-user-select:text;user-select:text}
+.sessionChat{display:flex;flex-direction:column-reverse;gap:16px;min-height:118px;height:clamp(132px,23vh,186px);max-height:36vh;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:12px 6px 10px 2px;border-top:1px solid var(--edge);scrollbar-gutter:stable;overflow-anchor:none;text-align:start;cursor:text;-webkit-user-select:text;user-select:text}
 .sessionChat>*{flex:none;min-width:0;max-width:100%}
 .sessionPageEdge{height:1px}
 .accountSession.desktopSessionCard{user-select:text;-webkit-user-select:text}
@@ -102,3 +102,16 @@
 .accountPreview{max-height:87px;grid-auto-rows:19px}
 
 .accountPageBody:has(.logViewport){display:flex;flex-direction:column;overflow:hidden;padding-bottom:8px}.logViewport{overflow-y:auto;flex:1;min-height:0;scrollbar-gutter:stable}.logViewport .accountRequest{content-visibility:auto;contain-intrinsic-height:66px}
+
+.dashboardSlot.inactivePage{display:none!important}
+.dashboardSlot.visiblePage{display:contents}
+.cardViewport{position:relative;min-width:0;width:100%}
+.cardViewport>.jump{z-index:2;bottom:5px;width:30px;height:30px;left:calc(50% - 15px)}
+.responseLine{display:flex;align-items:center;gap:9px;color:var(--sub);font-size:12px;flex-shrink:0;padding:4px 6px}
+.accountCardTop .accountWorkspace{font-size:12px;letter-spacing:0;text-transform:none;color:var(--sub);overflow-wrap:anywhere;user-select:text}
+.facetButton,.facetPanel button{display:flex;align-items:center;gap:7px;background:var(--rail);padding:9px 12px;border:1px solid var(--edge);border-radius:10px}
+.facetButton svg{width:16px;height:16px}
+.facetButton:is(:hover,[aria-expanded=true]),.facetPanel button:hover,.facetButton b{background:var(--wash);color:var(--accent)}
+.facetPanel{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));gap:10px;padding:12px;background:var(--rail);border-radius:14px;margin-bottom:12px;align-items:end}
+.facetPanel label{display:grid;gap:4px;min-width:0;font-size:12px;color:var(--sub)}
+.facetPanel select{width:100%;min-width:0;height:36px;border:1px solid var(--edge);border-radius:9px;padding:0 10px;background:var(--paper);color:var(--fg);text-overflow:ellipsis;font:inherit}

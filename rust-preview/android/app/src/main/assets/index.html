@@ -158,7 +158,7 @@ main{height:var(--viewport,100dvh)}#compose{flex-shrink:0;margin-bottom:max(8px,
  .peerRow>.plain{line-height:1.55}.peerRow:not([data-foldable]) .peerHead button[aria-expanded]{display:none}
 .accountPreview,.sessionPreview{overflow-y:auto;max-height:92px;scrollbar-width:thin;scrollbar-color:var(--muted) transparent}
 .sessionCard .sessionPreview{grid-column:1/-1;display:grid;gap:6px;max-height:125px;padding:10px;border-radius:10px;background:var(--paper);line-height:1.5;font-size:13px;white-space:normal;overflow-wrap:anywhere;text-align:start;font-weight:400}
-.sessionHistory{min-height:180px;max-height:min(55dvh,480px)!important;display:flex!important;flex-direction:column;gap:14px!important;overflow-anchor:none}.sessionHistory>*{flex:none;min-width:0}.sessionHistory .md{font-size:inherit}.sessionEdge{display:block;min-height:1px}.attachment video,.messageVideo{display:block;width:min(100%,480px);max-height:50dvh}.sessionTitle{text-align:start;font:inherit;padding:0;color:inherit;background:none}
+.sessionHistory{min-height:120px;max-height:min(28dvh,200px)!important;display:flex!important;flex-direction:column;gap:14px!important;overflow-anchor:none}.sessionHistory>*{flex:none;min-width:0}.sessionHistory .md{font-size:inherit}.sessionEdge{display:block;min-height:1px}.attachment video,.messageVideo{display:block;width:min(100%,480px);max-height:50dvh}.sessionTitle{text-align:start;font:inherit;padding:0;color:inherit;background:none}
 .sessionPreview b{color:var(--muted);margin-right:6px;font-size:12px}
 #contextMeter:before{content:"";display:block;width:18px;height:18px;border-radius:50%;background:conic-gradient(var(--accent) var(--usage),var(--edge) 0);mask:radial-gradient(circle,transparent 46%,#000 51%)}
 #contextMeter[data-usage="—"]:before{background:none;mask:none;border:2px dashed currentColor}
@@ -188,6 +188,31 @@ main{height:var(--viewport,100dvh)}#compose{flex-shrink:0;margin-bottom:max(8px,
 .accountQuota .quotaSplit .quotaLimited{background:repeating-linear-gradient(135deg,#b47836 0 3px,#dbad70 3px 6px)}
 .accountQuota .quotaSplit[data-unknown=true]{opacity:.4}
 
+.dashFacets:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px;padding:8px}.dashFacets label{display:grid;min-width:0;font-size:12px}.dashFacets select{min-width:0;max-width:100%}.accountRow .accountName{flex-direction:column;align-items:flex-start;gap:2px}.accountName small{overflow-wrap:anywhere}.sessionViewport{position:relative;grid-column:1/-1;min-width:0}.sessionViewport .cardJump{position:absolute;bottom:8px;left:calc(50% - 17px);border-radius:50%;width:34px;height:34px}
+
+.disclosure{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;flex:none;min-height:0;transition:grid-template-rows .22s cubic-bezier(.2,.75,.3,1),opacity .16s ease,visibility 0s linear .22s}
+.disclosure[data-open=true]{grid-template-rows:1fr;visibility:visible;opacity:1;transition-delay:0s}
+.disclosureClip{min-height:0;overflow:hidden;display:flow-root}
+.disclosure[aria-hidden=true]{pointer-events:none}
+
+@media(prefers-reduced-motion:reduce){.disclosure{transition:none}}
+.toggleFacets{transition:color .16s,background-color .16s,border-color .16s}
+.toggleFacets[aria-expanded=true]{color:var(--accent);background:var(--wash)}
+@media(prefers-reduced-motion:no-preference){
+ #sheet.dash .dashTools,#sheet.dash .dashPageBody{animation:dashboardEnter .17s ease-out}
+ @keyframes dashboardEnter{from{opacity:.45;transform:translateY(4px)}}
+ #sheet button,header button,.bar button{transition:background-color .16s,color .16s,border-color .16s,transform .16s}
+ @supports (transition-behavior:allow-discrete){
+  :is(#query,#panel,#hints,#jump,#compose,#connection,#notice){transition:display .18s allow-discrete,opacity .15s ease,transform .18s ease,max-height .18s ease,margin-block .18s ease,padding-block .18s ease}
+  #query{max-height:72px}
+  :is(#query,#panel,#hints,#jump,#compose,#connection,#notice)[hidden]{opacity:0;pointer-events:none;transform:translateY(5px)}
+  :is(#query,#panel,#hints)[hidden]{max-height:0;min-height:0;overflow:hidden;margin-block:0;padding-block:0}
+  @starting-style{
+   :is(#query,#panel,#hints,#jump,#compose,#connection,#notice):not([hidden]){opacity:0;transform:translateY(5px)}
+   :is(#query,#panel,#hints):not([hidden]){max-height:0;min-height:0;margin-block:0;padding-block:0}
+  }
+ }
+}
 </style>
 <main><div id="shade" hidden></div><div id="viewer" hidden></div>
 <div id="setup"><h1>Cockdex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48192" autocapitalize="off" spellcheck="false"></label>
@@ -971,9 +996,9 @@ function questionCards(body,r,thread,gen){
 const dashboardPrefs=(()=>{try{const p=JSON.parse(localStorage.getItem('cockdex.dashboard.v1')||'{}');return p&&typeof p==='object'?p:{}}catch(_){return {}}})();
 const prefIndex=(key,count,fallback=0)=>Number.isInteger(dashboardPrefs[key])&&dashboardPrefs[key]>=0&&dashboardPrefs[key]<count?dashboardPrefs[key]:fallback;
 let accountView=null,accountOrder=prefIndex('accountOrder',6),accountReverse=dashboardPrefs.accountReverse===true;
-let sessionKind=prefIndex('sessionKind',4),sessionSort=prefIndex('sessionSort',2),sessionView=prefIndex('sessionView',3),onlyRunning=dashboardPrefs.onlyRunning===true;
+let sessionKind=prefIndex('sessionKind',4),sessionSort=prefIndex('sessionSort',2),sessionView=prefIndex('sessionView',3);
 let dashPage=['accounts','sessions','statistics'].includes(dashboardPrefs.page)?dashboardPrefs.page:'accounts';
-function saveDashboardPrefs(){try{localStorage.setItem('cockdex.dashboard.v1',JSON.stringify({accountOrder,accountReverse,dashLayout,dashFilter,dashDays,sessionKind,sessionSort,sessionView,onlyRunning,page:dashPage}))}catch(_){}}
+function saveDashboardPrefs(){try{localStorage.setItem('cockdex.dashboard.v1',JSON.stringify({accountOrder,accountReverse,dashLayout,dashFilter,dashDays,sessionKind,sessionSort,sessionView,facets:dashFacets,page:dashPage}))}catch(_){}}
 
 function stopAccounts(){accountView?.dispose?.();
  sheet.onscroll=null;
@@ -981,6 +1006,8 @@ function stopAccounts(){accountView?.dispose?.();
  if(accountView)clearTimeout(accountView.timer);
  accountView=null
 }
+const dashFacets=Array.from({length:5},(_,i)=>Number(dashboardPrefs.facets?.[i])||0);
+function facetKey(value){let h=2166136261;for(const c of String(value||''))h=Math.imul(h^c.codePointAt(0),16777619);return h>>>0||1}
 let dashLayout=prefIndex('dashLayout',3),dashFilter=prefIndex('dashFilter',4),dashQuery='',dashDays=[1,7,30].includes(dashboardPrefs.dashDays)?dashboardPrefs.dashDays:7;
 const dashboardCache=new Map(),dashboardLoads=new Map();
 const dashKey=(page,days)=>page==='statistics'?page+days:page;
@@ -1020,7 +1047,7 @@ function accountSheet(id,name,restore=0,page=dashPage){
   b.onclick=()=>{if(page!==key)accountSheet(null,null,0,key)};tabs.append(b)
  }
  nav.append(id?title:tabs,sheetIcon('Đóng','M6 6l12 12M18 6L6 18',closeSheet));
- const status=el('small','Đang tải…'),body=el('div');
+ const status=el('small','Đang tải…'),body=el('div','','dashPageBody');
  const tools=el('div','','dashTools'),search=el('input');
  search.type='search';search.placeholder=id?'Tìm yêu cầu…':listing?'Tìm tài khoản…':page==='sessions'?'Tìm phiên…':'Tìm model hoặc yêu cầu…';
  search.setAttribute('aria-label',search.placeholder);search.value=listing?dashQuery:'';
@@ -1034,10 +1061,26 @@ function accountSheet(id,name,restore=0,page=dashPage){
  let kind=sessionKind;
  if(listing){
   menu('Bố cục',['Thẻ','Danh sách','Bảng'],dashLayout,i=>{dashLayout=i;render(true)});
-  menu('Trạng thái',['Tất cả','Còn quỹ','Cần chú ý','Lỗi xác thực'],dashFilter,i=>{dashFilter=i;render(true)})
+  const toggle=el('button','Bộ lọc','toggleFacets');tools.append(toggle);
+  const panel=el('div','','dashFacets'),slide=el('div','','disclosure'),clip=el('div','','disclosureClip');
+  clip.append(panel);slide.append(clip);tools.after(slide);
+  const expand=open=>{slide.dataset.open=String(open);slide.inert=!open;slide.setAttribute('aria-hidden',String(!open));toggle.setAttribute('aria-expanded',String(open))};
+  expand(false);toggle.onclick=()=>expand(slide.dataset.open!=='true');
+  view.facets=items=>{
+   toggle.textContent='Bộ lọc'+(dashFacets.some(Boolean)?' · '+dashFacets.filter(Boolean).length:'');
+   if(panel.contains(document.activeElement))return;
+   panel.replaceChildren();
+   ['Tài khoản','Workspace','Gói','Xác thực','Hạn mức'].forEach((label,i)=>{
+    const sel=el('select'),wrap=el('label',label);sel.setAttribute('aria-label',label);
+    const kv=i<3?Array.from(new Map(items.map(a=>[facetKey([a.id,a.workspace,a.plan][i]),[a.name+' · '+(a.workspace||'Chưa rõ'),a.workspace,a.plan][i]||'Chưa rõ']))):
+     (i===3?['Đã đăng nhập','Lỗi xác thực','Chưa rõ']:['Còn cả 5h và tuần','Hết 5h','Hết tuần','Chưa rõ hạn mức','Dữ liệu cũ','Bị giới hạn bởi tuần']).map((t,n)=>[n+1,t]);
+    for(const [v,t]of [[0,'Tất cả'],...kv])sel.append(new Option(t,String(v),false,dashFacets[i]===v));
+    sel.onchange=()=>{dashFacets[i]=Number(sel.value);saveDashboardPrefs();render(true)};wrap.append(sel);panel.append(wrap)
+   });
+   const clear=el('button','Xóa bộ lọc');clear.onclick=()=>{dashFacets.fill(0);saveDashboardPrefs();clear.blur();render(true)};panel.append(clear)
+  }
  }else if(page==='sessions'){
   menu('Bố cục phiên',['Thẻ lớn','Danh sách','Bảng'],sessionView,i=>{sessionView=i;render(true)});
-  menu('Hoạt động',['Mọi trạng thái','Đang chạy'],Number(onlyRunning),i=>{onlyRunning=!!i;render(true)});
   menu('Loại phiên',['Tất cả','Desktop','CLI','Agent'],sessionKind,i=>{sessionKind=kind=i;render(true)});
   menu('Sắp xếp phiên',['Gần đây','Tên phiên'],sessionSort,i=>{sessionSort=i;render(true)})
  }
@@ -1090,18 +1133,20 @@ function accountSheet(id,name,restore=0,page=dashPage){
    if(item.more)requestAnimationFrame(()=>{if(item.node.scrollHeight<=item.node.clientHeight+60)queueSession(item)});
   }finally{item.busy=false;sessionReads--;if(item.refresh)queueSession(item);pumpSessions()}
  }
- function sessionBody(id,revision){
+ function sessionBody(id,revision,running){
   let item=sessionBodies.get(id);
   if(!item){
    const node=el('div','','sessionPreview sessionHistory'),hint=el('small','Đang tải hội thoại…','sessionEdge');
    item={id,node,hint,revision,first:null,last:null,refresh:false,more:true,busy:false,queued:false,visible:false};node.append(hint);
    node.setAttribute('aria-label','Hội thoại của phiên');node.tabIndex=0;
-   node.onclick=e=>e.stopPropagation();node.onscroll=()=>{if(node.scrollTop<180)queueSession(item)};
+   item.wrap=el('div','','sessionViewport');item.jump=el('button','↓','cardJump');item.jump.hidden=true;item.jump.setAttribute('aria-label','Xuống cuối chat');item.jump.onclick=()=>node.scrollTo({top:node.scrollHeight,behavior:'smooth'});
+   item.note=el('small','Đang phản hồi…');item.wrap.append(node,item.jump,item.note);
+   node.onclick=e=>e.stopPropagation();node.onscroll=()=>{item.jump.hidden=node.scrollHeight-node.scrollTop-node.clientHeight<65;if(node.scrollTop<180)queueSession(item)};
    item.edgeObserver=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting))queueSession(item)},{root:node,rootMargin:'120px'});
    item.edgeObserver.observe(hint);sessionBodies.set(id,item);sessionNodes.set(node,item);sessionObserver.observe(node)
   }
   if(item.revision!==revision){item.revision=revision;item.refresh=true;if(item.visible)queueSession(item)}
-  return item.node
+  item.note.hidden=!running;return item.wrap
  }
  const pages=new Map();
  function paged(key,head,limit,node){
@@ -1154,7 +1199,7 @@ function accountSheet(id,name,restore=0,page=dashPage){
   for(const warning of snapshot.warnings||[])body.append(el('p',warning));
   if(id)logs();
   else if(page==='sessions'){
-   const sessions=snapshot.sessions.filter(s=>(!onlyRunning||s.running)&&(!kind||s.kind===['','Desktop','CLI','Agent'][kind])&&matches(s.name+' '+s.id));
+   const sessions=snapshot.sessions.filter(s=>(!kind||s.kind===['','Desktop','CLI','Agent'][kind])&&matches(s.name+' '+s.id));
    if(sessionSort)sessions.sort((a,b)=>a.name.localeCompare(b.name,'vi'));
    body.append(el('p',sessions.length+' phiên · tối đa 1.000 phiên gần nhất'));
    for(const s of sessions){
@@ -1171,7 +1216,7 @@ function accountSheet(id,name,restore=0,page=dashPage){
     if(s.running){const dot=el('i','','sessionLive');dot.setAttribute('aria-label','Đang chạy');when.prepend(dot)}
     row.prepend(label);
     if(sessionView===0){
-     row.append(sessionBody(s.id,s.updated))
+     row.append(sessionBody(s.id,s.updated,s.running))
     }
     if(sessionView!==1&&s.model)row.append(el('small',s.model))
    }
@@ -1188,12 +1233,17 @@ function accountSheet(id,name,restore=0,page=dashPage){
    body.append(el('h2','200 yêu cầu gần nhất'));logs()
   }else{
    body.className=['cards','compactList','matrix'][dashLayout];
-   const filtered=snapshot.accounts.filter(a=>matches(a.name+' '+a.plan)&&[true,a.auth===false&&a.quota.every(n=>n>0),a.auth!==false||a.last===false||a.quota.some(n=>n===0),a.auth===true][dashFilter]);
+   view.facets(snapshot.accounts);
+   const filtered=snapshot.accounts.filter(a=>{
+    const [h,w]=a.quota,stale=a.reset.some(t=>t&&t<=now()),auth=a.auth_until&&a.auth_until<=now()?null:a.auth;
+    return matches([a.name,a.plan,a.workspace].join(' '))&&[a.id,a.workspace,a.plan].every((v,i)=>!dashFacets[i]||dashFacets[i]===facetKey(v))&&
+     [true,auth===false,auth===true,auth==null][dashFacets[3]]&&[true,!stale&&h>0&&w>0,!stale&&h===0,!stale&&w===0,!stale&&(h==null||w==null),stale,!stale&&w!=null&&h>7*w][dashFacets[4]]
+   });
    const i=accountOrder,rank=a=>[0,...a.quota,...a.reset,a.speed][i],sign=(i===3||i===4?1:-1)*(accountReverse?-1:1);
    body.append(el('p',filtered.length+' / '+snapshot.accounts.length+' tài khoản'));
    for(const a of filtered.sort((a,b)=>rank(a)==null?Number(rank(b)!=null):rank(b)==null?-1:sign*(rank(a)-rank(b)))){
     const n=el('div','','accountRow'),head=el('span','','accountName'),state=el('small');
-    n.dataset.row=a.id;head.append(el('b',a.name));n.append(head);
+    n.dataset.row=a.id;head.append(el('b',a.name),el('small',[a.workspace||'Chưa rõ workspace',a.plan].filter(Boolean).join(' · ')));n.append(head);
     const quota=['5 giờ','Tuần'].map((label,index)=>{
      const cell=el('span','','accountQuota'),value=el('b'),clock=el('small','','quotaClock');
      cell.append(el('small',label),value,clock);

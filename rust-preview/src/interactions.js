@@ -115,7 +115,7 @@ window.cockdexImageViewer = function(v) {
  // Only animate navigation. Streaming edits and quota refreshes keep their scroll position.
  let currentPane, currentRoute;
  const onRoute=()=>{
-  const pane=document.querySelector('main > section[data-route]:not(.chatHidden)');
+  const pane=document.querySelector('main > section[data-route]:not(.chatHidden),main > .visiblePage > section[data-route]');
   const route=pane?.dataset.route;
   if(!pane || (pane===currentPane && route===currentRoute))return;
   currentPane=pane;currentRoute=route;
@@ -126,6 +126,7 @@ window.cockdexImageViewer = function(v) {
  const root=document.querySelector('main');
  if(root){
   new MutationObserver(onRoute).observe(root,{childList:true});
+  for (const slot of root.querySelectorAll('.dashboardSlot')) new MutationObserver(onRoute).observe(slot,{attributes:true,attributeFilter:['class']});
   new MutationObserver(onRoute).observe(root,{subtree:true,attributes:true,attributeFilter:['data-route']});
   onRoute();
  }

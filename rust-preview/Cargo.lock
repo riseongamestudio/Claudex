@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "cockdex-preview"
-version = "0.2.19"
+version = "0.2.21"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -625,6 +625,7 @@ dependencies = [
  "keyring",
  "memchr",
  "notify",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "peerlink",
@@ -640,6 +641,8 @@ dependencies = [
  "unicode-normalization",
  "url",
  "uuid",
+ "windows 0.61.3",
+ "windows-numerics 0.2.0",
  "wry",
 ]
 

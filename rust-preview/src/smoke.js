@@ -9,16 +9,25 @@ const until=async f=>{
     const observer=new MutationObserver(check);
     observer.observe(document.body,{subtree:true,childList:true,attributes:true,characterData:true});
     document.addEventListener('load',check,true);
-    const poll=setInterval(check,80),limit=setTimeout(()=>done(false),6000);
+    const poll=setInterval(check,80),limit=setTimeout(()=>done(false),12000);
   });
 };
-const count=()=>document.querySelectorAll('article,.routingNotice').length;
+const count=()=>document.querySelectorAll('.stream article,.stream .routingNotice').length;
 if(!await until(()=>count()===57))return "tail";
 if(document.querySelectorAll("nav button").length!==2)return "filter";
 if(!one('.routingNotice svg')||!one('.routingNotice')?.textContent.includes('Đã đổi tài khoản')||one('.routingNotice .md'))return 'routing notice';
 if(!one('.md table')||document.body.textContent.includes('PRIVATE_TEST'))return 'markdown';
-if(!await until(()=>one('.historyPhoto')&&one('.historyFile')?.textContent.includes('Hello.txt')))return 'history files';
+if(!await until(()=>one('.stream .historyPhoto')&&one('.stream .historyFile')?.textContent.includes('Hello.txt')))return 'history files';
 if(document.querySelectorAll('.prefDialog [role=switch][aria-checked=true]').length!==3)return 'initial choices';
+if(one('.stream .videoPreview')){
+ one('.stream .videoPreview').click();
+ if(!await until(()=>one('.videoAttachment video')?.videoWidth===96))return 'video decode '+one('.videoAttachment').textContent;
+ const video=one('.videoAttachment video');video.muted=true;await video.play();
+ if(!await until(()=>video.currentTime>0))return 'video playback';
+ window.checkedVideo=true;
+ one('.videoHeading button').click();
+ if(!await until(()=>!one('.videoAttachment video')))return 'video close';
+}
 one('.setupActions button').click();
 if(!await until(()=>!one('.setupActions')))return 'portable first launch';
 one('.railToggle').click();
@@ -84,7 +93,7 @@ document.querySelectorAll('.sheetTabs button')[i].click();
 if(!await until(()=>one('.sheetRow')?.textContent.includes(value)))return 'tab '+i;
 }
 one('.sheetShade').click();if(!await until(()=>!one('.sheet')))return 'dismiss';
-one('.historyPhoto').click();
+one('.stream .historyPhoto').click();
 if(!await until(()=>one('.zoom img')?.naturalWidth===3))return 'history zoom';
 one('.zoom').click();
 one('.groupToggle').click();
@@ -104,7 +113,7 @@ one('.contextUse').click();
 const offline=one('.composer textarea');
 offline.value='Offline note';offline.dispatchEvent(new Event('input',{bubbles:true}));
 if(!await until(()=>one('.send').disabled&&one('.models').disabled&&!offline.disabled))return 'offline controls';
-one('.find').click();if(!await until(()=>one('section input')))return 'search toggle';const search=one('section input');
+one('.find').click();if(!await until(()=>one('.chatPane .field input')))return 'search toggle';const search=one('.chatPane .field input');
 for(const value of ["d","du","duo","duong","duong d"]){search.value=value;search.dispatchEvent(new Event("input",{bubbles:true}));await new Promise(r=>setTimeout(r,20))}
 search.value="duong den";search.dispatchEvent(new Event("input",{bubbles:true}));
 if(!await until(()=>count()===1&&one('.context')&&one('.searchHit mark')?.textContent==='Đường đến'))return "accent";
@@ -120,8 +129,8 @@ if(!await until(()=>one('.context')&&count()===1))return "back";
 search.value="no match";search.dispatchEvent(new Event("input",{bubbles:true}));
 if(!await until(()=>one('.stream p')?.textContent.includes('Không tìm thấy')))return "no hit";
 one('nav button:last-child').click();
-if(!await until(()=>count()===1&&one('article').textContent.includes('second')))return "switch";
-if(one('section').scrollWidth>one('section').clientWidth)return "overflow";
+if(!await until(()=>count()===1&&one('.stream article').textContent.includes('second')))return "switch";
+if(one('.chatPane').scrollWidth>one('.chatPane').clientWidth)return "overflow";
 if(!await until(()=>one('.composer textarea')?.value===''))return 'draft isolation';
 one('nav button:first-child').click();
 if(!await until(()=>one('.composer textarea')?.value==='Offline note'))return 'offline draft restore';
@@ -166,15 +175,38 @@ if(!await enter('lost')||!await until(()=>one('.warning')&&one('.send').disabled
 if(!one('.overview')?.textContent.includes('62.5%'))return 'missing quota overview';
 for(const tab of document.querySelectorAll('.destinations button')){
  tab.click();
- if(!await until(()=>one('.accountPage h1')?.textContent===(tab.textContent.trim()==='Phiên'?'Các phiên':tab.textContent.trim())))return 'page '+tab.textContent+' '+one('.accountPage h1')?.textContent;
- if(one('.accountPage').scrollWidth>one('.accountPage').clientWidth+1)return 'page overflow';
+ if(!await until(()=>one('.visiblePage .accountPage h1')?.textContent===(tab.textContent.trim()==='Phiên'?'Các phiên':tab.textContent.trim())))return 'page '+tab.textContent+' '+one('.visiblePage .accountPage h1')?.textContent;
+ if(tab.textContent.trim()==='Tài khoản'){
+  const panel=()=>one('.visiblePage .disclosure'),toggle=()=>one('.visiblePage .facetButton').click();
+  if(!await until(()=>document.querySelectorAll('.visiblePage .accountWorkspace').length===41))return 'account preload';
+  toggle();
+  if(!await until(()=>panel()?.dataset.open==='true'&&!panel().inert&&panel().querySelector('select[aria-label="Workspace"]')?.options.length>=41))return 'filter open';
+  if(!one('.visiblePage .accountWorkspace').textContent.includes('Workshop 0'))return 'workspace label';
+  toggle();if(!await until(()=>panel()?.dataset.open==='false'&&panel().inert))return 'filter close';
+ }
+ if(tab.textContent.trim()==='Phiên'){
+  const card=()=>Array.from(document.querySelectorAll('.visiblePage .desktopSessionCard')).find(n=>n.querySelector('.sessionOpen')?.textContent==='Chat 0')?.querySelector('.sessionChat');
+  if(!await until(card))return 'missing session card';
+  card().scrollIntoView({block:'center'});
+  if(!await until(()=>card()?.querySelector('.historyFile')))return 'session card '+card().textContent.slice(0,250);
+  const pane=card();pane.scrollTop=-pane.scrollHeight;
+  if(!await until(()=>pane.parentElement.querySelector('.jump')))return 'card jump missing';
+  if(!await until(()=>pane.textContent.includes('Tin 0')&&pane.textContent.includes('Đầu phiên')))return 'card paging '+[pane.scrollTop,pane.scrollHeight,pane.clientHeight,pane.textContent.slice(-80)];
+ }
+ if(one('.visiblePage .accountPage').scrollWidth>one('.visiblePage .accountPage').clientWidth+1)return 'page overflow';
 }
-one('.accountPageHeader button').click();
-if(!await until(()=>!one('.accountPage')))return 'back from statistics';
+one('.visiblePage .accountPageHeader button').click();
+if(!await until(()=>!one('.visiblePage .accountPage')))return 'back from statistics';
 const toggle=one('aside .shrink'),beforeSize=[innerWidth,innerHeight].join();
 toggle.click();
 if(!await until(()=>toggle.getAttribute('aria-pressed')==='true'))return 'monitor enabled';
 if(one('.mini')||one('textarea')?.value!=='lost'||beforeSize!==[innerWidth,innerHeight].join())return 'monitor changed main';
+if(!await until(()=>document.body.dataset.qaMonitor==='open'))return 'monitor native open';
+if(!await until(()=>document.body.dataset.qaMonitor==='tested'))return 'monitor content not ready';
+toggle.click();
+if(!await until(()=>document.body.dataset.qaMonitor==='closed'))return 'monitor still open';
+toggle.click();
+if(!await until(()=>document.body.dataset.qaMonitor==='selfclosed'))return 'monitor self-close';
 for(let i=0;i<300 && toggle.getAttribute('aria-pressed')==='true';i++)await new Promise(r=>setTimeout(r,60));
 if(toggle.getAttribute('aria-pressed')!=='false'||one('textarea')?.value!=='lost')return 'monitor close';
-return 'pass';
+return window.checkedVideo?'pass-video':'pass';

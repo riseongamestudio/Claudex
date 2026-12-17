@@ -1,7 +1,7 @@
 [package]
 license = "MIT"
 name = "cockdex-preview"
-version = "0.2.19"
+version = "0.2.21"
 edition = "2024"
 [dependencies]
 sha2="0.10"
@@ -32,9 +32,12 @@ incremental = false
 
 [target."cfg(windows)".dependencies]
 clipboard-win = "5"
+windows = { version="0.61.3", features=["System","UI_Composition_Desktop","Win32_System_WinRT_Composition","Win32_Graphics_Dwm","Win32_UI_WindowsAndMessaging"] }
+windows-numerics = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = {version="0.3.2", default-features=false,features=["std","NSPasteboard","NSPasteboardItem"]}
+objc2 = "0.6.5"
+objc2-app-kit = {version="0.3.2", default-features=false,features=["std","NSPasteboard","NSPasteboardItem","NSWindow","NSView","NSGraphics","NSVisualEffectView","NSResponder"]}
 objc2-foundation = {version="0.3.2",default-features=false,features=["std","NSArray","NSData","NSString","NSEnumerator"]}
 url="2"
 wry={version="0.53.5",default-features=false,features=["transparent"]}

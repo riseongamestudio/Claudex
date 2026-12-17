@@ -16,15 +16,22 @@ if(!await until(()=>one('.minirows strong')?.textContent==='Chat 0' && document.
 if(one('.mini .incomplete')||one('.minirows>div>span:first-child'))return 'PiP status layout';
 {
  const panel=one('.mini'),box=one('.minirows');
- if(box.offsetWidth<panel.clientWidth-1||box.offsetTop+box.offsetHeight<panel.clientHeight-1)return 'inset PiP list';
+ if(box.offsetWidth<panel.clientWidth-1||box.getBoundingClientRect().bottom<panel.getBoundingClientRect().bottom-1)return 'inset PiP list';
  panel.style.setProperty('--alpha','0%');
  for(let n=panel;n;n=n.parentElement)if(!['transparent','rgba(0, 0, 0, 0)'].includes(getComputedStyle(n).backgroundColor)&&!getComputedStyle(n).backgroundColor.endsWith(', 0)')&&!getComputedStyle(n).backgroundColor.endsWith(' / 0)'))return 'opaque '+n.tagName+' '+getComputedStyle(n).backgroundColor;
- panel.style.setProperty('--alpha','88%');
+ panel.style.setProperty('--alpha','20%');
 }
 one('.pipSettings').click();
-if(!await until(()=>one('#opacity')?.value==='88'))return 'default alpha';
+if(!await until(()=>one('#opacity')?.value==='20'&&one('#blur')?.value==='100'&&!one('.opacityPanel').inert&&one('.opacityPanel').getAttribute('aria-hidden')==='false'))return 'default alpha';
+if(!one('#blur')||one('.opacityPanel').scrollHeight>one('.opacityPanel').clientHeight+1)return 'blur layout';
 const range=one('#opacity');range.value='67';
 for(const type of ['input','change'])range.dispatchEvent(new Event(type,{bubbles:true}));
 if(!await until(()=>one('.mini').style.getPropertyValue('--alpha').trim()==='67%'))return 'change alpha';
-one('.restore').click();
+const blur=one('#blur');
+blur.value='35';blur.dispatchEvent(new Event('input',{bubbles:true}));
+if(!await until(()=>one('label[for=blur] b')?.textContent==='35%'))return 'blur slider';
+if(navigator.userAgent.includes('Windows')&&one('.opacityPanel small'))return 'native backdrop unavailable';
+
+one('.opacityPanel button').click();
+if(!await until(()=>one('#blur').value==='100'&&one('#opacity').value==='20'&&one('.mini').style.getPropertyValue('--alpha').trim()==='20%'))return 'restore defaults';
 return "pass";

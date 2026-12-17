@@ -218,3 +218,8 @@ pub fn since(now:i64, at:i64)->String{
     let t=now.saturating_sub(at);
     if at<=0 {String::new()} else if t<60 {"Vừa xong".into()} else if t<3600 {format!("{} phút trước",t/60)} else if t<86400 {format!("{} giờ trước",t/3600)} else {format!("{} ngày trước",t/86400)}
 }
+
+#[component]
+pub fn ResponseStatus(pending:bool)->Element{
+    rsx!{div{class:"responseLine",role:"status",if pending{span{class:"pendingDot"} "Cần phản hồi"}else{i{class:"liveDot"}"Đang phản hồi…"}}}
+}

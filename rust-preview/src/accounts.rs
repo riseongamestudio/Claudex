@@ -10,6 +10,7 @@ struct Account {
     id: String,
     name: String,
     plan: String,
+    workspace: String,
     preview: Vec<Log>,
     quota: [Option<f64>; 2],
     reset: [Option<i64>; 2],
@@ -100,7 +101,8 @@ fn read_accounts(
                 preview: Vec::new(),
                 id,
                 name: r.get(1).unwrap_or_else(|_| "Tài khoản".into()),
-                plan: r.get(2).unwrap_or_default(),
+                workspace:a["workspace"].as_str().unwrap_or("").trim().chars().take(250).collect(),
+                plan: a["plan"].as_str().filter(|v|!v.trim().is_empty()).map(str::to_owned).unwrap_or_else(||r.get(2).unwrap_or_default()),
                 quota,
                 reset,
                 auth,
@@ -569,6 +571,7 @@ pub fn use_dashboard(){
     });
     use_resource(move||{
         let span=days();
+        crate::viewprefs::set("statistics-days",span as usize);
         async move{loop{
             let next=tokio::task::spawn_blocking(move||overview(span,AccountView::Statistics,false)).await.unwrap_or_else(|_|Err("Không đọc được thống kê".into()));
             if next.is_ok()||!statistics.peek().as_ref().is_some_and(Result::is_ok){statistics.set(Some(next))}
@@ -580,30 +583,34 @@ pub fn use_dashboard(){
 #[component]
 pub fn AccountsPage(
     mut open: Signal<bool>,
+    mut destination: Signal<AccountView>,
     missing_source:bool,
     stats: Signal<monitor::Stats>,
     mut sessions_view: Signal<usize>,
     #[props(default)] initial: AccountView,
     #[props(default)] onchat: EventHandler<String>,
 ) -> Element {
-    let mut page = use_signal(move || initial);
+    let page = use_signal(move || initial);
     let mut selected = use_signal(|| None::<(String, String)>);
     let mut filter = use_signal(String::new);
     let mut status = use_signal(move || crate::viewprefs::get(if initial==AccountView::Sessions{"sessions-status"}else{"accounts-status"},0));
     let mut layout = use_signal(|| crate::viewprefs::get("accounts-layout",0).min(2));
-    let mut running_only = use_signal(|| crate::viewprefs::get("sessions-running",0)==1);
+    let mut filters=use_signal(||false);
+    let mut facets=use_signal(||std::array::from_fn::<_,5,_>(|i|crate::viewprefs::get(&format!("filter-{i}"),0)));
+    let mut shown=use_signal(||18usize);
     let mut sort = use_signal(move || crate::viewprefs::get(if initial==AccountView::Sessions{"sessions-sort"}else{"accounts-sort"},0));
     let mut reverse = use_signal(move || crate::viewprefs::get(if initial==AccountView::Sessions{"sessions-reverse"}else{"accounts-reverse"},0)==1);
     let Dashboard{accounts,sessions,statistics,mut days}=use_context::<Dashboard>();
     use_effect(move || {
+        if initial==AccountView::Statistics{return}
         let prefix=if page()==AccountView::Sessions{"sessions"}else{"accounts"};
         crate::viewprefs::set(&format!("{prefix}-status"),status());
         crate::viewprefs::set(&format!("{prefix}-sort"),sort());
         crate::viewprefs::set(&format!("{prefix}-reverse"),reverse() as usize);
         crate::viewprefs::set("accounts-layout",layout());
-        crate::viewprefs::set("sessions-running",running_only() as usize);
+        if initial==AccountView::Accounts{for(i,v)in facets().into_iter().enumerate(){crate::viewprefs::set(&format!("filter-{i}"),v)}}
         crate::viewprefs::set("sessions_view",sessions_view());
-        crate::viewprefs::set("statistics-days",days() as usize);
+
     });
     let mut now = use_signal(|| chrono::Utc::now().timestamp());
     let mut revision = use_signal(|| 0u64);
@@ -613,6 +620,7 @@ pub fn AccountsPage(
         let mut next_overview = chrono::Utc::now().timestamp() + 30;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
+            if initial!=AccountView::Accounts || !*open.peek() || *destination.peek()!=initial {continue;}
             now.set(chrono::Utc::now().timestamp());
             if crate::preferences::sandbox() {
                 continue;
@@ -666,7 +674,7 @@ pub fn AccountsPage(
         .map(|v| v.1)
         .unwrap_or_else(|| page().title().into());
     rsx! {
-        style { {include_str!("accounts.css")} }
+
         section { class:"accountPage", "data-route":format!("{}-{}",page().title(),selected().is_some()), aria_label:page().title(),
             header { class:"accountPageHeader",
                 button { class:"icon", aria_label:if selected().is_some(){"Quay lại tài khoản"}else{"Quay lại phiên"}, onclick:move|_|{if selected().is_some(){selected.set(None)}else{open.set(false)}}, Icon{name:"back"} }
@@ -675,16 +683,18 @@ pub fn AccountsPage(
             }
             div { class:"accountTabs", role:"tablist", aria_label:"Quản lý Cockdex",
                 for tab in [AccountView::Accounts,AccountView::Sessions,AccountView::Statistics] {
-                    button { role:"tab", aria_selected:page()==tab, class:if page()==tab{"current"}else{""}, onclick:move|_|{page.set(tab);selected.set(None);filter.set(String::new());let prefix=if tab==AccountView::Sessions{"sessions"}else{"accounts"};status.set(crate::viewprefs::get(&format!("{prefix}-status"),0));sort.set(crate::viewprefs::get(&format!("{prefix}-sort"),0));reverse.set(crate::viewprefs::get(&format!("{prefix}-reverse"),0)==1)}, "{tab.title()}" }
+                    button { role:"tab", aria_selected:page()==tab, class:if page()==tab{"current"}else{""}, onclick:move|_|{destination.set(tab);selected.set(None)}, "{tab.title()}" }
                 }
             }
-            div { class:"accountPageBody",
+            div { class:"accountPageBody",onscroll:move|e|{
+                if initial==AccountView::Sessions && e.scroll_height() as f64-e.scroll_top()- (e.client_height() as f64)<850. && *shown.peek()<1000 {shown+=24;}
+            },
                 if missing_source {p{class:"accountNotice","Không tìm thấy lịch sử của phiên này trên máy."}}
                 div { class:"accountToolbar",
                     label { class:"accountSearch", Icon{name:"find"} input { aria_label:"Lọc nội dung", placeholder:match page(){AccountView::Accounts=>"Tìm tài khoản hoặc yêu cầu…",AccountView::Sessions=>"Tìm phiên, agent hoặc CLI…",AccountView::Statistics=>"Tìm model hoặc yêu cầu…"}, value:filter(), oninput:move|e|filter.set(e.value()) } }
                     if page()==AccountView::Accounts && selected().is_none() {
                         select { aria_label:"Bố cục tài khoản", value:"{layout}", onchange:move|e|layout.set(e.value().parse().unwrap_or(0)), option{value:"0","Thẻ"} option{value:"1","Danh sách"} option{value:"2","Bảng"} }
-                        select { aria_label:"Trạng thái tài khoản", value:"{status}", onchange:move|e|status.set(e.value().parse().unwrap_or(0)), option{value:"0","Tất cả trạng thái"} option{value:"1","Còn quỹ"} option{value:"2","Cần chú ý"} }
+                        button{class:"facetButton",aria_expanded:filters(),onclick:move|_|filters.toggle(),Icon{name:"filter"} "Bộ lọc" if facets().iter().any(|v|*v!=0){b{{facets().iter().filter(|v|**v!=0).count().to_string()}}}}
                         select { aria_label:"Sắp xếp tài khoản", value:"{sort}", onchange:move|e|{let col=e.value().parse().unwrap_or(0);sort.set(col);reverse.set(matches!(col,1|2|5))},
                             for (i,label) in ["Thứ tự Cockpit","Còn lại 5h","Còn lại tuần","Đặt lại 5h","Đặt lại tuần","Token/s","Tên tài khoản"].iter().enumerate(){option{value:"{i}","{label}"}}
                         }
@@ -692,7 +702,6 @@ pub fn AccountsPage(
                         select { aria_label:"Bố cục phiên",value:"{sessions_view}",onchange:move|e|sessions_view.set(e.value().parse().unwrap_or_default()),
                             option{value:"0","Thẻ lớn"} option{value:"1","Danh sách"} option{value:"2","Bảng"}
                         }
-                        button{class:"activeFilter",aria_pressed:running_only(),title:"Chỉ hiện phiên đang chạy",onclick:move|_|running_only.toggle(),i{class:"liveDot"}"Đang chạy"}
                         select { aria_label:"Loại phiên", value:"{status}", onchange:move|e|status.set(e.value().parse().unwrap_or(0)), option{value:"0","Mọi loại phiên"} option{value:"1","Desktop"} option{value:"2","CLI"} option{value:"3","Agent"} }
                         select { aria_label:"Sắp xếp phiên", value:"{sort}", onchange:move|e|sort.set(e.value().parse().unwrap_or(0)), option{value:"0","Cập nhật gần nhất"} option{value:"1","Tên phiên"} }
                     } else if page()==AccountView::Statistics {
@@ -707,9 +716,22 @@ pub fn AccountsPage(
                             if col==6 {rows.sort_by_key(|a|history::fold(&a.name));if desc{rows.reverse()}}
                             else if col>0 {let value=|a:&Account|match col{1|2=>a.quota[col-1],3|4=>a.reset[col-3].map(|t|t as f64),_=>a.speed};rows.sort_by(|a,b|match(value(a),value(b)){(Some(x),Some(y))=>if desc{y.total_cmp(&x)}else{x.total_cmp(&y)},(Some(_),None)=>std::cmp::Ordering::Less,(None,Some(_))=>std::cmp::Ordering::Greater,_=>std::cmp::Ordering::Equal})} else if desc{rows.reverse()}
                             let total=rows.len();
-                            rows.retain(|a| history::fold(&format!("{} {}",a.name,a.plan)).contains(&needle) && match status(){1=>a.auth==Some(false)&&a.quota.iter().all(|q|q.is_some_and(|v|v>0.)),2=>a.auth!=Some(false)||a.last==Some(false)||a.quota.iter().flatten().any(|q|*q<=0.),_=>true});
+                            let filter_options=facet_options(&rows);
+                            let chosen=facets();
+                            rows.retain(|a| (needle.is_empty()||history::fold(&format!("{} {} {}",a.name,a.workspace,a.plan)).contains(&needle)) && accepts(a,chosen,now()));
                             rsx!{
                                 if selected().is_none() {
+                                    div{class:"disclosure","data-open":filters(),aria_hidden:!filters(),inert:if !filters(){Some("inert")}else{None},
+                                        div{class:"disclosureClip",div{class:"facetPanel",
+                                          for(i,(label,options)) in filter_options.into_iter().enumerate(){
+                                            label{span{"{label}"}select{aria_label:label,value:chosen[i].to_string(),onchange:move|e|facets.write()[i]=e.value().parse().unwrap_or(0),
+                                              option{value:"0","Tất cả"}
+                                              for(k,text) in options{option{value:"{k}","{text}"}}
+                                            }}
+                                          }
+                                          button{onclick:move|_|facets.set([0;5]),"Xóa bộ lọc"}}
+                                        }
+                                    }
                                     p {class:"accountHint","{rows.len()} / {total} tài khoản"}
                                     div {class:match layout(){1=>"accountGrid asList",2=>"accountGrid asTable",_=>"accountGrid"},
                                     if layout()==2 {div {class:"accountCols",span{"Tài khoản"}span{"Trạng thái"}span{"5 giờ"}span{"Tuần"}span{"Tốc độ"}}}
@@ -733,7 +755,7 @@ pub fn AccountsPage(
                                 for s in &mut data.sessions {
                                     if s.kind=="Desktop" && let Some(ids)=monitor.active_ids.as_ref() { s.running=ids.contains(&s.id); }
                                 }
-                                data.sessions.retain(|s|(!running_only()||s.running) && (needle.is_empty()||history::fold(&format!("{} {} {} {}",s.kind,s.name,s.id,s.model)).contains(&needle)) && match status(){1=>s.kind=="Desktop",2=>s.kind=="CLI",3=>s.kind=="Agent",_=>true});
+                                data.sessions.retain(|s|(needle.is_empty()||history::fold(&format!("{} {} {} {}",s.kind,s.name,s.id,s.model)).contains(&needle)) && match status(){1=>s.kind=="Desktop",2=>s.kind=="CLI",3=>s.kind=="Agent",_=>true});
                                 if sort()==1{data.sessions.sort_by_key(|s|history::fold(&s.name));}
                                 if reverse(){data.sessions.reverse();}
                             }
@@ -743,7 +765,7 @@ pub fn AccountsPage(
                                     p {class:"accountHint","{data.sessions.len()} phiên phù hợp · Tối đa 1.000 phiên chưa lưu trữ"}
                                     div {class:match sessions_view(){1=>"accountSessions",2=>"accountSessions sessionTable",_=>"accountSessions sessionCards"},
                                         if sessions_view()==2 {div{class:"sessionColumns",span{"Loại"}span{"Tên phiên"}span{"Model · Effort"}span{"Cập nhật"}}}
-                                        for s in data.sessions.iter(){
+                                        for s in data.sessions.iter().take(shown()){
                                             DesktopSessionCard{
                                                 key:"{s.id}",
                                                 session:s.clone(),
@@ -795,6 +817,8 @@ fn Metric(label: String, value: String, detail: String) -> Element {
 #[component]
 pub(crate) fn SessionCardBody(
     chat: history::Chat,
+    #[props(default)] running:bool,
+    #[props(default)] pending:bool,
     #[props(default)] chats: Vec<history::Chat>,
     #[props(default)] revision: i64,
     #[props(default)] onopen: EventHandler<String>,
@@ -803,6 +827,7 @@ pub(crate) fn SessionCardBody(
     let mut rows = use_signal(Vec::<Arc<history::Msg>>::new);
     let mut older = use_signal(|| true);
     let mut loading = use_signal(|| true);
+    let mut away=use_signal(||false);
     let mut load_error = use_signal(|| None::<String>);
     let identity=use_signal(||uuid::Uuid::new_v4().to_string());
     let id = format!("session-chat-{}-{}", chat.id,identity());
@@ -879,6 +904,7 @@ pub(crate) fn SessionCardBody(
     });
     let scroll=move |event:ScrollEvent| {
         let offset=event.scroll_top().abs();
+        if (offset>70.)!=*away.peek(){away.set(offset>70.);}
         let remaining=(event.scroll_height()-event.client_height()) as f64-offset;
         if remaining<240.&&offset>0. {load_older.call(())}
     };
@@ -899,9 +925,12 @@ pub(crate) fn SessionCardBody(
             if matches!(eval.await,Ok(v) if v==true){load_older.call(())}
         });
     };
+    let jump_id=id.clone();
     let empty=rows.read().is_empty();
     rsx! {
-        div{class:"sessionChat",id,onmounted:observe,onscroll:scroll,
+        div{class:"cardViewport",
+        div{class:"sessionChat",id:id.clone(),onmounted:observe,onscroll:scroll,
+            if pending||running{crate::ui::ResponseStatus{pending}}
             for group in crate::ui::groups(rows(),false).into_iter().rev(){
                 crate::ui::ChatGroup{key:"{group[0].pos}",rows:group,path:chat.path.clone(),chats:chats.clone(),onopen}
             }
@@ -910,6 +939,10 @@ pub(crate) fn SessionCardBody(
             if empty&&!loading(){div{class:"sessionChatEmpty","Chưa có tin nhắn hiển thị"}}
             if !empty&&older()&&!loading(){div{key:"edge-{first}",id:edge_id,class:"sessionPageEdge",onmounted:observe_edge}}
             if !empty&&!older(){div{class:"sessionPageStatus","Đầu phiên"}}
+        }
+        if away(){button{class:"icon jump",aria_label:"Xuống cuối chat",onclick:move|_|{
+            let _=document::eval(&format!("document.getElementById('{}')?.scrollTo({{top:0,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'}})",jump_id));
+        },Icon{name:"down"}}}
         }
     }
 }
@@ -928,7 +961,7 @@ fn DesktopSessionCard(session:Session,pending:bool,compact:bool,onopen:EventHand
             }
             if !session.model.is_empty(){div{class:"sessionModel","{session.model}"}}
             if !compact{
-                if let Some(chat)=chat{SessionCardBody{chat,revision:session.updated,onopen}}
+                if let Some(chat)=chat{SessionCardBody{chat,revision:session.updated,onopen,running:session.running,pending}}
                 else{div{class:"sessionChatEmpty","Không tìm thấy lịch sử của phiên này"}}
             }
         }
@@ -954,7 +987,7 @@ fn AccountCard(account: Account, now: i64, onselect: EventHandler<(String, Strin
     let selected_id = a.id.clone();
     let selected_name = a.name.clone();
     rsx! {div{class:"accountCard",
-        div{class:"accountCardTop",div{strong{"{a.name}"}small{"{a.plan}"}}}
+        div{class:"accountCardTop",div{strong{"{a.name}"}small{class:"accountWorkspace",if !a.workspace.is_empty(){"{a.workspace}"}else{"Chưa rõ workspace"} if !a.plan.is_empty(){" · {a.plan}"}}}}
         span{class:if auth==Some(false)&&!recent_error{"accountHealth good"}else{"accountHealth attention"},span{class:"accountHealthDot"}"{label}"}
         div{class:"accountQuotaGrid",for(i,label)in ["5 giờ","Tuần"].iter().enumerate(){
             {let value=a.quota[i].filter(|_|a.reset[i].is_none_or(|t|t>now));
@@ -1024,4 +1057,27 @@ pub fn mobile_overview(page: &str, days: i64) -> Res<serde_json::Value> {
         "sessions":info.sessions, "days":info.days, "models":info.models,
         "requests":info.logs, "warnings":info.warnings
     }))
+}
+
+// Persist filter identity across reordering without storing account names.
+fn facet_id(s:&str)->usize{
+    (s.bytes().fold(2166136261u32,|h,b|(h^b as u32).wrapping_mul(16777619)) as usize).max(1)
+}
+fn accepts(a:&Account,f:[usize;5],now:i64)->bool{
+    let stale=a.reset.iter().flatten().any(|t|*t<=now);
+    let auth=a.auth.filter(|_|a.auth_until.is_some_and(|t|t>now));
+    (f[0]==0||f[0]==facet_id(&a.id)) && (f[1]==0||f[1]==facet_id(&a.workspace)) && (f[2]==0||f[2]==facet_id(&a.plan))
+    && (match f[3]{1=>auth==Some(false),2=>auth==Some(true),3=>auth.is_none(),_=>true})
+    && match f[4]{1=>!stale&&a.quota.iter().all(|v|v.is_some_and(|n|n>0.)),2|3=>!stale&&a.quota[f[4]-2].is_some_and(|n|n<=0.),4=>!stale&&a.quota.contains(&None),5=>stale,6=>!stale&&matches!(a.quota,[Some(h),Some(w)] if h>7.*w),_=>true}
+}
+fn facet_options(rows:&[Account])->Vec<(&'static str,Vec<(usize,String)>)>{
+    let values=|i|{let mut v:Vec<_>=rows.iter().map(|a|match i{
+        0=>(facet_id(&a.id),format!("{} · {}",a.name,a.workspace)),
+        1=>(facet_id(&a.workspace),a.workspace.clone()),
+        _=>(facet_id(&a.plan),a.plan.clone()),
+    }).collect();v.sort_by(|a,b|a.1.cmp(&b.1));v.dedup();for (_,s)in &mut v{if s.is_empty(){*s="Chưa rõ".into()}}v};
+    let list=|v:&[&str]|v.iter().enumerate().map(|(i,s)|(i+1,s.to_string())).collect();
+    vec![("Tài khoản",values(0)),("Workspace",values(1)),("Gói",values(2)),
+      ("Xác thực",list(&["Đã đăng nhập","Lỗi xác thực","Chưa rõ"])),
+      ("Hạn mức",list(&["Còn cả 5h và tuần","Hết 5h","Hết tuần","Chưa rõ hạn mức","Dữ liệu cũ","Bị giới hạn bởi tuần"]))]
 }
