@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "cockdex-preview"
-version = "0.2.27"
+version = "0.2.28"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4562,7 +4562,7 @@ checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
 [[package]]
 name = "peerlink"
 version = "0.1.0"
-source = "git+https://github.com/riseongamestudio/PeerLink?rev=49cd2746ef5021c57b6227c84b88c419f2a8f3a0#49cd2746ef5021c57b6227c84b88c419f2a8f3a0"
+source = "git+https://github.com/riseongamestudio/PeerLink?rev=eabc91f18bb92c56d380745f061370ea8dc0051c#eabc91f18bb92c56d380745f061370ea8dc0051c"
 dependencies = [
  "base64 0.22.1",
  "blake3",
