@@ -25,7 +25,7 @@ cockdex-sync = { version = "0.1.0", path = "sync" }
 notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
 if-addrs = "0.14"
-peerlink={git="https://github.com/riseongamestudio/PeerLink",rev="eabc91f18bb92c56d380745f061370ea8dc0051c"}
+peerlink={git="ssh://git@github-riseon/riseongamestudio/PeerLink.git",rev="eabc91f18bb92c56d380745f061370ea8dc0051c"}
 [profile.dev]
 debug = 0
 incremental = false
