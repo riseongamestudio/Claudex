@@ -288,6 +288,33 @@ fn read(target: &str, epoch: &Value, call: Call<'_>) -> Res<Value> {
     Ok(value)
 }
 
+/// A new conversation, begun with what the person wrote. Everything it is not
+/// told comes from their own configuration, as in Codex itself.
+fn create(operation: &str, body: &Value, call: Call<'_>) -> Res<Value> {
+    if !text(&body["cwd"], 4096) || !std::path::Path::new(body["cwd"].as_str().unwrap()).is_dir() {
+        return Err("Invalid working folder".into());
+    }
+    if !text(&body["text"], 100_000) {
+        return Err("Invalid first message".into());
+    }
+    let started = call("thread/start", json!({"cwd":body["cwd"]}))?;
+    let id = started["thread"]["id"]
+        .as_str()
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        .ok_or("uncertain")?;
+    // Nothing is kept of a thread without a turn, so a refusal here leaves
+    // nothing behind.
+    let turn = call(
+        "turn/start",
+        json!({"threadId":id,"clientUserMessageId":operation,
+            "input":[{"type":"text","text":body["text"],"text_elements":[]}]}),
+    )?;
+    if !turn["turn"].is_object() {
+        return Err("uncertain".into());
+    }
+    Ok(json!({"state":"accepted","action":"create","retry_safe":false,"native":{"created":id}}))
+}
+
 fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
     if body["user_action"] != true {
         return Err("Explicit user action required".into());
@@ -299,9 +326,15 @@ fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
         "goal_set" => &["objective", "status", "token_budget"],
         "goal_clear" | "compact" => &[],
         "resume_interrupted" => &["expected_turn_id"],
+        "create" => &["cwd", "text"],
+        "rename" => &["name"],
+        "archive" | "delete" => &[],
         _ => return Err("Unsupported native control action".into()),
     };
     fields(body, extra, true)?;
+    if action == "create" {
+        return create(target, body, call);
+    }
     let mut params = json!({"threadId":target});
     match action {
         "configure" => {
@@ -347,6 +380,12 @@ fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
             params["origin"] = json!("user");
         }
         "goal_clear" => params["origin"] = json!("user"),
+        "rename" => {
+            if !text(&body["name"], 200) {
+                return Err("Invalid thread name".into());
+            }
+            params["name"] = body["name"].clone();
+        }
         "resume_interrupted" => {
             if !text(&body["expected_turn_id"], 256) {
                 return Err("Missing observed interrupted turn".into());
@@ -361,7 +400,7 @@ fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
         return Err("Goals require a persistent thread".into());
     }
     let active = current["status"]["type"] == "active";
-    if action == "compact" && active {
+    if matches!(action, "compact" | "archive" | "delete") && active {
         return Err("Wait for the active turn to finish".into());
     }
     if matches!(action, "configure" | "access")
@@ -430,6 +469,9 @@ fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
         "goal_set" => "thread/goal/set",
         "goal_clear" => "thread/goal/clear",
         "resume_interrupted" => "turn/start",
+        "rename" => "thread/name/set",
+        "archive" => "thread/archive",
+        "delete" => "thread/delete",
         _ => unreachable!(),
     };
     // From here a lost/malformed response is never a safe rejection or retry.
@@ -603,6 +645,64 @@ mod tests {
             access(&json!({"approvalPolicy":"never","sandboxPolicy":{"type":"readOnly"}})),
             None
         );
+    }
+    #[test]
+    fn a_chat_is_named_put_away_and_deleted_only_at_rest() {
+        for (action, method) in [
+            ("rename", "thread/name/set"),
+            ("archive", "thread/archive"),
+            ("delete", "thread/delete"),
+        ] {
+            let mut body = request(action);
+            if action == "rename" {
+                assert!(handle("/v1/chat-controls/action", &body, &|_, _| panic!()).is_err());
+                body["name"] = json!("Tên mới");
+            }
+            let sent = RefCell::new(None);
+            let idle = |m: &str, params: Value| {
+                if m == "thread/read" {
+                    return Ok(json!({"thread":row("idle")}));
+                }
+                assert_eq!(m, method);
+                *sent.borrow_mut() = Some(params);
+                Ok(json!({}))
+            };
+            let reply = handle("/v1/chat-controls/action", &body, &idle).unwrap();
+            assert_eq!(reply["state"], "accepted");
+            assert_eq!(sent.borrow().as_ref().unwrap()["threadId"], ID);
+            if action != "rename" {
+                let busy = |m: &str, _: Value| {
+                    assert_eq!(m, "thread/read");
+                    Ok(json!({"thread":row("active")}))
+                };
+                assert!(handle("/v1/chat-controls/action", &body, &busy).is_err());
+            }
+        }
+    }
+    #[test]
+    fn a_new_chat_begins_with_the_words_given_in_a_folder_that_exists() {
+        const NEW: &str = "00000000-0000-4000-8000-0000000000aa";
+        let folder = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut body = request("create");
+        body["text"] = json!("Xin chào");
+        body["cwd"] = json!("no/such/folder");
+        let never = |method: &str, _: Value| -> Res<Value> { panic!("Unexpected {method}") };
+        assert!(handle("/v1/chat-controls/action", &body, &never).is_err());
+        body["cwd"] = json!(folder);
+        let call = |method: &str, params: Value| match method {
+            "thread/start" => {
+                assert_eq!(params, json!({"cwd":folder}));
+                Ok(json!({"thread":{"id":NEW}}))
+            }
+            "turn/start" => {
+                assert_eq!(params["threadId"], NEW);
+                assert_eq!(params["input"][0]["text"], "Xin chào");
+                Ok(json!({"turn":{"id":"t"}}))
+            }
+            _ => panic!("Unexpected {method}"),
+        };
+        let reply = handle("/v1/chat-controls/action", &body, &call).unwrap();
+        assert_eq!(reply["native"]["created"], NEW);
     }
     #[test]
     fn active_configuration_never_resumes_or_inserts_defaults() {

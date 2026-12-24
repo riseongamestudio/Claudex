@@ -9,9 +9,13 @@ mod avatar;
 mod blur;
 mod cards;
 #[cfg(not(target_os = "android"))]
+mod chat_window;
+mod chats;
+#[cfg(not(target_os = "android"))]
 mod claude_accounts;
 mod claude_host;
 mod claude_trust;
+mod claude_usage;
 mod composer;
 #[cfg(not(target_os = "android"))]
 mod composition;
@@ -33,6 +37,8 @@ mod display;
 #[cfg(windows)]
 mod gl_check;
 mod glyphs;
+#[cfg(not(target_os = "android"))]
+mod heads;
 mod history_find;
 mod history_model;
 #[cfg(not(target_os = "android"))]
@@ -47,6 +53,7 @@ mod list_delta;
 mod mac_clipboard;
 #[cfg(target_os = "macos")]
 mod mac_notifications;
+mod menus;
 #[cfg(test)]
 mod mobile_metrics;
 #[cfg(not(target_os = "android"))]
@@ -58,6 +65,7 @@ mod native_notify;
 mod notice_route;
 #[cfg(not(target_os = "android"))]
 mod picker;
+mod pools;
 mod questions;
 mod read_state;
 mod remote;
@@ -67,6 +75,7 @@ mod scroll;
 #[cfg(not(target_os = "android"))]
 mod session_index;
 mod session_list;
+mod sift;
 mod slash;
 #[cfg(not(target_os = "android"))]
 mod startup;
@@ -77,6 +86,7 @@ mod transport;
 #[cfg(not(target_os = "android"))]
 mod tray;
 mod updates;
+mod when;
 #[cfg(not(target_os = "android"))]
 mod window_state;
 #[cfg(windows)]
@@ -876,7 +886,7 @@ fn notice_activation_probe(app: &App) -> Option<slint::Timer> {
             ui.set_goal_visible(true);
             ui.set_inspector_open(true);
             ui.set_context_open(true);
-            ui.set_view_open(true);
+            ui.invoke_show_list_menu();
             ui.set_turn_menu(true);
             ui.set_media_viewer_visible(true);
             let mut options=ui.get_session_options();
@@ -937,10 +947,31 @@ fn main() -> Result<(), slint::PlatformError> {
             backend = backend.renderer_name("software".into());
         }
         // Opened to be looked at by a check, not by the person at the keyboard.
-        if is_fixture() || std::env::var_os("CLAUDEX_PARK").is_some() {
-            backend = backend.with_winit_window_attributes_hook(|window| window.with_active(false));
-        }
+        let parked = is_fixture() || std::env::var_os("CLAUDEX_PARK").is_some();
+        backend = backend.with_winit_window_attributes_hook(move |window| {
+            let front = !parked && !heads::quiet();
+            use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+            window
+                .with_active(front)
+                .with_undecorated_shadow(!heads::quiet())
+        });
         backend.select()?;
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        use slint::winit_030::winit::{
+            event_loop::EventLoop, platform::macos::EventLoopBuilderExtMacOS,
+        };
+        let mut events = EventLoop::with_user_event();
+        // Asked for at launch, the front is granted with the first window,
+        // which may be a floating head. Opening the app brings it forward
+        // without asking.
+        events.with_activate_ignoring_other_apps(false);
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .with_winit_event_loop_builder(events)
+            .with_winit_window_attributes_hook(|window| window.with_active(!heads::quiet()))
+            .select()?;
     }
     let app = App::new()?;
     glyphs::install();
@@ -977,59 +1008,15 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     inspector::bind(&app, |body| Ok(data::inspector_host::page(body)));
     account_list::bind(&app, draft_root.join("account-view.json"));
-    let _draft_writer = composer::bind(&app, draft_root.join("native-drafts"));
-    let _outbox = transport::outbox::bind(
+    let _draft_writer = Rc::new(composer::bind(&app, draft_root.join("native-drafts")));
+    let _outbox = Rc::new(transport::outbox::bind(
         &app,
         draft_root.join("native-queue.sqlite"),
         _draft_writer.after_enqueue(),
-    );
+    ));
     cards::bind(&app, cards::local);
     history_find::bind(&app, |request| Ok(transport::search_history(request)));
-    let guard = app.as_weak();
-    let sink = app.as_weak();
-    desktop_drop::bind(
-        app.window(),
-        move || guard.upgrade().is_some_and(|ui| ui.get_accepts_drop()),
-        move |paths| {
-            let Some(ui) = sink.upgrade() else { return };
-            for path in paths {
-                ui.invoke_attach_path(
-                    ui.get_selected_id(),
-                    path.to_string_lossy().into_owned().into(),
-                );
-            }
-        },
-    );
-    #[cfg(any(windows, target_os = "macos"))]
-    {
-        #[cfg(target_os = "macos")]
-        use mac_clipboard as clipboard_image;
-        #[cfg(windows)]
-        use windows_clipboard as clipboard_image;
-        let weak = app.as_weak();
-        let dir = draft_root.join("native-drafts").join("screenshots");
-        app.on_paste_image(move || {
-            let Some(ui) = weak.upgrade() else {
-                return false;
-            };
-            if !ui.get_accepts_drop() {
-                return false;
-            }
-            if ui.get_draft_files().row_count() >= 6 {
-                ui.set_attachment_notice("Tối đa 6 tệp mỗi tin".into());
-                return false;
-            }
-            match clipboard_image::paste_image(&dir) {
-                Ok(None) => return false,
-                Ok(Some(path)) => ui.invoke_attach_path(
-                    ui.get_selected_id(),
-                    path.to_string_lossy().into_owned().into(),
-                ),
-                Err(e) => ui.set_attachment_notice(e.into()),
-            }
-            true
-        });
-    }
+    chat_window::attachments(&app, draft_root.join("native-drafts").join("screenshots"));
     session_list::bind_views(&app, draft_root.join("session-views.json"));
     let sidebar_file = draft_root.join("sidebar.json");
     if let Some(saved) = std::fs::read(&sidebar_file)
@@ -1059,28 +1046,8 @@ fn main() -> Result<(), slint::PlatformError> {
         app.set_sidebar_save_failed(result.is_err());
     });
     let _clock = session_list::bind(&app);
-    let read_ui = app.as_weak();
-    let read_ack_ui = app.as_weak();
-    let _read_clock = read_state::bind(
-        &app,
-        move || {
-            read_ui
-                .upgrade()
-                .is_some_and(|ui| read_state::foreground(&ui))
-        },
-        move |id, evidence| {
-            let weak = read_ack_ui.clone();
-            thread::spawn(move || {
-                if read_state::acknowledge(&id, &evidence) {
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = weak.upgrade() {
-                            read_state::acknowledged(&ui, &id, evidence);
-                        }
-                    });
-                }
-            });
-        },
-    );
+    menus::bind(&app);
+    let _read_clock = chat_window::reading(&app);
     let monitor = StatsMonitor::new()?;
     monitor.global::<Theme>().set_light(false);
     session_list::bind_monitor(&app, &monitor);
@@ -1158,6 +1125,12 @@ fn main() -> Result<(), slint::PlatformError> {
                         router.set_sources(ui.get_notice_sources());
                         while let Ok(rows) = notice_rx.try_recv() {
                             for notice in router.observe_events(&rows) {
+                                // It is being read as it arrives.
+                                let front = ui.invoke_chat_in_front();
+                                if router.about(&notice.token) == Some(front.as_str()) {
+                                    router.click(&notice.token);
+                                    continue;
+                                }
                                 #[cfg(windows)]
                                 if let Err(error) = _sink.show(notice) {
                                     eprintln!("claudex_native_ui: {error}");
@@ -1221,24 +1194,27 @@ fn main() -> Result<(), slint::PlatformError> {
                 let (accounts, values) = data::desktop_quota_snapshot();
                 sampled = Instant::now();
                 previous = Some(stamp);
+                let number = |text: &str| text.trim_end_matches('%').parse::<f64>().ok();
+                let mut balances = vec![pools::Balance {
+                    claude: false,
+                    hours: number(&values.0),
+                    week: number(&values.1),
+                    speed: number(&values.2),
+                    auth: values.3.parse().ok(),
+                }];
+                balances.extend(data::claude_quota());
                 quota_widget
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .observe(true, &values);
+                    .observe(true, format!("{balances:?}"));
                 let a = app_metrics.clone();
                 let m = monitor_metrics.clone();
                 if slint::invoke_from_event_loop(move || {
                     let Some(app) = a.upgrade() else { return };
                     account_list::publish(&app, &accounts);
-                    app.set_stats_5h(values.0.clone().into());
-                    app.set_stats_week(values.1.clone().into());
-                    app.set_stats_rate(values.2.clone().into());
-                    app.set_stats_auth(values.3.clone().into());
+                    pools::show(app.global(), &balances);
                     if let Some(monitor) = m.upgrade() {
-                        monitor.set_stats_5h(values.0.into());
-                        monitor.set_stats_week(values.1.into());
-                        monitor.set_stats_rate(values.2.into());
-                        monitor.set_stats_auth(values.3.into());
+                        pools::show(monitor.global(), &balances);
                     }
                 })
                 .is_err()
@@ -1291,6 +1267,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     .collect::<Vec<_>>();
                 let model = ModelRc::from(Rc::new(VecModel::from(rows)));
                 app.set_sessions(model);
+                app.invoke_sessions_read();
             })
             .is_err()
             {
@@ -1441,6 +1418,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     questions::bind(&app, |body| Ok(transport::answer(&body)));
     picker::bind(&app, |body| Ok(transport::answer(body)));
+    chats::bind(&app, |body| Ok(transport::answer(body)));
     let _context_timer = context_window::bind(&app, |body| {
         if is_fixture() {
             Ok(serde_json::json!({"thread":body["thread"],"context":null}))
@@ -1582,398 +1560,9 @@ fn main() -> Result<(), slint::PlatformError> {
             .into(),
         );
     });
-    let reading = desktop_reading::Reading::bind(&app);
-    let paging = std::rc::Rc::new(std::cell::RefCell::new(
-        None::<std::sync::mpsc::SyncSender<()>>,
-    ));
-    let loading_page = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let busy_page = loading_page.clone();
-    let trigger = paging.clone();
-    let weak_scroll = app.as_weak();
-    app.on_chat_scrolled(move |y| {
-        if let Some(ui) = weak_scroll.upgrade()
-            && ui.get_history_ready()
-            && !busy_page.load(std::sync::atomic::Ordering::Acquire)
-            && ui.get_history_more()
-            && !ui.get_older_error()
-            && (!ui.get_follow_end() || ui.get_chat_height() <= ui.get_chat_visible())
-            && -y <= (ui.get_chat_visible() * 1.5).max(480.)
-            && let Some(tx) = trigger.borrow().as_ref()
-        {
-            busy_page.store(
-                tx.try_send(()).is_ok(),
-                std::sync::atomic::Ordering::Release,
-            );
-        }
-    });
-    let weak = app.as_weak();
-    let selection = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    app.on_select_session(move |i| {
-        if let Some(a) = weak.upgrade() {
-            if let Some(s) = a.get_sessions().iter().find(|row| row.id == i) {
-                let restore_before = reading.select(&a, s.id.as_str(), a.get_notice_tail());
-                if a.get_media_viewer_visible() {
-                    a.invoke_close_media();
-                }
-                a.set_destination("".into());
-                loading_page.store(false, std::sync::atomic::Ordering::Release);
-                let loading_page = loading_page.clone();
-                let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                *paging.borrow_mut() = Some(tx);
-                a.set_anchor_height(0.);
-                a.set_session_readonly(!s.control);
-                a.set_selected_title(s.title.clone());
-                a.set_selected_id(s.id.clone());
-                context_window::clear(&a);
-                // On mobile the list is a drawer.  Selecting a row should
-                // reveal its chat immediately; otherwise the drawer remains
-                // over the conversation and the user must press Back once
-                // before seeing the content they just selected.
-                if a.get_mobile_layout() {
-                    a.set_sidebar_collapsed(true);
-                }
-                read_state::forget(s.id.as_str());
-                a.set_history_ready(false);
-                a.set_history_error(false);
-                a.set_older_error(false);
-                a.set_history_more(false);
-                a.invoke_open_draft(s.id.clone());
-                if !a.get_session_readonly() {
-                    a.invoke_read_settings();
-                } else {
-                    a.set_picker_visible(false);
-                }
-                // Fresh/notification opens tail; manual returns restore this
-                // chat's stable message anchor after its paged range reloads.
-                a.set_messages(ModelRc::default());
-                a.set_connection_status("Đang đọc lịch sử…".into());
-                let selected_id = s.id.to_string();
-                let weak_done = a.as_weak();
-                let generation = selection.clone();
-                let ticket = generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-                let reading_ui = reading.clone();
-                thread::spawn(move || {
-                    let Some(mut reader) = data::Rollout::open(&selected_id) else {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if generation.load(std::sync::atomic::Ordering::Acquire) == ticket
-                                && let Some(ui) = weak_done.upgrade()
-                                && ui.get_selected_id() == selected_id
-                            {
-                                ui.set_history_error(true);
-                                ui.set_connection_status("Không mở được lịch sử".into());
-                            }
-                        });
-                        return;
-                    };
-                    let Ok(mut before) = reader.tail_boundary() else {
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if generation.load(std::sync::atomic::Ordering::Acquire) == ticket
-                                && let Some(ui) = weak_done.upgrade()
-                                && ui.get_selected_id() == selected_id
-                            {
-                                ui.set_history_error(true);
-                                ui.set_connection_status("Không đọc được lịch sử".into());
-                            }
-                        });
-                        return;
-                    };
-                    let mut first = true;
-                    let mut edge = None;
-                    while generation.load(std::sync::atomic::Ordering::Acquire) == ticket {
-                        let prepend = !first
-                            && match rx.recv_timeout(std::time::Duration::from_millis(950)) {
-                                Ok(()) => before > 0,
-                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                                Err(_) => false,
-                            };
-                        if !first
-                            && let Some(mut now) = reader.moved()
-                            && let Ok(end) = now.tail_boundary()
-                        {
-                            (reader, before, first, edge) = (now, end, true, None);
-                            let (view, current) = (weak_done.clone(), generation.clone());
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if current.load(std::sync::atomic::Ordering::Acquire) == ticket
-                                    && let Some(ui) = view.upgrade()
-                                {
-                                    ui.set_messages(ModelRc::default());
-                                }
-                            });
-                        }
-                        let read_evidence = match reader.followed() {
-                            Some(path) => read_state::evidence_of(&selected_id, path),
-                            None => read_state::evidence(&selected_id),
-                        };
-                        let rows = if first || prepend {
-                            // Only commit a page boundary after the entire read succeeds.
-                            let mut next = before;
-                            let page = reader.earlier(&mut next).and_then(|rows| {
-                                let mut pages = vec![rows];
-                                if first && let Some(target) = restore_before {
-                                    while next > target {
-                                        if generation.load(std::sync::atomic::Ordering::Acquire)
-                                            != ticket
-                                        {
-                                            return Err(std::io::Error::new(
-                                                std::io::ErrorKind::Interrupted,
-                                                "chat selection changed",
-                                            ));
-                                        }
-                                        pages.push(reader.earlier(&mut next)?);
-                                    }
-                                }
-                                Ok(pages.into_iter().rev().flatten().collect::<Vec<_>>())
-                            });
-                            match page {
-                                Ok(rows) => {
-                                    before = next;
-                                    rows
-                                }
-                                Err(_) if prepend => {
-                                    let view = weak_done.clone();
-                                    let current = generation.clone();
-                                    let busy = loading_page.clone();
-                                    let _ = slint::invoke_from_event_loop(move || {
-                                        if current.load(std::sync::atomic::Ordering::Acquire)
-                                            == ticket
-                                            && let Some(ui) = view.upgrade()
-                                        {
-                                            busy.store(false, std::sync::atomic::Ordering::Release);
-                                            ui.set_history_more(false);
-                                            ui.set_older_error(true);
-                                        }
-                                    });
-                                    continue;
-                                }
-                                Err(_) => {
-                                    let _ = slint::invoke_from_event_loop(move || {
-                                        if generation.load(std::sync::atomic::Ordering::Acquire)
-                                            == ticket
-                                            && let Some(ui) = weak_done.upgrade()
-                                            && ui.get_selected_id() == selected_id
-                                        {
-                                            ui.set_history_error(true);
-                                            ui.set_connection_status(
-                                                "Không đọc được trang lịch sử".into(),
-                                            );
-                                        }
-                                    });
-                                    break;
-                                }
-                            }
-                        } else {
-                            reader.next_batch()
-                        };
-                        let latest = reader.edge();
-                        if !first && latest != edge {
-                            wake_list();
-                        }
-                        edge = latest;
-                        if !first && rows.is_empty() && !prepend {
-                            loading_page.store(false, std::sync::atomic::Ordering::Release);
-                            // A revision can advance between the previous marker
-                            // and its parsed page, even without a new display row.
-                            let weak = weak_done.clone();
-                            let selected = selected_id.clone();
-                            let current = generation.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if current.load(std::sync::atomic::Ordering::Acquire) == ticket
-                                    && let Some(ui) = weak.upgrade()
-                                    && ui.get_selected_id() == selected
-                                {
-                                    read_state::loaded(&selected, read_evidence);
-                                }
-                            });
-                            continue;
-                        }
-                        let loading_page = loading_page.clone();
-                        let reading_ui = reading_ui.clone();
-                        let loaded_before = before;
-                        let more = before > 0;
-                        let weak_done = weak_done.clone();
-                        let generation = generation.clone();
-                        let selected_id = selected_id.clone();
-                        let initial = first;
-                        first = false;
-                        let rows = rows
-                            .into_iter()
-                            .map(|(a, b, c, d)| {
-                                let paths = display::apk_paths(&a, &b, &c);
-                                let (formatted, parts) = if c.starts_with("action") {
-                                    (b, Vec::new())
-                                } else {
-                                    display::prepare_body(&a, &b)
-                                };
-                                #[cfg(any(windows, target_os = "macos"))]
-                                let attachments = desktop_media::resolve(&selected_id, &a, &c, &d);
-                                #[cfg(not(any(windows, target_os = "macos")))]
-                                let attachments = ();
-                                (
-                                    (a, formatted, c, d, String::new()),
-                                    attachments,
-                                    parts,
-                                    paths,
-                                )
-                            })
-                            .collect::<Vec<_>>();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = weak_done.upgrade() {
-                                if ui.get_selected_id().as_str() == selected_id {
-                                    if generation.load(std::sync::atomic::Ordering::Acquire)
-                                        != ticket
-                                    {
-                                        return;
-                                    }
-                                    if prepend || initial {
-                                        reading_ui.loaded(loaded_before);
-                                        ui.set_history_more(more);
-                                    }
-                                    let messages = display::grouped(rows.into_iter().map(
-                                        |(row, attachments, parts, paths)| {
-                                            let mut message = display::formatted_message(row);
-                                            display::attach_parts(&mut message, parts);
-                                            display::attach_apks(&mut message, paths);
-                                            #[cfg(any(windows, target_os = "macos"))]
-                                            let message =
-                                                desktop_media::attach(&ui, message, attachments);
-                                            message
-                                        },
-                                    ));
-                                    if prepend {
-                                        loading_page
-                                            .store(false, std::sync::atomic::Ordering::Release);
-                                        let mut messages = messages;
-                                        display::seam(&ui, &mut messages);
-                                        reading_ui.before_prepend(&ui, messages.len());
-                                        history_model::insert_older(&ui, messages);
-                                        reading_ui.model_changed(&ui);
-                                        return;
-                                    }
-                                    read_state::loaded(&selected_id, read_evidence);
-                                    if !initial {
-                                        let model = ui.get_messages();
-                                        let mut added = 0;
-                                        for m in messages {
-                                            if display::append(&model, &m) {
-                                                continue;
-                                            }
-                                            if let Some(i) = (0..model.row_count()).find(|&i| {
-                                                model.row_data(i).is_some_and(|v| {
-                                                    v.local_echo
-                                                        && v.wire_body == m.wire_body
-                                                        && v.body == m.body
-                                                        && v.author == m.author
-                                                })
-                                            }) {
-                                                model.set_row_data(i, m);
-                                            } else {
-                                                let _ = model.push_row(m);
-                                                added += 1;
-                                            }
-                                        }
-                                        ui.global::<Motion>().set_appending(added);
-                                        reading_ui.model_changed(&ui);
-                                        return;
-                                    }
-                                    ui.set_messages(history_model::new(messages));
-                                    ui.set_history_ready(true);
-                                    reading_ui.model_changed(&ui);
-                                    ui.set_connection_status(
-                                        if more {
-                                            "Đã kết nối"
-                                        } else {
-                                            "Đã tải toàn bộ lịch sử"
-                                        }
-                                        .into(),
-                                    );
-                                }
-                            }
-                        });
-                    }
-                });
-            }
-        }
-    });
-    let weak = app.as_weak();
-    app.on_choose_file(move |photos| {
-        let Some(ui) = weak.upgrade() else { return };
-        let id = ui.get_selected_id();
-        if id.is_empty() || ui.get_choosing_file() {
-            return;
-        }
-        ui.set_choosing_file(true);
-        let weak = weak.clone();
-        thread::spawn(move || {
-            let dialog = rfd::FileDialog::new();
-            let dialog = if photos {
-                dialog.set_title("Đính kèm ảnh hoặc video").add_filter(
-                    "Ảnh và video",
-                    &[
-                        "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "avif", "mp4", "m4v",
-                        "mov", "webm", "mkv", "avi",
-                    ],
-                )
-            } else {
-                dialog.set_title("Đính kèm tệp")
-            };
-            let files = dialog.pick_files().unwrap_or_default();
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(ui) = weak.upgrade() else { return };
-                ui.set_choosing_file(false);
-                for path in files {
-                    if let Some(value) = path.to_str() {
-                        ui.invoke_attach_path(id.clone(), value.into());
-                    }
-                }
-            });
-        });
-    });
-    let weak = app.as_weak();
-    app.on_send_message(move |text| {
-        let text = text.trim().to_owned();
-        let Some(a) = weak.upgrade() else {
-            return;
-        };
-        let thread = a.get_selected_id().to_string();
-        if thread.is_empty() {
-            a.set_connection_status("Chưa chọn phiên".into());
-            return;
-        }
-        let text = composer::wire_text(&a, &text);
-        if !a.invoke_begin_send(thread.clone().into(), text.clone().into()) {
-            return;
-        }
-        let files = a
-            .get_draft_files()
-            .iter()
-            .map(|f| std::path::PathBuf::from(f.path.as_str()))
-            .collect::<Vec<_>>();
-        let weak_done = a.as_weak();
-        thread::spawn(move || {
-            let result = if files.is_empty() {
-                transport::send_message(&thread, &text)
-            } else {
-                #[cfg(any(windows, target_os = "macos"))]
-                desktop_media::remember(&thread, &files);
-                transport::send_message_with_files(&thread, &text, &files)
-            };
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak_done.upgrade() {
-                    ui.invoke_finish_send(thread.into(), result.err().unwrap_or_default().into());
-                }
-            });
-        });
-    });
+    chat_window::conversation(&app);
     #[cfg(any(windows, target_os = "macos"))]
     desktop_media::bind(&app);
-    app.on_open_claude(|id| {
-        let id = id.to_string();
-        std::thread::spawn(move || {
-            if let Some(link) = data::communications::claude_link(&id) {
-                apk_client::open_app(&link);
-            }
-        });
-    });
     slash::bind(&app);
     let _updates = (!is_fixture()).then(|| updates::bind(&app, settings_root()));
     tool_details::bind(
@@ -1982,18 +1571,7 @@ fn main() -> Result<(), slint::PlatformError> {
         std::sync::Arc::new(data::action_detail::read),
         std::sync::Arc::new(desktop_media::detail_picture),
     );
-    let weak = app.as_weak();
-    app.on_media_zoom_in(move || {
-        if let Some(a) = weak.upgrade() {
-            a.set_media_viewer_zoom((a.get_media_viewer_zoom() * 1.25).min(4.0));
-        }
-    });
-    let weak = app.as_weak();
-    app.on_media_zoom_out(move || {
-        if let Some(a) = weak.upgrade() {
-            a.set_media_viewer_zoom((a.get_media_viewer_zoom() / 1.25).max(0.5));
-        }
-    });
+    chat_window::zoom(&app);
     let weak = app.as_weak();
     let monitor_weak = monitor.as_weak();
     app.on_toggle_monitor(move || {
@@ -2148,6 +1726,62 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         app.set_media_viewer_visible(true);
     }
+    let _heads = (!is_fixture() || std::env::args().any(|arg| arg == "--heads")).then(|| {
+        let (main, root) = (app.as_weak(), draft_root.clone());
+        let (drafts, outbox) = (_draft_writer.clone(), _outbox.clone());
+        let slot = Rc::new(std::cell::RefCell::new(std::rc::Weak::<heads::Heads>::new()));
+        let owner = slot.clone();
+        let make = move || {
+            let panel = chat_window::small(&main.upgrade()?, &root, &drafts, &outbox)?;
+            let on = owner.clone();
+            panel.app.on_chat_shown(move |id| {
+                let heads = on.borrow().upgrade();
+                if let Some(heads) = heads {
+                    heads.opened(&id);
+                }
+            });
+            use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+            let on = owner.clone();
+            // A window being made is told it has no keyboard before it gets it.
+            let had = std::cell::Cell::new(false);
+            panel.app.window().on_winit_window_event(move |_, event| {
+                if let winit::event::WindowEvent::Focused(now) = event
+                    && had.replace(*now)
+                    && !now
+                    && let Some(heads) = on.borrow().upgrade()
+                {
+                    // Not from inside the window's own event.
+                    slint::Timer::single_shot(std::time::Duration::ZERO, move || heads.left());
+                }
+                EventResult::Propagate
+            });
+            Some(panel)
+        };
+        let heads = heads::Heads::new(&app, draft_root.join("chat-heads.json"), make)
+            .map_err(|error| eprintln!("claudex_native_ui: chat heads unavailable: {error}"))
+            .ok()?;
+        *slot.borrow_mut() = Rc::downgrade(&heads);
+        let (on, weak) = (Rc::downgrade(&heads), app.as_weak());
+        app.on_sessions_read(move || {
+            if let (Some(heads), Some(ui)) = (on.upgrade(), weak.upgrade()) {
+                heads.observe(&ui.get_sessions());
+            }
+        });
+        let on = Rc::downgrade(&heads);
+        app.on_chat_in_front(move || {
+            on.upgrade()
+                .and_then(|heads| heads.reading())
+                .unwrap_or_default()
+                .into()
+        });
+        let on = Rc::downgrade(&heads);
+        app.on_rest_heads(move || {
+            if let Some(heads) = on.upgrade() {
+                heads.rest();
+            }
+        });
+        Some(heads)
+    });
     let background = std::env::args().any(|arg| arg == "--background");
     if !background || (!is_fixture() && (_tray.is_none() || show)) {
         app.show()?;

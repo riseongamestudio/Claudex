@@ -1,0 +1,106 @@
+//! The one menu every list opens, filled by the list it belongs to.
+use crate::{App, Menu};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::rc::Rc;
+
+fn list<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
+    ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+/// A history has one order, by time, read from either end.
+fn history(menu: &Menu, order: &str, only: &str, state: (bool, bool, bool)) {
+    let (reversed, narrowed, compact) = state;
+    menu.set_orders(list(vec![SharedString::from(order)]));
+    menu.set_order(0);
+    menu.set_reversed(reversed);
+    menu.set_extras(list(vec![SharedString::from(only)]));
+    menu.set_extra_on(list(vec![narrowed]));
+    menu.set_looks(list(vec![0, 2]));
+    menu.set_look(if compact { 2 } else { 0 });
+}
+
+fn fill(ui: &App, owner: &str) {
+    let menu = ui.global::<Menu>();
+    match owner {
+        "sessions" => crate::session_list::menu(ui, &menu),
+        "accounts" => crate::account_list::menu(&menu),
+        "requests" => {
+            let reverse = ui.get_request_reverse();
+            history(
+                &menu,
+                if reverse {
+                    "Cũ nhất trước"
+                } else {
+                    "Mới nhất trước"
+                },
+                "Chỉ yêu cầu lỗi",
+                (reverse, ui.get_request_only(), ui.get_request_compact()),
+            );
+        }
+        "inspector" => {
+            let tab = ui.get_inspector_tab();
+            let reverse = ui.get_inspector_reverse();
+            history(
+                &menu,
+                match (tab, reverse) {
+                    (1, false) => "Sắp tới trước",
+                    (1, true) => "Xa nhất trước",
+                    (_, false) => "Mới nhất trước",
+                    (_, true) => "Cũ nhất trước",
+                },
+                [
+                    "Chỉ worker đang chạy",
+                    "Chỉ lịch đang bật",
+                    "Chỉ yêu cầu lỗi",
+                ][tab.clamp(0, 2) as usize],
+                (reverse, ui.get_inspector_only(), ui.get_inspector_compact()),
+            );
+        }
+        _ => {}
+    }
+}
+
+fn look(ui: &App, owner: &str, compact: bool) {
+    if owner == "requests" {
+        ui.set_request_compact(compact);
+    } else {
+        ui.set_inspector_compact(compact);
+    }
+    fill(ui, owner);
+}
+
+pub fn bind(app: &App) {
+    let menu = app.global::<Menu>();
+    let weak = app.as_weak();
+    menu.on_open(move |owner| {
+        let Some(ui) = weak.upgrade() else { return };
+        fill(&ui, &owner);
+        ui.global::<Menu>().set_owner(owner);
+    });
+    let weak = app.as_weak();
+    menu.on_pick(move |owner, part, value| {
+        let Some(ui) = weak.upgrade() else { return };
+        match owner.as_str() {
+            "sessions" => crate::session_list::menu_pick(&ui, &part, value),
+            "accounts" => crate::account_list::menu_pick(&ui, &part, value),
+            "requests" => {
+                match part.as_str() {
+                    "look" => return look(&ui, &owner, value == 2),
+                    "order" => ui.set_request_reverse(!ui.get_request_reverse()),
+                    _ => ui.set_request_only(!ui.get_request_only()),
+                }
+                ui.invoke_open_requests(ui.get_request_account());
+            }
+            "inspector" => {
+                match part.as_str() {
+                    "look" => return look(&ui, &owner, value == 2),
+                    "order" => ui.set_inspector_reverse(!ui.get_inspector_reverse()),
+                    _ => ui.set_inspector_only(!ui.get_inspector_only()),
+                }
+                ui.invoke_inspect_session(ui.get_inspector_tab());
+            }
+            _ => {}
+        }
+        // It stays open: what was pressed shows at once in the list behind it.
+        fill(&ui, &owner);
+    });
+}

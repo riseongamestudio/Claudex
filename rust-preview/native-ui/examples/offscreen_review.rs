@@ -9,12 +9,26 @@ use std::{
     time::Duration,
 };
 slint::include_modules!();
+#[allow(dead_code)]
+#[path = "../src/account_list.rs"]
+mod account_list;
 #[path = "review/gallery.rs"]
 mod gallery;
+#[path = "../src/menus.rs"]
+mod menus;
+#[allow(dead_code)]
+#[path = "../src/pools.rs"]
+mod pools;
+#[path = "../src/sift.rs"]
+mod sift;
 #[path = "../src/slash.rs"]
 mod slash;
+#[path = "../src/statistics.rs"]
+mod statistics;
 #[path = "review/theme.rs"]
 mod theme;
+#[path = "../src/when.rs"]
+mod when;
 const FIXTURE_NOW: i32 = 1_700_000_000;
 #[path = "../src/avatar.rs"]
 mod avatar;
@@ -360,10 +374,14 @@ fn app() -> App {
     ui.set_turn_active(true);
     ui.set_paired(true);
     ui.set_connection_status("Đã kết nối · fixture".into());
-    ui.set_stats_5h("1.150%".into());
-    ui.set_stats_week("2.150%".into());
-    ui.set_stats_rate("52%/h".into());
-    ui.set_stats_auth("0".into());
+    pools::show(
+        ui.global(),
+        &pools::told(
+            &serde_json::json!({"hours":1445,"week":305,"speed":389.5,"auth":8,
+            "claude":{"hours":112,"week":66,"speed":31.4}}),
+        ),
+    );
+    menus::bind(&ui);
     ui.set_goal_status("active".into());
     ui.set_draft("Kiểm tra tiếng Việt: bố cục, bàn phím và vùng bấm.".into());
     ui.on_selected_state(|rows, id| rows.iter().find(|s| s.id == id).unwrap_or_default());
@@ -414,10 +432,8 @@ fn app() -> App {
 fn fixture_monitor(ui: &App) -> StatsMonitor {
     let mon = StatsMonitor::new().unwrap();
     mon.set_now(ui.get_now());
-    mon.set_stats_5h(ui.get_stats_5h());
-    mon.set_stats_week(ui.get_stats_week());
-    mon.set_stats_rate(ui.get_stats_rate());
-    mon.set_stats_auth(ui.get_stats_auth());
+    mon.global::<Pools>()
+        .set_rows(ui.global::<Pools>().get_rows());
     session_list::bind_monitor(ui, &mon);
     mon
 }
@@ -431,10 +447,12 @@ fn assert_monitor_matches(ui: &App, mon: &StatsMonitor, label: &str) {
     let monitor = mon.get_sessions().iter().collect::<Vec<_>>();
     assert_eq!(monitor, sidebar, "monitor/sidebar full rows {label}");
     assert_eq!(mon.get_now(), ui.get_now(), "clock {label}");
-    assert_eq!(mon.get_stats_5h(), ui.get_stats_5h(), "5h {label}");
-    assert_eq!(mon.get_stats_week(), ui.get_stats_week(), "week {label}");
-    assert_eq!(mon.get_stats_rate(), ui.get_stats_rate(), "rate {label}");
-    assert_eq!(mon.get_stats_auth(), ui.get_stats_auth(), "auth {label}");
+    let rows = |model: ModelRc<Pool>| model.iter().collect::<Vec<_>>();
+    assert_eq!(
+        rows(mon.global::<Pools>().get_rows()),
+        rows(ui.global::<Pools>().get_rows()),
+        "balances {label}"
+    );
 }
 
 #[path = "../src/history_model.rs"]
@@ -2233,7 +2251,7 @@ fn monitor_filter_review(out: &Path) {
         status: 1,
         order: 1,
         reverse: true,
-        grouping: 1,
+        sections: true,
         ..Default::default()
     });
     check(

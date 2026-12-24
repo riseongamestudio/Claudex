@@ -399,6 +399,8 @@ public final class ClaudexApplication extends Application {
         super.onCreate();
         try { pairingOwner = peerOwner(nativeSavedPeer()); }
         catch (Exception unavailable) { pairingOwner = ""; }
+        // A bubble only draws. The app's own process keeps the rest.
+        if (inBubble()) return;
         SharedPreferences prefs=getSharedPreferences(PREFS,MODE_PRIVATE);
         if(!prefs.contains("imported")){
             SharedPreferences old=getSharedPreferences("native-notifications-v1",MODE_PRIVATE);
@@ -915,7 +917,7 @@ public final class ClaudexApplication extends Application {
         return false;
     }
 
-    private static String canonicalSession(String value) {
+    static String canonicalSession(String value) {
         if (value == null || !value.matches("[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}")) return null;
         try { return java.util.UUID.fromString(value).toString(); }
         catch (IllegalArgumentException invalid) { return null; }
@@ -973,7 +975,79 @@ public final class ClaudexApplication extends Application {
     /** Keep the existing embedded component/shortcut identity while the full
      * conversation uses a separate native Android View surface. It does not
      * initialize another process-wide Slint backend or activate the main task. */
-    public static final class NativeBubbleActivity extends NativeBubbleChatActivity { }
+    private static boolean inBubble() {
+        return Build.VERSION.SDK_INT >= 28 && getProcessName().endsWith(":bubble");
+    }
+
+    /** The app's own chat, opened on one conversation. */
+    public static final class NativeBubbleActivity extends android.app.NativeActivity {
+        private static NativeBubbleActivity drawn;
+        private final android.os.Binder life = new android.os.Binder();
+        private String session;
+
+        @Override protected void onCreate(android.os.Bundle saved) {
+            // A process draws one window. For another bubble it starts afresh,
+            // and Android brings back whichever is on screen (stateNotNeeded).
+            if (drawn != null) android.os.Process.killProcess(android.os.Process.myPid());
+            drawn = this;
+            session = canonicalSession(getIntent().getStringExtra("bubbleSession"));
+            super.onCreate(null);
+            if (session == null || !((ClaudexApplication) getApplication()).acceptsNoticeOwner(getIntent().getStringExtra("noticeOwner"))) finish();
+        }
+        @Override protected void onResume() { super.onResume(); BubbleGate.tell(this, "shown", session, life); }
+        @Override protected void onPause() { BubbleGate.tell(this, "hidden", session, life); super.onPause(); }
+        @Override protected void onDestroy() {
+            super.onDestroy();
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    () -> android.os.Process.killProcess(android.os.Process.myPid()), 300);
+        }
+    }
+
+    /** One request of a bubble; called from native code in its process. */
+    public String bubblePeer(String body) { return BubbleGate.ask(this, body); }
+
+    /** Leave the bubble for the same conversation in the app. */
+    public String openInApp(String session) {
+        BubbleGate.tell(this, "open", session, null);
+        startActivity(new Intent(this, android.app.NativeActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        return null;
+    }
+
+    // A conversation on screen in a bubble. Its notice carries the bubble, so
+    // taking the notice down would close it under the person's hands.
+    private final java.util.Map<String, android.os.IBinder> openBubbles = new java.util.HashMap<>();
+    private final java.util.Set<String> resolvedInBubble = new java.util.HashSet<>();
+    void bubbleShown(String id, boolean shown, android.os.IBinder life) {
+        String session = canonicalSession(id);
+        if (session == null || life == null) return;
+        synchronized (noticeLock) {
+            if (shown) {
+                openBubbles.put(session, life);
+                try { life.linkToDeath(() -> bubbleShown(session, false, life), 0); }
+                catch (android.os.RemoteException gone) { openBubbles.remove(session); }
+            } else if (life.equals(openBubbles.get(session))) {
+                openBubbles.remove(session);
+                if (resolvedInBubble.remove(session)) clearQuestion(session);
+            }
+        }
+    }
+
+    /** Post again under a tag that is still on screen, and only then. */
+    void replaceNotice(String tag, Notification.Builder notice) {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        synchronized (noticeLock) {
+            for (android.service.notification.StatusBarNotification n : manager.getActiveNotifications())
+                if (n.getId() == 1 && tag.equals(n.getTag())) manager.notify(tag, 1, notice.setOnlyAlertOnce(true).build());
+        }
+    }
+
+    /** Swap a notice's choices for a line about the answer. */
+    void noteNotice(String tag, String note) {
+        for (android.service.notification.StatusBarNotification n : getSystemService(NotificationManager.class).getActiveNotifications())
+            if (n.getId() == 1 && tag.equals(n.getTag()))
+                replaceNotice(tag, Notification.Builder.recoverBuilder(this, n.getNotification()).setActions().setSubText(note));
+    }
 
     // Caller holds noticeLock. A callback already dispatched to the main
     // thread also verifies its registration before posting.
@@ -992,6 +1066,7 @@ public final class ClaudexApplication extends Application {
         if (session == null) return;
         synchronized (noticeLock) {
             cancelPendingQuestions(session);
+            if (openBubbles.containsKey(session)) { resolvedInBubble.add(session); return; }
             SharedPreferences store = getSharedPreferences(BUBBLE_PREFS, MODE_PRIVATE);
             NotificationManager manager = getSystemService(NotificationManager.class);
             if (manager == null) return;
@@ -1051,9 +1126,10 @@ public final class ClaudexApplication extends Application {
             if (!acceptsNoticeOwner(owner) || prefs.contains(seenKey) || !notificationsAllowed() || !prefs.getBoolean("enabled",true) ||
                 !prefs.getBoolean(question?"questions":"completions",true)) return;
             String sessionId = noticeSession(keyId, thread);
-            if (!noticeSourceAllowed(owner, sessionId, sourceKind)) {
+            if (!noticeSourceAllowed(owner, sessionId, sourceKind) || openBubbles.containsKey(sessionId)) {
                 // Consume disabled/unknown events without a sound, shortcut,
-                // bubble or retry when a source is later enabled.
+                // bubble or retry when a source is later enabled. Nor say what
+                // is being read in a bubble.
                 prefs.edit().putLong(seenKey, System.currentTimeMillis()).apply();
                 return;
             }
@@ -1095,8 +1171,9 @@ public final class ClaudexApplication extends Application {
             // (26+). Keep exact-session dismissal on Android 8-10 as well;
             // actual shortcut creation and bubble metadata remain Android 11+.
             if (question && sessionId != null) builder.setShortcutId("cockdex-chat-" + sessionId);
-            // Bubble content is a native Android activity, never another Slint
-            // window. Omit bubble metadata if an exact session cannot be resolved.
+            // Omit bubble metadata if an exact session cannot be resolved.
+            QuestionActions.Say say = answer -> builder.setContentText(answer)
+                    .setStyle(new Notification.BigTextStyle().bigText(answer));
             if (question && Build.VERSION.SDK_INT >= 30) {
               try {
                 String session = sessionId;
@@ -1107,8 +1184,9 @@ public final class ClaudexApplication extends Application {
                         .setName(safeTitle.isEmpty() ? "Claudex" : safeTitle).setKey(shortcutId).setIcon(avatar).build();
                 android.app.Person me = new android.app.Person.Builder().setName("Bạn").build();
                 String preview = safeBody;
-                builder.setStyle(new Notification.MessagingStyle(me)
-                        .addMessage(preview.isEmpty() ? "Cần bạn trả lời" : preview, System.currentTimeMillis(), sender));
+                say = text -> builder.setStyle(new Notification.MessagingStyle(me)
+                        .addMessage(text, System.currentTimeMillis(), sender));
+                say.text(preview);
                 org.json.JSONObject payload = new org.json.JSONObject();
                 try {
                     payload.put("session", session).put("owner", owner).put("posted", System.currentTimeMillis())
@@ -1140,7 +1218,7 @@ public final class ClaudexApplication extends Application {
                 if (shortcuts != null) shortcuts.pushDynamicShortcut(shortcut);
                 builder.setShortcutId(shortcutId)
                         .setBubbleMetadata(new Notification.BubbleMetadata.Builder(shortcutId)
-                                .setDesiredHeight(500)
+                                .setDesiredHeight(640)
                                 .build());
               } catch (RuntimeException unsupported) {
                 android.util.Log.w("ClaudexFeed","Bubble unavailable: "+unsupported.getClass().getSimpleName());
@@ -1152,6 +1230,8 @@ public final class ClaudexApplication extends Application {
                     clearQuestion(sessionId);
                 }
                 manager.notify("cockdex-" + kind + "-" + keyId, 1, builder.build());
+                if (question && sessionId != null)
+                    QuestionActions.offer(this, "cockdex-" + kind + "-" + keyId, owner, sessionId, builder, say);
                 matchOtherTransport(transition, thread != null, true);
                 if (lastAlerts.size() >= 256) lastAlerts.remove(lastAlerts.keySet().iterator().next());
                 lastAlerts.put(transition + (thread != null), said);

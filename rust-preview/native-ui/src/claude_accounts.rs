@@ -187,7 +187,8 @@ fn row(account: &Value, quota: &Value, current: bool) -> Option<Value> {
     let (short, week) = (part("fiveHour"), part("sevenDay"));
     Some(
         json!({"id":account["id"],"name":name,"workspace":account["plan"].as_str().unwrap_or("Claude"),
-        "quota":[short.0,week.0],"reset":[short.1,week.1],"current":current}),
+        "quota":[short.0,week.0],"reset":[short.1,week.1],"current":current,
+        "at":quota["quota"]["updatedAt"].as_i64().or(quota["updatedAt"].as_i64()).map(|ms| ms / 1000)}),
     )
 }
 
@@ -256,6 +257,32 @@ pub fn reply() -> Value {
         Err(error) => reply["error"] = error.as_str().into(),
     }
     reply
+}
+
+/// What Cockpit last said of the accounts, at once. Old news is asked for again
+/// behind the caller's back. Nothing where Cockpit is not installed.
+pub fn known_rows() -> Option<Vec<Value>> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    static LAST: Mutex<(Option<Instant>, Option<Vec<Value>>)> = Mutex::new((None, None));
+    program()?;
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let old = last
+        .0
+        .is_none_or(|at| at.elapsed() > Duration::from_secs(60));
+    if old && !ASKING.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(|| {
+            let rows = reply()["accounts"].as_array().cloned();
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            last.0 = Some(Instant::now());
+            if rows.is_some() {
+                last.1 = rows;
+            }
+            drop(last);
+            ASKING.store(false, Ordering::Release);
+        });
+    }
+    last.1.clone().filter(|rows| !rows.is_empty())
 }
 
 /// Hand Claude Desktop to another account. Cockpit closes it and opens it again;

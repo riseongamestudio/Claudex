@@ -92,9 +92,17 @@
             android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity android:name=".ClaudexApplication$NativeBubbleActivity"
             android:taskAffinity="com.riseon.cockdex.bubbles" android:exported="false" android:allowEmbedded="true" android:resizeableActivity="true"
+            android:process=":bubble" android:stateNotNeeded="true"
             android:windowSoftInputMode="adjustResize"
             android:screenOrientation="unspecified" android:documentLaunchMode="always"
-            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:theme="@style/ClaudexNative">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="claudex_native_ui" />
+        </activity>
+        <provider android:name=".BubbleGate" android:authorities="com.riseon.cockdex.bubble" android:exported="false" />
+        <receiver android:name=".QuestionActions" android:exported="false" />
         <receiver
             android:name="com.riseon.cockdex.rust.NativeStatsWidgetV2"
             android:exported="false">

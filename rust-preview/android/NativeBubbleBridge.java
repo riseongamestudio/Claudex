@@ -1,12 +1,11 @@
 package com.riseon.cockdex;
 
-/** Narrow JNI bridge shared by embedded native conversation surfaces.
- * Native implementation must allowlist history/state/send/receipt and preserve
- * the existing exact-thread ledger. A mutation is never retried by this class. */
+/** Calls into the native library that need no window. */
 public final class NativeBubbleBridge {
-    private static final java.util.concurrent.CopyOnWriteArrayList<java.lang.ref.WeakReference<NativeBubbleChatActivity>> AVATAR_VIEWS = new java.util.concurrent.CopyOnWriteArrayList<>();
     private NativeBubbleBridge() { }
     public static native String request(String secret, String requestJson);
+    /** Any request of a bubble, over the app's connection. See BubbleGate. */
+    static native String peer(String secret, String requestJson);
     public static native String avatar(String session, String title);
 
     /** Use Rust's shared identity mapping; never derive a competing palette. */
@@ -46,7 +45,7 @@ public final class NativeBubbleBridge {
 
     /** Hash the exact UTF-8 thread id. No caller-controlled filesystem path. */
     static String avatarFileName(String session) throws java.security.NoSuchAlgorithmException {
-        if(NativeBubbleChatActivity.canonicalSession(session)==null)throw new IllegalArgumentException();
+        if(ClaudexApplication.canonicalSession(session)==null)throw new IllegalArgumentException();
         byte[] bytes=java.security.MessageDigest.getInstance("SHA-256").digest(session.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         char[] hex="0123456789abcdef".toCharArray();StringBuilder name=new StringBuilder(68);
         for(byte value:bytes){name.append(hex[(value&255)>>>4]);name.append(hex[value&15]);}
@@ -80,19 +79,10 @@ public final class NativeBubbleBridge {
         finally {if(decoded!=null)decoded.recycle();}
     }
 
-    static void observeAvatar(NativeBubbleChatActivity activity) {
-        forgetAvatar(activity);AVATAR_VIEWS.add(new java.lang.ref.WeakReference<>(activity));
-    }
-
-    static void forgetAvatar(NativeBubbleChatActivity activity) {
-        for(java.lang.ref.WeakReference<NativeBubbleChatActivity> ref:AVATAR_VIEWS)
-            if(ref.get()==null||ref.get()==activity)AVATAR_VIEWS.remove(ref);
-    }
-
     /** Refresh existing conversation metadata only. Never posts a notification,
      * creates a shortcut, changes its intent, or opens/activates any activity. */
     public static void refreshAvatar(android.content.Context context,String id) {
-        final String canonical=NativeBubbleChatActivity.canonicalSession(id);
+        final String canonical=ClaudexApplication.canonicalSession(id);
         if(context==null||canonical==null)return;
         final android.content.Context application=context.getApplicationContext();
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
@@ -105,7 +95,7 @@ public final class NativeBubbleBridge {
                     for(android.content.pm.ShortcutInfo old:manager.getShortcuts(android.content.pm.ShortcutManager.FLAG_MATCH_DYNAMIC|android.content.pm.ShortcutManager.FLAG_MATCH_PINNED|android.content.pm.ShortcutManager.FLAG_MATCH_CACHED)) {
                         if(!shortcutId.equals(old.getId()))continue;
                         android.content.Intent intent=old.getIntent();
-                        if(intent==null||!canonical.equals(NativeBubbleChatActivity.canonicalSession(intent.getStringExtra("bubbleSession")))||!app.acceptsNoticeOwner(intent.getStringExtra("noticeOwner")))continue;
+                        if(intent==null||!canonical.equals(ClaudexApplication.canonicalSession(intent.getStringExtra("bubbleSession")))||!app.acceptsNoticeOwner(intent.getStringExtra("noticeOwner")))continue;
                         String title=old.getShortLabel()==null?"Claudex":old.getShortLabel().toString();
                         android.graphics.drawable.Icon icon=avatarIcon(application,id,title);
                         // ShortcutInfo has no public getPersons(). Our owned
@@ -116,10 +106,6 @@ public final class NativeBubbleBridge {
                     }
                     if(!changes.isEmpty())manager.updateShortcuts(changes);
                 }catch(RuntimeException unsupported){ /* Existing shortcuts remain intact. */ }
-            }
-            for(java.lang.ref.WeakReference<NativeBubbleChatActivity> ref:AVATAR_VIEWS) {
-                NativeBubbleChatActivity activity=ref.get();
-                if(activity==null)AVATAR_VIEWS.remove(ref);else activity.refreshAvatarView(canonical);
             }
         });
     }

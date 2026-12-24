@@ -17,6 +17,8 @@ icon_height="$(sips -g pixelHeight "$icon_source" | awk '/pixelHeight:/ {print $
   echo 'assets/claudex-macos.png must be the 1024x1024 transparent padded icon.' >&2; exit 1;
 }
 mkdir -p "$target_dir"
+# Eight compilers at once leave a 16 GB Mac short of memory.
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 cargo fmt --manifest-path native-ui/Cargo.toml -- --check
 cargo test --manifest-path native-ui/Cargo.toml --locked
 cargo build --release --manifest-path native-ui/Cargo.toml --locked --target "$target" --target-dir "$target_dir"

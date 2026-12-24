@@ -251,20 +251,44 @@ fn deliver(item: &Item, epoch: &str) -> Result<bool, String> {
     }
 }
 
-pub fn bind(ui: &App, path: PathBuf, after_enqueue: impl Fn(&App) + 'static) -> Rc<Timer> {
-    let timer = Rc::new(Timer::default());
-    let Ok(queue) = Queue::open(&path) else {
+/// The one queue of this computer, and the windows that show it.
+pub struct Outbox {
+    timer: Rc<Timer>,
+    queue: Option<Rc<RefCell<Queue>>>,
+    windows: Rc<RefCell<Vec<slint::Weak<App>>>>,
+}
+
+pub fn bind(ui: &App, path: PathBuf, after_enqueue: impl Fn(&App) + 'static) -> Outbox {
+    let queue = Queue::open(&path).ok();
+    let restored = queue.as_ref().is_some_and(|q| !q.entries.is_empty());
+    let outbox = Outbox {
+        timer: Rc::new(Timer::default()),
+        queue: queue.map(|q| Rc::new(RefCell::new(q))),
+        windows: Default::default(),
+    };
+    join(ui, &outbox, after_enqueue);
+    if let Some(queue) = &outbox.queue {
+        deliver_waiting(&outbox, queue.clone());
+    }
+    if !restored {
+        outbox.timer.stop();
+    }
+    outbox
+}
+
+/// A window on the queue. However many there are, only the one queue sends.
+pub fn join(ui: &App, outbox: &Outbox, after_enqueue: impl Fn(&App) + 'static) {
+    let Some(shared) = outbox.queue.clone() else {
         let weak = ui.as_weak();
         ui.on_queue_message(move |_| {
             if let Some(ui) = weak.upgrade() {
                 ui.set_attachment_notice("Không mở được hàng đợi".into())
             }
         });
-        return timer;
+        return;
     };
-    let restored = !queue.entries.is_empty();
-    let shared = Rc::new(RefCell::new(queue));
-    let wake = timer.clone();
+    outbox.windows.borrow_mut().push(ui.as_weak());
+    let wake = outbox.timer.clone();
     let store = shared.clone();
     let weak = ui.as_weak();
     ui.on_queue_message(move |text| {
@@ -300,7 +324,7 @@ pub fn bind(ui: &App, path: PathBuf, after_enqueue: impl Fn(&App) + 'static) -> 
             store.borrow().show(&ui)
         }
     });
-    let store = shared.clone();
+    let store = shared;
     let weak = ui.as_weak();
     ui.on_cancel_queued(move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -317,12 +341,14 @@ pub fn bind(ui: &App, path: PathBuf, after_enqueue: impl Fn(&App) + 'static) -> 
             q.show(&ui);
         }
     });
+}
+
+fn deliver_waiting(outbox: &Outbox, shared: Rc<RefCell<Queue>>) {
     let (tx, rx) = mpsc::channel();
-    let weak = ui.as_weak();
+    let windows = outbox.windows.clone();
     let mut check_at = Instant::now();
-    let timer_stop = Rc::downgrade(&timer);
-    timer.start(TimerMode::Repeated, Duration::from_millis(300), move || {
-        let Some(ui) = weak.upgrade() else { return };
+    let timer_stop = Rc::downgrade(&outbox.timer);
+    let tick = move || {
         let mut q = shared.borrow_mut();
         if q.entries.is_empty() {
             if let Some(t) = timer_stop.upgrade() {
@@ -346,7 +372,13 @@ pub fn bind(ui: &App, path: PathBuf, after_enqueue: impl Fn(&App) + 'static) -> 
                     check_at = Instant::now() + Duration::from_millis(900);
                 }
             }
-            q.show(&ui);
+            windows.borrow_mut().retain(|ui| {
+                let ui = ui.upgrade();
+                if let Some(ui) = &ui {
+                    q.show(ui);
+                }
+                ui.is_some()
+            });
         }
         if Instant::now() >= check_at {
             check_at = Instant::now() + Duration::from_millis(1100);
@@ -357,11 +389,9 @@ pub fn bind(ui: &App, path: PathBuf, after_enqueue: impl Fn(&App) + 'static) -> 
                 });
             }
         }
-    });
-    if !restored {
-        timer.stop();
-    }
-    timer
+    };
+    let pace = Duration::from_millis(300);
+    outbox.timer.start(TimerMode::Repeated, pace, tick);
 }
 
 #[cfg(test)]

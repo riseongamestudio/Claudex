@@ -223,6 +223,11 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
     if (android.os.Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
     views.setPendingIntentTemplate(R.id.session_scroll, PendingIntent.getActivity(context, 901, click, flags));
     boolean hasSnapshot = false;
+    // Codex alone needs no name; with Claude's accounts each has its row.
+    JSONObject claude = snapshot == null ? null : snapshot.optJSONObject("claude");
+    int named = claude == null ? View.GONE : View.VISIBLE;
+    for (int id : new int[] {R.id.widget_corner, R.id.widget_codex_name, R.id.widget_claude_name, R.id.widget_claude})
+      views.setViewVisibility(id, named);
     if (snapshot == null || snapshot.has("error")) {
       views.setTextViewText(R.id.widget_five, "—");
       views.setTextViewText(R.id.widget_week, "—");
@@ -246,6 +251,14 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
       views.setTextColor(R.id.widget_week, normal);
       views.setTextColor(R.id.widget_speed, normal);
       views.setTextColor(R.id.widget_auth, normal);
+      if (claude != null) {
+        views.setTextViewText(R.id.widget_claude_five, metric(claude, "hours", null, null, "%"));
+        views.setTextViewText(R.id.widget_claude_week, metric(claude, "week", null, null, "%"));
+        views.setTextViewText(R.id.widget_claude_speed, metric(claude, "speed", null, null, "%"));
+        views.setTextViewText(R.id.widget_claude_auth, metric(claude, "auth", null, null, ""));
+        for (int id : new int[] {R.id.widget_claude_five, R.id.widget_claude_week, R.id.widget_claude_speed, R.id.widget_claude_auth})
+          views.setTextColor(id, normal);
+      }
       views.setTextColor(R.id.session_empty, context.getColor(fresh ? R.color.widget_muted : R.color.widget_accent));
       views.setTextViewText(R.id.session_empty, fresh ? "Chưa có phiên" : "Số liệu cũ · Chưa nhận cập nhật");
       String stamp = updated > 0 ? new java.text.SimpleDateFormat(
@@ -293,6 +306,7 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
     final String id;
     String name;
     String owner;
+    Boolean claude; // Whose chat it is, once known.
     long at;
     boolean active, pending, unread;
     Row(String id, String name, long at) { this.id = id; this.name = name; this.at = at; }
@@ -309,8 +323,8 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
       long age = snapshot == null ? -1 : System.currentTimeMillis() - snapshot.optLong("updated_epoch") * 1000L;
       if (age < 0 || snapshot.has("error")) { rows = new ArrayList<>(); return; }
       Map<String, Row> indexed = new LinkedHashMap<>();
-      // The widget shows the list the app shows, so it follows the same source filter.
-      String source = sourceFilter(app);
+      // The widget shows the list the app shows, so it follows the same filter.
+      JSONObject view = listView(app);
       java.util.Set<String> hidden = new java.util.HashSet<>();
       try {
         String secret = ((com.riseon.cockdex.ClaudexApplication) app).nativeSavedPeer();
@@ -328,9 +342,11 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
               if (c == null) continue;
               String id = c.optString("id");
               if (!valid(id)) continue;
-              if (source != null && !source.equalsIgnoreCase(c.optString("kind"))) { hidden.add(id); continue; }
+              if (!shown(view, c.optString("kind"))) { hidden.add(id); continue; }
               long at = c.optLong("updated_epoch", c.optLong("updated"));
-              indexed.put(id, new Row(id, c.optString("name", "Phiên"), at > 10000000000L ? at / 1000 : at));
+              Row row = new Row(id, c.optString("name", "Phiên"), at > 10000000000L ? at / 1000 : at);
+              if (c.has("kind")) row.claude = c.optString("kind").startsWith("Claude");
+              indexed.put(id, row);
             }
           }
         }
@@ -364,20 +380,34 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
         if (row != null) row.pending = true;
       }
       List<Row> next = new ArrayList<>(indexed.values());
-      for (Row row : next) row.owner = snapshot.optString("owner");
+      JSONArray claudes = snapshot.optJSONArray("claude_ids");
+      java.util.Set<String> claude = new java.util.HashSet<>();
+      if (claudes != null) for (int i = 0; i < claudes.length(); i++) claude.add(claudes.optString(i));
+      for (Row row : next) {
+        row.owner = snapshot.optString("owner");
+        if (row.claude == null && claudes != null) row.claude = claude.contains(row.id);
+      }
       next.sort((a, b) -> a.pending != b.pending ? Boolean.compare(b.pending, a.pending)
           : a.active != b.active ? Boolean.compare(b.active, a.active) : Long.compare(b.at, a.at));
       rows = next;
     }
-    /** The source chosen in the app's list, or null for every source. */
-    private static String sourceFilter(Context app) {
+    /** What is chosen in the app's list, or null where nothing was. */
+    private static JSONObject listView(Context app) {
       try {
         File file = new File(app.getFilesDir(), "session-views.json");
         if (!file.isFile()) return null;
-        JSONObject view = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)).optJSONObject("sessions");
-        int source = view == null ? 0 : view.optInt("source");
-        return source == 1 ? "Desktop" : source == 2 ? "CLI" : source == 3 ? "Agent" : null;
+        return new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)).optJSONObject("sessions");
       } catch (Exception ex) { return null; }
+    }
+    /** The rule of session_list.rs: where a chat runs, and whose it is. */
+    private static boolean shown(JSONObject view, String kind) {
+      if (view == null) return true;
+      int source = view.optInt("source"), owner = view.optInt("owner", source == 4 ? 2 : 0);
+      boolean claude = kind.startsWith("Claude");
+      if (owner == 1 && claude || owner == 2 && !claude) return false;
+      return source == 1 ? kind.equalsIgnoreCase("Desktop") || kind.equals("Claude")
+          : source == 2 ? kind.equalsIgnoreCase("CLI") || kind.equals("Claude CLI")
+          : source != 3 || kind.equalsIgnoreCase("Agent");
     }
     private static Row attentionRow(Map<String, Row> indexed, String id, JSONObject titles) {
       if (!valid(id)) return null;
@@ -406,6 +436,11 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
       Row row = current.get(index);
       RemoteViews v = new RemoteViews(app.getPackageName(), R.layout.widget_session);
       v.setTextViewText(R.id.session_title, row.name);
+      v.setViewVisibility(R.id.session_owner, row.claude == null ? View.INVISIBLE : View.VISIBLE);
+      if (row.claude != null) {
+        v.setImageViewResource(R.id.session_owner, row.claude ? R.drawable.ic_claude : R.drawable.ic_codex);
+        v.setContentDescription(R.id.session_owner, row.claude ? "Claude" : "Codex");
+      }
       long delta = Math.max(0, System.currentTimeMillis() / 1000L - row.at);
       String time = delta < 60 ? (row.active ? delta + "s" : "Vừa xong")
           : delta < 3600 ? delta / 60 + " phút" : delta < 86400 ? delta / 3600 + " giờ" : delta / 86400 + " ngày";
@@ -416,7 +451,7 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
       v.setTextColor(R.id.session_status, app.getColor(row.pending ? R.color.widget_accent : R.color.widget_muted));
       v.setViewVisibility(R.id.session_dot, unread || row.active && !row.pending ? View.VISIBLE : View.GONE);
       v.setImageViewResource(R.id.session_dot, unread ? R.drawable.widget_unread : R.drawable.widget_running);
-      v.setContentDescription(R.id.session_line, row.name + (row.active && !row.pending ? ", đang chạy" : unread ? ", chưa đọc" : "") + ", " + (row.pending ? "Cần trả lời" : time));
+      v.setContentDescription(R.id.session_line, (row.claude == null ? "" : row.claude ? "Claude, " : "Codex, ") + row.name + (row.active && !row.pending ? ", đang chạy" : unread ? ", chưa đọc" : "") + ", " + (row.pending ? "Cần trả lời" : time));
       v.setOnClickFillInIntent(R.id.session_line, new Intent().putExtra("noticeThread", "feed:" + row.id).putExtra("noticeOwner", row.owner));
       return v;
     }
@@ -464,7 +499,7 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
     if (raw == null || raw == JSONObject.NULL) return "—";
     if (raw instanceof Number) {
       double n = ((Number) raw).doubleValue();
-      if (Math.rint(n) == n) return String.format(Locale.US, "%.0f", n);
+      if (Math.rint(n) == n || n >= 100) return String.format(Locale.US, "%.0f", n);
       return String.format(Locale.US, "%.1f", n);
     }
     return String.valueOf(raw);

@@ -204,6 +204,60 @@ fn quota_values_from_inputs(
     }
 }
 
+/// The same for Claude's accounts, from what Cockpit last said of them.
+/// Nothing where the computer has none. Nobody says how a week of Claude
+/// compares with five hours, so only an empty week holds the hours back; nor
+/// does Cockpit say that a sign-in has lapsed.
+pub fn claude_quota() -> Option<crate::pools::Balance> {
+    let rows = crate::claude_accounts::known_rows()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    let (ids, data) = claude_inputs(&rows);
+    let mut left = crate::pools::Balance {
+        claude: true,
+        ..Default::default()
+    };
+    for id in &ids {
+        let row = &data[id];
+        let fresh = row["usage_updated_at"]
+            .as_f64()
+            .is_none_or(|at| (-5.0..=1200.0).contains(&(now as f64 - at)));
+        if !fresh {
+            continue;
+        }
+        let week = quota_window(row, "weekly", now);
+        if let Some(short) = quota_window(row, "hourly", now) {
+            *left.hours.get_or_insert(0.) += if week == Some(0.) { 0. } else { short };
+        }
+        if let Some(week) = week {
+            *left.week.get_or_insert(0.) += week;
+        }
+    }
+    let profile = home().parent()?.to_owned();
+    left.speed = quota_rate(&profile, &ids, &data, now).map(|(speed, _)| speed);
+    Some(left)
+}
+
+/// Claude works on one account at a time; what the others have left is of no
+/// use until it is switched to them, so only the one in use counts.
+fn claude_inputs(rows: &[Value]) -> (Vec<String>, Value) {
+    let mut data = serde_json::Map::new();
+    for row in rows.iter().filter(|row| row["current"] == true) {
+        let Some(id) = row["id"].as_str() else {
+            continue;
+        };
+        data.insert(
+            format!("claude:{id}"),
+            serde_json::json!({"usage_updated_at":row["at"],
+                "hourly_percentage":row["quota"][0],"hourly_reset_time":row["reset"][0],
+                "weekly_percentage":row["quota"][1],"weekly_reset_time":row["reset"][1]}),
+        );
+    }
+    (data.keys().cloned().collect(), data.into())
+}
+
 /// One source read for the desktop accounts and summary publication. Remote
 /// account_reply/quota_values retain their independent projection semantics;
 /// in particular the account-only path never samples the derived rate cache.
@@ -1937,13 +1991,30 @@ impl Rollout {
 }
 
 /// Only display metadata crosses PeerLink. Never return request bodies or headers.
+/// Where Codex's chats worked and what each is called, latest first.
+pub fn chat_folders() -> Vec<(String, String)> {
+    let read = || {
+        let db = quota_ro(&home().join("state_5.sqlite"))?;
+        let mut query = db
+            .prepare("SELECT cwd,coalesce(nullif(name,''),substr(title,1,90),'') FROM threads WHERE archived=0 AND coalesce(thread_source,'')<>'subagent' AND source NOT IN ('exec','cli') AND source NOT LIKE '{%' ORDER BY updated_at DESC LIMIT 200")
+            .ok()?;
+        let rows = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .ok()?;
+        Some(rows.flatten().collect())
+    };
+    read().unwrap_or_default()
+}
+
 pub fn request_page(request: &Value) -> Result<Value, String> {
     use serde_json::json;
     let id = request["account"]
         .as_str()
         .filter(|v| !v.is_empty() && v.len() <= 256)
         .ok_or("Thiếu mã tài khoản")?;
+    let reverse = request["reverse"] == true;
     let cursor = match (request.get("before_stamp"), request.get("before_id")) {
+        (None, None) if reverse => (i64::MIN, i64::MIN),
         (None, None) => (i64::MAX, i64::MAX),
         (Some(t), Some(k)) => (
             t.as_i64().ok_or("Sai thời gian")?,
@@ -1972,7 +2043,13 @@ pub fn request_page(request: &Value) -> Result<Value, String> {
         quota_ro(&tools.join("codex_local_access_logs.sqlite")).ok_or("Chưa có nhật ký yêu cầu")?;
     let state = quota_ro(&profile.join("state_5.sqlite"));
     let mut names = HashMap::<String, String>::new();
-    let mut q=db.prepare("SELECT r.timestamp,r.id,coalesce(d.client_thread_id,''),coalesce(r.model_id,''),coalesce(r.http_status,0),r.success,coalesce(r.error_category,''),r.latency_ms,strftime('%H:%M:%S · %d/%m',r.timestamp/1000,'unixepoch','localtime') FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE r.account_id=? AND (r.timestamp,r.id)<(?,?) ORDER BY r.timestamp DESC,r.id DESC LIMIT 100").map_err(|_|"Không đọc được nhật ký")?;
+    let narrow = if request["only"] == true {
+        " AND NOT (coalesce(r.success,0)=1 AND coalesce(r.http_status,0) BETWEEN 200 AND 299 AND coalesce(r.error_category,'')='')"
+    } else {
+        ""
+    };
+    let (past, way) = if reverse { (">", "ASC") } else { ("<", "DESC") };
+    let mut q=db.prepare(&format!("SELECT r.timestamp,r.id,coalesce(d.client_thread_id,''),coalesce(r.model_id,''),coalesce(r.http_status,0),r.success,coalesce(r.error_category,''),r.latency_ms,strftime('%H:%M:%S · %d/%m',r.timestamp/1000,'unixepoch','localtime') FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE r.account_id=? AND (r.timestamp,r.id){past}(?,?){narrow} ORDER BY r.timestamp {way},r.id {way} LIMIT 100")).map_err(|_|"Không đọc được nhật ký")?;
     let rows=q.query_map(rusqlite::params![id,cursor.0,cursor.1],|r|{
         let thread=r.get::<_,String>(2)?;
         let chat=names.entry(thread.clone()).or_insert_with(||{
@@ -1994,34 +2071,98 @@ pub fn request_page(request: &Value) -> Result<Value, String> {
     Ok(json!({"requests":rows}))
 }
 
+/// Requests by hour or day, by whose they are and by model.
 pub fn statistics(request: &Value) -> Result<Value, String> {
     let days = request["days"]
         .as_i64()
         .filter(|d| matches!(d, 1 | 7 | 30))
         .ok_or("Khoảng thời gian không hợp lệ")?;
-    let profile = home();
-    let db = quota_ro(
-        &profile
-            .parent()
-            .ok_or("Thiếu thư mục")?
-            .join(".cockpit_tools/codex_local_access_logs.sqlite"),
-    )
-    .ok_or("Không có nhật ký")?;
     let until = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "Sai đồng hồ")?
         .as_millis() as i64;
-    let since = until - days * 86_400_000;
-    #[derive(Default)]
-    struct Daily {
-        label: String,
-        count: i64,
-        failed: i64,
-        tokens: i64,
+    let part = if days == 1 { "%Y-%m-%d %H" } else { "%Y-%m-%d" };
+    // Whole hours or days of this computer's clock, today's last.
+    let now = crate::when::local(until / 1000);
+    let axis: Vec<String> = (0..if days == 1 { 24 } else { days })
+        .rev()
+        .map(|back| {
+            let step = if days == 1 {
+                chrono::Duration::hours(back)
+            } else {
+                chrono::Duration::days(back)
+            };
+            (now - step).format(part).to_string()
+        })
+        .collect();
+    let since = {
+        use chrono::Timelike;
+        let into = i64::from(now.minute() * 60 + now.second());
+        let into = if days == 1 {
+            into + 23 * 3600
+        } else {
+            into + i64::from(now.hour()) * 3600 + (days - 1) * 86_400
+        };
+        until - until % 1000 - into * 1000
+    };
+    let codex = home()
+        .parent()
+        .and_then(|p| quota_ro(&p.join(".cockpit_tools/codex_local_access_logs.sqlite")))
+        .ok_or_else(|| "Không có nhật ký".to_owned())
+        .and_then(|db| codex_usage(&db, since, until, part).map_err(|e| e.to_string()));
+    let (store, reading) = crate::claude_usage::store();
+    let claude = store
+        .and_then(|path| quota_ro(&path))
+        .ok_or("Không có nhật ký")
+        .and_then(|db| {
+            usage_cells(
+                &db,
+                "SELECT at AS timestamp,model AS model_id,1 AS n,failed,tokens FROM calls WHERE at BETWEEN ?1 AND ?2",
+                &[since, until],
+                part,
+            )
+            .map_err(|_| "Không đọc được nhật ký")
+        });
+    if let (Err(error), Err(_), None) = (&codex, &claude, reading) {
+        return Err(error.clone());
     }
-    // Read both breakdowns in the same SQLite snapshot. Group once, then
-    // merge small day/model buckets rather than re-reading all requests.
-    let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut cells = Vec::new();
+    for (owner, rows) in [
+        ("codex", codex.unwrap_or_default()),
+        ("claude", claude.unwrap_or_default()),
+    ] {
+        cells.extend(rows.into_iter().map(|(at, model, count, failed, tokens)| {
+            serde_json::json!([at, owner, model, count, failed, tokens])
+        }));
+    }
+    Ok(serde_json::json!({"now":until / 1000,"axis":axis,"cells":cells,"reading":reading}))
+}
+
+type UsageCell = (String, String, i64, i64, i64);
+fn usage_cells(
+    db: &Connection,
+    source: &str,
+    params: &[i64],
+    part: &str,
+) -> rusqlite::Result<Vec<UsageCell>> {
+    db.prepare(&format!(
+        "SELECT strftime('{part}',timestamp/1000,'unixepoch','localtime'),
+                coalesce(nullif(model_id,''),'Không rõ'),sum(n),sum(failed),
+                coalesce(sum(tokens),0) FROM ({source}) GROUP BY 1,2"
+    ))?
+    .query_map(rusqlite::params_from_iter(params), |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    })?
+    .collect()
+}
+
+fn codex_usage(
+    db: &Connection,
+    since: i64,
+    until: i64,
+    part: &str,
+) -> rusqlite::Result<Vec<UsageCell>> {
+    let tx = db.unchecked_transaction()?;
     // Use Cockpit's minute rollups only for whole minutes. Check coverage
     // against its indexed log inside this read transaction. Older providers,
     // maintenance and partial backfills all use the raw query instead.
@@ -2051,44 +2192,8 @@ pub fn statistics(request: &Value) -> Result<Value, String> {
     } else {
         format!("{raw} WHERE timestamp BETWEEN ?1 AND ?2")
     };
-    let sql = format!(
-        "SELECT strftime('%Y-%m-%d',timestamp/1000,'unixepoch','localtime'),
-                        coalesce(nullif(model_id,''),'Không rõ'),sum(n),sum(failed),
-                        coalesce(sum(tokens),0) FROM ({source}) GROUP BY 1,2"
-    );
-    let mut stmt = tx.prepare(&sql).map_err(|e| e.to_string())?;
-    let mut dates = std::collections::BTreeMap::new();
-    let mut models = std::collections::BTreeMap::new();
     let params = [since, until, start, end];
-    let mut rows = stmt
-        .query(rusqlite::params_from_iter(
-            &params[..if complete { 4 } else { 2 }],
-        ))
-        .map_err(|e| e.to_string())?;
-    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-        let count = row.get::<_, i64>(2).map_err(|e| e.to_string())?;
-        let failed = row.get::<_, i64>(3).map_err(|e| e.to_string())?;
-        let tokens = row.get::<_, i64>(4).map_err(|e| e.to_string())?;
-        for (index, totals) in [&mut dates, &mut models].into_iter().enumerate() {
-            let label = row.get::<_, String>(index).map_err(|e| e.to_string())?;
-            let bucket = totals.entry(label.clone()).or_insert_with(|| Daily {
-                label,
-                ..Daily::default()
-            });
-            bucket.count += count;
-            bucket.failed += failed;
-            bucket.tokens += tokens;
-        }
-    }
-
-    let encode = |r: Daily| serde_json::json!({"label":r.label,"count":r.count,"failed":r.failed,"tokens":r.tokens});
-    let mut grouped = models.into_values().collect::<Vec<_>>();
-    grouped.sort_by_key(|r| std::cmp::Reverse(r.count));
-    Ok(
-        serde_json::json!({"since":since,"until":until,"minutes":complete,
-        "days":dates.into_values().rev().map(encode).collect::<Vec<_>>(),
-        "models":grouped.into_iter().map(encode).collect::<Vec<_>>()}),
-    )
+    usage_cells(&tx, &source, &params[..if complete { 4 } else { 2 }], part)
 }
 
 /// Shared classification for the inventory and paired notification feeds.

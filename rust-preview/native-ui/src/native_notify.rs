@@ -476,6 +476,14 @@ impl NotificationRouter {
         self.clicks.remove(token).map(|pending| pending.session_id)
     }
 
+    /// The chat a request is about, leaving its click in place.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn about(&self, token: &str) -> Option<&str> {
+        self.clicks
+            .get(token)
+            .map(|click| click.session_id.as_str())
+    }
+
     /// Number of live activation tokens; useful for diagnostics and tests.
     pub fn pending_clicks(&mut self) -> usize {
         self.expire_clicks();

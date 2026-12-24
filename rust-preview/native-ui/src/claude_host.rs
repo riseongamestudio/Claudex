@@ -589,9 +589,76 @@ impl Host {
         Ok(json!({"thread_id":id,"models":listed["models"]}))
     }
 
+    /// The sessions of Claude Desktop that are open and listen, other than `id`,
+    /// those that work in `folder` first.
+    fn others(&self, id: &str, folder: &str) -> Vec<String> {
+        let open: Vec<_> = {
+            let state = self.lock();
+            let open = state.sessions.iter().filter(|(_, s)| s.linked());
+            open.map(|(id, _)| id.clone()).collect()
+        };
+        let rows = open.iter().filter(|open| *open != id);
+        let rows = rows.filter_map(|open| claude::find(open));
+        let mut rows: Vec<_> = rows
+            .filter(|row| row.desktop_id.is_some() && claude::asleep(&row.id).is_none())
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse((row.cwd == folder, row.updated)));
+        rows.into_iter().map(|row| row.id).collect()
+    }
+
+    /// Has the first of these sessions that can do it. Claude Desktop does not give every one
+    /// the same tools, and one may still run an older plugin: such a session
+    /// has done nothing, so the next is asked.
+    fn through(&self, helpers: Vec<String>, command: &Value) -> Reply {
+        for helper in helpers {
+            match self.run(&helper, command.clone()) {
+                Err(error) if unable(&error) => continue,
+                done => return done,
+            }
+        }
+        Err(NOBODY.into())
+    }
+
+    /// Opens a chat, or renames, archives or deletes one.
+    fn manage(&self, id: &str, request: &Value) -> Reply {
+        let action = text(request, "action");
+        if action == "create" {
+            let folder = text(request, "cwd");
+            let said = text(request, "text");
+            let title: String = said.split_whitespace().collect::<Vec<_>>().join(" ");
+            let title: String = title.chars().take(56).collect();
+            let command = json!({"do":"create","folder":folder,"text":said,"title":title});
+            return self.through(self.others(id, &folder), &command);
+        }
+        let row = claude::find(id).ok_or("Không thấy phiên Claude này")?;
+        let mut command = json!({"do":action,"name":request["name"]});
+        if action == "rename" && linked(id) {
+            return self.run(id, command);
+        }
+        // Claude Desktop never deletes the session that asks for it.
+        let name = row.desktop_id.ok_or(NO_CARD)?;
+        command["session"] = json!(name);
+        self.through(self.others(id, &row.cwd), &command)
+    }
+
     fn act(&self, path: &str, id: &str, request: &Value) -> Reply {
         let operation = request["operation_id"].clone();
         let settled = |state: &str| json!({"thread_id":id,"operation_id":operation,"state":state,"accepted":state == "accepted","may_have_sent":state != "rejected"});
+        if let Some("create" | "rename" | "archive" | "delete") = request["action"].as_str() {
+            return Ok(match self.manage(id, request) {
+                Ok(done) if done["unknown"] == true => settled("uncertain"),
+                Ok(done) => {
+                    let mut reply = settled("accepted");
+                    reply["native"] = done;
+                    reply
+                }
+                Err(error) => {
+                    let mut reply = settled("rejected");
+                    reply["reason"] = json!(error);
+                    reply
+                }
+            });
+        }
         let busy = self.active(id, claude::busy(id));
         let command = match (path, request["action"].as_str()) {
             ("/v1/message", _) => {
@@ -775,6 +842,14 @@ pub(crate) fn asked(id: &str) -> Option<String> {
 
 const UNLINKED: &str =
     "Phiên Claude này chưa nối với Claudex. Mở lại phiên trong Claude rồi thử lại.";
+const NOBODY: &str = "Chưa có phiên Claude Desktop nào đang mở làm được việc này. Mở một phiên khác trong Claude rồi thử lại.";
+/// Said by a session before it has done anything of what it was asked.
+fn unable(error: &str) -> bool {
+    error.contains("no connected MCP tool") || error == OLD_PLUGIN || error == UNLINKED
+}
+/// The plugin's own words for a command it does not know.
+const OLD_PLUGIN: &str = "Bản Claudex trong Claude cần cập nhật";
+const NO_CARD: &str = "Phiên Claude CLI không lưu trữ hay xoá được từ đây.";
 const ONCE: &str = "Cho phép một lần";
 const ALWAYS: &str = "Cho phép trong phiên này";
 const PLAN: &str = "Duyệt kế hoạch";
@@ -1132,6 +1207,39 @@ mod tests {
         plugin.join().unwrap().unwrap();
         assert!(host.lock().sessions["s"].commands.is_empty());
         assert!(host.lock().results.is_empty());
+    }
+
+    #[test]
+    fn a_session_that_cannot_help_is_passed_over_and_a_refusal_is_not() {
+        let host = host();
+        let said = [
+            (
+                "a",
+                json!({"error":"claudex: $.mcp.call: no connected MCP tool \"start_session\" on a server named \"ccd_session\""}),
+            ),
+            ("b", json!({"error":OLD_PLUGIN})),
+            ("c", json!({"error":"Không được phép"})),
+            ("d", json!({"result":{}})),
+        ];
+        for (id, reply) in said {
+            std::thread::spawn(move || {
+                let command = host.next(&json!({"id":id}), POLL);
+                let mut reply = reply;
+                reply["n"] = command["n"].clone();
+                host.answer("/claude/result", &reply)
+            });
+            host.wait(Duration::from_secs(5), |state| {
+                let session = state.sessions.get(id);
+                session.filter(|s| s.polling > 0).map(|_| ())
+            })
+            .unwrap();
+        }
+        let ids = |all: &[&str]| all.iter().map(|id| id.to_string()).collect();
+        let done = host.through(ids(&["gone", "a", "b", "c", "d"]), &json!({"do":"create"}));
+        assert_eq!(done.unwrap_err(), "Không được phép");
+        assert!(host.lock().sessions["d"].commands.is_empty());
+        let none = host.through(ids(&["gone"]), &json!({"do":"create"}));
+        assert_eq!(none.unwrap_err(), NOBODY);
     }
 
     #[test]

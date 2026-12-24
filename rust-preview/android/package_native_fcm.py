@@ -23,7 +23,7 @@ ZXING_SHA = '71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13'
 ABIS = {'arm64-v8a': 'aarch64-linux-android', 'x86_64': 'x86_64-linux-android'}
 JAVA_SOURCES = [
     'ClaudexApplication.java', 'NoticeService.java', 'NativeMediaActivity.java',
-    'NativeBubbleBridge.java', 'NativeBubbleChatActivity.java',
+    'NativeBubbleBridge.java', 'BubbleGate.java', 'QuestionActions.java',
     *['app/src/main/java/com/riseon/cockdex/rust/' + name + '.java' for name in (
         'NativeStatsWidgetV2', 'NativeDocumentPickerActivity',
         'NativeNotificationClickActivity', 'QrScannerActivity', 'NativeQrBridge',
@@ -96,6 +96,7 @@ def verify_apk_features(apk, manifest, libraries, require_fcm=True):
         'android.app.NativeActivity', 'com.riseon.cockdex.ClaudexApplication',
         'com.riseon.cockdex.NoticeService', 'com.riseon.cockdex.NoticeService$Restore',
         'com.riseon.cockdex.ClaudexApplication$NativeBubbleActivity',
+        'com.riseon.cockdex.BubbleGate', 'com.riseon.cockdex.QuestionActions',
         'com.riseon.cockdex.rust.NativeStatsWidgetV2',
         'com.riseon.cockdex.rust.NativeStatsWidgetV2$SessionsService',
         'com.riseon.cockdex.rust.NativeStatsWidgetV2$Maintenance',
@@ -120,8 +121,7 @@ def verify_apk_features(apk, manifest, libraries, require_fcm=True):
         dex = b''.join(archive.read(name) for name in archive.namelist() if re.fullmatch(r'classes\d*\.dex', name))
         classes = [name for name in required if name.startswith('com.riseon.')]
         classes.append('com.riseon.cockdex.rust.NativeQrBridge')
-        classes.extend(['com.riseon.cockdex.NativeBubbleChatActivity',
-                        'com.riseon.cockdex.NativeBubbleBridge'])
+        classes.append('com.riseon.cockdex.NativeBubbleBridge')
         if require_fcm:
             classes.append('com.google.firebase.messaging.FirebaseMessagingService')
         for name in classes:

@@ -94,6 +94,7 @@ pub fn bind(app: &App) -> slint::Timer {
     );
     app.on_selected_state(|rows, id| tracked_rows(&rows).find(|r| r.id == id).unwrap_or_default());
     app.on_filtered_sessions(filtered);
+    app.on_list_chips(chips);
     let trail = Rc::new(std::cell::RefCell::new(PeerTrail::default()));
     let opened = trail.clone();
     app.on_peer_opened(move |from, to| opened.borrow_mut().open(&from, &to));
@@ -182,36 +183,232 @@ fn stamp(s: &Session) -> i32 {
         s.updated_epoch
     }
 }
+/// Where a chat runs, for Codex and Claude alike, as for notifications.
+fn from(source: i32, kind: &str) -> bool {
+    let named = |names: &[&str]| names.iter().any(|name| kind.eq_ignore_ascii_case(name));
+    match source {
+        1 => named(&["Desktop", "Claude"]),
+        2 => named(&["CLI", "Claude CLI"]),
+        3 => named(&["Agent"]),
+        _ => true,
+    }
+}
+/// Whose it is.
+fn of(owner: i32, kind: &str) -> bool {
+    match owner {
+        1 => !kind.starts_with("Claude"),
+        2 => kind.starts_with("Claude"),
+        _ => true,
+    }
+}
+/// Lower case and without marks, as people type when they look for something.
+pub fn plain(text: &str) -> String {
+    const MARKED: [(&str, char); 7] = [
+        ("àáảãạăằắẳẵặâầấẩẫậ", 'a'),
+        ("èéẻẽẹêềếểễệ", 'e'),
+        ("ìíỉĩị", 'i'),
+        ("òóỏõọôồốổỗộơờớởỡợ", 'o'),
+        ("ùúủũụưừứửữự", 'u'),
+        ("ỳýỷỹỵ", 'y'),
+        ("đ", 'd'),
+    ];
+    text.to_lowercase()
+        .chars()
+        // A mark typed apart from its letter.
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| match MARKED.iter().find(|(set, _)| set.contains(c)) {
+            Some((_, base)) => *base,
+            None => c,
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Trait {
+    Pending,
+    Unread,
+    Active,
+    Resting,
+    Recent,
+    Today,
+    Failed,
+    Claude,
+    Codex,
+    Place(i32),
+}
+/// Words the search field understands besides titles.
+const SAID: [(&str, Trait); 19] = [
+    ("can phan hoi", Trait::Pending),
+    ("cho tra loi", Trait::Pending),
+    ("can tra loi", Trait::Pending),
+    ("can ban", Trait::Pending),
+    ("dang chay", Trait::Active),
+    ("dang nghi", Trait::Resting),
+    ("chua doc", Trait::Unread),
+    ("30 phut", Trait::Recent),
+    ("gan day", Trait::Recent),
+    ("hom nay", Trait::Today),
+    ("bi loi", Trait::Failed),
+    ("gap loi", Trait::Failed),
+    ("loi", Trait::Failed),
+    ("claude", Trait::Claude),
+    ("codex", Trait::Codex),
+    ("desktop", Trait::Place(1)),
+    ("cli", Trait::Place(2)),
+    ("agent", Trait::Place(3)),
+    ("pending", Trait::Pending),
+];
+fn has(r: &Session, what: Trait, minute: i32) -> bool {
+    match what {
+        Trait::Pending => r.pending,
+        Trait::Unread => r.unread && !r.active && !r.pending,
+        Trait::Active => r.active && !r.pending,
+        Trait::Resting => !r.active && !r.pending && !r.unread,
+        Trait::Recent => stamp(r) > 0 && minute.saturating_sub(stamp(r) / 60) < 30,
+        Trait::Today => crate::when::days_ago(stamp(r) as i64, minute as i64 * 60) <= 0,
+        Trait::Failed => !r.failure.is_empty(),
+        Trait::Claude => of(2, &r.kind),
+        Trait::Codex => of(1, &r.kind),
+        Trait::Place(at) => from(at, &r.kind),
+    }
+}
+/// The words found in a search, and what is left of it to look for in titles.
+fn understood(query: &str) -> (Vec<(&'static str, Trait)>, String) {
+    let mut rest = format!(
+        " {} ",
+        plain(query)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let mut found = Vec::new();
+    for (word, what) in SAID {
+        if let Some(at) = rest.find(&format!(" {word} ")) {
+            rest.replace_range(at..at + word.len() + 1, "");
+            found.push((word, what));
+        }
+    }
+    (found, rest.trim().to_owned())
+}
+fn status(r: &Session, status: i32, minute: i32) -> bool {
+    match status {
+        1 => has(r, Trait::Active, minute),
+        2 => has(r, Trait::Resting, minute),
+        3 => has(r, Trait::Recent, minute),
+        4 => r.active || has(r, Trait::Recent, minute),
+        5 => r.pending,
+        6 => has(r, Trait::Unread, minute),
+        _ => true,
+    }
+}
+
+/// What the list can be narrowed to now. A choice that would change nothing
+/// is not offered; one that was made stays, to be taken back.
+fn chips(rows: ModelRc<Session>, opts: ViewOptions, minute: i32) -> ModelRc<crate::ChipItem> {
+    let rows: Vec<_> = tracked_rows(&rows).collect();
+    let mut out = Vec::new();
+    let mut offer = |key: String, label: &str, chosen: bool, count: usize, told: bool, tone| {
+        if chosen || (count > 0 && count < rows.len()) {
+            out.push(crate::ChipItem {
+                key: key.into(),
+                label: label.into(),
+                chosen,
+                count: if told { count as i32 } else { 0 },
+                tone,
+            });
+        }
+    };
+    let states = [
+        (5, "Cần bạn", true, 1),
+        (6, "Chưa đọc", true, 1),
+        (1, "Đang chạy", true, 2),
+        (3, "30 phút qua", false, 0),
+        (4, "Chạy + gần đây", false, 0),
+        (2, "Đang nghỉ", false, 0),
+    ];
+    for (value, label, told, tone) in states {
+        let count = rows.iter().filter(|r| status(r, value, minute)).count();
+        let chosen = opts.status == value;
+        // The last two can be typed, and stay for whoever chose them before.
+        let count = if matches!(value, 2 | 4) { 0 } else { count };
+        offer(format!("2:{value}"), label, chosen, count, told, tone);
+    }
+    for (value, label) in [(1, "Codex"), (2, "Claude")] {
+        let count = rows.iter().filter(|r| of(value, &r.kind)).count();
+        offer(
+            format!("7:{value}"),
+            label,
+            opts.owner == value,
+            count,
+            false,
+            0,
+        );
+    }
+    for (value, label) in [(1, "Desktop"), (2, "CLI"), (3, "Agent")] {
+        let count = rows.iter().filter(|r| from(value, &r.kind)).count();
+        offer(
+            format!("1:{value}"),
+            label,
+            opts.source == value,
+            count,
+            false,
+            0,
+        );
+    }
+    ModelRc::from(Rc::new(VecModel::from(out)))
+}
+
+const SECTIONS: [&str; 8] = [
+    "",
+    "Cần bạn trả lời",
+    "Đang chạy",
+    "Vừa xong, chưa đọc",
+    "Hôm nay",
+    "Hôm qua",
+    "7 ngày qua",
+    "Cũ hơn",
+];
+fn section(r: &Session, now: i64) -> usize {
+    if r.pending {
+        1
+    } else if r.active {
+        2
+    } else if r.unread {
+        3
+    } else {
+        match crate::when::days_ago(stamp(r) as i64, now) {
+            ..=0 => 4,
+            1 => 5,
+            2..=6 => 6,
+            _ => 7,
+        }
+    }
+}
+
 fn filtered(
     rows: ModelRc<Session>,
     query: slint::SharedString,
     opts: ViewOptions,
     minute: i32,
 ) -> ModelRc<SessionLine> {
-    let q = query.trim().to_lowercase();
+    let (words, rest) = understood(&query);
     let mut list = tracked_rows(&rows)
         .filter(|r| {
-            let kind = opts.source;
-            let recent = stamp(r) > 0 && minute.saturating_sub(stamp(r) / 60) < 30;
-            let matches = match opts.status {
-                1 => r.active && !r.pending,
-                2 => !r.active && !r.pending && !r.unread,
-                3 => recent,
-                4 => r.active || recent,
-                5 => r.pending,
-                6 => r.unread && !r.active && !r.pending,
-                _ => true,
-            };
-            matches
-                && (kind == 0
-                    || kind == 4 && r.kind.starts_with("Claude")
-                    || r.kind
-                        .as_str()
-                        .eq_ignore_ascii_case(["", "Desktop", "CLI", "Agent", ""][kind as usize]))
-                && (q.is_empty()
-                    || r.title.to_lowercase().contains(&q)
-                    || r.task.to_lowercase().contains(&q)
-                    || r.id.contains(&q))
+            if !status(r, opts.status, minute)
+                || !from(opts.source, &r.kind)
+                || !of(opts.owner, &r.kind)
+            {
+                return false;
+            }
+            if words.is_empty() && rest.is_empty() {
+                return true;
+            }
+            let text = plain(&format!("{} {}", r.title, r.task));
+            // A word can also simply be in the title.
+            words
+                .iter()
+                .all(|(word, what)| has(r, *what, minute) || text.contains(word))
+                && (rest.is_empty() || text.contains(&rest) || r.id.contains(&rest))
         })
         .collect::<Vec<_>>();
     match opts.order {
@@ -223,52 +420,21 @@ fn filtered(
     if opts.reverse {
         list.reverse();
     }
-    let group = |r: &Session| -> usize {
-        match opts.grouping {
-            1 => {
-                if r.pending {
-                    1
-                } else if r.active {
-                    2
-                } else if r.unread {
-                    3
-                } else {
-                    8
-                }
-            }
-            2 if opts.order == 0 && !opts.reverse && r.pending => 1,
-            2 if opts.order == 0 && !opts.reverse && r.active => 2,
-            2 => match minute.saturating_sub(stamp(r) / 60) {
-                ..=29 => 4,
-                30..=1439 => 5,
-                1440..=10079 => 6,
-                _ => 7,
-            },
-            _ => 0,
-        }
+    let now = minute as i64 * 60 + 59;
+    let sections: Vec<usize> = if opts.sections {
+        // The order chosen holds inside each section.
+        list.sort_by_cached_key(|r| section(r, now));
+        list.iter().map(|r| section(r, now)).collect()
+    } else {
+        vec![0; list.len()]
     };
-    if opts.grouping != 0 {
-        // Stable grouping keeps the user's sort direction inside each section.
-        list.sort_by_key(group);
-    }
     let mut prev = 0;
     let mut groups = 0;
-    let labels = [
-        "",
-        "Cần phản hồi",
-        "Đang chạy",
-        "Chưa đọc",
-        "30 phút qua",
-        "24 giờ qua",
-        "7 ngày qua",
-        "Cũ hơn",
-        "Đang nghỉ",
-    ];
     let items = list
         .into_iter()
-        .map(|item| {
-            let key = group(&item);
-            let heading = if key == prev { "" } else { labels[key] };
+        .zip(sections)
+        .map(|(item, key)| {
+            let heading = if key == prev { "" } else { SECTIONS[key] };
             if key != prev {
                 groups += 1;
             }
@@ -283,6 +449,48 @@ fn filtered(
     ModelRc::from(Rc::new(VecModel::from(items)))
 }
 
+const ORDERS: [&str; 4] = [
+    "Đang chạy trước",
+    "Tên A–Z",
+    "Hoạt động gần nhất",
+    "Tin mới nhất",
+];
+/// What the menu shows for this list.
+pub fn menu(app: &App, menu: &crate::Menu) {
+    let words = |list: &[&str]| -> ModelRc<slint::SharedString> {
+        ModelRc::from(Rc::new(VecModel::from(
+            list.iter().map(|s| (*s).into()).collect::<Vec<_>>(),
+        )))
+    };
+    let now = app.get_session_options();
+    menu.set_orders(words(&ORDERS));
+    menu.set_order(now.order);
+    menu.set_reversed(now.reverse);
+    menu.set_extras(words(&["Chia nhóm", "Hàng thoáng", "Hàng gọn"]));
+    menu.set_extra_on(ModelRc::from(Rc::new(VecModel::from(vec![
+        now.sections,
+        now.density == 0,
+        now.density == 2,
+    ]))));
+    menu.set_looks(ModelRc::from(Rc::new(VecModel::from(vec![0, 1, 2]))));
+    menu.set_look(now.layout);
+}
+pub fn menu_pick(app: &App, part: &str, value: i32) {
+    let now = app.get_session_options();
+    let (index, value) = match (part, value) {
+        ("look", kind) => (0, kind),
+        ("order", order) if order == now.order => (5, i32::from(!now.reverse)),
+        ("order", order) => {
+            app.invoke_set_view_option(5, 0);
+            (4, order)
+        }
+        (_, 0) => (3, i32::from(!now.sections)),
+        (_, 1) => (6, i32::from(now.density == 0)),
+        (_, _) => (6, if now.density == 2 { 1 } else { 2 }),
+    };
+    app.invoke_set_view_option(index, value);
+}
+
 fn prefs(v: &serde_json::Value) -> ViewOptions {
     let get = |key: &str, max: i64, default: i64| {
         v[key]
@@ -290,18 +498,21 @@ fn prefs(v: &serde_json::Value) -> ViewOptions {
             .filter(|n| (0..=max).contains(n))
             .unwrap_or(default) as i32
     };
+    // Claude was once the fifth place to choose, next to Desktop and CLI.
+    let owner = if v["source"] == 4 { 2 } else { 0 };
     ViewOptions {
-        source: get("source", 4, 0),
+        source: get("source", 3, 0),
+        owner: get("owner", 2, owner),
         status: get("status", 6, 0),
         order: get("order", 3, 0),
-        grouping: get("grouping", 2, 0),
+        sections: v["sections"] != false,
         layout: get("layout", 2, 0),
         density: get("density", 2, 1),
         reverse: v["reverse"] == true,
     }
 }
 fn saved(v: &ViewOptions) -> serde_json::Value {
-    serde_json::json!({"layout":v.layout,"source":v.source,"status":v.status,"grouping":v.grouping,"order":v.order,"reverse":v.reverse,"density":v.density})
+    serde_json::json!({"layout":v.layout,"source":v.source,"owner":v.owner,"status":v.status,"sections":v.sections,"order":v.order,"reverse":v.reverse,"density":v.density})
 }
 /// The options after a press in the list dialog; a negative index resets them.
 /// `prefs` alone knows which values exist.
@@ -310,11 +521,11 @@ fn chosen(now: &ViewOptions, index: i32, value: i32) -> Option<ViewOptions> {
         return Some(prefs(&serde_json::Value::Null));
     }
     let key = *[
-        "layout", "source", "status", "grouping", "order", "reverse", "density",
+        "layout", "source", "status", "sections", "order", "reverse", "density", "owner",
     ]
     .get(index as usize)?;
     let mut next = saved(now);
-    next[key] = if key == "reverse" {
+    next[key] = if matches!(key, "reverse" | "sections") {
         (value != 0).into()
     } else {
         value.into()
@@ -328,6 +539,21 @@ pub fn bind_views(app: &App, path: std::path::PathBuf) {
         .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
         .unwrap_or_default();
     app.set_session_options(prefs(&initial["sessions"]));
+    let weak = app.as_weak();
+    app.on_pick_chip(move |key| {
+        let Some(app) = weak.upgrade() else { return };
+        let Some((index, value)) = key.split_once(':') else {
+            return;
+        };
+        let (index, value): (i32, i32) = (index.parse().unwrap_or(0), value.parse().unwrap_or(0));
+        let now = app.get_session_options();
+        let chosen = match index {
+            1 => now.source,
+            2 => now.status,
+            _ => now.owner,
+        } == value;
+        app.invoke_set_view_option(index, if chosen { 0 } else { value });
+    });
     let weak = app.as_weak();
     app.on_set_view_option(move |index, value| {
         let Some(app) = weak.upgrade() else {
@@ -408,7 +634,7 @@ mod tests {
     #[test]
     fn unified_sources_default_and_filters_apply_to_every_layout() {
         let rows: ModelRc<Session> = Rc::new(VecModel::from(
-            ["Desktop", "CLI", "Agent", "Claude"]
+            ["Desktop", "CLI", "Agent", "Claude", "Claude CLI"]
                 .into_iter()
                 .map(|kind| Session {
                     id: kind.into(),
@@ -424,22 +650,34 @@ mod tests {
             options.layout = layout;
             assert_eq!(
                 filtered(rows.clone(), "".into(), options.clone(), 0).row_count(),
-                4
+                5
             );
-            for source in 1..=4 {
+            for (owner, source, expected) in [
+                (0, 1, vec!["Claude", "Desktop"]),
+                (0, 2, vec!["CLI", "Claude CLI"]),
+                (0, 3, vec!["Agent"]),
+                (1, 0, vec!["Agent", "CLI", "Desktop"]),
+                (2, 0, vec!["Claude", "Claude CLI"]),
+                (1, 1, vec!["Desktop"]),
+                (2, 1, vec!["Claude"]),
+                (2, 3, vec![]),
+            ] {
                 options = chosen(&options, 1, source).unwrap();
+                options = chosen(&options, 7, owner).unwrap();
                 let result = filtered(rows.clone(), "".into(), options.clone(), 0);
-                assert_eq!(result.row_count(), 1);
-                assert_eq!(
-                    result.row_data(0).unwrap().item.kind,
-                    ["", "Desktop", "CLI", "Agent", "Claude"][source as usize]
-                );
+                let mut kinds: Vec<_> = result.iter().map(|row| row.item.kind).collect();
+                kinds.sort();
+                assert_eq!(kinds, expected);
             }
         }
         let reversed = chosen(&prefs(&serde_json::Value::Null), 5, 1).unwrap();
         assert!(reversed.reverse && !chosen(&reversed, 5, 0).unwrap().reverse);
         assert!(!chosen(&reversed, -1, 0).unwrap().reverse);
-        assert!(chosen(&reversed, 7, 0).is_none());
+        assert!(chosen(&reversed, 8, 0).is_none());
+        let before = prefs(&serde_json::json!({"source":4}));
+        assert_eq!((before.source, before.owner), (0, 2));
+        let kept = prefs(&saved(&before));
+        assert_eq!((kept.source, kept.owner), (0, 2));
         assert_eq!(view("agents"), "sessions");
         assert_eq!(view("sessions"), "sessions");
     }

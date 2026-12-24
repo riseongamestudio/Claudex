@@ -36,7 +36,7 @@ pub(crate) struct Listed {
     pub model: String,
     pub effort: String,
     pub permission: String,
-    /// When the turn in progress began, in milliseconds.
+    /// When the turn in progress last said or did something, in milliseconds.
     pub since: Option<i64>,
     /// The turn stands still until someone answers.
     pub waiting: bool,
@@ -133,6 +133,7 @@ pub(crate) fn sessions() -> Vec<Listed> {
         if let Some(live) = running.get(&row.id) {
             row.since = live.busy.then_some(live.since);
         }
+        row.since = row.since.map(|since| heard(&row.path, since));
     }
     let last = rows.iter().map(|r| (r.id.clone(), r.clone()));
     *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(last.collect());
@@ -177,17 +178,17 @@ fn live_now() -> HashMap<String, Live> {
         .map(|home| live(&home.join(".claude"), &alive))
         .unwrap_or_default();
     finish(&mut rows, &crate::claude_host::over());
-    let mut begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner());
-    begun.retain(|id, _| rows.get(id).is_some_and(|live| live.busy));
-    for (id, live) in rows.iter_mut().filter(|(_, live)| live.busy) {
-        live.since = *begun.entry(id.clone()).or_insert(live.since);
-    }
     rows
 }
-/// When each running turn began. The status file tells only of its last
-/// change, and going on after an answer is one.
-static BEGUN: std::sync::Mutex<std::collections::BTreeMap<String, i64>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+/// When a running session last said or did something, as for Codex's: the
+/// status file tells only when the turn began.
+fn heard(history: &Path, began: i64) -> i64 {
+    let written = || {
+        let at = history.metadata().ok()?.modified().ok()?;
+        Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
+    };
+    written().map_or(began, |at| at.max(began))
+}
 
 /// Changes whenever any session starts, ends or stops at a question.
 pub(crate) fn pulse() -> u64 {
@@ -250,7 +251,7 @@ pub(crate) fn failure(path: &Path) -> String {
     known.insert(path.to_owned(), (meta.len(), at, reason.clone()));
     reason
 }
-fn failed_last(tail: &[u8]) -> Option<String> {
+pub(crate) fn failed_last(tail: &[u8]) -> Option<String> {
     for line in tail.split(|b| *b == b'\n').rev().filter(|l| shown(l)) {
         let Ok(line) = serde_json::from_slice::<Value>(line) else {
             continue;
@@ -403,12 +404,18 @@ pub(crate) fn find(id: &str) -> Option<Listed> {
     }
 }
 
-/// The title of a session by Claude Desktop's own name for it.
-pub(crate) fn titled(desktop: &str) -> Option<String> {
+/// A session by any name it goes by: its own, Claude Desktop's, or that of
+/// the history it writes. Gives the name the list has it under, and its title.
+pub(crate) fn address(said: &str) -> Option<(String, String)> {
     let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    let mut rows = last.as_ref()?.values();
-    let row = rows.find(|row| row.desktop_id.as_deref() == Some(desktop))?;
-    Some(row.title.clone())
+    let rows = last.as_ref()?;
+    let row = rows.get(said).or_else(|| {
+        rows.values().find(|row| {
+            row.desktop_id.as_deref() == Some(said)
+                || row.path.file_stem().is_some_and(|name| name == said)
+        })
+    })?;
+    Some((row.id.clone(), row.title.clone()))
 }
 
 /// The same, without ever making a list.
@@ -533,7 +540,9 @@ fn cards(root: &Path) -> Vec<Value> {
         }
         let Some(card) = card(&file) else { continue };
         let id = text(&card, "sessionId").to_owned();
-        let at = |v: &Value| v["lastActivityAt"].as_i64().unwrap_or(0);
+        // Each account has its own copy. Naming a session or putting it away is
+        // no activity, so of two alike the one written last knows.
+        let at = |v: &Value| (v["lastActivityAt"].as_i64(), v["written"].as_u64());
         if best.get(&id).is_none_or(|old| at(old) < at(&card)) {
             best.insert(id, card);
         }
@@ -570,6 +579,8 @@ fn card(file: &std::fs::DirEntry) -> Option<Value> {
         ]
         .contains(&key.as_str())
     });
+    let written = at.duration_since(std::time::UNIX_EPOCH).ok()?;
+    card["written"] = Value::from(written.as_millis() as u64);
     known.insert(path, (len, at, card.clone()));
     Some(card)
 }
@@ -792,6 +803,20 @@ fn parts(content: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// The words a chat was begun with here, out of the brief Claude's app wraps
+/// them in. One begun by another session was not the person's, and stays whole.
+fn asked(text: &str) -> Option<&str> {
+    // As the plugin's register.js says it.
+    const OURS: &str = "Người dùng tự mở chat này từ ứng dụng Claudex";
+    let (before, rest) = text.split_once("\n\nTask:\n")?;
+    let (_, background) = before.split_once('\n')?;
+    if !before.starts_with("Background (") || !background.starts_with(OURS) {
+        return None;
+    }
+    let end = rest.rfind("\n\nShared notes folder for this group of sessions");
+    Some(rest[..end.unwrap_or(rest.len())].trim())
+}
+
 /// What the person wrote, without the notes Claude's app set around it and the
 /// marks it set around what was pasted.
 fn own_words(text: &str) -> String {
@@ -805,6 +830,7 @@ fn own_words(text: &str) -> String {
     }) {
         rest = less.trim();
     }
+    rest = asked(rest).unwrap_or(rest);
     let mut own = String::with_capacity(rest.len());
     loop {
         let marks = ["<pasted_content id=\"", "</pasted_content id=\""];
@@ -1326,6 +1352,17 @@ mod tests {
     }
 
     #[test]
+    fn a_running_session_counts_from_what_it_last_wrote() {
+        let path = std::env::temp_dir().join(format!("claudex-heard-{}", uuid::Uuid::new_v4()));
+        assert_eq!(heard(&path, 7), 7);
+        std::fs::write(&path, "{}").unwrap();
+        let written = heard(&path, 7);
+        assert!(written > 1_700_000_000_000);
+        assert_eq!(heard(&path, written + 5), written + 5);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn a_turn_is_over_once_its_plugin_says_so() {
         let live = |waiting, since| Live {
             history: String::new(),
@@ -1418,6 +1455,43 @@ mod tests {
             records(&seen)[0]["payload"]["output"][0]["image_url"],
             "data:image/png;base64,AA"
         );
+    }
+
+    #[test]
+    fn a_chat_begun_here_opens_with_the_words_that_were_typed() {
+        let ours = "Người dùng tự mở chat này từ ứng dụng Claudex; nguyên văn.";
+        let brief = |background: &str| {
+            format!(
+                "Background (from the session that started this one):\n{background}\n\n\
+                 Task:\nSửa lỗi\n\nTask:\nhai việc\n\n\
+                 Shared notes folder for this group of sessions (outside the repo): C:\\x"
+            )
+        };
+        assert_eq!(own_words(&brief(ours)), "Sửa lỗi\n\nTask:\nhai việc");
+        assert_eq!(own_words(&brief("Việc khác")), brief("Việc khác"));
+        assert_eq!(own_words("Task:\nmột"), "Task:\nmột");
+    }
+
+    #[test]
+    fn of_two_copies_of_a_card_the_one_written_last_names_the_session() {
+        let base = std::env::temp_dir().join(format!("claudex-card-{}", uuid::Uuid::new_v4()));
+        let account = |n: u8| base.join(format!("{n}/00000000-0000-4000-8000-000000000020"));
+        let put = |n: u8, title: &str, written: u64| {
+            std::fs::create_dir_all(account(n)).unwrap();
+            let path = account(n).join("local_a.json");
+            let card = json!({"sessionId":"local_a","title":title,"lastActivityAt":5});
+            std::fs::write(&path, card.to_string()).unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(written);
+            file.set_modified(at).unwrap();
+        };
+        put(1, "cũ", 1_000);
+        put(2, "mới", 2_000);
+        assert_eq!(cards(&base)[0]["title"], "mới");
+        // Whichever is found first.
+        put(1, "mới hơn", 3_000);
+        assert_eq!(cards(&base)[0]["title"], "mới hơn");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

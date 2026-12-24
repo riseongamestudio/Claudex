@@ -2496,7 +2496,7 @@ text(await tools.exec_command({cmd:"git status --short"}));"#;
         assert_eq!(rows[0].1, "Xong rồi");
         let message: Value = serde_json::from_str(&rows[0].3).unwrap();
         assert_eq!(message["status"], "submitted");
-        assert_eq!(message["claude"], "00000341-0000-4000-8000-000000000002");
+        assert_eq!(message["recipient"], "00000341-0000-4000-8000-000000000002");
         let action: Value = serde_json::from_str(&rows[1].3).unwrap();
         assert_eq!(action["brief"], "git status --short");
         assert_eq!(rows[1].1, "Xem trạng thái Git");

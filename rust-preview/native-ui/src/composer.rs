@@ -212,16 +212,27 @@ impl Drop for Writer {
 }
 pub fn bind(ui: &App, root: PathBuf) -> Writer {
     #[cfg(not(target_os = "android"))]
-    {
-        let weak = ui.as_weak();
-        ui.on_open_draft_media(move |i| {
-            let Some(ui) = weak.upgrade() else { return };
-            if let Some(item) = ui.get_draft_files().row_data(i as usize) {
-                ui.invoke_open_media(item.tile.kind, item.path);
-            }
-        });
-    }
+    bind_media(ui);
     bind_inner(ui, root, None)
+}
+
+/// A second window on the same drafts: what is typed or waiting in one is what
+/// the other opens, and neither writes over the other.
+#[cfg(not(target_os = "android"))]
+pub fn join(ui: &App, writer: &Writer) {
+    bind_media(ui);
+    attach(ui, writer.2.clone(), PathBuf::new(), None, None);
+}
+
+#[cfg(not(target_os = "android"))]
+fn bind_media(ui: &App) {
+    let weak = ui.as_weak();
+    ui.on_open_draft_media(move |i| {
+        let Some(ui) = weak.upgrade() else { return };
+        if let Some(item) = ui.get_draft_files().row_data(i as usize) {
+            ui.invoke_open_media(item.tile.kind, item.path);
+        }
+    });
 }
 
 /// Android isolates drafts and unconfirmed sends by authenticated host.
@@ -271,7 +282,6 @@ fn bind_inner(ui: &App, base: PathBuf, owner: Option<String>) -> Writer {
             }
         }
     });
-    ui.on_has_message(|text| !text.trim().is_empty());
     let shared = Rc::new(RefCell::new(Store {
         root: owner
             .as_ref()
@@ -285,6 +295,18 @@ fn bind_inner(ui: &App, base: PathBuf, owner: Option<String>) -> Writer {
         writer,
     }));
     let guard = Writer(Some(h), shared.borrow().writer.clone(), shared.clone());
+    attach(ui, shared, base, owner, legacy_owner);
+    guard
+}
+
+fn attach(
+    ui: &App,
+    shared: Rc<RefCell<Store>>,
+    base: PathBuf,
+    owner: Option<String>,
+    legacy_owner: Option<String>,
+) {
+    ui.on_has_message(|text| !text.trim().is_empty());
     let store = shared.clone();
     let weak = ui.as_weak();
     let initial_owner = owner.clone();
@@ -565,7 +587,6 @@ fn bind_inner(ui: &App, base: PathBuf, owner: Option<String>) -> Writer {
         render(&ui, e);
         s.persist(&id);
     });
-    guard
 }
 
 #[cfg(test)]

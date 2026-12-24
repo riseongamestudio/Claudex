@@ -228,8 +228,21 @@ fn request_error(action: Option<&str>, error: String) -> String {
     }
 }
 
+type Through = Box<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
+static THROUGH: std::sync::OnceLock<Through> = std::sync::OnceLock::new();
+/// Both ends of a pairing are known by its key alone, so a second process of
+/// this phone would push the first one off. It asks through it instead.
+#[allow(dead_code)] // Only a phone has such a process.
+pub fn ask_through(through: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static) {
+    let _ = THROUGH.set(Box::new(through));
+}
+
 pub fn peer_request(code: &str, body: &Value) -> Result<Value, String> {
-    peer_request_inner(code, body).map_err(|error| request_error(body["action"].as_str(), error))
+    match THROUGH.get() {
+        Some(through) => through(body),
+        None => peer_request_inner(code, body),
+    }
+    .map_err(|error| request_error(body["action"].as_str(), error))
 }
 
 fn retryable_read(action: Option<&str>) -> bool {
@@ -244,6 +257,7 @@ fn retryable_read(action: Option<&str>) -> bool {
                 | "accounts"
                 | "claude_accounts"
                 | "addons"
+                | "chat_places"
                 | "session_inspector"
                 | "action_detail"
                 | "models"

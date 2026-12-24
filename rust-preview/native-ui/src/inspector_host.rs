@@ -3,6 +3,8 @@
 use super::*;
 use rusqlite::params;
 use serde_json::json;
+#[path = "claude_inspector.rs"]
+mod claude_inspector;
 
 const WORKERS: &str = "SELECT t.id,coalesce(nullif(t.agent_nickname,''),nullif(t.name,''),nullif(substr(t.title,1,160),''),'Worker'),t.rollout_path,t.updated_at,coalesce(t.thread_source,''),coalesce(t.source,''),coalesce((SELECT e.status FROM thread_spawn_edges e WHERE e.parent_thread_id=?1 AND e.child_thread_id=t.id LIMIT 1),'') FROM threads t WHERE t.archived=0 AND t.id<>?1 AND coalesce(t.thread_source,'') NOT IN ('guardian_review','realtime_voice','voice_chat') AND (t.thread_source IN ('subagent','exec','cli') OR t.source IN ('exec','cli')) AND (t.attached_thread_parent_id=?1 OR EXISTS(SELECT 1 FROM thread_spawn_edges e WHERE e.parent_thread_id=?1 AND e.child_thread_id=t.id)) AND (?2=0 OR (t.updated_at,t.id)<(?3,?4)) ORDER BY t.updated_at DESC,t.id DESC LIMIT ?5";
 const SCHEDULES: &str = "SELECT id,name,status,next_run_at,last_run_at FROM automations WHERE target_thread_id=?1 AND (?2=0 OR (coalesce(next_run_at,9223372036854775807),id)>(?3,?4)) ORDER BY coalesce(next_run_at,9223372036854775807),id LIMIT ?5";
@@ -15,6 +17,28 @@ struct Args<'a> {
     cursor: bool,
     stamp: i64,
     id: String,
+    /// Against the section's own order.
+    reverse: bool,
+    /// Only what failed, or only what is switched on.
+    only: bool,
+}
+
+/// The section's query, narrowed and turned as asked. Everything here is
+/// fixed text; nothing of the request goes into it.
+fn shaped(sql: &str, narrow: &str, args: &Args<'_>) -> String {
+    let mut sql = sql.to_owned();
+    if args.only {
+        sql = sql.replacen(" ORDER BY", &format!(" AND {narrow} ORDER BY"), 1);
+    }
+    if args.reverse {
+        sql = if sql.contains(")<(") {
+            sql.replacen(")<(", ")>(", 1).replace(" DESC", " ASC")
+        } else {
+            sql.replacen(")>(", ")<(", 1)
+                .replacen("807),id LIMIT", "807) DESC,id DESC LIMIT", 1)
+        };
+    }
+    sql
 }
 
 fn args(body: &Value) -> Result<Args<'_>, &'static str> {
@@ -42,6 +66,8 @@ fn args(body: &Value) -> Result<Args<'_>, &'static str> {
         cursor: false,
         stamp: 0,
         id: String::new(),
+        reverse: body["reverse"] == true,
+        only: body["only"] == true,
     };
     if let Some(cursor) = body.get("cursor").filter(|value| !value.is_null()) {
         result.stamp = cursor["stamp"]
@@ -135,7 +161,7 @@ fn task(source: &str) -> String {
 
 fn workers(db: &Connection, root: &Path, args: &Args<'_>) -> Result<Value, &'static str> {
     let mut query = db
-        .prepare(WORKERS)
+        .prepare(&shaped(WORKERS, "1", args))
         .map_err(|_| "Chưa đọc được liên kết worker")?;
     let raw = query
         .query_map(
@@ -218,7 +244,7 @@ fn workers(db: &Connection, root: &Path, args: &Args<'_>) -> Result<Value, &'sta
 
 fn schedules(db: &Connection, args: &Args<'_>) -> Result<Value, &'static str> {
     let mut query = db
-        .prepare(SCHEDULES)
+        .prepare(&shaped(SCHEDULES, "lower(status)='active'", args))
         .map_err(|_| "Chưa đọc được lịch của phiên")?;
     let raw = query
         .query_map(
@@ -284,7 +310,11 @@ fn requests(
 ) -> Result<Value, &'static str> {
     let cursor_id = args.id.parse::<i64>().unwrap_or(0);
     let mut query = db
-        .prepare(REQUESTS)
+        .prepare(&shaped(
+            REQUESTS,
+            "NOT (r.success=1 AND coalesce(r.http_status,0) BETWEEN 200 AND 299 AND coalesce(r.error_category,'')='')",
+            args,
+        ))
         .map_err(|_| "Chưa đọc được nhật ký yêu cầu của phiên")?;
     let raw = query
         .query_map(
@@ -378,6 +408,9 @@ fn source(
 pub fn page(body: &serde_json::Value) -> serde_json::Value {
     let result = (|| -> Result<Value, &'static str> {
         let args = args(body)?;
+        if let Some(row) = claude::find(args.thread) {
+            return claude_inspector::page(&row, &args);
+        }
         let home = home();
         catalog_source(args.thread).ok_or("Phiên không còn khả dụng")?;
         match args.section {
@@ -537,6 +570,19 @@ mod tests {
             body["cursor"] = result["next_cursor"].clone();
             assert_eq!(result["more"], expected != "c");
         }
+        let mut body = request("schedules", 1);
+        body["reverse"] = true.into();
+        for expected in ["c", "b", "a"] {
+            let result = schedules(&db, &args(&body).unwrap()).unwrap();
+            assert_eq!(result["rows"][0]["id"], expected);
+            body["cursor"] = result["next_cursor"].clone();
+        }
+        db.execute("UPDATE automations SET status='PAUSED' WHERE id<>'b'", [])
+            .unwrap();
+        let mut body = request("schedules", 9);
+        body["only"] = true.into();
+        let result = schedules(&db, &args(&body).unwrap()).unwrap();
+        assert_eq!(result["rows"].as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -565,6 +611,18 @@ mod tests {
         assert_eq!(second["rows"][0]["id"], "1");
         assert_eq!(second["rows"][0]["failed"], false);
         assert_eq!(second["more"], false);
+        let mut body = request("requests", 1);
+        body["reverse"] = true.into();
+        for expected in ["1", "2"] {
+            let page = requests(&db, None, &args(&body).unwrap()).unwrap();
+            assert_eq!(page["rows"][0]["id"], expected);
+            body["cursor"] = page["next_cursor"].clone();
+        }
+        let mut body = request("requests", 9);
+        body["only"] = true.into();
+        let page = requests(&db, None, &args(&body).unwrap()).unwrap();
+        assert_eq!(page["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(page["rows"][0]["id"], "2");
         for key in ["title", "subtitle", "meta"] {
             assert!(second["rows"][0][key].is_string());
         }

@@ -1,0 +1,76 @@
+// Chats that float at the edge of the desktop, one round head each, and the
+// place to drop them to put them away.
+import { Theme } from "theme.slint";
+import { OwnerMark } from "controls.slint";
+
+// `home` is Claudex itself, which opens the list of chats.
+export struct HeadRow {id:string,title:string,initial:string,tint:color,flip:bool,photo:image,claude:bool,home:bool,active:bool,pending:bool,count:int}
+
+component Head inherits Rectangle {
+ in property <HeadRow> who;
+ in property <bool> open;
+ in property <bool> pressed;
+ width:52px;height:52px;
+ disc:=Rectangle {width:parent.width;height:parent.height;border-radius:self.width/2;clip:true;
+   background:root.who.home ? #262422 : root.who.tint;
+   if !root.who.home : Rectangle {
+     for radius in [20.8px,28.1px] : Rectangle {
+       x:(root.who.flip ? 4.2px : 47.8px) - radius;y:(root.who.flip ? 47.8px : 4.2px) - radius;
+       width:radius*2;height:radius*2;border-radius:radius;border-width:2px;border-color:#ffffff30;
+     }
+     Text {width:parent.width;height:parent.height;text:root.who.initial;color:#f4f2f0;font-size:19px;font-weight:700;horizontal-alignment:center;vertical-alignment:center;}
+     if root.who.photo.width>0 : Image {width:parent.width;height:parent.height;source:root.who.photo;image-fit:cover;}
+   }
+   if root.who.home : Image {x:11px;y:11px;width:30px;height:30px;source:root.who.photo;image-fit:contain;}
+   Rectangle {background:#000000;opacity:root.pressed ? 0.22 : 0;animate opacity {duration:Theme.motion-hover;}}
+ }
+ // An even rim keeps the head apart from whatever is behind it.
+ Rectangle {width:parent.width;height:parent.height;border-radius:self.width/2;border-width:root.open ? 2.5px : 1px;border-color:root.open ? Theme.accent : #ffffff2e;animate border-color {duration:Theme.motion-hover;}}
+ if !root.who.home : Rectangle {x:parent.width - 17px;y:parent.height - 17px;width:20px;height:20px;border-radius:10px;background:#262422;border-width:1px;border-color:#ffffff2e;
+   OwnerMark {x:4px;y:4px;width:12px;height:12px;claude:root.who.claude;ink:root.who.claude ? #ee8f56 : #f4f2f0;}
+ }
+ // Waiting for the person, then unread, then at work.
+ if root.who.count>0 || root.who.pending : Rectangle {x:parent.width - max(18px,mark.preferred-width + 10px) + 3px;y:-3px;width:max(18px,mark.preferred-width + 10px);height:18px;border-radius:9px;background:#ee8f56;
+   mark:=Text {width:parent.width;height:parent.height;text:root.who.pending ? "?" : root.who.count>99 ? "99+" : root.who.count;color:#1d120b;font-size:11px;font-weight:700;horizontal-alignment:center;vertical-alignment:center;}
+ }
+ if root.who.count==0 && !root.who.pending && root.who.active : Rectangle {x:parent.width - 13px;y:0px;width:13px;height:13px;border-radius:6.5px;background:#4cc38a;border-width:2px;border-color:#262422;}
+}
+
+export component ChatHeads inherits Window {
+ title:"Claudex Heads";no-frame:true;always-on-top:true;background:transparent;
+ in property <[HeadRow]> rows;
+ in property <bool> expanded;
+ in property <string> open;
+ callback pressed(string,length,length);
+ callback moved(length,length);
+ callback released();
+ callback put-away(string);
+ private property <string> held;
+ // Folded, the first head stands on the edges of the two behind it.
+ for row[i] in root.rows : Head {
+   who:row;open:root.expanded && root.open==row.id;pressed:touch.pressed;
+   x:8px;y:8px + (root.expanded ? i*62px : min(i,2)*4px);z:root.rows.length - i;
+   visible:root.expanded || i<3;
+   animate y {duration:Theme.motion-layout;easing:Theme.ease;}
+   accessible-role:button;accessible-label:row.home ? "Danh sách phiên Claudex" : row.title;
+   accessible-action-default=>{root.pressed(row.id,0px,0px);root.released();}
+   touch:=TouchArea {mouse-cursor:pointer;
+     pointer-event(event)=>{
+       if event.button==PointerEventButton.left && event.kind==PointerEventKind.down {root.pressed(row.id,self.absolute-position.x + self.mouse-x,self.absolute-position.y + self.mouse-y);}
+       if event.button==PointerEventButton.left && (event.kind==PointerEventKind.up || event.kind==PointerEventKind.cancel) {root.released();}
+       if event.button==PointerEventButton.right && event.kind==PointerEventKind.up {root.put-away(row.id);}
+     }
+     moved=>{root.moved(self.absolute-position.x + self.mouse-x,self.absolute-position.y + self.mouse-y);}
+   }
+ }
+}
+
+// Shown at the bottom of the screen while a head is carried.
+export component HeadBin inherits Window {
+ title:"Claudex Heads";no-frame:true;always-on-top:true;background:transparent;width:88px;height:88px;
+ in property <bool> near;
+ Rectangle {width:root.near ? 76px : 60px;height:self.width;border-radius:self.width/2;background:root.near ? #b4452f : #262422;border-width:1px;border-color:#ffffff3c;
+   animate width, background {duration:Theme.motion-hover;easing:Theme.ease;}
+   Path {width:18px;height:18px;x:(parent.width - 18px)/2;y:(parent.height - 18px)/2;viewbox-width:18;viewbox-height:18;stroke:#f4f2f0;stroke-width:2.2px;commands:"M2 2 L16 16 M16 2 L2 16";}
+ }
+}

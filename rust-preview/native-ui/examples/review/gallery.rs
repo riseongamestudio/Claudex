@@ -1,6 +1,7 @@
 //! Every main screen with realistic rows, for judging the look as a whole.
 //! CLAUDEX_GALLERY_REVIEW=1 cargo run --example offscreen_review -- target/gallery
 use super::*;
+use serde_json::json;
 
 fn scale(w: &MinimalSoftwareWindow, factor: f32) {
     w.dispatch_event(WindowEvent::ScaleFactorChanged {
@@ -88,7 +89,7 @@ fn session_rows() -> Vec<Session> {
         row("fixture-main", "Fish Sort", "Desktop", 9, "active"),
         row("p", "ABook Lead", "Desktop", 70, "pending"),
         row("o", "OrganiCat", "Desktop", 32, "active"),
-        row("u", "Main", "Desktop", 1020, "unread"),
+        row("u", "Main", "Claude", 1020, "unread"),
         row("k", "Publisher", "Desktop", 3700, ""),
         row(
             "l",
@@ -97,34 +98,74 @@ fn session_rows() -> Vec<Session> {
             5400,
             "",
         ),
-        row("m", "ABook Model Research", "Desktop", 7300, ""),
+        row("m", "ABook Model Research", "Claude CLI", 7300, ""),
         row("n", "Harvey the 2nd", "Agent", 9000, ""),
-        row("q", "Ads", "Desktop", 11000, ""),
+        row("q", "Ads", "Claude", 11000, ""),
         row("r", "Trò chuyện viết truyện", "Desktop", 14500, ""),
     ]
 }
 
-fn account_rows() -> Vec<Account> {
-    let account = |name: &str, space: &str, a: f32, b: f32, bad: bool| Account {
-        id: name.into(),
-        name: name.into(),
-        workspace: space.into(),
-        usable: a,
-        weekly: b,
-        locked: if b < 0.1 { a } else { 0. },
-        short_known: !bad,
-        week_known: !bad,
-        week: format!("{}%", (b * 100.) as i32).into(),
-        status: format!("{}%", (a * 100.) as i32).into(),
-        auth_error: bad,
-        current: false,
+/// Accounts and numbers through the code that shows them, at a fixed place in
+/// every state they can be in.
+fn balances(ui: &App, out: &Path) {
+    let now = session_list::now() as i64;
+    let names = [
+        "an", "binh", "chi", "dung", "giang", "ha", "khanh", "linh", "minh", "nam",
+    ];
+    let codex: Vec<_> = (0..34)
+        .map(|i| {
+            let (short, week) = match i % 7 {
+                0 | 1 => (100 - i, 90 - 2 * i),
+                2 => (45 + i, 40),
+                3 | 4 => (0, 50),
+                5 => (80, 0),
+                _ => (62, 71),
+            };
+            json!({"id":format!("c{i}"),"name":format!("{}.riseon{i}@vidu.vn", names[i as usize % 10]),
+                "workspace":(["Nhà","Xưởng","Studio"][i as usize % 3]),
+                "quota":[short,week],"reset":[now + 900 + 700 * (i as i64 % 15),now + 86_400 * (1 + i as i64 % 6)],
+                "auth":i == 13 || i == 27,"auth_until":now + 600})
+        })
+        .collect();
+    let claude = [
+        json!({"id":"a","name":"mot@vidu.vn","workspace":"Pro","quota":[72,41],"reset":[now + 5000,now + 300_000],"current":true}),
+        json!({"id":"b","name":"hai@vidu.vn","workspace":"Pro","quota":[40,25],"reset":[now + 9000,now + 200_000]}),
+    ];
+    account_list::bind(ui, out.join("account-view.json"));
+    account_list::publish(ui, &json!({"now":now,"accounts":codex}));
+    account_list::publish_claude(ui, &json!({"accounts":claude}));
+    let _ = std::fs::remove_file(out.join("statistics-view.json"));
+    statistics::bind(ui, out.join("statistics-view.json"), |_| Err("".into()));
+    statistics::preview(ui, &usage());
+}
+fn usage() -> serde_json::Value {
+    let day = |i: i64| {
+        let at = when::local(FIXTURE_NOW as i64 - (6 - i) * 86_400);
+        at.format("%Y-%m-%d").to_string()
     };
-    vec![
-        account("an@example.com", "Riseon", 0.92, 0.64, false),
-        account("binh@example.com", "Riseon", 0.35, 0.05, false),
-        account("chi@example.com", "Cá nhân", 0.0, 0.0, true),
-        account("dung@example.com", "Studio", 0.71, 0.88, false),
-    ]
+    let mut cells = Vec::new();
+    for i in 0..7 {
+        let busy = [5, 9, 7, 3, 10, 12, 6][i as usize];
+        for (owner, model, share, bad) in [
+            ("codex", "gpt-6.1-sol", 410, 2),
+            ("codex", "gpt-6.1-terra", 160, 1),
+            ("codex", "gpt-6.1-luna", 40, 0),
+            ("claude", "claude-opus-5-6", 300, 1),
+            ("claude", "claude-sonnet-5-6", 190, 40),
+            ("claude", "claude-haiku-5-5", 12, 0),
+        ] {
+            let count = busy * share;
+            cells.push(json!([
+                day(i),
+                owner,
+                model,
+                count,
+                count * bad / 100,
+                count * 812
+            ]));
+        }
+    }
+    json!({"axis":(0..7).map(day).collect::<Vec<_>>(),"cells":cells,"reading":null})
 }
 
 fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
@@ -148,16 +189,16 @@ impl<'a> Shot<'a> {
         let w = last_window();
         slash::bind(&ui);
         ui.global::<Theme>().set_light(light());
-        ui.on_filtered_accounts(|rows, _, _, _, _, _| rows);
         ui.set_sessions(model(session_rows()));
         ui.set_selected_title("Fish Sort".into());
         ui.set_messages(model(chat()));
-        ui.set_accounts(model(account_rows()));
+        balances(&ui, out);
         ui.set_draft("".into());
-        ui.set_stats_5h("1445%".into());
-        ui.set_stats_week("305%".into());
-        ui.set_stats_rate("589.5%".into());
-        ui.set_stats_auth("8".into());
+        ui.set_session_options(ViewOptions {
+            sections: true,
+            density: 1,
+            ..Default::default()
+        });
         ui.set_mobile_layout(mobile);
         ui.set_sidebar_collapsed(mobile);
         scale(&w, if mobile { 2.0 } else { 1.5 });
@@ -285,13 +326,13 @@ fn overlays(out: &Path, mobile: bool) {
     if mobile {
         s.ui.set_sidebar_collapsed(false);
     }
-    s.ui.set_view_open(true);
-    s.shot("session-filter");
+    s.ui.invoke_show_list_menu();
+    s.shot("session-menu");
 
     let s = shot();
     s.view("accounts");
-    s.ui.set_account_sort_open(true);
-    s.shot("account-sort");
+    s.ui.global::<Fleet>().invoke_toggle("claude:b".into());
+    s.shot("account-open");
 
     let s = shot();
     s.ui.set_model_choices(model(vec![
@@ -553,32 +594,17 @@ fn overlays(out: &Path, mobile: bool) {
     }
 
     let s = shot();
-    s.ui.set_usage_error(true);
+    s.ui.global::<Usage>().set_ready(false);
     s.view("stats");
+    s.ui.global::<Usage>().set_failed(true);
     s.shot("stats-error");
 
     let s = shot();
-    s.ui.set_accounts(model(Vec::<Account>::new()));
-    s.ui.set_account_notice("Không tải được tài khoản: phiên đăng nhập đã hết hạn.".into());
+    account_list::clear(&s.ui);
+    account_list::notice(&s.ui, "Không cập nhật được tài khoản");
     s.view("accounts");
     s.shot("accounts-error");
 
-    let s = shot();
-    let mut mine = account_rows();
-    mine.truncate(2);
-    mine[0].current = true;
-    for row in &mut mine {
-        row.workspace = "Pro".into();
-    }
-    let other = mine[1].id.clone();
-    s.ui.set_claude_accounts(model(mine));
-    s.ui.set_claude_known(true);
-    s.ui.set_account_service(1);
-    s.ui.set_switch_ask(other);
-    s.view("accounts");
-    s.shot("accounts-claude");
-    s.ui.set_account_service(0);
-    s.shot("accounts-codex-tab");
     if !mobile {
         let addon = |title: &str, detail: &str, there: bool, action: &str| Addon {
             title: title.into(),
@@ -752,6 +778,10 @@ const MOBILE_ROWS: [f32; 3] = [140., 249., 636.];
 pub fn run(out: &Path) {
     match std::env::var("CLAUDEX_GALLERY_REVIEW").as_deref() {
         Ok("pages") => pages(out),
+        Ok("lists") => {
+            lists(out, false);
+            lists(out, true);
+        }
         Ok("desktop") => overlays(out, false),
         Ok("mobile") => overlays(out, true),
         Ok("details") => {
@@ -766,6 +796,93 @@ pub fn run(out: &Path) {
     }
 }
 
+/// The screens that arrange things, in the states people see most.
+fn lists(out: &Path, mobile: bool) {
+    let shot = || Shot::new(out, mobile);
+    let s = shot();
+    s.ui.set_sidebar_collapsed(false);
+    s.shot("list");
+    let s = shot();
+    s.ui.set_sidebar_collapsed(false);
+    s.ui.invoke_show_list_menu();
+    s.shot("list-menu");
+    let s = shot();
+    s.view("accounts");
+    s.shot("accounts");
+    let s = shot();
+    s.view("accounts");
+    s.ui.global::<Fleet>().invoke_toggle("claude:b".into());
+    s.shot("accounts-open");
+    let s = shot();
+    s.view("stats");
+    s.shot("stats");
+    let s = shot();
+    s.view("stats");
+    let day = usage()["axis"][4].as_str().unwrap().to_owned();
+    s.ui.global::<Usage>().invoke_pick_bar(day.into());
+    s.shot("stats-day");
+    let s = shot();
+    let request = |chat: &str, code: &str, detail: &str| crate::RequestRow {
+        time: "10:12:04 · 24/12".into(),
+        chat: chat.into(),
+        detail: detail.into(),
+        code: code.into(),
+        ok: code == "200",
+    };
+    s.view("accounts");
+    s.ui.set_request_account(Account {
+        id: "c0".into(),
+        name: "an.riseon0@vidu.vn".into(),
+        workspace: "Nhà".into(),
+    });
+    s.ui.set_request_rows(model(vec![
+        request("Fish Sort", "200", "GPT 6.1 Sol · 3,2 giây"),
+        request("OrganiCat", "429", "GPT 6.1 Sol · 0,4 giây · Hết hạn mức"),
+        request("CLI · kiểm tra", "200", "GPT 6.1 Luna · 1,1 giây"),
+    ]));
+    s.ui.set_requests_open(true);
+    s.shot("requests");
+    let s = shot();
+    let part = |title: &str, active: bool, failed: bool| crate::InspectorRow {
+        id: "".into(),
+        title: title.into(),
+        subtitle: "Agent · kiểm tra".into(),
+        meta: "Đã dừng · 10:12:04 · 24/12".into(),
+        active,
+        failed,
+    };
+    s.ui.set_inspector_rows(model(vec![
+        part("Orchid", true, false),
+        part("Harvey", false, true),
+        part("Linden", false, false),
+    ]));
+    s.ui.set_inspector_open(true);
+    s.shot("inspector");
+    let s = shot();
+    let place = |name: &str, title: &str| crate::ChatPlace {
+        path: name.into(),
+        name: name.into(),
+        title: title.into(),
+    };
+    s.ui.set_codex_places(model(vec![
+        place("Fish Sort", "Fish Sort"),
+        place("Claudex", "Multi Claude Desktop"),
+        place("abook", "ABook Lead"),
+        place("b-n-ti-p-nh-n-2", "OrganiCat"),
+    ]));
+    s.ui.set_new_chat_open(true);
+    s.shot("new-chat");
+    let s = shot();
+    s.ui.set_turn_active(false);
+    s.ui.set_turn_menu(true);
+    s.shot("chat-menu");
+    let s = shot();
+    s.ui.set_notifications_enabled(true);
+    s.ui.set_notice_sources(3 + 16);
+    s.view("settings");
+    s.shot("settings");
+}
+
 fn pages(out: &Path) {
     let ui = app();
     let w = last_window();
@@ -773,21 +890,21 @@ fn pages(out: &Path) {
     let mon = fixture_monitor(&ui);
     mon.global::<Theme>().set_light(false);
     let mw = last_window();
-    ui.on_filtered_accounts(|rows, _, _, _, _, _| rows);
     ui.set_sessions(model(session_rows()));
     ui.set_selected_title("Fish Sort".into());
     ui.set_messages(Rc::new(VecModel::from(chat())).into());
     ui.set_draft("".into());
-    ui.set_stats_5h("1445%".into());
-    ui.set_stats_week("305%".into());
-    ui.set_stats_rate("589.5%".into());
-    ui.set_stats_auth("8".into());
-    ui.set_accounts(model(account_rows()));
+    balances(&ui, out);
+    mon.global::<Pools>()
+        .set_rows(ui.global::<Pools>().get_rows());
     scale(&w, 1.5);
     scale(&mw, 1.5);
     mon.show().unwrap();
     step_frames(&mw, 540, 504, 600);
     save(&mw, out, "monitor", 540, 504);
+    step_frames(&mw, 462, 486, 300);
+    save(&mw, out, "monitor-small", 462, 486);
+    step_frames(&mw, 540, 504, 300);
     click(&mw, 272., 24.);
     step_frames(&mw, 540, 540, 700);
     save(&mw, out, "d-x-monitor-settings", 540, 540);

@@ -71,6 +71,44 @@ async function desktop($, tool, args) {
   if (reply?.isError) throw new Error(reply.content?.[0]?.text ?? tool);
 }
 
+// Claude Desktop may ask the person before it does this. Waiting for them would
+// hold up everything else here; a refusal without asking comes at once.
+function soon($, work) {
+  return new Promise((done, failed) => {
+    work.then(() => done({}), failed);
+    $.clock.after(6000, () => done({ asking: true }));
+  });
+}
+
+// The person began this chat in Claudex, which has no way of its own to open
+// one: a session that is open does it, and keeps no hold on it.
+async function create($, { folder, text, title }) {
+  const reply = await $.mcp.call("ccd_session", "start_session", {
+    initiation: "user_asked", context: "fresh", use_worktree: false, cwd: folder, title, prompt: text,
+    background: "Người dùng tự mở chat này từ ứng dụng Claudex; lời nhắn ở trên là nguyên văn của họ. Phiên đã mở hộ không liên quan tới việc này và không cần được báo lại.",
+  });
+  const said = (reply?.content ?? []).map((part) => part.text ?? "").join("\n");
+  if (reply?.isError) throw new Error(said || "start_session");
+  const [id] = /local_[0-9a-f-]{36}/.exec(said) ?? [];
+  if (id) await desktop($, "detach_session", { session_id: id }).catch(() => {});
+  return { created: id ?? null };
+}
+
+async function rename($, { session, name }) {
+  if (session || (await inDesktop($))) {
+    return soon($, desktop($, "set_session_title", { session_id: session ?? "self", title: name }));
+  }
+  await $.command.run({ command: "rename", args: name });
+  return {};
+}
+
+async function remove($, { session }) {
+  const reply = await $.mcp.call("ccd_session_mgmt", "delete_session", {
+    session_ids: [session], reason: "Người dùng bấm Xoá trong Claudex",
+  });
+  if (reply?.isError) throw new Error(reply.content?.[0]?.text ?? "delete_session");
+}
+
 async function inDesktop($) {
   return (await $.tool.list()).some((t) => t.name.startsWith("mcp__ccd_session_mgmt__"));
 }
@@ -142,6 +180,10 @@ async function run($, command) {
     // Claude Desktop lets a session have less of its own accord, and asks the
     // person before it has more; that question goes the ordinary way.
     case "access": await desktop($, "set_session_permission_mode", { mode: command.mode }); return {};
+    case "create": return create($, command);
+    case "rename": return rename($, command);
+    case "archive": return soon($, desktop($, "archive_session", { session_id: command.session, reason: "Người dùng bấm Lưu trữ trong Claudex" }));
+    case "delete": return soon($, remove($, command));
     case "models": return models($);
     default: throw new Error("Bản Claudex trong Claude cần cập nhật");
   }

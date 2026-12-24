@@ -1,5 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.riseon.cockdex.bubbleqa">
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
-    <application android:label="Claudex Bubble QA" android:allowBackup="false"/>
-    <instrumentation android:name=".BubbleSmoke" android:targetPackage="com.riseon.cockdex"/>
-</manifest>

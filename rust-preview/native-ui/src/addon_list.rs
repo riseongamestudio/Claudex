@@ -41,6 +41,12 @@ fn publish(ui: &App, reply: &Value) {
         }
     });
     let rows: Vec<_> = rows.collect();
+    ui.set_addons_ready(
+        !rows.is_empty()
+            && rows
+                .iter()
+                .all(|row| row.installed && !row.action.contains("Cập nhật")),
+    );
     if !ui.get_addons().iter().eq(rows.iter().cloned()) {
         ui.set_addons(ModelRc::from(Rc::new(VecModel::from(rows))));
     }

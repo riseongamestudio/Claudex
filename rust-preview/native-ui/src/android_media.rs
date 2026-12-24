@@ -7,7 +7,7 @@
 //! never display a stale attachment from another chat or account.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use slint::android::AndroidApp;
 use std::{fs, path::PathBuf, time::Duration};
@@ -27,17 +27,6 @@ pub enum Ref {
         pos: u64,
         index: usize,
     },
-}
-
-pub fn reference(kind: &str, thread: &str, pos: u64, index: usize) -> Option<String> {
-    if uuid::Uuid::parse_str(thread).is_err() || index >= 256 || !matches!(kind, "image" | "video")
-    {
-        return None;
-    }
-    Some(format!(
-        "{}:{thread}:{pos}:{index}",
-        if kind == "image" { "photo" } else { "video" }
-    ))
 }
 
 pub fn parse(value: &str) -> Option<Ref> {
@@ -183,122 +172,6 @@ fn cache_path(root: &std::path::Path, pairing: &str, reference: &str, extension:
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     root.join(format!("{name}.{extension}"))
-}
-
-fn image_reply(reply: &Value, thread: &str, pos: u64, index: usize) -> Result<Vec<u8>, String> {
-    if reply["thread"] != thread
-        || reply["pos"].as_u64() != Some(pos)
-        || reply["index"].as_u64() != Some(index as u64)
-    {
-        return Err("Máy tính chưa hỗ trợ ảnh theo phiên".into());
-    }
-    let images = reply["images"].as_array().ok_or("Máy tính không trả ảnh")?;
-    if images.len() != 1 {
-        return Err("Máy tính trả sai số ảnh".into());
-    }
-    let encoded = images[0].as_str().ok_or("Ảnh không hợp lệ")?;
-    let (mime, body) = encoded.split_once(',').ok_or("Ảnh không hợp lệ")?;
-    if body.len() > MAX_IMAGE.div_ceil(3) * 4 {
-        return Err("Ảnh vượt giới hạn xem trước".into());
-    }
-    let bytes = STANDARD.decode(body).map_err(|_| "Ảnh không hợp lệ")?;
-    if bytes.is_empty() || bytes.len() > MAX_IMAGE {
-        return Err("Ảnh vượt giới hạn xem trước".into());
-    }
-    let valid = match mime {
-        "data:image/png;base64" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "data:image/jpeg;base64" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
-        "data:image/gif;base64" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "data:image/webp;base64" => {
-            bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP".as_slice())
-        }
-        _ => false,
-    };
-    if !valid {
-        return Err("Nội dung không khớp định dạng ảnh".into());
-    }
-    Ok(bytes)
-}
-
-fn scope_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-fn atomic_cache_write(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let result = (|| {
-        use std::io::Write;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|_| "Không ghi được bộ nhớ media")?;
-        file.write_all(bytes)
-            .map_err(|_| "Không ghi được bộ nhớ media")?;
-        drop(file);
-        fs::rename(&temp, path).map_err(|_| "Không hoàn tất bộ nhớ media")
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result.map_err(str::to_owned)
-}
-
-/// Resolve only a scoped image reference, never a caller-supplied path. The
-/// scope marker distinguishes validated replies from an older host's legacy
-/// unscoped cache, while sharing the exact same owner/reference byte cache.
-pub(crate) fn bubble_image_path(
-    root: &std::path::Path,
-    pairing: &str,
-    thread: &str,
-    pos: u64,
-    index: usize,
-) -> Result<PathBuf, String> {
-    let reference = reference("image", thread, pos, index).ok_or("Tham chiếu ảnh không hợp lệ")?;
-    fs::create_dir_all(root).map_err(|_| "Không mở được bộ nhớ media")?;
-    if fs::symlink_metadata(root)
-        .map_err(|_| "Không mở được bộ nhớ media")?
-        .file_type()
-        .is_symlink()
-    {
-        return Err("Bộ nhớ media không hợp lệ".into());
-    }
-    let path = cache_path(root, pairing, &reference, "png");
-    let marker = path.with_extension("png.scope");
-    let regular = |path: &std::path::Path, max| {
-        fs::symlink_metadata(path).is_ok_and(|meta| {
-            meta.is_file() && !meta.file_type().is_symlink() && meta.len() > 0 && meta.len() <= max
-        })
-    };
-    if regular(&path, MAX_IMAGE as u64) && regular(&marker, 512) {
-        use std::io::Read;
-        if let Ok(file) = fs::File::open(&path) {
-            let mut bytes = Vec::new();
-            let complete = file
-                .take(MAX_IMAGE as u64 + 1)
-                .read_to_end(&mut bytes)
-                .is_ok();
-            let expected = format!("bubble-photo-v1\n{reference}\n{}", scope_digest(&bytes));
-            if complete
-                && bytes.len() <= MAX_IMAGE
-                && fs::read_to_string(&marker).ok().as_deref() == Some(expected.as_str())
-            {
-                return Ok(path);
-            }
-        }
-    }
-    let request = json!({"action":"photo","thread":thread,"session":true,"pos":pos,"first":index,"index":index,"single":true});
-    let reply = crate::remote::peer_request_bounded(pairing, &request, Duration::from_secs(18))?;
-    let bytes = image_reply(&reply, thread, pos, index)?;
-    atomic_cache_write(&path, &bytes)?;
-    atomic_cache_write(
-        &marker,
-        format!("bubble-photo-v1\n{reference}\n{}", scope_digest(&bytes)).as_bytes(),
-    )?;
-    Ok(path)
 }
 
 pub fn bind(
@@ -568,46 +441,5 @@ fn call_java_image(
             return Err("Bộ giải mã media Android lỗi".into());
         }
         Ok(bytes)
-    }
-}
-
-#[cfg(test)]
-mod bubble_image_tests {
-    use super::*;
-
-    #[test]
-    fn reply_must_match_one_exact_image_reference() {
-        let thread = "01a2687c-c60f-7ac2-ae86-efbfa715e61f";
-        let image = format!(
-            "data:image/png;base64,{}",
-            STANDARD.encode(b"\x89PNG\r\n\x1a\n")
-        );
-        let reply = json!({"thread":thread,"pos":17,"index":2,"images":[image]});
-        assert!(image_reply(&reply, thread, 17, 2).is_ok());
-        assert!(image_reply(&reply, thread, 18, 2).is_err());
-        assert!(image_reply(&reply, thread, 17, 3).is_err());
-        assert!(image_reply(&reply, "01a25509-6b9b-7850-8910-8dcc1d9d7d33", 17, 2).is_err());
-        let mut unscoped = reply.clone();
-        unscoped.as_object_mut().unwrap().remove("thread");
-        assert!(image_reply(&unscoped, thread, 17, 2).is_err());
-        let mut multiple = reply.clone();
-        multiple["images"]
-            .as_array_mut()
-            .unwrap()
-            .push(reply["images"][0].clone());
-        assert!(image_reply(&multiple, thread, 17, 2).is_err());
-    }
-
-    #[test]
-    fn reply_rejects_mislabeled_bytes_and_private_cache_is_scoped() {
-        let reply =
-            json!({"thread":"t","pos":1,"index":0,"images":["data:image/png;base64,bm90LXBuZw=="]});
-        assert!(image_reply(&reply, "t", 1, 0).is_err());
-        let root = std::path::Path::new("private");
-        let first = cache_path(root, "owner-a", "photo:t:1:0", "png");
-        assert_ne!(first, cache_path(root, "owner-b", "photo:t:1:0", "png"));
-        assert_ne!(first, cache_path(root, "owner-a", "photo:u:1:0", "png"));
-        assert_ne!(first, cache_path(root, "owner-a", "photo:t:2:0", "png"));
-        assert_ne!(first, cache_path(root, "owner-a", "photo:t:1:1", "png"));
     }
 }

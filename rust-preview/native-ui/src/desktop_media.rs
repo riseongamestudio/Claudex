@@ -117,6 +117,10 @@ thread_local! {
     static QUEUE:RefCell<VecDeque<Job>>=const{RefCell::new(VecDeque::new())};
     static RUNNING:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
 }
+fn same_window(had: &slint::Weak<App>, ui: &App) -> bool {
+    had.upgrade()
+        .is_none_or(|had| std::ptr::eq(had.window(), ui.window()))
+}
 fn enqueue(
     ui: &App,
     reference: String,
@@ -126,7 +130,8 @@ fn enqueue(
 ) {
     let session = ui.get_selected_id();
     QUEUE.with_borrow_mut(|jobs| {
-        jobs.retain(|j| j.session == session);
+        // What this window has moved on from; another one keeps its own.
+        jobs.retain(|j| j.session == session || !same_window(&j.ui, ui));
         jobs.push_back(Job {
             ui: ui.as_weak(),
             session,

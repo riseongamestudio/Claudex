@@ -13,6 +13,8 @@ slint::include_modules!();
 mod session_list;
 #[path = "review/theme.rs"]
 mod theme;
+#[path = "../src/when.rs"]
+mod when;
 mod avatar {
     pub fn line(item: crate::Session) -> crate::SessionLine {
         crate::SessionLine {

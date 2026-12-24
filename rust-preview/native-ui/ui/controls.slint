@@ -1,0 +1,169 @@
+import { Theme } from "theme.slint";
+// The controls every screen is made of.
+export component ClipSize inherits Rectangle {background:transparent;}
+export component ControlHit inherits FocusScope {
+    in property <string> label;
+    out property <bool> has-hover:pointer.has-hover;
+    out property <bool> pressed:pointer.pressed;
+    callback activated;
+    callback context-requested(length,length);
+    accessible-role:button; accessible-enabled:root.enabled; accessible-label:root.label;
+    accessible-action-default=>{if root.enabled {root.activated();}}
+    key-pressed(e)=>{if root.enabled && (e.text==Key.Return || e.text==" ") {root.activated(); return accept;} return reject;}
+    Rectangle {border-radius:9px;border-width:root.has-focus ? 1px : 0px; border-color:Theme.accent;}
+    pointer:=TouchArea {enabled:root.enabled;mouse-cursor:root.enabled ? MouseCursor.pointer : MouseCursor.default;clicked=>{root.activated();}pointer-event(e)=>{if e.kind==PointerEventKind.down && e.button==PointerEventButton.right {root.context-requested(self.absolute-position.x+self.mouse-x,self.absolute-position.y+self.mouse-y);}}}
+}
+export component PillButton inherits Rectangle {
+ in property <bool> enabled:true;
+ in property <string> label;
+ in property <length> label-size:11px;
+ in property <bool> danger;
+ callback clicked;
+ height:30px; min-width:56px; border-radius:9px;
+ background: a.pressed ? Theme.pressed : a.has-hover ? Theme.hover : Theme.input;
+ animate background {duration:Theme.motion-hover;}
+ border-width:1px; border-color:Theme.border;
+ Text { text:root.label; color:root.danger ? Theme.danger : Theme.text; font-size:root.label-size; horizontal-alignment:center; vertical-alignment:center; width:parent.width; height:parent.height; overflow:elide; }
+ a := ControlHit { label:root.label; enabled:root.enabled; activated => { root.clicked(); } }
+}
+export component ActionButton inherits Rectangle {
+ in property <bool> enabled:true;
+ opacity:enabled ? 1 : 0.45; animate opacity {duration:Theme.motion-screen;}
+ in property <string> label;
+ callback clicked;
+ height:Theme.control-height; min-width:72px; border-radius:Theme.radius-control;
+ background: a.pressed ? Theme.accent-pressed : a.has-hover ? Theme.accent-hover : Theme.accent-fill;
+ animate background {duration:Theme.motion-hover;}
+ border-width:1px; border-color:Theme.accent-border;
+ Text { text:root.label; color:Theme.text; font-size:13px; font-weight:600; horizontal-alignment:center; vertical-alignment:center; width:parent.width; height:parent.height; overflow:elide; }
+ a := ControlHit { label:root.label; enabled:root.enabled; activated => { root.clicked(); } }
+}
+
+// Whose chat it is. The shape tells them apart; colour is kept for charts.
+export component OwnerMark inherits Rectangle {
+ in property <bool> claude;
+ in property <color> ink:Theme.text-secondary;
+ Image {width:parent.width;height:self.width;y:(parent.height - self.height)/2;image-fit:contain;colorize:root.ink;
+   source:root.claude ? @image-url("icons/claude.svg") : @image-url("icons/codex.svg");}
+}
+// What the list can be narrowed to, taken from what is in it.
+export struct ChipItem {key:string,label:string,count:int,chosen:bool,tone:int}
+component Chip inherits Rectangle {
+ in property <ChipItem> item;
+ callback clicked;
+ width:row.preferred-width;height:32px;border-radius:16px;
+ background:root.item.chosen ? Theme.text : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : Theme.input;
+ animate background {duration:Theme.motion-hover;}
+ row:=HorizontalLayout {padding-left:12px;padding-right:12px;spacing:6px;
+   Text {text:root.item.label;font-size:13px;color:root.item.chosen ? Theme.canvas : Theme.text;vertical-alignment:center;}
+   if root.item.count>0 : Text {text:root.item.count;font-size:13px;font-weight:600;vertical-alignment:center;
+     color:root.item.chosen ? Theme.canvas : root.item.tone==1 ? Theme.accent : root.item.tone==2 ? Theme.success : root.item.tone==3 ? Theme.danger : Theme.text-secondary;}
+ }
+ hit:=ControlHit {label:root.item.label+(root.item.count>0 ? ", "+root.item.count : "")+(root.item.chosen ? " · Đã chọn" : "");accessible-role:checkbox;accessible-checked:root.item.chosen;activated=>{root.clicked();}}
+}
+export component ChipRow inherits Rectangle {
+ in property <[ChipItem]> items;
+ callback pick(string);
+ height:32px;clip:true;
+ Flickable {width:parent.width;height:parent.height;content-width:max(self.width,strip.preferred-width);content-height:self.height;
+   strip:=HorizontalLayout {x:0px;y:0px;height:32px;width:self.preferred-width;spacing:6px;
+     for item in root.items : Chip {item:item;clicked=>{root.pick(item.key);}}
+   }
+ }
+}
+
+// One small menu for the order and the look of any list, drawn over the
+// screen beside the words that opened it.
+export global Menu {
+ in-out property <string> owner;
+ in-out property <length> right;
+ in-out property <length> top;
+ in-out property <[string]> orders;
+ in-out property <int> order;
+ in-out property <bool> reversed;
+ in-out property <[int]> looks;
+ in-out property <int> look;
+ in-out property <[string]> extras;
+ in-out property <[bool]> extra-on;
+ callback open(string);
+ callback pick(string,string,int);
+}
+// The words of the current order. They say what is chosen and open the menu.
+export component OrderWords inherits Rectangle {
+ in property <string> text;
+ callback opened;
+ width:words.preferred-width + 34px;height:32px;border-radius:9px;
+ background:hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover-overlay : transparent;
+ animate background {duration:Theme.motion-hover;}
+ words:=Text {x:9px;height:parent.height;text:root.text;font-size:13px;color:Theme.text-secondary;vertical-alignment:center;}
+ Path {x:parent.width - 19px;y:14px;width:9px;height:5px;viewbox-width:10;viewbox-height:6;stroke:Theme.text-secondary;stroke-width:1.5px;commands:"M1 1 L5 5 L9 1";}
+ hit:=ControlHit {label:"Cách xem: "+root.text;activated=>{
+   Menu.right=root.absolute-position.x + root.width;Menu.top=root.absolute-position.y + root.height + 2px;root.opened();}}
+}
+// Above every list: words to look for in it, and how it is arranged.
+export component ListTools inherits HorizontalLayout {
+ in property <string> hint;
+ in property <string> words;
+ in property <string> owner;
+ in-out property <string> query;
+ callback search(string);
+ height:40px;spacing:4px;
+ Rectangle {horizontal-stretch:1;min-width:0px;border-radius:20px;background:Theme.input;
+   if find.text=="" && find.preedit-text=="" : Text {x:16px;width:parent.width - 24px;height:parent.height;text:root.hint;font-size:13px;color:Theme.text-muted;vertical-alignment:center;overflow:elide;}
+   find:=TextInput {x:16px;width:parent.width - 28px;height:parent.height;single-line:true;font-size:14px;color:Theme.text;vertical-alignment:center;selection-background-color:Theme.selection;selection-foreground-color:Theme.text;accessible-label:root.hint;
+     text<=>root.query;edited=>{root.search(self.text);}changed preedit-text=>{root.search(self.text+self.preedit-text);}}
+ }
+ OrderWords {y:4px;text:root.words;opened=>{Menu.open(root.owner);}}
+}
+component Look inherits Rectangle {
+ in property <int> kind;
+ in property <bool> chosen;
+ callback clicked;
+ horizontal-stretch:1;height:58px;border-radius:9px;
+ background:root.chosen ? Theme.selected : hit.has-hover ? Theme.hover-overlay : transparent;
+ animate background {duration:Theme.motion-hover;}
+ property <color> ink:root.chosen ? Theme.text : Theme.text-muted;
+ Rectangle {width:34px;height:36px;x:(parent.width - self.width)/2;y:11px;
+   for i in root.kind==1 ? 2 : root.kind==0 ? 3 : 5 : Rectangle {
+     x:0px;width:34px;y:root.kind==1 ? i*19px : root.kind==0 ? i*13px : i*7.5px;
+     height:root.kind==1 ? 16px : root.kind==0 ? 9px : 3px;border-radius:root.kind==1 ? 4px : 2px;
+     background:root.ink.with-alpha(root.kind==1 ? 0.35 : 0.75);
+   }
+ }
+ hit:=ControlHit {label:root.kind==0 ? "Danh sách" : root.kind==1 ? "Thẻ lớn" : "Bảng gọn";accessible-role:radio-button;accessible-checked:root.chosen;activated=>{root.clicked();}}
+}
+export component MenuLayer inherits Rectangle {
+ private property <float> shown:Menu.owner!="" ? 1 : 0;
+ animate shown {duration:Theme.motion-hover;easing:Theme.ease;}
+ if root.shown>0 : TouchArea {clicked=>{Menu.owner="";}scroll-event(e)=>{Menu.owner="";return accept;}}
+ if root.shown>0 : Rectangle {
+   width:min(248px,root.width - 16px);height:box.preferred-height;
+   x:clamp(Menu.right - self.width,8px,root.width - self.width - 8px);
+   y:max(8px,min(Menu.top,root.height - self.height - 8px)) - (1 - root.shown)*6px;opacity:root.shown;
+   background:Theme.elevated;border-radius:14px;border-width:1px;border-color:Theme.border;
+   drop-shadow-blur:18px;drop-shadow-color:#00000030;drop-shadow-offset-y:4px;
+   TouchArea {}
+   box:=VerticalLayout {padding:6px;
+     for label[i] in Menu.orders : Rectangle {height:42px;border-radius:9px;
+       background:hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover-overlay : transparent;
+       HorizontalLayout {padding-left:11px;padding-right:11px;spacing:8px;
+         Text {text:label;font-size:14px;font-weight:Menu.order==i ? 600 : 400;color:Theme.text;vertical-alignment:center;horizontal-stretch:1;overflow:elide;}
+         if Menu.order==i : Text {text:Menu.reversed ? "↑" : "↓";font-size:15px;color:Theme.accent;vertical-alignment:center;}
+       }
+       hit:=ControlHit {label:label+(Menu.order==i ? ", bấm để đảo chiều" : "");activated=>{Menu.pick(Menu.owner,"order",i);}}
+     }
+     for label[i] in Menu.extras : Rectangle {height:42px;border-radius:9px;
+       background:tick.pressed ? Theme.pressed : tick.has-hover ? Theme.hover-overlay : transparent;
+       if i==0 : Rectangle {x:11px;width:parent.width - 22px;height:1px;y:0px;background:Theme.hover;}
+       HorizontalLayout {padding-left:11px;padding-right:11px;spacing:8px;
+         Text {text:label;font-size:14px;color:Theme.text;vertical-alignment:center;horizontal-stretch:1;overflow:elide;}
+         if Menu.extra-on[i] : Text {text:"✓";font-size:14px;color:Theme.accent;vertical-alignment:center;}
+       }
+       tick:=ControlHit {label:label;accessible-role:checkbox;accessible-checked:Menu.extra-on[i];activated=>{Menu.pick(Menu.owner,"extra",i);}}
+     }
+     if Menu.looks.length>0 : HorizontalLayout {padding-top:5px;spacing:4px;
+       for kind in Menu.looks : Look {kind:kind;chosen:Menu.look==kind;clicked=>{Menu.pick(Menu.owner,"look",kind);}}
+     }
+   }
+ }
+}

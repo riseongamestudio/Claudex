@@ -74,46 +74,25 @@ pub fn resolve_origin(metadata: &mut Value, body: &str, current: &str) {
 
 fn apply_origin(metadata: &mut Value, origin: Option<bridge_origin::Origin>, current: &str) {
     use bridge_origin::Origin;
-    let label = match origin {
-        Some(Origin::Codex(id)) => {
-            metadata["sender"] = json!(id);
-            return;
-        }
+    match origin {
+        Some(Origin::Codex(id)) => metadata["sender"] = json!(id),
         Some(Origin::Claude(id, name)) => {
-            metadata["claude"] = json!(id);
-            claude_label(&name)
+            metadata["sender"] = json!(id);
+            metadata["sender_label"] = json!(claude_label(&name));
+            metadata["sender_app"] = json!("claude");
         }
         // No chat writes to itself: this is only where the bridge passed through.
-        None if metadata["sender"] == current => "chat khác".into(),
-        None => return,
-    };
-    // Not a Codex chat, so there is nothing here to open.
-    metadata["sender"] = json!("");
-    metadata["sender_label"] = json!(label);
-}
-
-fn claude_label(name: &str) -> String {
-    if name.is_empty() {
-        "Claude".into()
-    } else {
-        format!("{name} · Claude")
+        None if metadata["sender"] == current => {
+            metadata["sender"] = json!("");
+            metadata["sender_label"] = json!("chat khác");
+        }
+        None => {}
     }
 }
 
-/// Bring up a Claude chat in Claude's own app. The id is one this app read
-/// from the bridge's ledger or a stored call, and only a UUID is accepted,
-/// or Claude Desktop's own form of one.
-#[allow(dead_code)]
-pub fn claude_link(id: &str) -> Option<String> {
-    let desktop = id.strip_prefix("local_");
-    uuid::Uuid::parse_str(desktop.unwrap_or(id)).ok()?;
-    if desktop.is_some() {
-        return Some(format!("claude://code/continue?session={id}"));
-    }
-    Some(bridge_origin::link(
-        &std::env::home_dir()?.join(".claude"),
-        id,
-    ))
+/// A chat is called what its owner calls it, whichever app it is of.
+fn claude_label(name: &str) -> &str {
+    if name.is_empty() { "Claude" } else { name }
 }
 
 /// Add display names without changing the transport identities or navigation.
@@ -121,20 +100,21 @@ pub fn claude_link(id: &str) -> Option<String> {
 pub fn resolve_metadata(metadata: &mut Value, current: &str) {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
-    if metadata["transport"] == "claude"
-        && metadata["direction"] == "outbound"
-        && let Some(id) = metadata["recipient"].as_str().map(str::to_owned)
-    {
-        let name = if id.starts_with("local_") {
-            Some(super::claude::titled(&id).unwrap_or_default())
-        } else {
-            uuid::Uuid::parse_str(&id)
-                .is_ok()
-                .then(|| bridge_origin::name(&id))
+    for field in ["sender", "recipient"] {
+        let Some(said) = metadata[field].as_str().filter(|said| !said.is_empty()) else {
+            continue;
         };
-        if let Some(name) = name {
-            metadata["recipient_label"] = json!(claude_label(&name));
-            metadata["claude"] = json!(id);
+        if let Some((id, title)) = super::claude::address(said) {
+            metadata[format!("{field}_label")] = json!(title);
+            metadata[format!("{field}_thread_id")] = json!(id);
+            metadata[format!("{field}_app")] = json!("claude");
+        } else if field == "recipient"
+            && metadata["transport"] == "claude"
+            && metadata["direction"] == "outbound"
+        {
+            let name = uuid::Uuid::parse_str(said).map(|_| bridge_origin::name(said));
+            let label = claude_label(&name.unwrap_or_default()).to_owned();
+            metadata["recipient_label"] = json!(label);
         }
     }
     static CACHE: OnceLock<Mutex<HashMap<String, (Instant, EndpointNames)>>> = OnceLock::new();
@@ -156,6 +136,9 @@ pub fn resolve_metadata(metadata: &mut Value, current: &str) {
         return;
     };
     for field in ["sender", "recipient"] {
+        if metadata[format!("{field}_thread_id")].is_string() {
+            continue;
+        }
         let Some(endpoint) = metadata[field].as_str() else {
             continue;
         };
@@ -214,7 +197,7 @@ impl Communication {
             metadata["sender_label"] = json!(name);
             if !claude.is_empty() {
                 metadata["sender_label"] = json!(claude_label(name));
-                metadata["claude"] = json!(claude);
+                metadata["sender"] = json!(claude);
             }
         }
         metadata
@@ -921,22 +904,17 @@ mod tests {
             "claude":"local_00000341-0000-4000-8000-000000000002","helper":false});
         let seen = |p: &Value| {
             let row = super::incoming_payload(p, "here").unwrap().metadata();
-            ["sender_label", "claude", "transport", "sender"]
+            ["sender_label", "transport", "sender"]
                 .map(|key| row[key].as_str().unwrap_or_default().to_owned())
         };
         let local = "local_00000341-0000-4000-8000-000000000002";
-        assert_eq!(seen(&row), ["Lead · Claude", local, "claude", ""]);
-        assert_eq!(
-            super::claude_link(local).unwrap(),
-            format!("claude://code/continue?session={local}")
-        );
-        assert!(super::claude_link("local_../x").is_none());
+        assert_eq!(seen(&row), ["Lead", "claude", local]);
         (row["claude"], row["helper"]) = (json!(""), json!(true));
-        assert_eq!(seen(&row), ["Lead", "", "agent", ""]);
+        assert_eq!(seen(&row), ["Lead", "agent", ""]);
         row["sender"] = json!("00000341-0000-4000-8000-000000000003");
         assert_eq!(
             seen(&row),
-            ["", "", "desktop", "00000341-0000-4000-8000-000000000003"]
+            ["", "desktop", "00000341-0000-4000-8000-000000000003"]
         );
     }
     #[test]
@@ -953,11 +931,11 @@ mod tests {
         let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
         assert_eq!(
             resolve("self", Some(Origin::Claude("id".into(), "Main".into()))),
-            pair("", "Main · Claude")
+            pair("id", "Main")
         );
         assert_eq!(
             resolve("borrowed", Some(Origin::Claude("id".into(), "".into()))),
-            pair("", "Claude")
+            pair("id", "Claude")
         );
         assert_eq!(
             resolve("borrowed", Some(Origin::Codex("real".into()))),

@@ -246,6 +246,26 @@ int claudex_present_window(void *viewPtr) {
     return 1;
 }
 
+void claudex_float_window(void *viewPtr, double corner) {
+    if (![NSThread isMainThread] || !viewPtr) return;
+    NSView *view = (__bridge NSView *)viewPtr;
+    NSWindow *window = view.window;
+    if (!window) return;
+    if (corner < 0) { [window orderOut:nil]; return; }
+    if (corner == 0) [window orderFrontRegardless];
+    window.collectionBehavior |= NSWindowCollectionBehaviorCanJoinAllSpaces
+        | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    if (corner <= 0) { window.hasShadow = NO; return; }
+    window.opaque = NO;
+    window.backgroundColor = NSColor.clearColor;
+    NSView *content = window.contentView;
+    content.wantsLayer = YES;
+    content.layer.cornerRadius = corner;
+    content.layer.masksToBounds = YES;
+    window.hasShadow = YES;
+    [window invalidateShadow];
+}
+
 // This state belongs to the window, not to the optional material backdrop:
 // turning blur off must not leave a focus shadow behind. Never change the
 // style mask or frame here, so Slint's no-frame and monitor geometry survive.

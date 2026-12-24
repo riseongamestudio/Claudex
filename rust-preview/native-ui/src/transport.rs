@@ -716,6 +716,75 @@ fn set_access(thread: &str, request: &Value) -> Result<Value, String> {
     )
 }
 
+const OLD_RELAY: &str =
+    "Codex Desktop đang chạy bản cũ của phần nối. Mở lại Codex một lần rồi thử lại.";
+
+/// Renames, archives or deletes a chat, in the app it belongs to.
+fn chat_change(thread: &str, request: &Value) -> Result<Value, String> {
+    let operation = operation(request)?;
+    let action = request["action"].as_str().unwrap_or_default();
+    let mut body =
+        json!({"action":action.strip_prefix("chat_").unwrap_or_default(),"user_action":true});
+    if action == "chat_rename" {
+        let name = request["name"].as_str().unwrap_or_default();
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() || name.chars().count() > 200 || name.contains('\0') {
+            return Err("Tên cần từ 1 đến 200 ký tự".into());
+        }
+        body["name"] = json!(name);
+    }
+    let relay = Relay::of(thread)?;
+    if !relay.claude && relay.state(thread)?["chat_control"] != true {
+        return Err(OLD_RELAY.into());
+    }
+    let payload = body.to_string();
+    let path = "/v1/chat-controls/action";
+    let done = perform(thread, &operation, &relay.epoch, path, body, &payload);
+    crate::wake_list();
+    done
+}
+
+/// Begins a chat with the person's first message. It is asked for once; a
+/// lost answer is told as such and never repeated.
+fn chat_new(request: &Value) -> Result<Value, String> {
+    let operation = operation(request)?;
+    let claude = request["claude"] == true;
+    let text = request["text"].as_str().unwrap_or_default().trim();
+    if text.is_empty() || text.chars().count() > 100_000 || text.contains('\0') {
+        return Err("Viết tin nhắn đầu tiên trước".into());
+    }
+    let relay = Relay::at(claude)?;
+    if !claude && relay.prepare_http("/v1/status", None)?.submit()?["chat_control"] != true {
+        return Err(OLD_RELAY.into());
+    }
+    let folder = match request["folder"].as_str().unwrap_or_default() {
+        "" if claude => return Err("Chọn thư mục làm việc".into()),
+        "" => crate::chats::fresh_folder(text)?,
+        folder => folder.to_owned(),
+    };
+    let path = std::path::Path::new(&folder);
+    if !path.is_absolute() || !path.is_dir() {
+        return Err("Không thấy thư mục này trên máy tính".into());
+    }
+    let body = json!({"action":"create","user_action":true,"cwd":folder,"text":text,
+        "epoch":relay.epoch,"thread_id":operation,"operation_id":operation});
+    let reply = relay
+        .prepare("/v1/chat-controls/action", body)?
+        .submit()
+        .map_err(|_| UNSEEN)?;
+    match reply_state(&reply, &operation, &operation) {
+        "accepted" => {
+            crate::wake_list();
+            let made = reply["native"]["created"].as_str().unwrap_or_default();
+            Ok(json!({"created":made.strip_prefix("local_").unwrap_or(made)}))
+        }
+        "rejected" if claude => Err(reply["reason"].as_str().unwrap_or(UNSEEN).into()),
+        "rejected" => Err("Codex không nhận chat mới này.".into()),
+        _ => Err(UNSEEN.into()),
+    }
+}
+const UNSEEN: &str = "Chưa rõ chat đã mở chưa. Xem trong danh sách trước khi thử lại.";
+
 fn turn_action(thread: &str, request: &Value) -> Result<Value, String> {
     valid_thread(thread)?;
     let operation = operation(request)?;
@@ -766,7 +835,7 @@ fn validate_turn_action(path: &str, body: &Value, fresh: &Value) -> Result<(), S
         match body["action"].as_str() {
             Some("resume_interrupted") => resume_turn(fresh)
                 .is_some_and(|turn| body["expected_turn_id"].as_str() == Some(turn)),
-            Some("compact") => !active,
+            Some("compact" | "archive" | "delete") => !active,
             _ => true,
         }
     };
@@ -1028,7 +1097,8 @@ pub fn answer(request: &Value) -> Value {
             .unwrap_or_else(|error| json!({"error":error})),
         Some(
             "state" | "models" | "send" | "stop" | "resume" | "compact" | "configure" | "access"
-            | "goal" | "receipt" | "upload" | "upload_status",
+            | "goal" | "receipt" | "upload" | "upload_status" | "chat_rename" | "chat_archive"
+            | "chat_delete",
         ) => {
             let result = (|| -> Result<Value, String> {
                 let id = request["thread"].as_str().ok_or("Thiếu phiên")?;
@@ -1053,6 +1123,7 @@ pub fn answer(request: &Value) -> Value {
                     }
                     "configure" => configure(id, request),
                     "access" => set_access(id, request),
+                    "chat_rename" | "chat_archive" | "chat_delete" => chat_change(id, request),
                     "goal" => goal(id, request),
                     "receipt" => {
                         let operation = operation(request)?;
@@ -1186,6 +1257,8 @@ pub fn answer(request: &Value) -> Value {
         }
         Some("accounts") => crate::data::account_reply(),
         Some("claude_accounts") => crate::claude_accounts::reply(),
+        Some("chat_places") => crate::chats::places(),
+        Some("chat_new") => chat_new(request).unwrap_or_else(|e| json!({"error":e})),
         Some("addons") => crate::addons::reply(),
         Some("addon_use") => crate::addons::press(request),
         Some("claude_switch") => {
@@ -1195,6 +1268,9 @@ pub fn answer(request: &Value) -> Value {
             .unwrap_or_else(|_| json!({"error":"Không đọc được thống kê"})),
         Some("metrics") => {
             let quota = crate::data::quota_values();
+            let claude = crate::data::claude_quota().map(|left| {
+                json!({"hours":left.hours,"week":left.week,"speed":left.speed,"auth":left.auth})
+            });
             let rows = crate::actual_sessions();
             let active: Vec<_> = rows.iter().filter(|r| r.active).collect();
             let computer = std::env::var("COMPUTERNAME")
@@ -1219,7 +1295,7 @@ pub fn answer(request: &Value) -> Value {
                     None
                 })
                 .unwrap_or_default();
-            json!({"computer":computer.trim(),"hours":quota.hours,"week":quota.week,"speed":quota.speed,"auth":quota.auth,
+            json!({"computer":computer.trim(),"hours":quota.hours,"week":quota.week,"speed":quota.speed,"auth":quota.auth,"claude":claude,
               "reported_hours":quota.reported_hours,"hours_partial":quota.hours_partial,"week_partial":quota.week_partial,
               "auth_partial":quota.auth_partial,"depletion_partial":quota.depletion_partial,
               "attention_titles":rows.iter().filter(|r|r.pending || (r.unread && !r.active)).map(|r|(r.id.to_string(),json!(r.title.as_str()))).collect::<serde_json::Map<String,Value>>(),
@@ -1227,6 +1303,7 @@ pub fn answer(request: &Value) -> Value {
               "read_revisions":metrics_read_revisions(&rows, request["compact"] == true, crate::read_state::cached_evidence),
               "failures":rows.iter().filter(|r|!r.failure.is_empty()).map(|r|(r.id.to_string(),json!(r.failure.as_str()))).collect::<serde_json::Map<String,Value>>(),
               "pending_ids":rows.iter().filter(|r|r.pending).map(|r|r.id.as_str()).collect::<Vec<_>>(),
+              "claude_ids":rows.iter().filter(|r|(r.active || r.pending || r.unread) && r.kind.starts_with("Claude")).map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "active_ids":active.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "compacting_ids":rows.iter().filter(|r|r.compacting).map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "active":active.iter().map(|r|r.title.as_str()).collect::<Vec<_>>(),

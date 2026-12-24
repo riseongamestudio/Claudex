@@ -23,6 +23,7 @@ mod platform {
         fn claudex_notifications_poll_click() -> *mut c_char;
         fn claudex_notifications_free(value: *mut c_char);
         fn claudex_present_window(view: *mut std::ffi::c_void) -> i32;
+        fn claudex_float_window(view: *mut std::ffi::c_void, corner: f64);
         fn claudex_take_reopen() -> i32;
         fn claudex_shell_install(rgb: *const f64);
     }
@@ -87,6 +88,16 @@ mod platform {
     pub unsafe fn present_window(view: *mut std::ffi::c_void) -> bool {
         unsafe { claudex_present_window(view) != 0 }
     }
+
+    /// Follows the person to every desktop, with round corners if
+    /// asked. Below zero it leaves the screen; at zero it stands square, without
+    /// taking the keyboard.
+    ///
+    /// # Safety
+    /// `view` is the live NSView of a window, and this is the UI thread.
+    pub unsafe fn float_window(view: *mut std::ffi::c_void, corner: f64) {
+        unsafe { claudex_float_window(view, corner) }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -111,4 +122,4 @@ mod platform {
 pub use platform::{install, notify, poll_click};
 
 #[cfg(target_os = "macos")]
-pub use platform::{present_window, shell_install, take_reopen};
+pub use platform::{float_window, present_window, shell_install, take_reopen};

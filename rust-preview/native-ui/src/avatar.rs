@@ -150,6 +150,10 @@ pub fn bind(ui: &crate::App, base: PathBuf, changed: impl Fn(&str) + 'static) {
         cache: Default::default(),
         changed: Some(Box::new(changed)),
     });
+    join(ui);
+}
+/// A window that shows the same pictures.
+pub fn join(ui: &crate::App) {
     ui.on_avatar_for(|item, _| {
         let mut entry = line(item);
         entry.photo = photo(&entry.item.id);

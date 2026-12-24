@@ -162,32 +162,6 @@ fn claude_name(claude: &Path, id: &str) -> String {
     String::new()
 }
 
-/// A running chat is addressed by the window that holds it, any other by its id.
-pub fn link(claude: &Path, id: &str) -> String {
-    let host = fs::read_dir(claude.join("sessions"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let raw = fs::read(entry.path())
-                .ok()
-                .filter(|raw| raw.len() < 64 * 1024)?;
-            serde_json::from_slice::<Value>(&raw).ok()
-        })
-        .filter(|chat| chat["sessionId"] == id)
-        .find_map(|chat| chat["hostSessionId"].as_str().map(str::to_owned))
-        .filter(|host| {
-            host.strip_prefix("local_").is_some_and(|rest| {
-                (1..=64).contains(&rest.len())
-                    && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-        });
-    host.map_or_else(
-        || format!("claude://resume?session={id}"),
-        |host| format!("claude://code/continue?session={host}"),
-    )
-}
-
 /// Looked up again after a while: chats get renamed.
 pub fn name(id: &str) -> String {
     type Known = HashMap<String, (Instant, String)>;
@@ -292,19 +266,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(claude_name(&claude, CLAUDE), "Main");
-        assert_eq!(
-            link(&claude, CLAUDE),
-            format!("claude://resume?session={CLAUDE}")
-        );
-        fs::write(
-            claude.join("sessions/1.json"),
-            json!({"sessionId":CLAUDE,"hostSessionId":"local_ab-1"}).to_string(),
-        )
-        .unwrap();
-        assert_eq!(
-            link(&claude, CLAUDE),
-            "claude://code/continue?session=local_ab-1"
-        );
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1,8 +1,31 @@
 //! Read-only, per-thread inspection. Invalidate pending pages on thread or tab changes.
 use crate::{App, InspectorRow};
 use serde_json::{Value, json};
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::{rc::Rc, sync::Arc};
+use slint::{ComponentHandle, ModelRc, VecModel};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+thread_local! {
+    /// What was loaded, whatever is being looked for in it.
+    static LOADED: RefCell<(Vec<InspectorRow>, crate::sift::Sift)> = RefCell::default();
+}
+fn show(ui: &App) {
+    let further = LOADED.with_borrow_mut(|(rows, sift)| {
+        let only = ui.get_inspector_only();
+        let requests = ui.get_inspector_tab() == 2;
+        let kept = rows
+            .iter()
+            .filter(|row| !only || if requests { row.failed } else { row.active })
+            .filter(|row| sift.keeps(&[&row.title, &row.subtitle, &row.meta]))
+            .cloned()
+            .collect::<Vec<_>>();
+        let found = kept.len();
+        ui.set_inspector_rows(ModelRc::from(Rc::new(VecModel::from(kept))));
+        sift.further(found, only)
+    });
+    if further && ui.get_inspector_error().is_empty() {
+        ui.invoke_next_inspector();
+    }
+}
 
 pub fn bind(ui: &App, fetch: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static) {
     let fetch = Arc::new(fetch);
@@ -13,6 +36,16 @@ pub fn bind(ui: &App, fetch: impl Fn(&Value) -> Result<Value, String> + Send + S
             return;
         }
         ui.set_inspector_epoch(ui.get_inspector_epoch().wrapping_add(1));
+        // Another list, or the same one opened anew, shows everything.
+        if !ui.get_inspector_open() || ui.get_inspector_tab() != tab {
+            ui.set_inspector_query("".into());
+            ui.set_inspector_only(false);
+            ui.set_inspector_reverse(false);
+        }
+        LOADED.with_borrow_mut(|(rows, sift)| {
+            rows.clear();
+            sift.look_for(&ui.get_inspector_query());
+        });
         ui.set_inspector_tab(tab);
         ui.set_inspector_open(true);
         ui.set_inspector_error("".into());
@@ -21,6 +54,12 @@ pub fn bind(ui: &App, fetch: impl Fn(&Value) -> Result<Value, String> + Send + S
         ui.set_inspector_busy(false);
         ui.set_inspector_cursor("".into());
         ui.invoke_next_inspector();
+    });
+    let target = ui.as_weak();
+    ui.on_search_inspector(move |query| {
+        let Some(ui) = target.upgrade() else { return };
+        LOADED.with_borrow_mut(|(_, sift)| sift.look_for(&query));
+        show(&ui);
     });
     let target = ui.as_weak();
     ui.on_next_inspector(move || {
@@ -32,7 +71,8 @@ pub fn bind(ui: &App, fetch: impl Fn(&Value) -> Result<Value, String> + Send + S
         let section = ["workers", "schedules", "requests"][ui.get_inspector_tab() as usize];
         let thread = ui.get_selected_id().to_string();
         let mut body =
-            json!({"action":"session_inspector","thread":thread,"section":section,"limit":40});
+            json!({"action":"session_inspector","thread":thread,"section":section,"limit":40,
+                "reverse":ui.get_inspector_reverse(),"only":ui.get_inspector_only()});
         if let Ok(cursor) = serde_json::from_str(ui.get_inspector_cursor().as_str()) {
             body["cursor"] = cursor;
         }
@@ -72,7 +112,7 @@ pub fn bind(ui: &App, fetch: impl Fn(&Value) -> Result<Value, String> + Send + S
                 match result {
                     Err(error) => ui.set_inspector_error(error.into()),
                     Ok(reply) => {
-                        let mut rows = ui.get_inspector_rows().iter().collect::<Vec<_>>();
+                        let mut rows = Vec::new();
                         for r in reply["rows"].as_array().unwrap() {
                             let field = |k: &str| {
                                 slint::SharedString::from(r[k].as_str().unwrap_or_default())
@@ -88,7 +128,8 @@ pub fn bind(ui: &App, fetch: impl Fn(&Value) -> Result<Value, String> + Send + S
                         }
                         ui.set_inspector_more(reply["more"] == true);
                         ui.set_inspector_cursor(reply["next_cursor"].to_string().into());
-                        ui.set_inspector_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+                        LOADED.with_borrow_mut(|(all, _)| all.extend(rows));
+                        show(&ui);
                     }
                 }
             });

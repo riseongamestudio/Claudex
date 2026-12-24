@@ -648,59 +648,6 @@ pub fn wire(row: &Value) -> Option<(String, String, String, String, String)> {
     ))
 }
 
-/// Android's embedded conversation uses the same wire titles, durations and
-/// public summaries as the main timeline. Never render the serialized label.
-#[cfg(any(target_os = "android", test))]
-pub fn prepare_bubble_row(row: &mut Value) {
-    let parsed = wire(row);
-    let Some(map) = row.as_object_mut() else {
-        return;
-    };
-    map.remove("blocks");
-    let detail = map.remove("detail").unwrap_or_default();
-    map.remove("summary");
-    map.remove("elapsed_label");
-    let Some((who, text, kind, meta, _)) = parsed else {
-        return;
-    };
-    map.insert("who".into(), Value::String(who.clone()));
-    if kind == "action" {
-        let title = searchable(&who, &text);
-        let tool = map.get("tool").and_then(Value::as_str).unwrap_or("");
-        if !matches!(tool, "wait" | "sleep")
-            && map
-                .get("call_id")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.is_empty())
-            && let Some(raw) = detail
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && s.len() <= 4096)
-        {
-            let summary = searchable(&who, raw);
-            if !summary.is_empty() && summary.trim() != title.trim() {
-                map.insert("summary".into(), Value::String(summary));
-            }
-        }
-        if let Some(seconds) = map.get("seconds").and_then(Value::as_f64).filter(|s| {
-            s.is_finite()
-                && *s >= 0.
-                && (*s > 0. || map.get("status").and_then(Value::as_str) != Some("running"))
-        }) {
-            map.insert("elapsed_label".into(), Value::String(duration(seconds)));
-        }
-        map.insert("text".into(), Value::String(title));
-    } else {
-        if kind.starts_with("communication") {
-            map.remove("tool");
-            if let Ok(peer) = serde_json::from_str::<Value>(&meta) {
-                map.insert("communication".into(), peer);
-            }
-        }
-        map.insert("text".into(), Value::String(searchable(&who, &text)));
-    }
-}
-
 /// The model name to show, the one formatter for every surface that names one.
 /// Reads and writes keep the catalog id, for example `gpt-6.1-sol`; some catalogs
 /// also advertise that id as the name.
@@ -781,41 +728,6 @@ pub fn request_error(code: &str) -> String {
 fn a_request_error_reads_as_words() {
     assert_eq!(request_error("client_cancelled"), "Đã huỷ");
     assert_eq!(request_error("brand_new_code"), "brand new code");
-}
-
-#[cfg(test)]
-#[test]
-fn bubble_projection_keeps_public_action_facts_and_hides_wire_envelopes() {
-    let mut action = serde_json::json!({"who":"Codex","text":"Chạy mã · cargo test","tool":"test",
-        "status":"ok","seconds":0.27,"detail":"Mã thoát 0","call_id":"test-id","blocks":[{}]});
-    prepare_bubble_row(&mut action);
-    assert_eq!(action["summary"], "Mã thoát 0");
-    assert_eq!(action["elapsed_label"], "270 ms");
-    for (sent, shown) in [
-        (
-            "Chạy mã · Xác minh ứng dụng trong danh sách",
-            "Chạy mã · Xác minh ứng dụng trong danh sách",
-        ),
-        ("Chạy mã · const x = await load('y')", "Chạy mã"),
-    ] {
-        let mut row = serde_json::json!({"text":sent,"tool":"code","status":"ok","call_id":"t"});
-        prepare_bubble_row(&mut row);
-        assert_eq!(row["text"], shown);
-    }
-    let mut pending = serde_json::json!({"text":"Đọc báo cáo", "tool":"exec", "status":"running","seconds":0,"call_id":"b"});
-    prepare_bubble_row(&mut pending);
-    assert!(pending.get("elapsed_label").is_none());
-    assert_eq!(action["text"], "Kiểm thử Rust");
-    assert!(action.get("blocks").is_none() && action.get("detail").is_none());
-    for tool in ["sleep", "wait", ""] {
-        let mut row = serde_json::json!({"text":"Chờ","tool":tool,"detail":"hidden","call_id":"a"});
-        prepare_bubble_row(&mut row);
-        assert!(row.get("summary").is_none() && row.get("detail").is_none());
-    }
-    // Sending is not a message until who it went to is known.
-    let mut row = serde_json::json!({"text":"Nhắn sang Claude","tool":"peer","call_id":"a"});
-    prepare_bubble_row(&mut row);
-    assert!(row.get("communication").is_none() && row["tool"] == "peer");
 }
 
 pub fn message(row: (String, String, String, String, String)) -> Message {
@@ -1015,11 +927,25 @@ pub fn formatted_message(
         return Message {
             communication: true,
             peer_label: peer_name.into(),
+            // Agents have no app of their own.
+            app: if metadata["transport"] == "claude"
+                || metadata[if outbound {
+                    "recipient_app"
+                } else {
+                    "sender_app"
+                }] == "claude"
+            {
+                2
+            } else {
+                i32::from(
+                    metadata["transport"] == "desktop"
+                        && metadata[if outbound { "recipient" } else { "sender" }] != "",
+                )
+            },
             sender: endpoint("sender").into(),
             recipient: endpoint("recipient").into(),
             direction: metadata["direction"].as_str().unwrap_or("inbound").into(),
             status: metadata["status"].as_str().unwrap_or("unconfirmed").into(),
-            claude: metadata["claude"].as_str().unwrap_or_default().into(),
             author: who.into(),
             // The folded row has one line for it.
             brief: text

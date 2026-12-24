@@ -25,10 +25,10 @@ fn main() {
         .unwrap();
     let monitor = StatsMonitor::new().unwrap();
     monitor.set_surface_color(slint::Color::from_argb_u8(51, 31, 26, 22));
-    monitor.set_stats_5h("1.050%".into());
-    monitor.set_stats_week("2.100%".into());
-    monitor.set_stats_rate("30%/h".into());
-    monitor.set_stats_auth("0".into());
+    monitor.global::<Pools>().set_rows(slint::ModelRc::from([
+        pool("Codex", false, "1050%", "2100%", "30%", "0"),
+        pool("Claude", true, "160%", "120%", "12%", "—"),
+    ]));
     #[link(name = "dwmapi")]
     unsafe extern "system" {
         fn DwmFlush() -> i32;
@@ -185,4 +185,17 @@ fn main() {
 #[cfg(not(windows))]
 fn main() {
     eprintln!("The physical pixel monitor probe requires Windows.");
+}
+
+#[cfg(windows)]
+fn pool(name: &str, claude: bool, short: &str, week: &str, rate: &str, auth: &str) -> Pool {
+    Pool {
+        name: name.into(),
+        claude,
+        short: short.into(),
+        week: week.into(),
+        rate: rate.into(),
+        auth: auth.into(),
+        lasts: "".into(),
+    }
 }

@@ -162,7 +162,7 @@ impl Host {
         let Some(b) = body else {
             return match path {
                 "/v1/status" => Ok(
-                    json!({"epoch":self.epoch,"alive":alive,"transport":"desktop-relay","rust_host":true,"guarded_retry":alive,"quota_goal_after_delivery":alive,"quota_goal_usage_limited":alive,"human_messages":alive,"image_input":alive,"native_interrupt":alive,"native_chat_controls":alive,"async_questions":alive,"supports_lossless_async_questions":alive,"idle_preflight_messages":alive,"idle_preflight_atomic":false}),
+                    json!({"epoch":self.epoch,"alive":alive,"transport":"desktop-relay","rust_host":true,"guarded_retry":alive,"quota_goal_after_delivery":alive,"quota_goal_usage_limited":alive,"human_messages":alive,"image_input":alive,"native_interrupt":alive,"native_chat_controls":alive,"chat_control":alive,"async_questions":alive,"supports_lossless_async_questions":alive,"idle_preflight_messages":alive,"idle_preflight_atomic":false}),
                 ),
                 "/v1/pending" => {
                     let mut v = self.questions.lock().unwrap().snapshot(None);
@@ -228,6 +228,9 @@ impl Host {
                         | "Native thread must be loaded before configuration" => {
                             "configuration_unavailable"
                         }
+                        "Invalid working folder"
+                        | "Invalid first message"
+                        | "Invalid thread name" => "invalid_request",
                         "Invalid goal objective"
                         | "Invalid goal status"
                         | "Invalid goal budget"
@@ -288,6 +291,7 @@ impl Host {
         }
         if path == "/v1/chat-controls/read" {
             r["access_control"] = json!(true);
+            r["chat_control"] = json!(true);
             if let Some(now) = self.access.lock().unwrap().get(id.as_str().unwrap()) {
                 r["observed"]["access"] = json!(now);
             }

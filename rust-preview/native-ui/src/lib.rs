@@ -13,6 +13,7 @@ mod apk_client;
 #[path = "avatar.rs"]
 mod avatar;
 mod cards;
+mod chats;
 mod composer;
 mod context_window;
 mod desktop_reading;
@@ -22,16 +23,20 @@ mod history_find;
 mod history_model;
 mod inspector;
 mod list_delta;
+mod menus;
 mod mobile_metrics;
 mod mobile_reading;
 mod picker;
+mod pools;
 mod questions;
 mod read_state;
 mod session_list;
+mod sift;
 mod slash;
 mod statistics;
 mod tool_details;
 mod upload;
+mod when;
 use serde_json::{Value, json};
 
 mod native_notify;
@@ -46,10 +51,9 @@ use std::{
     thread,
 };
 
-/// Reads the thread id carried by a notification intent.  NativeActivity does
-/// not expose intent extras through Slint, so this small JNI bridge consumes
-/// the standard `noticeThread` extra and leaves all routing in Rust state.
-fn notification_thread(app: &slint::android::AndroidApp) -> Option<String> {
+/// Reads a word carried by the intent that opened this window. NativeActivity
+/// does not expose intent extras through Slint; routing stays in Rust state.
+fn intent_text(app: &slint::android::AndroidApp, key: &str) -> Option<String> {
     use jni::{
         JavaVM,
         objects::{JObject, JString, JValue},
@@ -81,7 +85,7 @@ fn notification_thread(app: &slint::android::AndroidApp) -> Option<String> {
                 return None;
             }
         };
-        let name = match env.new_string("noticeThread") {
+        let name = match env.new_string(key) {
             Ok(name) => name,
             Err(_) => {
                 eprintln!("claudex_native_ui: notification intent key failed");
@@ -104,7 +108,7 @@ fn notification_thread(app: &slint::android::AndroidApp) -> Option<String> {
             }
         };
         if value.is_null() {
-            eprintln!("claudex_native_ui: notification intent has no noticeThread");
+            eprintln!("claudex_native_ui: intent has no {key}");
             None
         } else {
             let result = env.get_string(&JString::from(value)).ok().map(Into::into);
@@ -480,32 +484,7 @@ fn publish_metrics(ui: &App, metrics: &Value) {
             .take(80)
             .collect();
         ui.set_peer_name(name.into());
-        let percent = |v: &Value, _flag: &str| {
-            v.as_f64()
-                .filter(|n| n.is_finite() && *n >= 0.)
-                .map(|n| format!("{n:.1}%"))
-                .unwrap_or_else(|| "—".into())
-        };
-        ui.set_stats_5h(
-            percent(
-                if metrics["reported_hours"].is_number() {
-                    &metrics["reported_hours"]
-                } else {
-                    &metrics["hours"]
-                },
-                "hours_partial",
-            )
-            .into(),
-        );
-        ui.set_stats_week(percent(&metrics["week"], "week_partial").into());
-        ui.set_stats_rate(percent(&metrics["speed"], "depletion_partial").into());
-        ui.set_stats_auth(
-            metrics["auth"]
-                .as_u64()
-                .map(|n| format!("{n}"))
-                .unwrap_or_else(|| "—".into())
-                .into(),
-        );
+        pools::show(ui.global(), &pools::told(metrics));
     }
 }
 
@@ -938,6 +917,19 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let reading = desktop_reading::Reading::bind(&ui);
     eprintln!("claudex_native_ui: App created");
     let media_client = Arc::new(android_media::Client::new(app.clone()));
+    // A bubble opens on one conversation and stays there.
+    let bubble = intent_text(&app, "bubbleSession")
+        .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+        .map(|id| id.to_string());
+    let in_bubble = bubble.is_some();
+    ui.set_bubble(in_bubble);
+    if in_bubble {
+        android_bubble::connect(&app);
+    }
+    let leave = app.clone();
+    ui.on_open_in_app(move |id| {
+        let _ = android_upgrade::application_call(&leave, "openInApp", Some(id.as_str()));
+    });
     // A phone viewport cannot fit the desktop sidebar and chat side by side.
     // Use compact navigation after a pairing key is already present. On the
     // first launch the pairing controls must remain visible so the user can
@@ -1001,6 +993,10 @@ pub fn android_main(app: slint::android::AndroidApp) {
     ui.set_bubble_preference(android_notifications::bubble_preference(&app));
     let resolved_app = app.clone();
     ui.on_questions_resolved(move |id| {
+        // The app's process takes the notice down once the bubble is closed.
+        if in_bubble {
+            return;
+        }
         android_notifications::clear_question(&resolved_app, id.as_str());
     });
     let bubble_app = app.clone();
@@ -1024,7 +1020,8 @@ pub fn android_main(app: slint::android::AndroidApp) {
             if back && let Some(ui) = feed_ui.upgrade() {
                 ui.invoke_catch_up();
             }
-            if let Some(a) = feed_ui.upgrade()
+            if !in_bubble
+                && let Some(a) = feed_ui.upgrade()
                 && a.get_paired()
                 && let Some(flags) = android_notifications::feed_settings(&feed_app, -1, -1)
             {
@@ -1045,14 +1042,19 @@ pub fn android_main(app: slint::android::AndroidApp) {
     // Consume the Java one-shot first; the intent extra is only a cold-start
     // fallback. This prevents warm clicks from being handled twice.
     let raw_notification_target =
-        notification_thread(&app).filter(|value| !value.trim().is_empty());
+        intent_text(&app, "noticeThread").filter(|value| !value.trim().is_empty());
     let notification_state = Arc::new(Mutex::new(
-        android_notifications::AndroidNotifications::new(app.clone(), notifications_enabled),
+        android_notifications::AndroidNotifications::new(
+            app.clone(),
+            notifications_enabled && !in_bubble,
+        ),
     ));
-    let notification_target = notification_state
-        .lock()
-        .unwrap()
-        .consume_click(raw_notification_target);
+    let notification_target = bubble.or_else(|| {
+        notification_state
+            .lock()
+            .unwrap()
+            .consume_click(raw_notification_target)
+    });
     let pairing_app = app.clone();
     let saved_pairing = match android_upgrade::saved_peer(&app) {
         Ok(code) => code.unwrap_or_default(),
@@ -1082,7 +1084,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
     // Keep the navigation visible on mobile after a restart. Collapsing the
     // rail solely because a pairing key exists hid the session list while the
     // reconnect was still in flight and made Android look unlike desktop.
-    ui.set_sidebar_collapsed(false);
+    ui.set_sidebar_collapsed(in_bubble);
     let pairing_key = Arc::new(Mutex::new(saved_pairing.clone()));
     let avatar_app = app.clone();
     avatar::bind(
@@ -1102,6 +1104,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
         sessions_cache_path
     );
     if saved_pairing.is_empty()
+        && !in_bubble
         && let Some(path) = stats_snapshot_path.as_deref()
     {
         write_android_stats_snapshot(
@@ -1155,6 +1158,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
             .join("session-views.json"),
     );
     let _clock = session_list::bind(&ui);
+    menus::bind(&ui);
     let read_app = app.clone();
     let read_key = pairing_key.clone();
     let read_ack_ui = ui.as_weak();
@@ -1195,7 +1199,14 @@ pub fn android_main(app: slint::android::AndroidApp) {
         .into(),
     );
     let pending_target = Arc::new(Mutex::new(notice_route::Pending::default()));
-    if let Some(target) = notification_target.clone() {
+    let known = |id: &str| ui.get_sessions().iter().any(|row| row.id.as_str() == id);
+    let cached_target = notification_target
+        .clone()
+        .filter(|id| in_bubble && known(id));
+    if let Some(target) = notification_target
+        .clone()
+        .filter(|_| cached_target.is_none())
+    {
         pending_target
             .lock()
             .unwrap()
@@ -1274,7 +1285,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
                 if let Some(ui) = account_ui.upgrade() {
                     match reply {
                         Ok(value) => account_list::publish(&ui, &value),
-                        Err(_) => ui.set_account_notice("Không cập nhật được tài khoản".into()),
+                        Err(_) => account_list::notice(&ui, "Không cập nhật được tài khoản"),
                     }
                 }
             });
@@ -1363,6 +1374,18 @@ pub fn android_main(app: slint::android::AndroidApp) {
             return Err("Máy tính đã thay đổi".into());
         }
         Ok(result)
+    });
+    let (chat_transition, chat_key) = (picker_transition.clone(), picker_key.clone());
+    chats::bind(&ui, move |body| {
+        if chat_transition.load(Ordering::Acquire) {
+            return Err("Đang xác minh máy tính mới".into());
+        }
+        let code = chat_key.lock().unwrap().clone();
+        let reply = peer_request(&code, body)?;
+        if *chat_key.lock().unwrap() != code {
+            return Err("Máy tính đã thay đổi".into());
+        }
+        Ok(reply)
     });
     picker::bind(&ui, move |body| {
         if picker_transition.load(Ordering::Acquire) {
@@ -1463,6 +1486,10 @@ pub fn android_main(app: slint::android::AndroidApp) {
                 .expire(std::time::Instant::now())
             {
                 ui.set_connection_status("Không tìm thấy phiên của thông báo".into());
+            }
+            // What was scanned or pressed is for the app itself.
+            if in_bubble {
+                return;
             }
             if let Some(code) = android_qr::consume(&qr_poll) {
                 ui.set_pairing_code(code.clone().into());
@@ -1584,8 +1611,9 @@ pub fn android_main(app: slint::android::AndroidApp) {
         let pairing_app = pairing_app.clone();
         let target = live_target.clone();
         let weak = weak.clone();
-        let snapshot = stats_snapshot_path.clone();
-        let sessions_cache = sessions_cache_path.clone();
+        // The app's process keeps these files.
+        let snapshot = stats_snapshot_path.clone().filter(|_| !in_bubble);
+        let sessions_cache = sessions_cache_path.clone().filter(|_| !in_bubble);
         let widget = app_for_widget.clone();
         let extras = extras.clone();
         let extras_ui = extras.clone();
@@ -1663,14 +1691,11 @@ pub fn android_main(app: slint::android::AndroidApp) {
                             ui.set_older_error(false);
                             ui.set_session_readonly(true);
                             ui.set_query("".into());
-                            ui.set_workspace("".into());
-                            ui.set_account_search("".into());
                             ui.set_requests_open(false);
                             ui.set_inspector_open(false);
                             ui.set_request_account(Default::default());
                             ui.set_request_rows(ModelRc::default());
-                            ui.set_accounts(ModelRc::default());
-                            ui.set_workspaces(ModelRc::default());
+                            account_list::clear(&ui);
                             ui.set_media_viewer_visible(false);
                             ui.set_media_viewer_image(Default::default());
                             ui.set_media_viewer_label("".into());
@@ -1687,10 +1712,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
                             ui.invoke_set_catalog("[]".into());
                             ui.invoke_set_draft_owner(cache_owner(&commit_code).into());
                             ui.invoke_reset_cards();
-                            ui.set_stats_5h("—".into());
-                            ui.set_stats_week("—".into());
-                            ui.set_stats_rate("—".into());
-                            ui.set_stats_auth("—".into());
+                            pools::show(ui.global(), &[]);
                             ui.invoke_refresh_usage(true);
                             if let Some(path) = commit_snapshot.as_deref() {
                                 write_android_stats_snapshot(
@@ -1872,13 +1894,13 @@ pub fn android_main(app: slint::android::AndroidApp) {
                                 session_list::sort(&mut rows);
                             }
                         }
-                        if manual
-                            || ui.get_accounts().row_count() == 0
-                            || ui.get_current_view() == "accounts"
-                        {
+                        if manual || account_list::empty() || ui.get_current_view() == "accounts" {
                             ui.invoke_refresh_accounts();
                         }
-                        if manual || ui.get_loaded_days() == 0 || ui.get_current_view() == "stats" {
+                        if manual
+                            || !ui.global::<Usage>().get_ready()
+                            || ui.get_current_view() == "stats"
+                        {
                             ui.invoke_refresh_usage(manual);
                         }
                         ui.set_paired(true);
@@ -2435,6 +2457,9 @@ pub fn android_main(app: slint::android::AndroidApp) {
             ui.set_media_viewer_zoom((ui.get_media_viewer_zoom() / 1.25).max(0.5));
         }
     });
+    if let Some(id) = cached_target {
+        ui.invoke_reveal_notice(id.into());
+    }
     eprintln!("claudex_native_ui: entering event loop");
     let result = ui.run();
     eprintln!("claudex_native_ui: event loop returned: {:?}", result);
