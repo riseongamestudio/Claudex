@@ -33,6 +33,22 @@ pub fn attachments(app: &App, dir: std::path::PathBuf) {
             if !ui.get_accepts_drop() {
                 return false;
             }
+            // Files copied in Explorer or Finder. These may come with a
+            // picture of their icon, so they are looked for first.
+            let copied = clipboard_image::copied_files();
+            if !copied.is_empty() {
+                let files: Vec<_> = copied.iter().filter(|path| path.is_file()).collect();
+                for path in &files {
+                    ui.invoke_attach_path(
+                        ui.get_selected_id(),
+                        path.to_string_lossy().into_owned().into(),
+                    );
+                }
+                if files.is_empty() {
+                    ui.set_attachment_notice("Chưa đính kèm được thư mục".into());
+                }
+                return true;
+            }
             if ui.get_draft_files().row_count() >= 6 {
                 ui.set_attachment_notice("Tối đa 6 tệp mỗi tin".into());
                 return false;
@@ -492,7 +508,7 @@ pub fn small(
     app.set_connection_status("Đã kết nối".into());
     avatar::join(&app);
     apk_client::bind(&app);
-    inspector::bind(&app, |body| Ok(data::inspector_host::page(body)));
+    inspector::bind(&app, |body| Ok(transport::inspect(body)));
     composer::join(&app, drafts);
     transport::outbox::join(&app, outbox, drafts.after_enqueue());
     cards::bind(&app, cards::local);

@@ -65,6 +65,36 @@ pub fn paste_image(directory: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(path))
 }
 
+/// The files and folders that were copied, if it was those.
+pub fn copied_files() -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Shell::DragQueryFileW;
+    const CF_HDROP: u32 = 15;
+    // SAFETY: read-only access, only inside this explicit paste.
+    if unsafe { IsClipboardFormatAvailable(CF_HDROP) } == 0
+        || unsafe { OpenClipboard(std::ptr::null_mut()) } == 0
+    {
+        return vec![];
+    }
+    let _clipboard = Clipboard;
+    // SAFETY: the clipboard stays open and owns the handle throughout.
+    unsafe {
+        let drop = GetClipboardData(CF_HDROP);
+        if drop.is_null() {
+            return vec![];
+        }
+        let count = DragQueryFileW(drop, u32::MAX, std::ptr::null_mut(), 0);
+        (0..count.min(64))
+            .map(|at| {
+                let length = DragQueryFileW(drop, at, std::ptr::null_mut(), 0);
+                let mut name = vec![0u16; length as usize + 1];
+                let length = DragQueryFileW(drop, at, name.as_mut_ptr(), length + 1);
+                std::ffi::OsString::from_wide(&name[..length as usize]).into()
+            })
+            .collect()
+    }
+}
+
 fn snapshot() -> Result<Option<(bool, Vec<u8>)>, String> {
     // Brief contention with the Snipping Tool/history owner is normal. Retry
     // only inside this explicit paste invocation, for at most 32 ms.

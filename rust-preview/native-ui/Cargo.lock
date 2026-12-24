@@ -942,6 +942,7 @@ dependencies = [
  "claudex-push-sender",
  "claudex-stats-blur-spike",
  "getrandom 0.4.4",
+ "i-slint-backend-android-activity",
  "image",
  "jni 0.21.1",
  "keyring",

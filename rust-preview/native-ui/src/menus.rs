@@ -1,5 +1,5 @@
 //! The one menu every list opens, filled by the list it belongs to.
-use crate::{App, Menu};
+use crate::{App, Fleet, Menu};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
@@ -9,6 +9,7 @@ fn list<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
 /// A history has one order, by time, read from either end.
 fn history(menu: &Menu, order: &str, only: &str, state: (bool, bool, bool)) {
     let (reversed, narrowed, compact) = state;
+    menu.set_groups(ModelRc::default());
     menu.set_orders(list(vec![SharedString::from(order)]));
     menu.set_order(0);
     menu.set_reversed(reversed);
@@ -76,6 +77,16 @@ pub fn bind(app: &App) {
         let Some(ui) = weak.upgrade() else { return };
         fill(&ui, &owner);
         ui.global::<Menu>().set_owner(owner);
+    });
+    let weak = app.as_weak();
+    menu.on_choose(move |owner, key| {
+        let Some(ui) = weak.upgrade() else { return };
+        if owner == "accounts" {
+            ui.global::<Fleet>().invoke_pick(key);
+        } else {
+            ui.invoke_pick_chip(key);
+        }
+        fill(&ui, &owner);
     });
     let weak = app.as_weak();
     menu.on_pick(move |owner, part, value| {

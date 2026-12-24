@@ -28,6 +28,7 @@ pub fn apply_activity(
     let pending = ids("pending_ids");
     let unread = ids("unread_ids");
     let compacting = ids("compacting_ids");
+    let behind = ids("behind_ids");
     for row in rows {
         let id = row.id.as_str();
         if let Some(ids) = &unread {
@@ -45,6 +46,9 @@ pub fn apply_activity(
         }
         if let Some(ids) = &active {
             row.active = ids.contains(id);
+        }
+        if let Some(ids) = &behind {
+            row.behind = ids.contains(id);
         }
         if row.active {
             row.failure = Default::default();
@@ -94,7 +98,12 @@ pub fn bind(app: &App) -> slint::Timer {
     );
     app.on_selected_state(|rows, id| tracked_rows(&rows).find(|r| r.id == id).unwrap_or_default());
     app.on_filtered_sessions(filtered);
-    app.on_list_chips(chips);
+    app.on_list_chips(|rows, opts, minute| {
+        let all = chips(rows, opts, minute).into_iter();
+        ModelRc::from(Rc::new(VecModel::from(
+            all.filter(|chip| chip.chosen).collect::<Vec<_>>(),
+        )))
+    });
     let trail = Rc::new(std::cell::RefCell::new(PeerTrail::default()));
     let opened = trail.clone();
     app.on_peer_opened(move |from, to| opened.borrow_mut().open(&from, &to));
@@ -304,13 +313,19 @@ fn status(r: &Session, status: i32, minute: i32) -> bool {
 
 /// What the list can be narrowed to now. A choice that would change nothing
 /// is not offered; one that was made stays, to be taken back.
-fn chips(rows: ModelRc<Session>, opts: ViewOptions, minute: i32) -> ModelRc<crate::ChipItem> {
+fn chips(rows: ModelRc<Session>, opts: ViewOptions, minute: i32) -> Vec<crate::ChipItem> {
     let rows: Vec<_> = tracked_rows(&rows).collect();
     let mut out = Vec::new();
     let mut offer = |key: String, label: &str, chosen: bool, count: usize, told: bool, tone| {
+        let group = match key.as_bytes()[0] {
+            b'2' => "Trạng thái",
+            b'7' => "Trợ lý",
+            _ => "Nơi chạy",
+        };
         if chosen || (count > 0 && count < rows.len()) {
             out.push(crate::ChipItem {
                 key: key.into(),
+                group: group.into(),
                 label: label.into(),
                 chosen,
                 count: if told { count as i32 } else { 0 },
@@ -355,33 +370,34 @@ fn chips(rows: ModelRc<Session>, opts: ViewOptions, minute: i32) -> ModelRc<crat
             0,
         );
     }
-    ModelRc::from(Rc::new(VecModel::from(out)))
+    out
 }
 
-const SECTIONS: [&str; 8] = [
+const SECTIONS: [&str; 7] = [
     "",
     "Cần bạn trả lời",
     "Đang chạy",
-    "Vừa xong, chưa đọc",
     "Hôm nay",
     "Hôm qua",
     "7 ngày qua",
     "Cũ hơn",
 ];
-fn section(r: &Session, now: i64) -> usize {
-    if r.pending {
-        1
-    } else if r.active {
-        2
-    } else if r.unread {
-        3
-    } else {
-        match crate::when::days_ago(stamp(r) as i64, now) {
-            ..=0 => 4,
-            1 => 5,
-            2..=6 => 6,
-            _ => 7,
-        }
+/// The part of the list a chat is in. Only the order that puts work first sets
+/// it apart; one by time is by time alone, and one by name has no parts.
+fn section(r: &Session, order: i32, now: i64) -> usize {
+    let at = match order {
+        1 => return 0,
+        3 => r.updated_epoch,
+        2 => stamp(r),
+        _ if r.pending => return 1,
+        _ if r.active => return 2,
+        _ => stamp(r),
+    };
+    match crate::when::days_ago(at as i64, now) {
+        ..=0 => 3,
+        1 => 4,
+        2..=6 => 5,
+        _ => 6,
     }
 }
 
@@ -422,9 +438,11 @@ fn filtered(
     }
     let now = minute as i64 * 60 + 59;
     let sections: Vec<usize> = if opts.sections {
-        // The order chosen holds inside each section.
-        list.sort_by_cached_key(|r| section(r, now));
-        list.iter().map(|r| section(r, now)).collect()
+        if opts.order == 0 {
+            // Work stays first when the rest is turned around.
+            list.sort_by_cached_key(|r| section(r, 0, now).min(3));
+        }
+        list.iter().map(|r| section(r, opts.order, now)).collect()
     } else {
         vec![0; list.len()]
     };
@@ -473,6 +491,11 @@ pub fn menu(app: &App, menu: &crate::Menu) {
         now.density == 2,
     ]))));
     menu.set_looks(ModelRc::from(Rc::new(VecModel::from(vec![0, 1, 2]))));
+    menu.set_groups(crate::chips::grouped(chips(
+        app.get_sessions(),
+        now.clone(),
+        self::now() / 60,
+    )));
     menu.set_look(now.layout);
 }
 pub fn menu_pick(app: &App, part: &str, value: i32) {
@@ -668,6 +691,38 @@ mod tests {
                 let mut kinds: Vec<_> = result.iter().map(|row| row.item.kind).collect();
                 kinds.sort();
                 assert_eq!(kinds, expected);
+            }
+        }
+        // By time, neither what is unread nor what is at work comes first.
+        let minute = 30_000_000;
+        let at = |id: &str, ago: i32, unread: bool, active: bool| Session {
+            id: id.into(),
+            title: id.into(),
+            kind: "Desktop".into(),
+            updated_epoch: minute * 60 - ago,
+            unread,
+            active,
+            ..Default::default()
+        };
+        let rows: ModelRc<Session> = Rc::new(VecModel::from(vec![
+            at("unread", 300, true, false),
+            at("busy", 200, false, true),
+            at("read", 100, false, false),
+        ]))
+        .into();
+        for (order, expected) in [
+            (0, ["busy", "read", "unread"]),
+            (1, ["busy", "read", "unread"]),
+            (2, ["read", "busy", "unread"]),
+            (3, ["read", "busy", "unread"]),
+        ] {
+            let mut by = prefs(&serde_json::Value::Null);
+            by.order = order;
+            let list = filtered(rows.clone(), "".into(), by, minute);
+            let ids: Vec<_> = list.iter().map(|row| row.item.id).collect();
+            assert_eq!(ids, expected, "order {order}");
+            if order > 1 {
+                assert_eq!(list.iter().map(|row| row.groups).max(), Some(1));
             }
         }
         let reversed = chosen(&prefs(&serde_json::Value::Null), 5, 1).unwrap();

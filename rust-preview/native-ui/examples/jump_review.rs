@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 slint::include_modules!();
+#[path = "../src/chips.rs"]
+mod chips;
 #[path = "../src/session_list.rs"]
 mod session_list;
 #[path = "review/theme.rs"]

@@ -39,6 +39,7 @@ tray-icon = "0.21.3"
 slint = { version="=1.19.1", default-features=false, features=["std","compat-1-18","backend-android-activity-06"] }
 jni = "0.21"
 android-activity = "=0.6.1"
+i-slint-backend-android-activity = { version="=1.19.1", default-features=false }
 [target.'cfg(windows)'.dependencies]
 stats-backdrop = { package="claudex-stats-blur-spike", path="spikes/stats-blur" }
 keyring = { version = "3", features = ["windows-native"] }
@@ -59,5 +60,9 @@ i-slint-backend-android-activity = { path = "vendor/slint-android" }
 
 [profile.dev]
 debug=0
+
+# Works on every pixel, many times a second.
+[profile.dev.package.claudex-stats-blur-spike]
+opt-level=3
 
 

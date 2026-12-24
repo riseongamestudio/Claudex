@@ -14,6 +14,7 @@ mod apk_client;
 mod avatar;
 mod cards;
 mod chats;
+mod chips;
 mod composer;
 mod context_window;
 mod desktop_reading;
@@ -412,6 +413,7 @@ fn sessions_from_reply(reply: &Value) -> Vec<Session> {
                 compacting: row["compacting"] == true,
                 failure: row["failure"].as_str().unwrap_or_default().into(),
                 // A computer that does not say so knows only Codex sessions.
+                behind: row["behind"] == true,
                 control: row["control"]
                     .as_bool()
                     .unwrap_or(row["kind"].as_str().unwrap_or("Desktop") == "Desktop"),
@@ -2264,6 +2266,22 @@ pub fn android_main(app: slint::android::AndroidApp) {
                 *choosing.borrow_mut() = Some((id, false));
             }
             Err(_) => ui.set_attachment_notice("Không mở được bộ chọn tệp".into()),
+        }
+    });
+    let weak = ui.as_weak();
+    i_slint_backend_android_activity::on_pasted(move |file| {
+        let Some(ui) = weak.upgrade() else { return };
+        match file {
+            Some(path) if ui.get_accepts_drop() => {
+                let id = ui.get_selected_id();
+                ui.invoke_attach_path(id, path.to_string_lossy().into_owned().into());
+            }
+            // Nothing here takes files: the copy is of no use to anyone.
+            Some(path) => {
+                let _ = std::fs::remove_file(&path);
+                let _ = path.parent().map(std::fs::remove_dir);
+            }
+            None => ui.set_attachment_notice("Không đọc được tệp vừa dán".into()),
         }
     });
     let file_timer = slint::Timer::default();

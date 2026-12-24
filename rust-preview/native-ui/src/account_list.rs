@@ -352,6 +352,12 @@ fn lines(state: &State, now: i64) -> (Vec<FleetLine>, f32) {
 fn chips(state: &State) -> Vec<ChipItem> {
     let all = || state.codex.iter().chain(&state.claude);
     let chip = |key: String, label: &str, count: usize, chosen: bool, tone: i32| ChipItem {
+        group: match key.as_str() {
+            "auth" => "Trạng thái",
+            "codex" | "claude" => "Trợ lý",
+            _ => "Workspace",
+        }
+        .into(),
         key: key.into(),
         label: label.into(),
         count: count as i32,
@@ -462,7 +468,10 @@ fn render(ui: &App) {
         if let Some(bars) = put(screen.get_bars(), bars.collect()) {
             screen.set_bars(bars);
         }
-        if let Some(chips) = put(screen.get_chips(), chips(state)) {
+        if let Some(chips) = put(
+            screen.get_chips(),
+            chips(state).into_iter().filter(|c| c.chosen).collect(),
+        ) {
             screen.set_chips(chips);
         }
         let (lines, height) = lines(state, now);
@@ -635,6 +644,7 @@ pub fn menu(menu: &Menu) {
         menu.set_extras(words(&[]));
         menu.set_looks(ModelRc::from(Rc::new(VecModel::from(vec![0, 2]))));
         menu.set_look(if state.compact { 2 } else { 0 });
+        menu.set_groups(crate::chips::grouped(chips(state)));
     });
 }
 pub fn menu_pick(ui: &App, part: &str, value: i32) {

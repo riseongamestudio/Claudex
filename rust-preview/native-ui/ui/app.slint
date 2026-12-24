@@ -10,13 +10,13 @@ import { ListView, ScrollView } from "scroll.slint";
 import { Slider } from "slider.slint";
 import { ChatHead, HeadBin, HeadRow, HeadSay, HeadTip } from "heads.slint";
 export { ChatHead, HeadBin, HeadRow, HeadSay, HeadTip }
-import { ActionButton, ChipItem, ChipRow, ClipSize, ControlHit, GlassText, ListTools, Menu, MenuLayer, OrderWords, OwnerMark, PillButton, Monogram } from "controls.slint";
+import { ActionButton, ChipItem, ChipLine, ChipRow, ClipSize, ControlHit, GlassText, ListTools, Menu, MenuLayer, OrderWords, OwnerMark, PillButton, Monogram } from "controls.slint";
 import { Fleet, FleetBar, FleetBoard, FleetLine, Pool, PoolTable, Pools, Usage, UsageBar, UsageBoard, UsageModel } from "boards.slint";
-export { ChipItem, Fleet, FleetBar, FleetLine, Menu, Pool, Pools, Usage, UsageBar, UsageModel }
+export { ChipItem, ChipLine, Fleet, FleetBar, FleetLine, Menu, Pool, Pools, Usage, UsageBar, UsageModel }
 import { Button, LineEdit, TextEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
 export struct MediaTile {kind:string,ref-id:string,preview:image,label:string}
 export struct DraftFile { name:string, path:string, tile:MediaTile }
-export struct Session { id: string, title: string, kind: string, task: string, updated: string, active: bool, updated_epoch: int, since:int, pending:bool, unread:bool, compacting:bool, failure:string, control:bool }
+export struct Session { id: string, title: string, kind: string, task: string, updated: string, active: bool, updated_epoch: int, since:int, pending:bool, unread:bool, compacting:bool, failure:string, control:bool, behind:bool }
 export struct ChatPlace {path:string,name:string,title:string}
 export struct InspectorRow {id:string,title:string,subtitle:string,meta:string,active:bool,failed:bool,output:string}
 export struct ActionRow { id:string,kind:string,title:string,detail:string,elapsed:float,duration:string,status:string,images:int,image-pos:string,brief:string,source:string }
@@ -188,6 +188,13 @@ component ActiveDot inherits Rectangle {
  Rectangle {width:14px;height:14px;y:(parent.height - self.height)/2;border-radius:7px;background:Theme.success;opacity:Motion.breath;}
  Rectangle {width:8px;height:8px;x:3px;y:(parent.height - self.height)/2;border-radius:4px;background:Theme.success;border-width:root.on-glass ? 1px : 0px;border-color:#000000d9;}
 }
+// The answer is given, but agents or commands are still at work: hollow and
+// still, around the mark of what is unread.
+component BehindRing inherits Rectangle {
+ in property <bool> on-glass:false;
+ width:14px;height:14px;border-radius:7px;border-width:2px;border-color:Theme.success;background:root.on-glass ? #000000bb : transparent;
+ accessible-role:text;accessible-label:"Còn agent hoặc tác vụ nền đang chạy";
+}
 component FailureIcon inherits Rectangle {
  width:16px;height:16px;border-radius:8px;border-width:1.4px;border-color:Theme.danger;
  Rectangle {x:7px;y:3px;width:2px;height:6px;background:Theme.danger;border-radius:1px;}
@@ -225,8 +232,9 @@ component SessionState inherits HorizontalLayout {
  if !root.item.pending && !root.item.active : GlassText {min-width:root.table && root.item.failure!="" && root.item.unread ? 58px : 80px;glass:root.on-glass;text:root.item.updated;ink:Theme.text-secondary;size:11px;align:right;}
  // Same place and size as the running dot: quiet time on the left, state on the right.
  if !root.item.pending && !root.item.active && root.item.failure!="" : Rectangle {width:16px; FailureIcon {background:root.on-glass ? #000000bb : transparent;y:(parent.height - self.height)/2;}}
- if !root.item.pending && !root.item.active && root.item.unread : Rectangle {width:14px;accessible-role:text;accessible-label:"Chưa đọc";
-   Rectangle {x:3px;y:(parent.height - self.height)/2;width:8px;height:8px;border-radius:4px;background:Theme.accent;border-width:root.on-glass ? 1px : 0px;border-color:#000000d9;}
+ if !root.item.pending && !root.item.active && (root.item.unread || root.item.behind) : Rectangle {width:14px;accessible-role:text;accessible-label:root.item.unread ? "Chưa đọc" : "";
+   if root.item.behind : BehindRing {x:0px;y:(parent.height - 14px)/2;on-glass:root.on-glass;}
+   if root.item.unread : Rectangle {x:3px;y:(parent.height - self.height)/2;width:8px;height:8px;border-radius:4px;background:Theme.accent;border-width:root.on-glass && !root.item.behind ? 1px : 0px;border-color:#000000d9;}
  }
 }
 // Agent and session rows share mobile type scale and reserve the right edge
@@ -236,6 +244,7 @@ component SessionHit inherits ControlHit {
     in property <bool> selected;
     label: item.title + " · " + item.kind + (item.task != "" ? " · " + item.task : "")
         + (item.pending ? " · Cần phản hồi" : item.active && item.compacting ? " · Đang rút gọn ngữ cảnh" : item.active ? " · Đang chạy" : item.failure!="" ? " · Gặp lỗi · "+item.failure+(item.unread ? " · Tin nhắn chưa đọc" : "") : item.unread ? " · Tin nhắn chưa đọc" : " · " + item.updated)
+        + (item.behind && !item.active && !item.pending ? " · Còn việc chạy nền" : "")
         + (item.unread && !item.pending && !item.active && item.updated!="" ? " · " + item.updated : "")
         + (selected ? " · Đã chọn" : "");
 }
@@ -373,6 +382,22 @@ component ThemedEdit inherits Rectangle {
 export struct SlashCommand {name:string,hint:string}
 export global Slash {
     pure callback matches(string,bool) -> [SlashCommand];
+}
+// One thing a chat has at work besides its answer; opens the list of them.
+component StillRunning inherits Rectangle {
+ in property <int> many;
+ in property <string> what;
+ in property <string> name;
+ in property <bool> touch;
+ callback clicked;
+ width:words.preferred-width;height:root.touch ? 36px : 28px;border-radius:self.height/2;
+ background:hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : Theme.input;
+ animate background {duration:Theme.motion-hover;}
+ words:=HorizontalLayout {padding-left:11px;padding-right:11px;spacing:7px;
+   Text {text:root.many+" "+root.what;color:Theme.text;font-size:12px;vertical-alignment:center;}
+   Rectangle {width:5px;Path {y:(parent.height - 9px)/2;width:5px;height:9px;viewbox-width:7;viewbox-height:12;stroke:Theme.text-secondary;stroke-width:1.4px;commands:"M1 1 L6 6 L1 11";}}
+ }
+ hit:=ControlHit {label:root.many+" "+root.what+" đang chạy: "+root.name;activated=>{root.clicked();}}
 }
 component ChatComposerEdit inherits Rectangle {
     // While a list of suggestions is open it owns these keys.
@@ -1739,6 +1764,16 @@ export component App inherits Window {
  callback inspect-session(int);
  callback next-inspector();
  callback refresh-inspector();
+ // What a chat has at work besides its answer, told under its last message.
+ in-out property <int> running-tasks;
+ in-out property <string> running-task;
+ in-out property <int> running-agents;
+ in-out property <string> running-agent;
+ callback watch-running();
+ private property <bool> answering:(root.current-session.active || root.current-session.pending) && root.question-cards.length==0 && root.question-status=="";
+ private property <string> watched:root.history-ready ? root.selected-id : "";
+ changed watched=>{root.running-tasks=0;root.running-agents=0;if root.watched!="" {root.watch-running();}}
+ Timer {interval:8s;running:root.watched!="" && root.chat-exposed;triggered=>{root.watch-running();}}
  in-out property <string> inspector-seen;
  private property <float> inspector-progress:root.inspector-open ? 1 : 0;
  animate inspector-progress {duration:Theme.motion-screen;easing:Theme.ease;}
@@ -2167,10 +2202,13 @@ export component App inherits Window {
  // already sit where they will stay, at the bottom.
  stack := VerticalLayout { x:0px; y:root.history-more ? max(0px,history.visible-height - self.preferred-height) : 0px; width:history.visible-width; height:self.preferred-height; padding:10px;padding-left:12px;padding-right:2px; spacing:10px; for m[index] in root.messages : MessageBubble {can-view:true;arriving:index>=root.messages.length - Motion.appending;window-width:root.width;window-height:root.height; init=>{root.report-reading-row(index,self.y,self.height);} changed height=>{root.report-reading-row(index,self.y,self.height);} changed y=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} thread:root.selected-id;peer-state(id)=>{return root.selected-state(root.sessions,id);}can-reply:!root.session-readonly && root.outgoing=="";quote(t,a,b)=>{root.add-reply(t,a,b);}session-pending:root.current-session.pending;anchor=>{root.follow-end=false;}m:m;open(kind,label)=>{if kind=="peer" {root.open-peer(label);} else {root.open-media(kind,label);}}}
     if root.current-session.failure!="" && !root.current-session.active && !root.current-session.pending : FailureNotice {reason:root.current-session.failure;}
-    if (root.current-session.active || root.current-session.pending) && root.question-cards.length==0 && root.question-status=="" : HorizontalLayout {
-      height:26px; spacing:7px; alignment:start;
-      if !root.current-session.pending : Text {text:root.current-session.compacting ? "Đang rút gọn ngữ cảnh" : "Đang phản hồi";color:Theme.text-secondary;font-size:12px;vertical-alignment:center;}
-      SessionState {detail:true;item:root.current-session;now:root.now;}
+    // All that is at work, on one line: the answer, then what runs behind it.
+    if root.answering || root.running-tasks>0 || root.running-agents>0 : HorizontalLayout {
+      height:root.mobile-layout && (root.running-tasks>0 || root.running-agents>0) ? 36px : 28px; spacing:7px; alignment:start;
+      if root.answering && !root.current-session.pending : Text {text:root.current-session.compacting ? "Đang rút gọn ngữ cảnh" : "Đang phản hồi";color:Theme.text-secondary;font-size:12px;vertical-alignment:center;}
+      if root.answering : SessionState {detail:true;item:root.current-session;now:root.now;}
+      if root.running-tasks>0 : StillRunning {touch:root.mobile-layout;many:root.running-tasks;what:"tác vụ nền";name:root.running-task;clicked=>{root.inspect-session(3);}}
+      if root.running-agents>0 : StillRunning {touch:root.mobile-layout;many:root.running-agents;what:"agent";name:root.running-agent;clicked=>{root.inspect-session(0);}}
     }
     if root.question-thread-id != "" : QuestionsView {
       thread-id:root.question-thread-id; cards:root.question-cards; busy:root.question-busy; error:root.question-error; status:root.question-status;
@@ -2390,10 +2428,10 @@ export component App inherits Window {
              text<=>root.reply-text;
              placeholder-text:"Trả lời đoạn đã chọn…";focus-session:root.selected-id+"-"+root.reply-index;
              edited(value)=>{root.edit-reply(root.reply-index,value);}
-             enter-sends:!root.mobile-layout || root.panel;submit=>{root.reply-index=-1;}
+             enter-sends:!root.mobile-layout || root.panel;submit=>{root.reply-index=-1;editor-box.focus();}
              queue=>{if root.can-submit {root.queue-message(root.draft);}}
            }
-           PillButton {x:parent.width - 64px;y:5px;width:58px;height:40px;label:"Xong";clicked=>{root.reply-index=-1;}}
+           PillButton {x:parent.width - 64px;y:5px;width:58px;height:40px;label:"Xong";clicked=>{root.reply-index=-1;editor-box.focus();}}
          }
        }
        notice-box:=Rectangle {height:root.attachment-notice=="" ? 0px : 24px;clip:true;animate height {duration:Theme.motion-screen;}

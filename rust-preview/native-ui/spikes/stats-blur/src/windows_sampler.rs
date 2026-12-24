@@ -236,12 +236,117 @@ impl Magnifier {
     }
 }
 
+/// How many looks without a change it takes to call the background at rest.
+const SETTLED: u32 = 30;
+const RESTING: Duration = Duration::from_millis(48);
+/// The least between two pictures shown, short of a whole one of a 120 Hz
+/// screen, and between two that are taken.
+const FRAME: Duration = Duration::from_micros(7800);
+const TAKEN: Duration = Duration::from_micros(15_600);
+
+/// Windows takes a few dozen pictures a second at best of what is behind. The
+/// one shown therefore turns into the next over the time there is until the
+/// one after that, in step with the screen.
+#[derive(Default)]
+struct Fade {
+    of: Option<Request>,
+    from: Pixels,
+    to: Pixels,
+    begun: Option<Instant>,
+    span: Duration,
+    /// How much of `to` was last shown.
+    part: u16,
+    live: bool,
+}
+impl Fade {
+    /// Takes the next picture, and leaves a buffer to be used again. One of
+    /// another place or size stands at once.
+    fn next(&mut self, of: Request, picture: &mut Pixels) {
+        let now = Instant::now();
+        let same = self.of == Some(of) && self.to.0.len() == picture.0.len();
+        if same {
+            blend(&mut self.from.0, &self.to.0, self.part);
+            let since = self.begun.map_or(TAKEN, |begun| now - begun);
+            self.span = since.clamp(TAKEN, Duration::from_millis(50));
+        } else {
+            self.from.0.clone_from(&picture.0);
+            self.span = Duration::ZERO;
+        }
+        std::mem::swap(&mut self.to, picture);
+        (self.of, self.begun) = (Some(of), Some(now));
+        (self.part, self.live) = (0, true);
+    }
+    /// What is to be seen now.
+    fn show(&mut self, out: &mut Pixels) {
+        let gone = self.begun.map_or(self.span, |begun| begun.elapsed());
+        self.part = if gone >= self.span {
+            256
+        } else {
+            (gone.as_secs_f32() / self.span.as_secs_f32() * 256.) as u16
+        };
+        self.live = self.part < 256;
+        out.0.clone_from(&self.from.0);
+        blend(&mut out.0, &self.to.0, self.part);
+    }
+    fn wipe(&mut self) {
+        self.from.0.fill(0);
+        self.to.0.fill(0);
+        (self.of, self.live) = (None, false);
+    }
+}
+/// Takes `from` on towards `to`, by `part` of 256.
+fn blend(from: &mut [u8], to: &[u8], part: u16) {
+    for (a, b) in from.iter_mut().zip(to) {
+        *a = ((u16::from(*a) * (256 - part) + u16::from(*b) * part) >> 8) as u8;
+    }
+}
+/// Shows each picture turning into the next.
+fn present(state: &Shared, back: HWND) {
+    while !state.closed.load(Ordering::Acquire) {
+        let start = Instant::now();
+        let mut fade = state.fade.lock().unwrap();
+        let wanted = *state.request.lock().unwrap();
+        let mut live = fade.live && fade.of == wanted;
+        if let Some(of) = fade.of.filter(|_| live) {
+            let mut out = std::mem::take(&mut *state.recycle.lock().unwrap());
+            fade.show(&mut out);
+            live = fade.live;
+            if let Some((_, unseen)) = state.latest.lock().unwrap().replace((of, out)) {
+                *state.recycle.lock().unwrap() = unseen;
+            }
+            let _ = unsafe { PostMessageW(Some(back), FRAME_READY, WPARAM(0), LPARAM(0)) };
+        }
+        drop(fade);
+        if live {
+            keep_step(start, FRAME);
+        } else {
+            std::thread::park_timeout(Duration::from_millis(500));
+        }
+    }
+}
+
+/// Waits for the first picture of the screen that is `least` after `start`.
+fn keep_step(start: Instant, least: Duration) {
+    loop {
+        let begun = Instant::now();
+        let told = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_ok();
+        if !told || begun.elapsed() < Duration::from_micros(100) {
+            // Without a screen it returns at once.
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        if start.elapsed() >= least {
+            return;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     closed: AtomicBool,
     request: Mutex<Option<Request>>,
     latest: Mutex<Option<(Request, Pixels)>>,
     recycle: Mutex<Pixels>,
+    fade: Mutex<Fade>,
     failed: AtomicBool,
     invalidate: AtomicBool,
 }
@@ -253,6 +358,12 @@ impl Worker {
     pub fn start(front: HWND, back: HWND) -> Result<Self> {
         let shared = Arc::new(Shared::default());
         let state = shared.clone();
+        let shown = shared.clone();
+        let screen = back.0 as usize;
+        let presenter = std::thread::Builder::new()
+            .name("claudex-monitor-show".into())
+            .spawn(move || present(&shown, HWND(screen as _)))
+            .map_err(|_| Error::from(windows::Win32::Foundation::E_FAIL))?;
         let (front, back) = (front.0 as usize, back.0 as usize);
         let handle = std::thread::Builder::new()
             .name("claudex-monitor-blur".into())
@@ -263,8 +374,9 @@ impl Worker {
                 let mut src = Pixels::default();
                 let mut old = Pixels::default();
                 let mut scratch = Pixels::default();
+                let mut out = Pixels::default();
                 let mut previous = None;
-                let mut idle = 0;
+                let mut idle = 0u32;
                 let mut missing = 0;
                 while !state.closed.load(Ordering::Acquire) {
                     let start = Instant::now();
@@ -274,6 +386,8 @@ impl Worker {
                             src.0.fill(0);
                             old.0.fill(0);
                             scratch.0.fill(0);
+                            out.0.fill(0);
+                            state.fade.lock().unwrap().wipe();
                             previous = None;
                         }
                         std::thread::park_timeout(Duration::from_millis(150));
@@ -332,7 +446,6 @@ impl Worker {
                     {
                         let w = (q.rect.right - q.rect.left) as usize;
                         let h = (q.rect.bottom - q.rect.top) as usize;
-                        let mut out = std::mem::take(&mut *state.recycle.lock().unwrap());
                         out.0.clone_from(&src.0);
                         // On some screens, a turned one for instance, Windows
                         // hands over nothing at all. Left clear, that shows
@@ -348,15 +461,9 @@ impl Worker {
                             break;
                         }
                         if *state.request.lock().unwrap() == Some(q) {
-                            if let Some((_, discard)) =
-                                state.latest.lock().unwrap().replace((q, out))
-                            {
-                                *state.recycle.lock().unwrap() = discard;
-                            }
+                            state.fade.lock().unwrap().next(q, &mut out);
                             state.failed.store(false, Ordering::Release);
-                            let _ = unsafe {
-                                PostMessageW(Some(back), FRAME_READY, WPARAM(0), LPARAM(0))
-                            };
+                            presenter.thread().unpark();
                             previous = Some(q);
                             std::mem::swap(&mut src, &mut old);
                         } else {
@@ -366,15 +473,21 @@ impl Worker {
                     } else {
                         idle += 1;
                     }
-                    // Follow a dragged window at the display rate. Motion behind a
-                    // resting one is blurred away, so half that rate looks the same.
-                    let delay = Duration::from_millis(match idle {
-                        _ if moved => 16,
-                        0..=24 => 33,
-                        _ => 48,
-                    });
-                    std::thread::park_timeout(delay.saturating_sub(start.elapsed()));
+                    // What moves behind is followed in step with the screen, or
+                    // it is seen to stutter; what rests is only looked at now
+                    // and then.
+                    let spent = start.elapsed();
+                    if moved || idle < SETTLED {
+                        // Taking the picture has mostly waited for the screen.
+                        if spent < TAKEN {
+                            keep_step(start, TAKEN);
+                        }
+                    } else {
+                        std::thread::park_timeout(RESTING.saturating_sub(spent));
+                    }
                 }
+                state.closed.store(true, Ordering::Release);
+                presenter.thread().unpark();
             })
             .map_err(|_| Error::from(windows::Win32::Foundation::E_FAIL))?;
         Ok(Self { shared, handle })
@@ -422,5 +535,39 @@ pub(super) fn clip_corners(px: &mut [u8], w: usize, h: usize, r: f32) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_picture_turns_into_the_next_without_a_jump() {
+        let of = |left| Request {
+            rect: RECT {
+                left,
+                top: 0,
+                right: left + 1,
+                bottom: 1,
+            },
+            radius: 9,
+            dpi: 96,
+        };
+        let (mut fade, mut out) = (Fade::default(), Pixels::default());
+        fade.next(of(0), &mut Pixels(vec![200; 4]));
+        fade.show(&mut out);
+        assert!(out.0 == [200; 4] && !fade.live, "the first stands at once");
+        fade.next(of(0), &mut Pixels(vec![100; 4]));
+        fade.show(&mut out);
+        assert!(out.0[0] > 150 && fade.live, "{:?}", out.0);
+        std::thread::sleep(Duration::from_millis(60));
+        fade.show(&mut out);
+        assert!(out.0 == [100; 4] && !fade.live);
+        fade.next(of(7), &mut Pixels(vec![0; 4]));
+        fade.show(&mut out);
+        assert!(
+            out.0 == [0; 4] && !fade.live,
+            "elsewhere there is no turning"
+        );
     }
 }

@@ -395,6 +395,30 @@ fn requests(
 
 /// A source file that was never created holds nothing to list. That is an
 /// empty page, unlike a file that exists and cannot be read.
+/// The chats with something at work behind them: Claude's by what they keep,
+/// Codex's by the agents they started among the ones `working`. The commands
+/// of a Codex chat are not in here.
+pub(crate) fn at_work(working: &[String]) -> std::collections::HashSet<String> {
+    let mut found: std::collections::HashSet<_> = claude::turns()
+        .into_keys()
+        .filter(|id| claude_inspector::at_work(id))
+        .collect();
+    if working.is_empty() {
+        return found;
+    }
+    let Ok(db) = readonly(&home().join("state_5.sqlite")) else {
+        return found;
+    };
+    const PARENTS: &str = "SELECT parent_thread_id FROM thread_spawn_edges WHERE child_thread_id=?1 UNION SELECT attached_thread_parent_id FROM threads WHERE id=?1 AND attached_thread_parent_id IS NOT NULL";
+    if let Ok(mut query) = db.prepare(PARENTS) {
+        for id in working {
+            let parents = query.query_map([id], |row| row.get::<_, String>(0));
+            found.extend(parents.into_iter().flatten().flatten());
+        }
+    }
+    found
+}
+
 fn source(
     path: &Path,
     args: &Args<'_>,

@@ -145,6 +145,10 @@ bind_java_type! {
             sig = () -> (),
             fn = callback_on_back_invoked,
         },
+        pub static fn pasted {
+            sig = (path: JString) -> (),
+            fn = callback_pasted,
+        },
         pub static fn popup_menu_action {
             sig = (id: jint) -> (),
             fn = callback_popup_menu_action,
@@ -898,6 +902,29 @@ fn callback_move_cursor_handle<'local>(
         }
     })
     .unwrap();
+    Ok(())
+}
+
+type Pasted = Rc<dyn Fn(Option<std::path::PathBuf>)>;
+thread_local! {
+    static PASTED: std::cell::RefCell<Option<Pasted>> = const { std::cell::RefCell::new(None) };
+}
+/// Claudex: who takes the files that are pasted. Called on the event loop's
+/// thread, with nothing for one that could not be read.
+pub fn on_pasted(take: impl Fn(Option<std::path::PathBuf>) + 'static) {
+    PASTED.set(Some(Rc::new(take)));
+}
+fn callback_pasted<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> Result<(), jni::errors::Error> {
+    let path = path.to_string();
+    let _ = i_slint_core::api::invoke_from_event_loop(move || {
+        if let Some(take) = PASTED.with_borrow(Clone::clone) {
+            take((!path.is_empty()).then(|| path.into()));
+        }
+    });
     Ok(())
 }
 

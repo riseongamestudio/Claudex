@@ -40,6 +40,7 @@ fn show(ui: &App) {
 
 pub fn bind(ui: &App, fetch: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static) {
     let fetch: Fetch = Arc::new(fetch);
+    watch(ui, fetch.clone());
     let target = ui.as_weak();
     ui.on_inspect_session(move |tab| {
         let Some(ui) = target.upgrade() else { return };
@@ -97,6 +98,55 @@ pub fn bind(ui: &App, fetch: impl Fn(&Value) -> Result<Value, String> + Send + S
         asking.set(Some(std::time::Instant::now()));
         REFRESHING.set(true);
         ask(&ui, fetch.clone(), true);
+    });
+}
+
+/// How many of the rows are at work, and the first of them.
+fn at_work(reply: &Value) -> Option<(i32, String)> {
+    let rows = reply["error"]
+        .is_null()
+        .then(|| reply["rows"].as_array())??;
+    let mut busy = rows.iter().filter(|row| row["active"] == true);
+    let first = busy.next();
+    let name = first.map_or("", |row| row["title"].as_str().unwrap_or_default());
+    Some((first.map_or(0, |_| 1 + busy.count() as i32), name.into()))
+}
+
+/// Keeps count of what a chat has running, for the line at its end.
+fn watch(ui: &App, fetch: Fetch) {
+    let weak = ui.as_weak();
+    let asking = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    ui.on_watch_running(move || {
+        use std::sync::atomic::Ordering::AcqRel;
+        let Some(ui) = weak.upgrade() else { return };
+        let thread = ui.get_selected_id().to_string();
+        if thread.is_empty() || !ui.window().is_visible() || asking.swap(true, AcqRel) {
+            return;
+        }
+        let (weak, fetch, asking) = (weak.clone(), fetch.clone(), asking.clone());
+        std::thread::spawn(move || {
+            let count = |section: &str| {
+                let body = json!({"action":"session_inspector","thread":thread,"section":section,
+                    "limit":40,"reverse":false,"only":true});
+                at_work(&fetch(&body).ok()?)
+            };
+            let (tasks, agents) = (count("tasks"), count("workers"));
+            asking.store(false, std::sync::atomic::Ordering::Release);
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                if ui.get_selected_id() != thread.as_str() {
+                    // Another chat was opened meanwhile and could not ask.
+                    return ui.invoke_watch_running();
+                }
+                if let Some((many, name)) = tasks {
+                    ui.set_running_tasks(many);
+                    ui.set_running_task(name.into());
+                }
+                if let Some((many, name)) = agents {
+                    ui.set_running_agents(many);
+                    ui.set_running_agent(name.into());
+                }
+            });
+        });
     });
 }
 
@@ -182,4 +232,18 @@ fn ask(ui: &App, fetch: Fetch, again: bool) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_what_is_at_work_is_counted() {
+        let reply = json!({"rows":[{"title":"xong","active":false},
+            {"title":"dựng","active":true},{"title":"thử","active":true}]});
+        assert_eq!(at_work(&reply), Some((2, "dựng".into())));
+        assert_eq!(at_work(&json!({"rows":[]})), Some((0, String::new())));
+        // Not known is not none.
+        assert_eq!(at_work(&json!({"error":"x","rows":[]})), None);
+    }
 }

@@ -1,11 +1,16 @@
 //! Region-only physical-pixel backdrop for the independent Stats Monitor.
 //!
+//! `glass` has the compositor draw it. Where that cannot be had, the rest here
+//! samples it, as described next.
+//!
 //! HostBackdropBrush is intentionally NOT used: Windows preblurs that source,
 //! so requesting 1px could never remove the baked-in system blur. Only this private
 //! magnifier excludes the two monitor HWNDs from its own source. It never sets
 //! display affinity or changes another capture application's window policy.
 //! Pixels stay in reusable memory, are never saved/transmitted, and are wiped
 //! on teardown. The foreground tint/alpha is entirely independent.
+#[path = "windows_glass.rs"]
+mod glass;
 #[path = "windows_sampler.rs"]
 mod sampler;
 use crate::{blur_opaque_bgra, physical_radius_from_percent};
@@ -33,10 +38,11 @@ use windows::{
                 RegisterClassW, SetTimer, SetWindowPos, ShowWindow, UpdateLayeredWindow,
                 HTTRANSPARENT, MA_NOACTIVATE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
                 SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WINDOWPOS,
-                WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED, WM_MOUSEACTIVATE, WM_MOVE, WM_NCDESTROY,
-                WM_NCHITTEST, WM_SHOWWINDOW, WM_SIZE, WM_TIMER, WM_WINDOWPOSCHANGED,
-                WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TRANSPARENT, WS_POPUP,
+                WM_ACTIVATE, WM_DESTROY, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED, WM_MOUSEACTIVATE,
+                WM_MOVE, WM_NCDESTROY, WM_NCHITTEST, WM_SHOWWINDOW, WM_SIZE, WM_TIMER,
+                WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+                WS_POPUP,
             },
         },
     },
@@ -48,6 +54,8 @@ const FRAME_READY: u32 = 0x8000 + 0x33b;
 // Watch visibility, geometry and desktop transitions. The producer posts each
 // changed frame immediately, independently of this maintenance timer.
 const REFRESH_MS: u32 = 50;
+/// With the compositor at work, only those transitions are left to watch.
+const WATCH_MS: u32 = 200;
 const CLASS: windows::core::PCWSTR = w!("ClaudexPhysicalPixelBackdrop");
 // Refuse unexpectedly large allocations; no desktop-wide/full-monitor source.
 const MAX_PIXELS: usize = 2_000_000;
@@ -191,6 +199,7 @@ impl Drop for Surface {
 struct Host {
     foreground: HWND,
     hwnd: HWND,
+    glass: Option<glass::Glass>,
     worker: Option<sampler::Worker>,
     subclass: bool,
     radius: usize,
@@ -227,11 +236,32 @@ unsafe extern "system" fn host_proc(
             });
             LRESULT(0)
         }
+        // The compositor began anew and knows nothing of the old picture.
+        WM_DWMCOMPOSITIONCHANGED => {
+            STATE.with(|state| {
+                if let Ok(mut state) = state.try_borrow_mut() {
+                    if let Some(host) = state.as_mut().filter(|h| h.hwnd == hwnd) {
+                        if host.glass.take().is_some() {
+                            host.hide();
+                            host.glass = glass::Glass::new(host.foreground, hwnd).ok();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
 }
 impl Host {
+    /// Drawn by the compositor where it can be, else from samples.
     fn new(foreground: HWND, radius: usize) -> Result<Self> {
+        Self::with(foreground, radius, true).or_else(|error| {
+            eprintln!("Stats Monitor backdrop is sampled: {error}");
+            Self::with(foreground, radius, false)
+        })
+    }
+    fn with(foreground: HWND, radius: usize, composed: bool) -> Result<Self> {
         let instance = HINSTANCE(unsafe { GetModuleHandleW(None)? }.0);
         unsafe {
             RegisterClassW(&WNDCLASSW {
@@ -241,9 +271,14 @@ impl Host {
                 ..Default::default()
             });
         }
+        let surface = if composed {
+            WS_EX_NOREDIRECTIONBITMAP
+        } else {
+            Default::default()
+        };
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | surface,
                 CLASS,
                 w!(""),
                 WS_POPUP,
@@ -260,6 +295,7 @@ impl Host {
         let mut host = Self {
             foreground,
             hwnd,
+            glass: None,
             worker: None,
             subclass: false,
             radius,
@@ -267,11 +303,15 @@ impl Host {
             last_geometry: None,
             retry_after: None,
         };
+        if composed {
+            host.glass = Some(glass::Glass::new(foreground, hwnd)?);
+        }
         unsafe {
             SetWindowSubclass(foreground, Some(foreground_proc), SUBCLASS_ID, 0).ok()?;
         }
         host.subclass = true;
-        if unsafe { SetTimer(Some(hwnd), TIMER_ID, REFRESH_MS, None) } == 0 {
+        let every = if composed { WATCH_MS } else { REFRESH_MS };
+        if unsafe { SetTimer(Some(hwnd), TIMER_ID, every, None) } == 0 {
             return Err(Error::from_win32());
         }
         Ok(host)
@@ -301,6 +341,9 @@ impl Host {
     // WM_MOVE, WM_SIZE and WM_WINDOWPOSCHANGED can all arrive for one drag
     // sample. Follow the position immediately, and only resample on a tick.
     fn follow(&mut self) -> Result<()> {
+        if self.glass.is_some() {
+            return self.sync(true);
+        }
         if !self.visible() {
             self.hide();
             return Ok(());
@@ -359,10 +402,6 @@ impl Host {
         if (width as usize) * (height as usize) > MAX_PIXELS {
             return Err(Error::from(windows::Win32::Foundation::E_INVALIDARG));
         }
-        if self.worker.is_none() {
-            self.worker = Some(sampler::Worker::start(self.foreground, self.hwnd)?);
-        }
-        let worker = self.worker.as_ref().unwrap();
         let request = sampler::Request {
             rect: RECT {
                 left: origin.x,
@@ -373,6 +412,32 @@ impl Host {
             radius: self.radius,
             dpi,
         };
+        if let Some(glass) = &mut self.glass {
+            let shown = unsafe { IsWindowVisible(self.hwnd).as_bool() };
+            glass.show(request, !shown)?;
+            if force || !shown {
+                unsafe {
+                    SetWindowPos(
+                        self.hwnd,
+                        Some(self.foreground),
+                        origin.x,
+                        origin.y,
+                        width,
+                        height,
+                        SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+                    )?;
+                }
+            }
+            return if shown {
+                Ok(())
+            } else {
+                glass.show(request, true)
+            };
+        }
+        if self.worker.is_none() {
+            self.worker = Some(sampler::Worker::start(self.foreground, self.hwnd)?);
+        }
+        let worker = self.worker.as_ref().unwrap();
         worker.request(Some(request));
         if worker.failed() {
             self.worker.take();
@@ -436,6 +501,7 @@ impl Drop for Host {
         }
         self.surface.take();
         self.worker.take();
+        self.glass.take();
         let _ = unsafe { DestroyWindow(self.hwnd) };
     }
 }

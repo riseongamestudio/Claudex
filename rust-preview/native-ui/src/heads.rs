@@ -14,6 +14,7 @@ use std::{
 };
 
 mod motion;
+mod pulse;
 mod window;
 
 const HOME: &str = "claudex";
@@ -118,6 +119,7 @@ struct Screen {
     w: i32,
     h: i32,
     scale: f32,
+    hertz: f32,
 }
 impl Screen {
     fn px(&self, n: f32) -> i32 {
@@ -192,14 +194,21 @@ fn mark() -> Image {
 #[derive(Default)]
 struct Drape {
     timer: slint::Timer,
+    /// Which run is the one that counts.
+    turn: Cell<u32>,
     /// How far out it is: nothing, or all of it.
     part: Cell<f32>,
     curtain: RefCell<Option<window::Curtain>>,
 }
 impl Drape {
+    fn stop(&self) -> u32 {
+        self.timer.stop();
+        self.turn.set(self.turn.get().wrapping_add(1));
+        self.turn.get()
+    }
     /// Back to nothing at once, for a window that is not being seen.
     fn cut(&self) {
-        self.timer.stop();
+        self.stop();
         self.part.set(0.);
         self.curtain.take();
     }
@@ -210,6 +219,7 @@ impl Drape {
         out: bool,
         then: impl FnOnce() + 'static,
     ) {
+        let turn = self.stop();
         let from = self.part.get();
         let to = if out { 1. } else { 0. };
         if self.curtain.borrow().is_none() {
@@ -223,47 +233,50 @@ impl Drape {
         let (weak, begun) = (Rc::downgrade(self), Instant::now());
         let long = if out { 0.24 } else { 0.17 };
         let then = Cell::new(Some(then));
-        self.timer
-            .start(slint::TimerMode::Repeated, FRAME, move || {
-                let Some(this) = weak.upgrade() else { return };
-                let gone = begun.elapsed().as_secs_f32() / long;
-                this.part.set(from + (to - from) * motion::ease(gone));
-                if let Some(curtain) = this.curtain.borrow().as_ref() {
-                    curtain.draw(this.part.get());
-                }
-                if gone < 1. {
-                    return;
-                }
-                this.timer.stop();
-                if !out && let Some(then) = then.take() {
-                    then();
-                }
-                if let Some(curtain) = this.curtain.borrow().as_ref() {
-                    curtain.reveal();
-                }
-                if !out {
-                    this.curtain.take();
-                    return;
-                }
-                // Until the window itself has been drawn again.
-                let weak = Rc::downgrade(&this);
-                this.timer.start(
-                    slint::TimerMode::SingleShot,
-                    Duration::from_millis(40),
-                    move || {
-                        if let Some(this) = weak.upgrade() {
-                            this.curtain.take();
-                        }
-                    },
-                );
-                if let Some(then) = then.take() {
-                    then();
-                }
-            });
+        let hertz = window::screen(window, None).map_or(0., |screen| screen.hertz);
+        pulse::each(hertz, move || {
+            let Some(this) = weak.upgrade() else {
+                return false;
+            };
+            if this.turn.get() != turn {
+                return false;
+            }
+            let gone = begun.elapsed().as_secs_f32() / long;
+            this.part.set(from + (to - from) * motion::ease(gone));
+            if let Some(curtain) = this.curtain.borrow().as_ref() {
+                curtain.draw(this.part.get());
+            }
+            if gone < 1. {
+                return true;
+            }
+            if !out && let Some(then) = then.take() {
+                then();
+            }
+            if let Some(curtain) = this.curtain.borrow().as_ref() {
+                curtain.reveal();
+            }
+            if !out {
+                this.curtain.take();
+                return false;
+            }
+            // Until the window itself has been drawn again.
+            let weak = Rc::downgrade(&this);
+            this.timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(40),
+                move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.curtain.take();
+                    }
+                },
+            );
+            if let Some(then) = then.take() {
+                then();
+            }
+            false
+        });
     }
 }
-
-const FRAME: Duration = Duration::from_millis(8);
 
 /// One head and the window it is in.
 struct Seat {
@@ -275,11 +288,15 @@ struct Seat {
 }
 impl Seat {
     fn put(&self) {
-        let at = self.body.get().at;
-        let at = (at.0.round() as i32, at.1.round() as i32);
-        if self.put.replace(Some(at)) != Some(at) {
+        if let Some(at) = self.due() {
             window::shift(self.window.window(), at.0, at.1);
         }
+    }
+    /// Where the system has yet to put it.
+    fn due(&self) -> Option<(i32, i32)> {
+        let at = self.body.get().at;
+        let at = (at.0.round() as i32, at.1.round() as i32);
+        (self.put.replace(Some(at)) != Some(at)).then_some(at)
     }
 }
 
@@ -319,6 +336,7 @@ pub struct Heads {
     right: Cell<bool>,
     /// Top of the folded heads, in screen pixels; none until first placed.
     top: Cell<Option<(i32, i32)>>,
+    known_screen: Cell<Option<(Instant, Option<(i32, i32)>, Screen)>>,
     expanded: Cell<bool>,
     /// Whose chat the small window shows.
     open: RefCell<String>,
@@ -326,7 +344,7 @@ pub struct Heads {
     closed: Cell<Option<Instant>>,
     /// When a head was last pressed.
     touched: Cell<Option<Instant>>,
-    timer: slint::Timer,
+    moving: Cell<bool>,
     last: Cell<Option<Instant>>,
     /// Pictures at the size they are drawn: a renderer without a graphics
     /// card picks single dots out of a larger one.
@@ -370,12 +388,13 @@ impl Heads {
             show: Cell::new(Show::of(saved["show"].as_i64().unwrap_or(2))),
             right: Cell::new(saved["right"].as_bool().unwrap_or(true)),
             top: Cell::new(int("x").zip(int("y"))),
+            known_screen: Default::default(),
             expanded: Default::default(),
             open: Default::default(),
             carry: Default::default(),
             closed: Default::default(),
             touched: Default::default(),
-            timer: Default::default(),
+            moving: Default::default(),
             last: Default::default(),
             fitted: Default::default(),
         });
@@ -523,6 +542,7 @@ impl Heads {
                 claude: row.kind.starts_with("Claude"),
                 home: false,
                 active: row.active,
+                behind: row.behind,
                 pending: row.pending,
                 count: i32::from(row.unread),
             })
@@ -659,7 +679,17 @@ impl Heads {
     }
 
     fn screen(&self) -> Option<Screen> {
-        self.screen_at(self.top.get())
+        // Asked for many times a frame, and the system takes its time to say.
+        let at = self.top.get();
+        if let Some((when, of, screen)) = self.known_screen.get()
+            && of == at
+            && when.elapsed() < Duration::from_secs(1)
+        {
+            return Some(screen);
+        }
+        let screen = self.screen_at(at)?;
+        self.known_screen.set(Some((Instant::now(), at, screen)));
+        Some(screen)
     }
     fn screen_at(&self, at: Option<(i32, i32)>) -> Option<Screen> {
         let seats = self.seats.borrow();
@@ -687,19 +717,16 @@ impl Heads {
 
     /// Sees to it that whatever is out of place moves there.
     fn wake(&self) {
-        if self.timer.running() {
+        if self.moving.replace(true) {
             return;
         }
         self.last.set(Some(Instant::now()));
         let me = self.me.clone();
-        self.timer
-            .start(slint::TimerMode::Repeated, FRAME, move || {
-                if let Some(this) = me.upgrade() {
-                    this.tick();
-                }
-            });
+        let hertz = self.screen().map_or(0., |screen| screen.hertz);
+        pulse::each(hertz, move || me.upgrade().is_some_and(|this| this.tick()));
     }
-    fn tick(&self) {
+    /// Whether there is more to move.
+    fn tick(&self) -> bool {
         let now = Instant::now();
         let last = self.last.replace(Some(now)).unwrap_or(now);
         let dt = (now - last).as_secs_f32().min(0.05);
@@ -724,12 +751,15 @@ impl Heads {
                 moving |= body.step(TRAIL, dt);
             }
             seat.body.set(body);
-            seat.put();
         }
+        window::shift_all(
+            seats
+                .iter()
+                .filter_map(|seat| Some((seat.window.window(), seat.due()?))),
+        );
         moving |= self.point(&slots, dt);
-        if !moving {
-            self.timer.stop();
-        }
+        self.moving.set(moving);
+        moving
     }
 
     /// Keeps the small window's pointer at the head it speaks for.
@@ -1346,6 +1376,7 @@ mod tests {
             w: 1920,
             h: 1080,
             scale: 1.5,
+            hertz: 60.,
         };
         assert!(!screen.rests_right(-1500) && screen.rests_right(-100));
         let at = screen.heads(true, 5000, 68.);

@@ -12,6 +12,7 @@ const MAX_BYTES: usize = 256 * 1024 * 1024;
 unsafe extern "C" {
     // 1 = image, 0 = no supported image (normal text paste may continue),
     // -1 = error. Both allocated outputs use the bridge's existing free API.
+    fn claudex_clipboard_files() -> *mut std::ffi::c_char;
     fn claudex_clipboard_image_png(
         bytes: *mut *mut u8,
         length: *mut usize,
@@ -61,6 +62,21 @@ pub fn paste_image(directory: &Path) -> Result<Option<PathBuf>, String> {
     // a bounded PNG. No clipboard reference escapes the native call.
     let png = unsafe { std::slice::from_raw_parts(bytes.0, length) };
     save_png(directory, png).map(Some)
+}
+
+/// The files and folders that were copied, if it was those.
+pub fn copied_files() -> Vec<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: a NUL-terminated string of ours to free, or null.
+    let list = NativeBuffer(unsafe { claudex_clipboard_files() }.cast());
+    if list.0.is_null() {
+        return vec![];
+    }
+    let list = unsafe { CStr::from_ptr(list.0.cast()) }.to_bytes();
+    list.split(|byte| *byte == b'\n')
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(path)))
+        .collect()
 }
 
 fn save_png(directory: &Path, png: &[u8]) -> Result<PathBuf, String> {

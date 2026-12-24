@@ -40,8 +40,8 @@ export component ActionButton inherits Rectangle {
 }
 
 // Whose chat it is. The shape tells them apart; colour is kept for charts.
-// A chat without a picture: its letters on a deep colour, lit from above, with
-// the edge of two rings. Everything is a part of `side`, so it can grow.
+// A chat without a picture: its letters on a deep colour, lit from above as
+// a ball is, with the edge of two rings. Everything is a part of `side`, so it can grow.
 export component Monogram inherits Rectangle {
  in property <length> side;
  in property <string> letters;
@@ -49,7 +49,7 @@ export component Monogram inherits Rectangle {
  in property <bool> flip;
  in property <image> photo;
  width:root.side;height:root.side;border-radius:root.side/2;clip:true;
- background:@linear-gradient(180deg,root.tint 0%,root.tint.darker(1.1) 100%);
+ background:@radial-gradient(circle root.side*0.78 at root.side*0.5 root.side*0.26,root.tint.brighter(0.28) 0%,root.tint.darker(1.4) 100%);
  for reach in [0.40,0.54] : Rectangle {
    x:root.side*((root.flip ? 0.08 : 0.92) - reach);y:root.side*((root.flip ? 0.92 : 0.08) - reach);
    width:root.side*reach*2;height:self.width;border-radius:self.width/2;
@@ -88,17 +88,22 @@ export component OwnerMark inherits Rectangle {
    source:root.claude ? @image-url("icons/claude.svg") : @image-url("icons/codex.svg");}
 }
 // What the list can be narrowed to, taken from what is in it.
-export struct ChipItem {key:string,label:string,count:int,chosen:bool,tone:int}
+export struct ChipItem {key:string,group:string,label:string,count:int,chosen:bool,tone:int}
+// One line of choices in a menu, under the name of their kind where it is the first.
+export struct ChipLine {title:string,items:[ChipItem]}
 component Chip inherits Rectangle {
  in property <ChipItem> item;
+ // Shown over the list only while it narrows it, to be taken off again.
+ in property <bool> closes;
  callback clicked;
  width:row.preferred-width;height:32px;border-radius:16px;
- background:root.item.chosen ? Theme.text : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : Theme.input;
+ background:root.item.chosen ? Theme.text : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.raised : Theme.hover;
  animate background {duration:Theme.motion-hover;}
  row:=HorizontalLayout {padding-left:12px;padding-right:12px;spacing:6px;
    Text {text:root.item.label;font-size:13px;color:root.item.chosen ? Theme.canvas : Theme.text;vertical-alignment:center;}
    if root.item.count>0 : Text {text:root.item.count;font-size:13px;font-weight:600;vertical-alignment:center;
      color:root.item.chosen ? Theme.canvas : root.item.tone==1 ? Theme.accent : root.item.tone==2 ? Theme.success : root.item.tone==3 ? Theme.danger : Theme.text-secondary;}
+   if root.closes : Path {y:11px;width:9px;height:9px;viewbox-width:10;viewbox-height:10;stroke:Theme.canvas;stroke-width:1.5px;commands:"M1 1 L9 9 M9 1 L1 9";}
  }
  hit:=ControlHit {label:root.item.label+(root.item.count>0 ? ", "+root.item.count : "")+(root.item.chosen ? " · Đã chọn" : "");accessible-role:checkbox;accessible-checked:root.item.chosen;activated=>{root.clicked();}}
 }
@@ -108,7 +113,7 @@ export component ChipRow inherits Rectangle {
  height:32px;clip:true;
  Flickable {width:parent.width;height:parent.height;content-width:max(self.width,strip.preferred-width);content-height:self.height;
    strip:=HorizontalLayout {x:0px;y:0px;height:32px;width:self.preferred-width;spacing:6px;
-     for item in root.items : Chip {item:item;clicked=>{root.pick(item.key);}}
+     for item in root.items : Chip {item:item;closes:true;clicked=>{root.pick(item.key);}}
    }
  }
 }
@@ -126,6 +131,8 @@ export global Menu {
  in-out property <int> look;
  in-out property <[string]> extras;
  in-out property <[bool]> extra-on;
+ in-out property <[ChipLine]> groups;
+ callback choose(string,string);
  callback open(string);
  callback pick(string,string,int);
 }
@@ -178,13 +185,22 @@ export component MenuLayer inherits Rectangle {
  animate shown {duration:Theme.motion-hover;easing:Theme.ease;}
  if root.shown>0 : TouchArea {clicked=>{Menu.owner="";}scroll-event(e)=>{Menu.owner="";return accept;}}
  if root.shown>0 : Rectangle {
-   width:min(248px,root.width - 16px);height:box.preferred-height;
+   width:min(Menu.groups.length>0 ? 312px : 248px,root.width - 16px);height:min(box.preferred-height,root.height - 16px);
    x:clamp(Menu.right - self.width,8px,root.width - self.width - 8px);
    y:max(8px,min(Menu.top,root.height - self.height - 8px)) - (1 - root.shown)*6px;opacity:root.shown;
    background:Theme.elevated;border-radius:14px;border-width:1px;border-color:Theme.border;
    drop-shadow-blur:18px;drop-shadow-color:#00000030;drop-shadow-offset-y:4px;
    TouchArea {}
-   box:=VerticalLayout {padding:6px;
+   Flickable {width:parent.width;height:parent.height;content-width:self.width;content-height:box.preferred-height;interactive:self.content-height>self.height;
+   box:=VerticalLayout {x:0px;y:0px;width:parent.width;height:self.preferred-height;padding:6px;
+     for line[i] in Menu.groups : VerticalLayout {padding-left:5px;padding-right:5px;padding-bottom:6px;alignment:start;
+       if line.title!="" : HorizontalLayout {padding-left:6px;height:28px;Text {text:line.title;font-size:12px;color:Theme.text-secondary;vertical-alignment:center;}}
+       HorizontalLayout {height:32px;padding-left:6px;spacing:6px;alignment:start;
+         for item in line.items : Chip {item:item;clicked=>{Menu.choose(Menu.owner,item.key);}}
+       }
+     }
+     if Menu.groups.length>0 : Rectangle {height:7px;Rectangle {x:11px;width:parent.width - 22px;height:1px;y:3px;background:Theme.hover;}}
+     if Menu.groups.length>0 : HorizontalLayout {height:28px;padding-left:11px;Text {text:"Sắp xếp";font-size:12px;color:Theme.text-secondary;vertical-alignment:center;}}
      for label[i] in Menu.orders : Rectangle {height:42px;border-radius:9px;
        background:hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover-overlay : transparent;
        HorizontalLayout {padding-left:11px;padding-right:11px;spacing:8px;
@@ -193,9 +209,10 @@ export component MenuLayer inherits Rectangle {
        }
        hit:=ControlHit {label:label+(Menu.order==i ? ", bấm để đảo chiều" : "");activated=>{Menu.pick(Menu.owner,"order",i);}}
      }
+     if Menu.groups.length>0 && Menu.extras.length + Menu.looks.length>0 : Rectangle {height:35px;Rectangle {x:11px;width:parent.width - 22px;height:1px;y:3px;background:Theme.hover;}Text {x:11px;y:7px;height:28px;text:"Hiển thị";font-size:12px;color:Theme.text-secondary;vertical-alignment:center;}}
      for label[i] in Menu.extras : Rectangle {height:42px;border-radius:9px;
        background:tick.pressed ? Theme.pressed : tick.has-hover ? Theme.hover-overlay : transparent;
-       if i==0 : Rectangle {x:11px;width:parent.width - 22px;height:1px;y:0px;background:Theme.hover;}
+       if i==0 && Menu.groups.length==0 : Rectangle {x:11px;width:parent.width - 22px;height:1px;y:0px;background:Theme.hover;}
        HorizontalLayout {padding-left:11px;padding-right:11px;spacing:8px;
          Text {text:label;font-size:14px;color:Theme.text;vertical-alignment:center;horizontal-stretch:1;overflow:elide;}
          if Menu.extra-on[i] : Text {text:"✓";font-size:14px;color:Theme.accent;vertical-alignment:center;}
@@ -205,6 +222,7 @@ export component MenuLayer inherits Rectangle {
      if Menu.looks.length>0 : HorizontalLayout {padding-top:5px;spacing:4px;
        for kind in Menu.looks : Look {kind:kind;chosen:Menu.look==kind;clicked=>{Menu.pick(Menu.owner,"look",kind);}}
      }
+   }
    }
  }
 }

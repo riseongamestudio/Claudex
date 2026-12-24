@@ -33,7 +33,9 @@ struct History {
     calls: VecDeque<Vec<u8>>,
     tasks: Vec<Task>,
 }
-static READ: Mutex<Option<History>> = Mutex::new(None);
+static READ: Mutex<Vec<History>> = Mutex::new(Vec::new());
+/// How many histories are kept in mind; the one longest left alone goes first.
+const KEPT: usize = 16;
 
 fn between<'a>(said: &'a str, tag: &str) -> impl Iterator<Item = &'a str> {
     let close = format!("</{tag}>");
@@ -185,11 +187,11 @@ impl History {
 }
 
 /// The last lines of what a command has said, as a terminal would show them.
-fn tail(task: &Task) -> String {
+fn tail(task: &Task) -> Option<String> {
     const MOST: u64 = 6 * 1024;
     let named = format!("{}.output", task.id);
     if task.output.file_name().and_then(|name| name.to_str()) != Some(&named) {
-        return String::new();
+        return None;
     }
     let read = || -> std::io::Result<Vec<u8>> {
         let mut file = File::open(&task.output)?;
@@ -204,9 +206,7 @@ fn tail(task: &Task) -> String {
         }
         Ok(bytes)
     };
-    read()
-        .map(|bytes| plain(&String::from_utf8_lossy(&bytes)))
-        .unwrap_or_default()
+    Some(plain(&String::from_utf8_lossy(&read().ok()?)))
 }
 fn plain(said: &str) -> String {
     let mut clean = String::with_capacity(said.len());
@@ -247,19 +247,37 @@ fn lasted(from: i64, to: i64) -> String {
     }
 }
 
-/// `began` is when the process of the session started: what it runs ends with it.
-pub(super) fn page(path: &Path, began: Option<i64>, now: i64, args: &Args<'_>) -> Res<Value> {
-    let mut kept = READ.lock().unwrap_or_else(|e| e.into_inner());
-    if kept.as_ref().is_none_or(|read| read.path != path) {
-        *kept = Some(History {
+fn up_to_date<'a>(kept: &'a mut Vec<History>, path: &Path) -> Res<&'a mut History> {
+    let read = match kept.iter().position(|read| read.path == path) {
+        Some(at) => kept.remove(at),
+        None => History {
             path: path.to_owned(),
             upto: claude::start(path),
             ..History::default()
-        });
+        },
+    };
+    if kept.len() >= KEPT {
+        kept.remove(0);
     }
-    let read = kept.as_mut().ok_or(UNREAD)?;
+    kept.push(read);
+    let read = kept.last_mut().ok_or(UNREAD)?;
     read.on()?;
-    let runs = |task: &Task| task.end.is_none() && began.is_some_and(|began| task.at >= began);
+    Ok(read)
+}
+fn runs(task: &Task, began: Option<i64>) -> bool {
+    task.end.is_none() && began.is_some_and(|began| task.at >= began)
+}
+/// Whether the session has a command at work in the background.
+pub(super) fn any(path: &Path, began: Option<i64>) -> bool {
+    let mut kept = READ.lock().unwrap_or_else(|e| e.into_inner());
+    up_to_date(&mut kept, path).is_ok_and(|read| read.tasks.iter().any(|task| runs(task, began)))
+}
+
+/// `began` is when the process of the session started: what it runs ends with it.
+pub(super) fn page(path: &Path, began: Option<i64>, now: i64, args: &Args<'_>) -> Res<Value> {
+    let mut kept = READ.lock().unwrap_or_else(|e| e.into_inner());
+    let read = up_to_date(&mut kept, path)?;
+    let runs = |task: &Task| runs(task, began);
     let mut found = read
         .tasks
         .iter()
@@ -288,10 +306,18 @@ pub(super) fn page(path: &Path, began: Option<i64>, now: i64, args: &Args<'_>) -
             Some((End::Stopped, at)) => ("Đã dừng".into(), Some(at)),
         };
         let took = until.map(|until| format!(" · {}", lasted(task.at, until)));
-        let title = [&task.title, &task.command].into_iter().find(|words| !words.is_empty());
+        let said = match tail(task) {
+            Some(said) if !said.is_empty() => said,
+            Some(_) if active => "Chưa in ra gì".into(),
+            Some(_) => "Không in ra gì".into(),
+            None => "Kết quả không còn được giữ".into(),
+        };
+        let title = [&task.title, &task.command]
+            .into_iter()
+            .find(|words| !words.is_empty());
         json!({"id":task.id,"title":title.map_or("Tác vụ nền", |t| t),"subtitle":task.command,
             "meta":format!("{status}{} · {}",took.unwrap_or_default(),date(Some(task.at))),
-            "active":active,"failed":matches!(task.end,Some((End::Failed(_),_))),"output":tail(task)})
+            "active":active,"failed":matches!(task.end,Some((End::Failed(_),_))),"output":said})
     });
     let next = Some(((from + args.limit) as i64, args.thread.to_owned()));
     Ok(finish(args, rows.collect(), next, more))

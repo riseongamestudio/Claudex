@@ -719,11 +719,32 @@ fn set_access(thread: &str, request: &Value) -> Result<Value, String> {
 const OLD_RELAY: &str =
     "Codex Desktop đang chạy bản cũ của phần nối. Mở lại Codex một lần rồi thử lại.";
 
+/// A page of what a session keeps beside its words, whoever asks for it.
+pub fn inspect(request: &Value) -> Value {
+    let codex = |id: &&str| crate::data::claude::find(id).is_none();
+    match request["thread"].as_str().filter(codex) {
+        Some(id) if request["section"] == "tasks" => terminals(id).unwrap_or_else(
+            |error| json!({"thread":id,"section":"tasks","rows":[],"more":false,"error":error}),
+        ),
+        _ => crate::data::inspector_host::page(request),
+    }
+}
+
+/// Whether a Codex chat has commands running; not when that cannot be learnt.
+pub fn has_terminals(thread: &str) -> bool {
+    terminals(thread).is_ok_and(|said| said["rows"].as_array().is_some_and(|rows| !rows.is_empty()))
+}
+
 /// The commands a Codex chat has running, which only Codex itself knows.
 fn terminals(thread: &str) -> Result<Value, String> {
     let relay = Relay::open()?;
-    if relay.state(thread)?["terminals"] != true {
+    let state = relay.state(thread)?;
+    if state["terminals"] != true {
         return Err(OLD_RELAY.into());
+    }
+    if state["status"]["type"] == "notLoaded" {
+        // Not opened since Codex started, so nothing of it runs.
+        return Ok(json!({"thread":thread,"section":"tasks","rows":[],"more":false}));
     }
     let body = json!({"epoch":relay.epoch,"thread_id":thread});
     let said = relay
@@ -1132,15 +1153,7 @@ pub fn answer(request: &Value) -> Value {
             json!({"thread":id,"context":crate::context_host::read(id, &state)})
         }
         Some("search_history") => search_history(request),
-        Some("session_inspector") => {
-            let codex = |id: &&str| crate::data::claude::find(id).is_none();
-            match request["thread"].as_str().filter(codex) {
-                Some(id) if request["section"] == "tasks" => terminals(id).unwrap_or_else(
-                    |error| json!({"thread":id,"section":"tasks","rows":[],"more":false,"error":error}),
-                ),
-                _ => crate::data::inspector_host::page(request),
-            }
-        }
+        Some("session_inspector") => inspect(request),
         Some("apk_chunk") => {
             apk_host::dispatch(request).unwrap_or_else(|error| json!({"error":error}))
         }
@@ -1376,6 +1389,7 @@ pub fn answer(request: &Value) -> Value {
               "pending_ids":rows.iter().filter(|r|r.pending).map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "claude_ids":rows.iter().filter(|r|(r.active || r.pending || r.unread) && r.kind.starts_with("Claude")).map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "active_ids":active.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),
+              "behind_ids":rows.iter().filter(|r|r.behind).map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "compacting_ids":rows.iter().filter(|r|r.compacting).map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "active":active.iter().map(|r|r.title.as_str()).collect::<Vec<_>>(),
               "active_since":active.iter().filter(|r|r.since>0).map(|r|(r.id.to_string(),json!(r.since))).collect::<serde_json::Map<String,Value>>(),

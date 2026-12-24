@@ -91,6 +91,35 @@ pub fn shift(window: &slint::Window, x: i32, y: i32) {
     window.set_position(slint::PhysicalPosition::new(x, y));
 }
 
+/// Moves several windows at once, so that they are seen to move together.
+pub fn shift_all<'a>(moves: impl Iterator<Item = (&'a slint::Window, (i32, i32))>) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let moves: Vec<_> = moves.collect();
+        if moves.len() > 1 {
+            let only = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            let none = std::ptr::null_mut();
+            let mut batch = unsafe { BeginDeferWindowPos(moves.len() as i32) };
+            for (window, (x, y)) in &moves {
+                if let Some(hwnd) = handle(window).filter(|_| !batch.is_null()) {
+                    batch = unsafe { DeferWindowPos(batch, hwnd, none, *x, *y, 0, 0, only) };
+                }
+            }
+            if !batch.is_null() && unsafe { EndDeferWindowPos(batch) } != 0 {
+                return;
+            }
+        }
+        for (window, (x, y)) in moves {
+            shift(window, x, y);
+        }
+    }
+    #[cfg(not(windows))]
+    for (window, (x, y)) in moves {
+        shift(window, x, y);
+    }
+}
+
 /// Keeps one window above another, even when that is clicked.
 pub fn above(window: &slint::Window, under: &slint::Window) {
     #[cfg(windows)]
@@ -393,6 +422,7 @@ pub fn screen(window: &slint::Window, at: Option<(i32, i32)>) -> Option<Screen> 
             w: m.size().width as i32,
             h: m.size().height as i32,
             scale: m.scale_factor() as f32,
+            hertz: m.refresh_rate_millihertz().unwrap_or_default() as f32 / 1000.,
         })
     });
     found.flatten()

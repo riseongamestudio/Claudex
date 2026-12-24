@@ -12,6 +12,16 @@ There is no DPI multiplier on the blur. Only rounded panel corners use 12 DIP.
 Zero physical pixels removes the auxiliary native host; alpha/tint remain in
 Slint, independent from blur.
 
+## Drawn by the compositor
+
+On Windows 11 `windows_glass.rs` hands the whole job to DWM: its live picture of
+every window but the two of the monitor (`dwmapi` #163 and #164, undocumented),
+under a DirectComposition Gaussian. It runs at the pace of the screen, and no
+pixel or frame passes through this process. The picture holds the windows, and
+their places, as of the last call, so `windows_glass_watch.rs` sleeps on window
+events and asks again when one over the monitor comes, goes or moves. If any
+part of this is missing, the sampler described below takes over.
+
 ## Root cause and production replacement
 
 The old graph fed `CreateHostBackdropBrush` into another Gaussian effect. The
@@ -36,7 +46,8 @@ never an OS-controlled 30px neighbourhood. No downsample/upscale step exists.
 The final premultiplied bitmap is clipped to 12-DIP corners, then supplied to
 an input-transparent `UpdateLayeredWindow` host immediately behind Slint.
 Host source alpha stays opaque except antialiased corners; foreground alpha is
-never adjusted. Sample refresh is capped to a 160ms timer; unchanged source
+never adjusted. Pictures are taken only as fast as Windows gives them while something moves behind,
+and each turns into the next in step with the screen; unchanged source
 skips blur, reusable buffers avoid per-frame allocations, and allocation is
 bounded to 2,000,000 pixels. Hidden/minimized windows do not sample. Radius
 changes force an immediate re-filter without depending on source changes.

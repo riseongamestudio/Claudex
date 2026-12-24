@@ -518,6 +518,20 @@ int claudex_monitor_backdrop(void *viewPtr) {
 
 #import <ImageIO/ImageIO.h>
 
+// Paths of the files that were copied, one a line, for an explicit paste.
+char *claudex_clipboard_files(void) {
+    if (!NSThread.isMainThread) return NULL;
+    @autoreleasepool {
+        NSArray *urls = [NSPasteboard.generalPasteboard readObjectsForClasses:@[NSURL.class]
+            options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+        NSMutableArray *paths = [NSMutableArray array];
+        for (NSURL *url in urls)
+            if (url.path && ![url.path containsString:@"\n"] && paths.count < 64)
+                [paths addObject:url.path];
+        return paths.count ? strdup([paths componentsJoinedByString:@"\n"].fileSystemRepresentation) : NULL;
+    }
+}
+
 // Explicit paste only. This function never registers clipboard observers,
 // changes pasteboard contents, reads file URLs, or activates any application.
 // malloc-owned outputs are released by claudex_notifications_free in Rust.

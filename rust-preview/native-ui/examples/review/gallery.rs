@@ -16,7 +16,7 @@ fn row(id: &str, title: &str, kind: &str, age: i32, state: &str) -> Session {
         kind: kind.into(),
         active: state == "active",
         pending: state == "pending",
-        unread: state == "unread",
+        unread: state.starts_with("unread"),
         since: if state == "active" {
             FIXTURE_NOW - age
         } else {
@@ -29,6 +29,7 @@ fn row(id: &str, title: &str, kind: &str, age: i32, state: &str) -> Session {
         }
         .into(),
         updated_epoch: FIXTURE_NOW - age,
+        behind: state.contains("behind"),
         ..Default::default()
     }
 }
@@ -89,8 +90,8 @@ fn session_rows() -> Vec<Session> {
         row("fixture-main", "Fish Sort", "Desktop", 9, "active"),
         row("p", "ABook Lead", "Desktop", 70, "pending"),
         row("o", "OrganiCat", "Desktop", 32, "active"),
-        row("u", "Main", "Claude", 1020, "unread"),
-        row("k", "Publisher", "Desktop", 3700, ""),
+        row("u", "Main", "Claude", 1020, "unread behind"),
+        row("k", "Publisher", "Desktop", 3700, "behind"),
         row(
             "l",
             "Đọc COMMON.md rồi kiểm tra README của cả nhóm",
@@ -814,6 +815,11 @@ fn lists(out: &Path, mobile: bool) {
     s.view("accounts");
     s.ui.global::<Fleet>().invoke_toggle("claude:b".into());
     s.shot("accounts-open");
+    let menu = s.ui.global::<crate::Menu>();
+    menu.set_right(360.);
+    menu.set_top(300.);
+    menu.invoke_open("accounts".into());
+    s.shot("accounts-menu");
     let s = shot();
     s.view("stats");
     s.shot("stats");
@@ -915,6 +921,10 @@ fn lists(out: &Path, mobile: bool) {
     s.ui.set_turn_active(false);
     s.ui.set_turn_menu(true);
     s.shot("chat-menu");
+    let s = shot();
+    s.ui.set_running_tasks(2);
+    s.ui.set_running_agents(1);
+    s.shot("running");
     let s = shot();
     s.ui.set_notifications_enabled(true);
     s.ui.set_notice_sources(3 + 16);

@@ -12,6 +12,8 @@ slint::include_modules!();
 #[allow(dead_code)]
 #[path = "../src/account_list.rs"]
 mod account_list;
+#[path = "../src/chips.rs"]
+mod chips;
 #[path = "review/gallery.rs"]
 mod gallery;
 #[path = "../src/menus.rs"]

@@ -6,11 +6,14 @@ mod addons;
 mod apk_client;
 #[path = "avatar.rs"]
 mod avatar;
+#[cfg(not(target_os = "android"))]
+mod behind;
 mod blur;
 mod cards;
 #[cfg(not(target_os = "android"))]
 mod chat_window;
 mod chats;
+mod chips;
 #[cfg(not(target_os = "android"))]
 mod claude_accounts;
 mod claude_host;
@@ -44,6 +47,8 @@ mod history_model;
 #[cfg(not(target_os = "android"))]
 mod homes;
 mod inspector;
+#[cfg(windows)]
+mod keys_windows;
 #[cfg(not(target_os = "android"))]
 mod legacy_pairing;
 #[cfg(not(target_os = "android"))]
@@ -337,6 +342,7 @@ fn fixture_sessions() -> Vec<Session> {
             compacting: false,
             failure: Default::default(),
             control: true,
+            behind: false,
             task: Default::default(),
             id: "abook-lead".into(),
             title: "ABook Lead".into(),
@@ -352,6 +358,7 @@ fn fixture_sessions() -> Vec<Session> {
             compacting: false,
             failure: Default::default(),
             control: true,
+            behind: false,
             task: Default::default(),
             id: "fish-sort".into(),
             title: "Fish Sort".into(),
@@ -367,6 +374,7 @@ fn fixture_sessions() -> Vec<Session> {
             compacting: false,
             failure: Default::default(),
             control: true,
+            behind: false,
             task: Default::default(),
             id: "model-research".into(),
             title: "Model Research".into(),
@@ -382,6 +390,7 @@ fn fixture_sessions() -> Vec<Session> {
             compacting: false,
             failure: Default::default(),
             control: true,
+            behind: false,
             task: Default::default(),
             id: "package-tools".into(),
             title: "Package tools".into(),
@@ -397,6 +406,7 @@ fn fixture_sessions() -> Vec<Session> {
             compacting: false,
             failure: Default::default(),
             control: true,
+            behind: false,
             task: Default::default(),
             id: "ui-review".into(),
             title: "UI review".into(),
@@ -424,6 +434,10 @@ fn wake_list() {
     *LIST_WAKE.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
     LIST_WAKE.1.notify_all();
 }
+#[cfg(not(target_os = "android"))]
+fn list_pulse() -> u64 {
+    data::claude::pulse() ^ behind::pulse()
+}
 /// Wait for the next periodic scan, or for a sign that a turn began or ended.
 #[cfg(not(target_os = "android"))]
 fn list_wait(limit: std::time::Duration, before: u64) {
@@ -437,7 +451,7 @@ fn list_wait(limit: std::time::Duration, before: u64) {
             .unwrap_or_else(|e| e.into_inner());
         let told = std::mem::take(&mut *woken);
         drop(woken);
-        if told || data::claude::pulse() != before {
+        if told || list_pulse() != before {
             // Let a scan that was under way at that moment go stale.
             thread::sleep(Duration::from_millis(250));
             return;
@@ -547,10 +561,12 @@ fn actual_sessions_uncached() -> Vec<Session> {
                     control,
                     failure: failure.into(),
                     updated_epoch: stamp as i32,
+                    behind: false,
                 }
             },
         )
         .collect();
+    behind::mark(&mut rows);
     read_state::flush();
     transport::reconcile(&mut rows);
     // Keep parity with the desktop list: active CLI/agent sessions precede
@@ -612,6 +628,7 @@ mod tests {
                 compacting: false,
                 failure: Default::default(),
                 control: true,
+                behind: false,
                 task: Default::default(),
                 id: "idle-old".into(),
                 title: "Old".into(),
@@ -627,6 +644,7 @@ mod tests {
                 compacting: false,
                 failure: Default::default(),
                 control: true,
+                behind: false,
                 task: Default::default(),
                 id: "active".into(),
                 title: "Agent".into(),
@@ -642,6 +660,7 @@ mod tests {
                 compacting: false,
                 failure: Default::default(),
                 control: true,
+                behind: false,
                 task: Default::default(),
                 id: "idle-new".into(),
                 title: "New".into(),
@@ -1010,7 +1029,7 @@ fn main() -> Result<(), slint::PlatformError> {
             transport::answer(body)
         })
     });
-    inspector::bind(&app, |body| Ok(data::inspector_host::page(body)));
+    inspector::bind(&app, |body| Ok(transport::inspect(body)));
     account_list::bind(&app, draft_root.join("account-view.json"));
     let _draft_writer = Rc::new(composer::bind(&app, draft_root.join("native-drafts")));
     let _outbox = Rc::new(transport::outbox::bind(
@@ -1049,6 +1068,8 @@ fn main() -> Result<(), slint::PlatformError> {
             .and_then(|_| std::fs::rename(&tmp, &sidebar_file));
         app.set_sidebar_save_failed(result.is_err());
     });
+    #[cfg(windows)]
+    keys_windows::install();
     let _clock = session_list::bind(&app);
     menus::bind(&app);
     let _read_clock = chat_window::reading(&app);
@@ -1250,7 +1271,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let inventory_ui = app.as_weak();
     thread::spawn(move || {
         loop {
-            let pulse = data::claude::pulse();
+            let pulse = list_pulse();
             // After a wake the last scan is out of date, however recent it is.
             let rows = sessions_within(std::time::Duration::from_millis(250));
             let active: Vec<_> = rows

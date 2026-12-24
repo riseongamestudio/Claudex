@@ -134,6 +134,99 @@ class InputHandle extends ImageView {
     }
 }
 
+/** Claudex: copies pasted content into the app's private files. */
+final class PastedFiles {
+    private static final long MOST = 2L * 1024L * 1024L * 1024L;
+
+    static java.util.List<android.net.Uri> of(Context context, ClipData clip) {
+        java.util.List<android.net.Uri> files = new java.util.ArrayList<>();
+        for (int at = 0; at < clip.getItemCount() && files.size() < 6; at++) {
+            android.net.Uri uri = clip.getItemAt(at).getUri();
+            if (uri != null && "content".equals(uri.getScheme())) {
+                files.add(uri);
+            }
+        }
+        return files;
+    }
+
+    static void take(Context context, java.util.List<android.net.Uri> files, Runnable after) {
+        android.content.ContentResolver resolver = context.getApplicationContext().getContentResolver();
+        java.io.File root = new java.io.File(context.getFilesDir(), "native-picker");
+        new Thread(() -> {
+            for (android.net.Uri uri : files) {
+                String path = "";
+                try {
+                    path = copy(resolver, uri, root);
+                } catch (Exception unread) {
+                    Log.w("slint", "Failed to read pasted content", unread);
+                }
+                SlintAndroidJavaHelper.pasted(path);
+            }
+            if (after != null) {
+                after.run();
+            }
+        }, "claudex-paste").start();
+    }
+
+    private static String copy(android.content.ContentResolver resolver, android.net.Uri uri, java.io.File root)
+            throws java.io.IOException {
+        java.io.File folder = new java.io.File(root, java.util.UUID.randomUUID().toString());
+        if (!folder.mkdirs()) {
+            throw new java.io.IOException("no private folder");
+        }
+        java.io.File file = new java.io.File(folder, name(resolver, uri));
+        boolean whole = false;
+        try (java.io.InputStream in = resolver.openInputStream(uri);
+                java.io.OutputStream out = new java.io.FileOutputStream(file)) {
+            if (in == null) {
+                throw new java.io.IOException("no content");
+            }
+            byte[] part = new byte[64 * 1024];
+            long total = 0;
+            for (int count; (count = in.read(part)) >= 0; total += count) {
+                if (total > MOST) {
+                    throw new java.io.IOException("too large");
+                }
+                out.write(part, 0, count);
+            }
+            whole = total > 0;
+            if (!whole) {
+                throw new java.io.IOException("empty");
+            }
+        } finally {
+            if (!whole) {
+                file.delete();
+                folder.delete();
+            }
+        }
+        return file.getAbsolutePath();
+    }
+
+    private static String name(android.content.ContentResolver resolver, android.net.Uri uri) {
+        String name = null;
+        try (android.database.Cursor row = resolver.query(uri,
+                new String[] { android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (row != null && row.moveToFirst()) {
+                name = row.getString(0);
+            }
+        } catch (RuntimeException unnamed) {
+            // Some providers know no names.
+        }
+        name = name == null ? "" : name.replaceAll("[\\p{Cntrl}/\\\\]", "").trim();
+        if (name.isEmpty() || name.startsWith(".")) {
+            name = "pasted";
+        }
+        if (name.length() > 100) {
+            name = name.substring(name.length() - 100);
+        }
+        // The ending is what tells a picture from a film.
+        String type = resolver.getType(uri);
+        String ending = type == null ? null
+                : android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type);
+        return name.indexOf('.') < 0 && ending != null ? name + "." + ending : name;
+    }
+}
+
 class SlintInputView extends View {
     private String mText = "";
     private int mCursorPosition = 0;
@@ -228,10 +321,30 @@ class SlintInputView extends View {
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI;
         outAttrs.initialSelStart = mCursorPosition;
         outAttrs.initialSelEnd = mAnchorPosition;
+        // Claudex: a keyboard offers the pictures copied last only to a field that takes them.
+        if ((mInputType & EditorInfo.TYPE_MASK_VARIATION) != EditorInfo.TYPE_TEXT_VARIATION_PASSWORD) {
+            outAttrs.contentMimeTypes = new String[] { "image/*", "video/*" };
+        }
         return new BaseInputConnection(this, true) {
             @Override
             public Editable getEditable() {
                 return mEditable;
+            }
+
+            // Claudex: content from the keyboard.
+            @Override
+            public boolean commitContent(android.view.inputmethod.InputContentInfo content, int flags,
+                    android.os.Bundle options) {
+                try {
+                    if ((flags & InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) {
+                        content.requestPermission();
+                    }
+                } catch (RuntimeException refused) {
+                    return false;
+                }
+                PastedFiles.take(getContext(), java.util.Collections.singletonList(content.getContentUri()),
+                        content::releasePermission);
+                return true;
             }
 
             @Override
@@ -618,6 +731,9 @@ public class SlintAndroidJavaHelper {
 
     public static native void popupMenuAction(int id);
 
+    // Claudex: a file that was pasted, copied into the app; an empty path when it could not be read.
+    public static native void pasted(String path);
+
     public static native void setInsets(int windowTop, int windowLeft, int windowBottom, int windowRight,
             int safeAreaTop, int safeAreaLeft, int safeAreaBottom, int safeAreaRight,
             int keyboardTop, int keyboardLeft, int keyboardBottom, int keyboardRight);
@@ -739,6 +855,12 @@ public class SlintAndroidJavaHelper {
         FutureTask<String> future = new FutureTask<>(() -> {
             ClipData clip = mActivity.getSystemService(ClipboardManager.class).getPrimaryClip();
             if (clip == null || clip.getItemCount() == 0) {
+                return null;
+            }
+            // Claudex: files are pasted as files, not as the address of one.
+            java.util.List<android.net.Uri> files = PastedFiles.of(mActivity, clip);
+            if (!files.isEmpty()) {
+                PastedFiles.take(mActivity, files, null);
                 return null;
             }
             CharSequence text = clip.getItemAt(0).coerceToText(mActivity);

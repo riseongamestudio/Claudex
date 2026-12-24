@@ -28,6 +28,27 @@ pub(super) fn page(row: &claude::Listed, args: &Args<'_>) -> Res<Value> {
     }
 }
 
+/// Whether a session that has a process has agents or commands at work.
+pub(super) fn at_work(id: &str) -> bool {
+    let Some(path) = claude::source(id).filter(|path| path.is_file()) else {
+        return false;
+    };
+    let lately = |entry: &std::fs::DirEntry| {
+        let at = entry.metadata().ok()?.modified().ok()?;
+        Some(at.elapsed().map_or(0, |ago| ago.as_millis()) < SILENT as u128)
+    };
+    let agents = std::fs::read_dir(path.with_extension("").join("subagents"));
+    let mut agents = agents.into_iter().flatten().flatten().filter(|entry| {
+        entry.path().extension().is_some_and(|kind| kind == "jsonl") && lately(entry) == Some(true)
+    });
+    agents.any(|entry| {
+        std::fs::read(entry.path().with_extension("meta.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .is_some_and(|meta| meta["finished"] != true)
+    }) || super::claude_tasks::any(&path, claude::began(id))
+}
+
 fn workers(path: &Path, live: bool, now: i64, args: &Args<'_>) -> Value {
     let mut found = std::fs::read_dir(path.with_extension("").join("subagents"))
         .into_iter()

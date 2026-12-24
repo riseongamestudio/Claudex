@@ -27,10 +27,11 @@ public final class NativeBubbleBridge {
             android.graphics.Path clip = new android.graphics.Path();
             clip.addCircle(edge*.5f,edge*.5f,edge*.5f,android.graphics.Path.Direction.CW);
             canvas.save();canvas.clipPath(clip);
-            // As Monogram in controls.slint draws it: lit from above.
-            int top=android.graphics.Color.parseColor(color);
-            int low=android.graphics.Color.rgb((int)(android.graphics.Color.red(top)/2.1f),(int)(android.graphics.Color.green(top)/2.1f),(int)(android.graphics.Color.blue(top)/2.1f));
-            paint.setShader(new android.graphics.LinearGradient(0,0,0,edge,top,low,android.graphics.Shader.TileMode.CLAMP));
+            // As Monogram in controls.slint draws it: lit from above as a ball is.
+            int tint=android.graphics.Color.parseColor(color),r=android.graphics.Color.red(tint),g=android.graphics.Color.green(tint),b=android.graphics.Color.blue(tint);
+            int top=android.graphics.Color.rgb(Math.min(255,(int)(r*1.28f)),Math.min(255,(int)(g*1.28f)),Math.min(255,(int)(b*1.28f)));
+            int low=android.graphics.Color.rgb((int)(r/2.4f),(int)(g/2.4f),(int)(b/2.4f));
+            paint.setShader(new android.graphics.RadialGradient(edge*.5f,edge*.26f,edge*.78f,top,low,android.graphics.Shader.TileMode.CLAMP));
             canvas.drawRect(0,0,edge,edge,paint);paint.setShader(null);
             paint.setColor(0x1cffffff);paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(.04f*edge);
             boolean flip=spec.optBoolean("flip");float x=(flip?.08f:.92f)*edge,y=(flip?.92f:.08f)*edge;
