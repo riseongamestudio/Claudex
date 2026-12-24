@@ -235,12 +235,14 @@ async function settingsUpdates(){
  for(const android of [false,true]){
   const {dom,w}=setup(false,'http://127.0.0.1:8765/',android?'Android CodexCockpitAndroid/0.1.0':'Windows');
   try{
-   const calls=[];let payload={current:'0.1.0',latest:'0.2.0',available:true,checking:false,windows_url:'https://github.com/riseongamestudio/Cockdex/releases/download/v0.2.0/windows.zip',android_url:'https://github.com/riseongamestudio/Cockdex/releases/download/v0.2.0/android.apk'};
+   const calls=[];let watchdogCalls=0;w.monitorControl.watchdogSettings=async()=>{watchdogCalls++;return{enabled:true}};let payload={current:'0.1.0',latest:'0.2.0',available:true,checking:false,windows_url:'https://github.com/riseongamestudio/Cockdex/releases/download/v0.2.0/windows.zip',android_url:'https://github.com/riseongamestudio/Cockdex/releases/download/v0.2.0/android.apk'};
    w.fetch=async url=>{calls.push(url);return{ok:true,json:async()=>payload};};
    const button=w.document.getElementById('shell-settings');button.focus();button.click();
    await new Promise(resolve=>setTimeout(resolve,0));
    const modal=w.document.getElementById('shell-settings-dialog'),download=modal.querySelector('a');
    assert(modal.open);assert(button.classList.contains('has-update'));assert.equal(download.hidden,false);
+   assert.equal(modal.querySelector('#settings-watchdog').closest('.settings-pet').hidden,android,'Desktop recovery setting is hidden on Android');
+   assert.equal(watchdogCalls,android?0:1,'Android settings do not query the Desktop-only watchdog');
    assert.equal(download.getAttribute('rel'),'noopener noreferrer');assert(download.href.endsWith(android?'android.apk':'windows.zip'));
    assert(modal.querySelector('.settings-version').textContent.includes('0.1.0'));
    modal.querySelector('.settings-check').click();await new Promise(resolve=>setTimeout(resolve,0));assert(calls.some(url=>url.endsWith('/updates?force=1')));

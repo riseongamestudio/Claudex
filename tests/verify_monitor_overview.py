@@ -213,6 +213,12 @@ with tempfile.TemporaryDirectory() as temp:
                 (side_id, 'Side chat', 'First prompt', 0, 'user', main_id),
             ])
             catalog.commit()
+        created_id = str(uuid.uuid4())
+        with closing(sqlite3.connect(m.SESSION_ROOT.parent / 'state_5.sqlite')) as db:
+            db.execute('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?)',
+                       (created_id, 'Research', '', 0, 'agent_created_thread', None))
+            db.commit()
+        assert m.desktop_catalog(m.SESSION_ROOT.parent, (created_id,), 0)[created_id]['main']
         for identifier in (main_id, archived_id, side_id):
             tracked = restored.snapshot()
             tracked.id, tracked.source, tracked.parent_id = identifier, 'vscode', ''
@@ -245,7 +251,7 @@ with tempfile.TemporaryDirectory() as temp:
             rollout.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
             indexed_path = '\\\\?\\' + str(rollout) if sys.platform == 'win32' else str(rollout)
             catalog.execute('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-                            (identifier, 'Old chat', 'First prompt', archived, 'user', parent,
+                            (identifier, 'Old chat', 'First prompt', archived, 'agent_created_thread', parent,
                              'Codex Desktop', int(now), indexed_path))
         catalog.commit()
     rollover = m.Monitor()

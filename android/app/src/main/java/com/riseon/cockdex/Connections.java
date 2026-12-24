@@ -62,7 +62,11 @@ final class Connections {
             if (!foreground) return;
             String cookie = authCookie(current);
             if (!cookie.equals(observedCookie)
-                    || System.nanoTime()-lastHealthCheck >= TimeUnit.SECONDS.toNanos(15)) refresh();
+                    // A desktop restart does not emit an Android network
+                    // callback.  Probe often enough to notice that the saved
+                    // paired server came back, without waiting for a manual
+                    // navigation or a second pairing step.
+                    || System.nanoTime()-lastHealthCheck >= TimeUnit.SECONDS.toNanos(3)) refresh();
             main.postDelayed(this, 1500);
         }
     };
@@ -247,7 +251,14 @@ final class Connections {
                 currentReachable=info!=null && remember(address, info, permitNew);
                 operationFinished();
                 if (currentReachable) listener.paired();
-                else if (!permitNew) { listener.discover(); if(!busy) recover(false); }
+                else if (!permitNew) {
+                    // A desktop restart may not emit an Android network callback.
+                    // Recover saved aliases after the failed probe. The previous
+                    // busy guard ran before operationFinished() cleared busy, so
+                    // recovery was silently skipped.
+                    listener.discover();
+                    recover(false);
+                }
             });
         });
     }

@@ -1,0 +1,109 @@
+import { Palette } from "std-widgets.slint";
+
+// Semantic tokens shared by native Windows, macOS and Android surfaces.
+export global Theme {
+    // Follows the system. Stats floats on dark glass and sets this to false.
+    in-out property <bool> light: Palette.color-scheme == ColorScheme.light;
+    out property <image> mark: light ? @image-url("../../assets/claudex-mark-light.png") : @image-url("../../assets/claudex-mark-dark.png");
+    // Behind dialogs, and behind the picture or video being looked at.
+    out property <color> scrim: light ? #2a262259 : #00000088;
+    out property <color> viewer: light ? #fbfaf9f5 : #1a1a19f2;
+    out property <color> canvas: light ? #fbfaf9 : #181716;
+    out property <color> panel-light: #f3f1ef;
+    out property <color> panel-dark: #1f1e1d;
+    out property <color> panel: light ? panel-light : panel-dark;
+    out property <color> elevated: light ? #ffffff : #272524;
+    out property <color> input: light ? #f0edeb : #2b2928;
+    out property <color> border: light ? #dbd6d2 : #3c3937;
+    out property <color> hover: light ? #e9e5e2 : #312f2d;
+    out property <color> selected: light ? #e2ddd9 : #383533;
+    out property <color> pressed: light ? #d7d1cc : #44403e;
+    out property <color> hover-overlay: light ? #0000000d : #ffffff12;
+    out property <color> text: light ? #211f1d : #eeecea;
+    out property <color> text-secondary: light ? #5c5752 : #b1adaa;
+    out property <color> text-muted: light ? #75706a : #928e8a;
+    out property <color> accent: light ? #b4531a : #ee8f56;
+    out property <color> success: light ? #1a7a4a : #4cc38a;
+    out property <color> danger: light ? #b3362a : #f2958a;
+    out property <color> accent-fill: light ? #e2ddd9 : #383533;
+    out property <color> accent-hover: light ? #d7d1cc : #44403e;
+    out property <color> accent-pressed: light ? #ccc5bf : #4f4b48;
+    out property <color> accent-border: light ? #cbc4be : #4c4845;
+    out property <color> raised: light ? #cdc6c0 : #4d4946;
+    // Behind selected text, on any surface above.
+    out property <color> selection: light ? #c4bab1 : #67605b;
+    out property <color> accent-bright: light ? #c9631f : #ffa775;
+    // Ink on top of a solid accent button.
+    out property <color> accent-ink: light ? #ffffff : #1d120b;
+    out property <color> success-fill: light ? #dcefe2 : #21342b;
+    out property <color> danger-fill: light ? #f8dfdb : #3d2624;
+
+    out property <length> space-xs: 4px;
+    out property <length> space-sm: 8px;
+    out property <length> space-md: 12px;
+    out property <length> space-lg: 16px;
+    out property <length> space-xl: 24px;
+    out property <length> radius-control: 10px;
+    out property <length> radius-card: 12px;
+    out property <length> radius-dialog: 16px;
+    out property <length> icon-button: 34px;
+    out property <length> control-height: 44px;
+    out property <length> sidebar-width: 316px;
+    out property <length> sidebar-rail: 58px;
+    out property <length> header-height: 62px;
+    out property <duration> motion-hover: 120ms;
+    out property <duration> motion-layout: 240ms;
+    out property <duration> motion-screen: 200ms;
+    // One curve everywhere: moves at once, then settles.
+    out property <easing> ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+// Rows added while a chat is open. Rust sets it right after appending, and the
+// app clears it one frame later, so loaded history never plays the entrance.
+export global Motion {
+    in-out property <int> appending: 0;
+    /// Actions the reader has unfolded. Older rows never merge into these.
+    in-out property <string> unfolded;
+    /// Set on phones, where every animation step repaints the whole screen.
+    in-out property <bool> calm: false;
+    // Breathing of the activity dots, stepped by one timer per window. Binding
+    // to animation-tick() would redraw the window on every frame, all day long.
+    in-out property <int> beat: 0;
+    // Steps left before the timer rests. Dots on screen keep renewing it.
+    in-out property <int> breathing: 0;
+    out property <float> breath: 0.18 + 0.14 * sin(beat * 14.4deg);
+}
+
+export component Spinner inherits Rectangle {
+    in property <bool> indeterminate: true;
+    in property <color> ink: Theme.text-secondary;
+    width: 18px;
+    height: 18px;
+    private property <angle> turn: mod(animation-tick() / 1ms, 900) * 0.4deg;
+    // Path needs its extremes fixed, or the arc rescales while it turns.
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        stroke: root.ink.transparentize(0.78);
+        stroke-width: 2px;
+        commands: "M10 1 A9 9 0 1 1 10 19 A9 9 0 1 1 10 1";
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 20;
+        viewbox-height: 20;
+        stroke: root.ink;
+        stroke-width: 2px;
+        MoveTo { x: 10 + 9 * sin(root.turn); y: 10 - 9 * cos(root.turn); }
+        ArcTo {
+            x: 10 + 9 * sin(root.turn + 100deg);
+            y: 10 - 9 * cos(root.turn + 100deg);
+            radius-x: 9;
+            radius-y: 9;
+            sweep: true;
+        }
+    }
+}

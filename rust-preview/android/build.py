@@ -57,8 +57,8 @@ def parse_args(argv=None):
             parser.error('release keystore does not exist')
         if args.keystore.resolve() == (Path.home() / '.android/debug.keystore').resolve() or args.key_alias.lower() == 'androiddebugkey':
             parser.error('release mode refuses the default Android debug key')
-        if not os.environ.get('COCKDEX_ANDROID_KS_PASS') or not os.environ.get('COCKDEX_ANDROID_KEY_PASS'):
-            parser.error('release mode requires COCKDEX_ANDROID_KS_PASS and COCKDEX_ANDROID_KEY_PASS in the environment')
+        if not os.environ.get('CLAUDEX_ANDROID_KS_PASS') or not os.environ.get('CLAUDEX_ANDROID_KEY_PASS'):
+            parser.error('release mode requires CLAUDEX_ANDROID_KS_PASS and CLAUDEX_ANDROID_KEY_PASS in the environment')
     elif args.keystore is not None or args.key_alias is not None:
         parser.error('custom signing requires --release')
     return args
@@ -98,7 +98,7 @@ def main(argv=None):
     args = parse_args(argv)
     version = tomllib.loads((ROOT.parent / 'Cargo.toml').read_text('utf-8'))['package']['version']
     if args.release and args.version_name != version:
-        raise ValueError('Android release version must match Cockdex desktop')
+        raise ValueError('Android release version must match Claudex desktop')
     out = ROOT / 'out'
     sdk = Path(os.environ.get('ANDROID_HOME') or Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk')
     jdk = Path(os.environ.get('JAVA_HOME') or Path(os.environ['ProgramFiles']) / 'Android/Android Studio/jbr') / 'bin'
@@ -109,27 +109,39 @@ def main(argv=None):
     out.mkdir(exist_ok=True)
     classes = out / 'classes'
     classes.mkdir(exist_ok=True)
+    # Generate the resource R.java symbols before compiling Java sources.  The
+    # Android stats widget is a real app-widget and therefore references its
+    # layout and ids from Java.  The old build order only linked resources
+    # after javac, which made any new resource-backed component uncompilable.
+    generated = out / 'generated'
+    if generated.exists():
+        for previous in generated.rglob('*.java'):
+            previous.unlink()
+    generated.mkdir(exist_ok=True)
+    compiled_resources = out / 'compiled-res.zip'
+    run(bt / 'aapt2.exe', 'compile', '--dir', src / 'res', '-o', compiled_resources)
+    resource_manifest = package_manifest(src / 'AndroidManifest.xml', out, args.release)
+    run(bt / 'aapt2.exe', 'link', '-I', api, '--manifest', resource_manifest, '--java', generated, '--custom-package', 'com.riseon.cockdex.rust', '-A', src / 'assets',
+        '--version-code', str(args.version_code or 1), '--version-name', args.version_name or version+'-preview',
+        compiled_resources, '-o', out / 'unsigned.apk')
     # Do not package stale class files from removed/renamed Java source files.
     for previous in classes.rglob('*.class'):
         previous.unlink()
     run(jdk / 'javac.exe', '-encoding', 'UTF-8', '-source', '8', '-target', '8', '-classpath',
-        os.pathsep.join(map(str, [api, zxing])), '-d', classes, *list((src / 'java').rglob('*.java')))
+        os.pathsep.join(map(str, [api, zxing])), '-d', classes,
+        *list((src / 'java').rglob('*.java')), *list(generated.rglob('*.java')))
     run(jdk / 'java.exe', '-Xmx512m', '-cp', bt / 'lib/d8.jar', 'com.android.tools.r8.D8',
         '--lib', api, '--min-api', '26', '--output', out, zxing, *classes.rglob('*.class'))
-    run(bt / 'aapt2.exe', 'compile', '--dir', src / 'res', '-o', out / 'compiled-res.zip')
-    run(bt / 'aapt2.exe', 'link', '-I', api, '--manifest', package_manifest(src / 'AndroidManifest.xml', out, args.release), '-A', src / 'assets',
-        '--version-code', str(args.version_code or 1), '--version-name', args.version_name or version+'-preview', out / 'compiled-res.zip',
-        '-o', out / 'unsigned.apk')
     with zipfile.ZipFile(out / 'unsigned.apk', 'a', compression=zipfile.ZIP_DEFLATED) as archive:
         archive.write(out / 'classes.dex', 'classes.dex')
         for abi in ['arm64-v8a', 'x86_64']:
-            rel = abi + '/libcockdex_phone.so'
+            rel = abi + '/libclaudex_phone.so'
             archive.write(ROOT / 'libs' / rel, 'lib/' + rel)
     run(bt / 'zipalign.exe', '-f', '-P', '16', '4', out / 'unsigned.apk', out / 'aligned.apk')
-    apk = out / ('Cockdex-android.apk' if args.release else 'Cockdex-Rust-debug.apk')
+    apk = out / ('Claudex-android.apk' if args.release else 'Claudex-Rust-debug.apk')
     sign = [jdk / 'java.exe', '-jar', bt / 'lib/apksigner.jar']
     signing = ['--ks', args.keystore, '--ks-key-alias', args.key_alias,
-               '--ks-pass', 'env:COCKDEX_ANDROID_KS_PASS', '--key-pass', 'env:COCKDEX_ANDROID_KEY_PASS'] if args.release else [
+               '--ks-pass', 'env:CLAUDEX_ANDROID_KS_PASS', '--key-pass', 'env:CLAUDEX_ANDROID_KEY_PASS'] if args.release else [
                    '--ks', Path.home() / '.android/debug.keystore', '--ks-key-alias', 'androiddebugkey', '--ks-pass', 'pass:android']
     run(*sign, 'sign', *signing, '--out', apk, out / 'aligned.apk')
     run(*sign, 'verify', '--verbose', apk)

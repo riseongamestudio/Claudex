@@ -1,0 +1,110 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.riseon.cockdex">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Recent photos and videos in the composer media panel. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <application
+        android:name="com.riseon.cockdex.ClaudexApplication"
+        android:allowBackup="false"
+        android:label="Claudex"
+        android:icon="@mipmap/ic_claudex"
+        android:roundIcon="@mipmap/ic_claudex"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        android:usesCleartextTraffic="false"
+        android:extractNativeLibs="true">
+        <service android:name=".NoticeService" android:exported="false" android:foregroundServiceType="remoteMessaging" />
+        <receiver android:name=".NoticeService$Restore" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <activity
+            android:name="android.app.NativeActivity"
+            android:theme="@style/ClaudexNative"
+            android:exported="true"
+            android:label="Claudex"
+            android:icon="@mipmap/ic_claudex"
+            android:resizeableActivity="true"
+            android:screenOrientation="unspecified"
+            android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="claudex_native_ui" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="com.riseon.cockdex.NativeMediaActivity"
+            android:exported="false"
+            android:label="Video Claudex"
+            android:screenOrientation="unspecified"
+            android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
+            android:name="com.riseon.cockdex.rust.NativeDocumentPickerActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:label="Claudex document picker" />
+        <activity
+            android:name="com.riseon.cockdex.rust.NativeCameraActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:label="Claudex camera" />
+        <provider
+            android:name="com.riseon.cockdex.rust.NativeGallery$Captures"
+            android:authorities="com.riseon.cockdex.capture"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <activity
+            android:name="com.riseon.cockdex.rust.NativeNotificationClickActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:label="Claudex notification" />
+        <activity
+            android:name="com.riseon.cockdex.rust.QrScannerActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:label="Quét mã ghép nối" />
+        <provider
+            android:name="com.riseon.cockdex.rust.NoticeSounds"
+            android:authorities="com.riseon.cockdex.sounds"
+            android:exported="true"
+            android:grantUriPermissions="true" />
+        <service android:name=".rust.NativeStatsWidgetV2$SessionsService"
+            android:exported="false" android:permission="android.permission.BIND_REMOTEVIEWS" />
+        <service android:name=".rust.NativeStatsWidgetV2$Maintenance"
+            android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <activity android:name=".ClaudexApplication$NativeBubbleActivity"
+            android:taskAffinity="com.riseon.cockdex.bubbles" android:exported="false" android:allowEmbedded="true" android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize"
+            android:screenOrientation="unspecified" android:documentLaunchMode="always"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <receiver
+            android:name="com.riseon.cockdex.rust.NativeStatsWidgetV2"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.riseon.cockdex.UPDATE_STATS" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_monitor_info" />
+        </receiver>
+    </application>
+</manifest>

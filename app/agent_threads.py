@@ -146,6 +146,28 @@ class AgentThreads:
             self._refresh()
             return self._metadata(thread_id)
 
+    def metadata_many(self, thread_ids):
+        """One bounded lookup for request-history names, including ordinary chats."""
+        identifiers = sorted({value for value in thread_ids if _identifier(value)})
+        with self.lock:
+            self._refresh()
+            missing = [value for value in identifiers if value not in self.rows and value not in self.direct]
+            if missing and self.database:
+                try:
+                    with closing(sqlite3.connect(self.database.as_uri() + '?mode=ro', uri=True, timeout=.15)) as connection:
+                        connection.row_factory = sqlite3.Row
+                        fields = self._select(self._columns(connection))
+                        for start in range(0, len(missing), 250):
+                            batch = missing[start:start+250]
+                            records = connection.execute('SELECT ' + fields + ' FROM threads WHERE id IN (' +
+                                                         ','.join('?' for _ in batch) + ')', batch).fetchall()
+                            found = {value['id']: value for row in records if (value := _normalize(dict(row)))}
+                            self.direct.update({identifier: found.get(identifier) for identifier in batch})
+                except (OSError, ValueError, sqlite3.Error):
+                    pass
+            return {identifier: dict(value) for identifier in identifiers
+                    if (value := self.rows.get(identifier) or self.direct.get(identifier))}
+
     def snapshot(self, thread_id, monitor_rows=()):
         if not _identifier(thread_id):
             return None

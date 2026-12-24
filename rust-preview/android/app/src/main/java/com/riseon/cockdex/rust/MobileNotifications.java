@@ -27,7 +27,7 @@ final class MobileNotifications {
  private String cursor="";
  private volatile boolean visible,background;
  private final java.util.Set<Object> foregroundOwners=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Object,Boolean>());
- private static final String QUESTIONS="cockdex_questions_v1",COMPLETED="cockdex_completed_v1",SILENT="cockdex_silent_v1";
+ private static final String QUESTIONS="claudex_questions_v1",COMPLETED="claudex_completed_v1",SILENT="claudex_silent_v1";
  MobileNotifications(Context context,Transport transport){
   this.context=context.getApplicationContext();this.transport=transport;prefs=context.getSharedPreferences("native-notifications-v1",0);
   cursor=prefs.getString("cursor","");
@@ -40,14 +40,14 @@ final class MobileNotifications {
  synchronized void connectionChanged(){generation.incrementAndGet();cursor="";prefs.edit().remove("cursor").commit();}
  // The singleton survives Activity recreation while the service owns the reader.
  void close(Object owner){stop(owner);}
- String settings(){try{return new JSONObject().put("enabled",prefs.getBoolean("enabled",false)).put("questions",prefs.getBoolean("questions",true)).put("completions",prefs.getBoolean("completions",true)).put("muted",prefs.getBoolean("muted",false)).put("background",prefs.getBoolean("background",false)).put("backgroundRunning",BackgroundNotifications.isRunning()).put("backgroundError",BackgroundNotifications.lastError()).put("permission",allowed()).put("foregroundOnly",!prefs.getBoolean("background",false)).toString();}catch(Exception e){return "{}";}}
+String settings(){try{return new JSONObject().put("enabled",prefs.getBoolean("enabled",true)).put("questions",prefs.getBoolean("questions",true)).put("completions",prefs.getBoolean("completions",true)).put("muted",prefs.getBoolean("muted",false)).put("background",prefs.getBoolean("background",false)).put("backgroundRunning",BackgroundNotifications.isRunning()).put("backgroundError",BackgroundNotifications.lastError()).put("permission",allowed()).put("foregroundOnly",!prefs.getBoolean("background",false)).toString();}catch(Exception e){return "{}";}}
  String configure(String raw){try{JSONObject patch=new JSONObject(raw);SharedPreferences.Editor edit=prefs.edit();java.util.Iterator<String> keys=patch.keys();while(keys.hasNext()){String key=keys.next();if(!java.util.Arrays.asList("enabled","questions","completions","muted","background").contains(key)||!(patch.get(key) instanceof Boolean))throw new Exception();edit.putBoolean(key,patch.getBoolean(key));}if(!edit.commit())throw new Exception();return settings();}catch(Exception e){return "{\"error\":\"Không lưu được cài đặt thông báo.\"}";}}
- boolean backgroundRequested(){return prefs.getBoolean("enabled",false)&&prefs.getBoolean("background",false)&&allowed()&&MainActivity.hasSavedConnection(context);}
+boolean backgroundRequested(){return prefs.getBoolean("enabled",true)&&prefs.getBoolean("background",false)&&allowed()&&MainActivity.hasSavedConnection(context);}
  boolean allowed(){return (Build.VERSION.SDK_INT<33||context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)&&((NotificationManager)context.getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled();}
  private boolean active(){return visible||background;}
  private void poll(){
   if(background&&!backgroundRequested())BackgroundNotifications.stop(context);
-  if(!active()||!prefs.getBoolean("enabled",false)||!allowed())return;long gen=generation.get();String before; synchronized(this){before=cursor;}
+   if(!active()||!prefs.getBoolean("enabled",true)||!allowed())return;long gen=generation.get();String before; synchronized(this){before=cursor;}
   try{JSONObject response=new JSONObject(transport.call(new JSONObject().put("action","notices").put("cursor",before).toString()));if(response.has("error")||!response.has("cursor")||gen!=generation.get()||!active())return;
    JSONArray events=response.optJSONArray("events");if(events!=null)for(int i=0;i<Math.min(events.length(),64);i++){if(gen!=generation.get()||!active())return;notifyEvent(events.getJSONObject(i));}
    synchronized(this){if(gen==generation.get()){cursor=response.getString("cursor");prefs.edit().putString("cursor",cursor).commit();}}
@@ -60,14 +60,14 @@ final class MobileNotifications {
  private void notifyEvent(JSONObject event)throws Exception{
   String kind=event.getString("kind"),id=event.getString("id"),thread=event.getString("thread");if(!java.util.Arrays.asList("question","completed").contains(kind)||id.isEmpty()||id.length()>512||thread.length()>512)return;
   String key=thread+"\n"+kind+"\n"+id;SQLiteDatabase db=ledger.getWritableDatabase();ContentValues row=new ContentValues();row.put("id",key);row.put("state","reserved");if(db.insertWithOnConflict("seen",null,row,SQLiteDatabase.CONFLICT_IGNORE)==-1)return;
-  boolean enabled=prefs.getBoolean("enabled",false)&&prefs.getBoolean(kind.equals("question")?"questions":"completions",true);
+   boolean enabled=prefs.getBoolean("enabled",true)&&prefs.getBoolean(kind.equals("question")?"questions":"completions",true);
   String status="suppressed";
   if(enabled&&allowed())try{NotificationManager manager=(NotificationManager)context.getSystemService(Context.NOTIFICATION_SERVICE);channels(manager);boolean muted=prefs.getBoolean("muted",false);
    Intent target=new Intent(context,MainActivity.class).setData(Uri.parse("cockdex://notice/"+Uri.encode(thread))).putExtra("noticeThread",thread).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
    PendingIntent tap=PendingIntent.getActivity(context,0,target,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-   String title=event.optString("title","Cockdex");if(title.length()>180)title=title.substring(0,180);
-   Notification.Builder builder=new Notification.Builder(context,muted?SILENT:kind.equals("question")?QUESTIONS:COMPLETED).setSmallIcon(kind.equals("question")?android.R.drawable.stat_notify_chat:android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(kind.equals("question")?"Mở hội thoại để trả lời câu hỏi đang chờ.":"Phiên đã hoàn tất lượt xử lý.").setContentIntent(tap).setAutoCancel(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE);
-   if(muted)builder.setGroup("cockdex_muted").setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);
+   String title=event.optString("title","Claudex");if(title.length()>180)title=title.substring(0,180);
+   Notification.Builder builder=new Notification.Builder(context,muted?SILENT:kind.equals("question")?QUESTIONS:COMPLETED).setSmallIcon(kind.equals("question")?R.drawable.ic_claudex_notice:android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(kind.equals("question")?"Mở hội thoại để trả lời câu hỏi đang chờ.":"Phiên đã hoàn tất lượt xử lý.").setContentIntent(tap).setAutoCancel(true).setOnlyAlertOnce(true).setVisibility(Notification.VISIBILITY_PRIVATE);
+   if(muted)builder.setGroup("claudex_muted").setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY);
    manager.notify(key,1,builder.build());status="submitted";
   }catch(Exception e){status="uncertain";}
   ContentValues done=new ContentValues();done.put("state",status);db.update("seen",done,"id=?",new String[]{key});

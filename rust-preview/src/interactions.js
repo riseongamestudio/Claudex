@@ -131,23 +131,182 @@ window.cockdexImageViewer = function(v) {
   onRoute();
   // A compacted page can have no scroll range at all. Measure the rendered group heights.
   const panes='.stream,.agentStream';
+  // Prepending history adjusts scrollTop to preserve the anchored message.
+  // WebKit emits an untrusted scroll event for that adjustment. Do not feed
+  // that synthetic event back into the Rust pagination handler, otherwise a
+  // single upward drag can recursively request every older page.
+  const programmaticScroll=(p,value)=>{
+   if(!p?.matches?.(panes))return;
+   p.dataset.programmaticScroll='true';
+   p.scrollTop=value;
+   requestAnimationFrame(()=>p.removeAttribute('data-programmatic-scroll'));
+  };
+  document.addEventListener('scroll',e=>{
+   if(e.target?.matches?.(panes)&&e.target.hasAttribute('data-programmatic-scroll')) e.stopPropagation();
+  },true);
+  // A chat switch replaces the stream node asynchronously.  With the
+  // reverse column layout, the end of the conversation is scrollTop=0, but
+  // assigning that value before the replacement has its final layout can be
+  // interpreted by the browser as the top of the old (normal-flow) node.
+  // Arm the end position by chat id and apply it only after the new node has
+  // committed and its first layout exists.  This is deliberately separate
+  // from the older-page anchor below so loading history never jumps the user.
+  let pendingChatEnd=null;
+  let lastChatId=null;
+  const settleChatEnd=p=>{
+   if(!p?.isConnected||!p.dataset.chatId||p.dataset.chatId!==pendingChatEnd)return;
+   if(p.getAttribute('aria-busy')==='true')return;
+   const id=p.dataset.chatId;
+   requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    if(!p.isConnected||p.dataset.chatId!==id||p.getAttribute('aria-busy')==='true')return;
+    programmaticScroll(p,0);
+    pendingChatEnd=null;
+   }));
+  };
   const fill=p=>{
-   if(p?.isConnected && p.clientHeight && p.scrollHeight<=p.clientHeight+1 &&
-      p.querySelector(':scope > .olderEdge[data-page]') && !p.querySelector(':scope > .newerEdge'))
+   if(!p?.isConnected||!p.clientHeight||
+      !p.querySelector(':scope > .olderEdge[data-page]')||
+      p.querySelector(':scope > .newerEdge'))return;
+   // History is column-reversed.  A user can stop just before the visual
+   // edge without producing another native scroll event, especially after a
+   // layout commit.  Probe the same near-edge condition here so the Rust
+   // paginator requests the next page before the loaded boundary is exposed.
+   const distance=(p.scrollHeight-p.clientHeight)-Math.abs(p.scrollTop);
+   if(distance<=480){
+    if(p.dataset.edgeProbe==='1')return;
+    p.dataset.edgeProbe='1';
     p.dispatchEvent(new Event('scroll'));
+    requestAnimationFrame(()=>p.isConnected&&p.removeAttribute('data-edge-probe'));
+   }
   };
   const sizes=new ResizeObserver(entries=>entries.forEach(e=>fill(e.target)));
-  const track=p=>{if(p.matches?.(panes))sizes.observe(p);p.querySelectorAll?.(panes).forEach(t=>sizes.observe(t))};
+  const prepend=new WeakMap();
+  let detachedPrepend=null;
+  // The conversation rail is rebuilt when selecting a chat (the current
+  // button and status metadata change).  Keep its viewport anchored too.
+  // Without this, a rerender can recreate the list at scrollTop=0 and the
+  // user is thrown back to the first conversation after every click.
+  const railScroll=new WeakMap();
+  const rails=new Set();
+  let preservedRailTop=null;
+  const railObserved=new WeakSet();
+  const restoreRail=n=>{
+   if(!n?.isConnected)return;
+   const top=railScroll.get(n);
+   if(top==null)return;
+   requestAnimationFrame(()=>{
+    if(n.isConnected)n.scrollTop=Math.min(top,Math.max(0,n.scrollHeight-n.clientHeight));
+   });
+  };
+  const rememberRail=n=>{
+   if(!n?.matches?.('nav'))return;
+   rails.add(n);
+   if(railObserved.has(n))return;
+   railObserved.add(n);
+   const save=()=>railScroll.set(n,n.scrollTop);
+   n.addEventListener('scroll',save,{passive:true});
+   save();
+   // A chat switch normally patches classes/status in-place, without a
+   // childList mutation on the root. Observe the list itself so its viewport
+   // is restored after that commit as well.
+   new MutationObserver(()=>restoreRail(n)).observe(n,{subtree:true,childList:true,attributes:true,attributeFilter:['class','aria-current','disabled']});
+  };
+  root.querySelectorAll('nav').forEach(rememberRail);
+  const armPrepend=p=>{
+   if(!p?.matches?.(panes)||p.scrollTop>520)return;
+   prepend.set(p,{height:p.scrollHeight,top:p.scrollTop,id:p.dataset.chatId||null});
+  };
+  const track=p=>{
+   if(p.matches?.(panes))sizes.observe(p);
+   p.querySelectorAll?.(panes).forEach(t=>sizes.observe(t));
+   if(p.matches?.(panes)){p.addEventListener('scroll',()=>armPrepend(p),{passive:true});armPrepend(p)}
+   p.querySelectorAll?.(panes).forEach(t=>{t.addEventListener('scroll',()=>armPrepend(t),{passive:true});armPrepend(t)})
+  };
   track(root);
   new MutationObserver(batch=>{
    const changed=new Set();
    for(const e of batch){
+    // Dioxus can replace the stream element itself while inserting history.
+    // Preserve the anchor state across that replacement instead of losing it
+    // with the old WeakMap key.
+    e.removedNodes.forEach(n=>{
+     if(n.nodeType===1){
+      const oldRail=n.matches?.('nav')?n:n.querySelector?.('nav');
+      if(oldRail)preservedRailTop=oldRail.scrollTop;
+      const old=n.matches?.(panes)?n:n.querySelector?.(panes);
+      const state=old&&prepend.get(old);if(state)detachedPrepend=state;
+     }
+    });
     e.addedNodes.forEach(track);
+    e.addedNodes.forEach(n=>{
+     if(n.nodeType===1){
+      const addedRails=[];
+      if(n.matches?.('nav'))addedRails.push(n);
+      n.querySelectorAll?.('nav').forEach(x=>addedRails.push(x));
+      addedRails.forEach(rail=>{
+       rememberRail(rail);
+       if(preservedRailTop!=null){
+        const top=preservedRailTop;
+        requestAnimationFrame(()=>{if(rail.isConnected)rail.scrollTop=Math.min(top,Math.max(0,rail.scrollHeight-rail.clientHeight))});
+        preservedRailTop=null;
+       }
+      });
+     }
+    });
     const p=e.target.closest?.(panes);
     if(p)changed.add(p);
    }
+   root.querySelectorAll(panes).forEach(p=>{
+    const id=p.dataset.chatId||null;
+    if(id!==lastChatId){
+     lastChatId=id;
+     pendingChatEnd=id;
+    }
+    settleChatEnd(p);
+   });
+   if(detachedPrepend){
+    const replacement=root.querySelector(panes);
+    // A removed stream can mean either older-page insertion or a chat switch.
+    // Never transfer the previous chat's scroll anchor to a different chat.
+    if(replacement&&!prepend.has(replacement)&&
+       (detachedPrepend.id===null||detachedPrepend.id===replacement.dataset.chatId)){
+      prepend.set(replacement,detachedPrepend);detachedPrepend=null
+    }else if(replacement&&detachedPrepend.id!==replacement.dataset.chatId){
+      // This was a chat switch, not a history prepend.  Do not write a
+      // scroll offset during the replacement transaction.  The chat-end
+      // settling pass above will place the new chat at its end after layout.
+      detachedPrepend=null;
+      pendingChatEnd=replacement.dataset.chatId||null;
+      settleChatEnd(replacement);
+    }
+   }
+   // Dioxus may replace the stream node while prepending. Restore after the
+   // committed DOM has a real scrollHeight, keeping the same message visible.
+   root.querySelectorAll(panes).forEach(anchored=>{
+    const state=prepend.get(anchored);if(!state)return;
+    const before=state.height,top=state.top;
+    if(before<=0)return;
+    requestAnimationFrame(()=>{
+     if(!anchored?.isConnected)return;
+     const delta=anchored.scrollHeight-before;
+      // `.stream` uses column-reverse so upward scrolling is represented by
+      // negative scrollTop. Older pages are inserted at the visual top, which
+      // requires moving the offset in the opposite direction to keep the
+      // anchored message at the same viewport coordinate.
+      const reverse=getComputedStyle(anchored).flexDirection==='column-reverse';
+      programmaticScroll(anchored,reverse?top-delta:top+delta);
+      prepend.delete(anchored);
+     }
+    });
+   });
    changed.forEach(fill);
-  }).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['data-page','aria-busy']});
+   // Restore the rail after Dioxus has committed the changed button set.
+   // Clamp against the new list height, while retaining the user's position.
+   rails.forEach(n=>{
+    if(!n.isConnected)return;
+    restoreRail(n);
+   });
+  }).observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['data-page','aria-busy','style']});
   root.addEventListener('transitionend',e=>{if(e.propertyName==='grid-template-rows')fill(e.target.closest(panes))});
  }
  let clear=()=>{};
@@ -205,7 +364,18 @@ window.cockdexImageViewer = function(v) {
  let start=null;
  const direction=()=>main.dataset.side==='right'?-1:1;
  const clamp=w=>Math.round(Math.max(244,Math.min(w,640,main.clientWidth-410)));
- const save=w=>{input.value=String(w);input.dispatchEvent(new Event('input',{bubbles:true}))};
+ // Apply the visual value immediately as well as notifying the Rust signal.
+ // Synthetic input events can be deferred by the renderer, which previously
+ // left keyboard resize looking inert until a later rerender.
+ const save=w=>{
+  const value=w===0?'clamp(244px,25vw,314px)':clamp(w)+'px';
+  main.style.setProperty('--rail-request',value);
+  input.value=String(w);
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+  // Dioxus may replace the main node during the synthetic input event. Reapply
+  // on the next turn so keyboard and pointer changes are visible immediately.
+  setTimeout(()=>main.isConnected&&main.style.setProperty('--rail-request',value),0);
+ };
  grip.onpointerdown=e=>{
   if(e.button!==0||start)return;
   e.preventDefault();grip.setPointerCapture(e.pointerId);
@@ -337,3 +507,25 @@ document.addEventListener('click',e=>{
 document.addEventListener('loadeddata',e=>{
  const tile=e.target.closest?.('.videoPreview');if(tile?.dataset.openWhenReady)tile.click();
 },true);
+
+// A transcript can only request a reveal through a trusted local gesture.
+{
+ let menu;
+ const close=()=>{menu?.remove();menu=null};
+ const file=e=>e.isTrusted&&e.target.closest?.('a[data-file]');
+ const pathOf=a=>{let p=a.dataset.file;try{p=decodeURIComponent(p)}catch{}return p.replace(/^\/(?=[A-Za-z]:[\\/])/,'')};
+ document.addEventListener('pointerdown',e=>{if(!menu?.contains(e.target))close()},true);
+ document.addEventListener('scroll',close,true);
+ document.addEventListener('keydown',e=>{if(e.key==='Escape')close();if(e.key==='Enter'&&file(e)){e.preventDefault();dioxus.send(pathOf(file(e))) }},true);
+ document.addEventListener('click',e=>{const a=file(e);if(!a||window.getSelection()?.toString())return;e.preventDefault();e.stopPropagation();dioxus.send(pathOf(a))},true);
+ document.addEventListener('contextmenu',e=>{
+  const a=file(e);if(!a)return;e.preventDefault();e.stopPropagation();close();
+  const p=pathOf(a);menu=document.createElement('div');menu.className='fileActions';menu.setAttribute('role','menu');
+  for(const [text,action] of [['Mở vị trí tệp',()=>dioxus.send(p)],['Sao chép đường dẫn',()=>navigator.clipboard.writeText(p)]]){
+   const b=document.createElement('button');b.textContent=text;b.onclick=ev=>{if(ev.isTrusted){close();action()}};menu.append(b)
+  }
+  (a.closest('dialog')||document.querySelector('main')).append(menu);
+  menu.style.left=Math.max(4,Math.min(e.clientX,innerWidth-menu.offsetWidth-6))+'px';
+  menu.style.top=Math.max(4,Math.min(e.clientY,innerHeight-menu.offsetHeight-6))+'px';
+ },true)
+}

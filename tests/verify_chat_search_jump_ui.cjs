@@ -23,6 +23,10 @@ const id='00000000-0000-0000-0000-000000000032',html=fs.readFileSync(path.join(_
   const count=calls.length;await assert.rejects(w.jumpToChatSearchResult({thread_id:'00000000-0000-0000-0000-000000000099',sequence:1,history_version:'v1',q:'x'}));assert.equal(calls.length,count);
   w.fetch=async()=>({ok:true,json:async()=>({id,sequence:1,entries:[old],history_version:'foreign'})});
   await assert.rejects(w.jumpToChatSearchResult({thread_id:id,sequence:1,history_version:'v1',q:'x'}));
+  const annotated={kind:'user',sequence:1,timestamp:1,text:'# Response annotations:\n<response-annotations>\n'+JSON.stringify([{text:'Selected needle',annotation:'Comment needle'}])+'\n</response-annotations>\n\n## My request:\nContinue.'};
+  w.fetch=async()=>({ok:true,json:async()=>({id,sequence:1,entries:[annotated,recent],before:0,history_version:'v1'})});
+  await w.jumpToChatSearchResult({thread_id:id,sequence:1,history_version:'v1',q:'needle',source_match_start:'Selected needle\n\nComment '.length});
+  const annotationRow=w.document.querySelector('[data-unit-key="user:1"]'),annotationMarks=annotationRow.querySelectorAll('mark');assert.equal(annotationMarks.length,2,'nested annotation markdown must not double-highlight');assert.equal(annotationMarks[1].dataset.scrolled,'true','annotation search uses visible quote/comment offsets');assert(!annotationRow.textContent.includes('response-annotations'));
   let ownedContext;w.monitorControl={owns:()=>true,showSearchContext:(thread,fragment)=>{ownedContext=fragment;w.document.body.append(fragment);return thread===id;}};
   w.fetch=async()=>({ok:true,json:async()=>({id,sequence:1,entries:[old,recent],before:0,history_version:'v1'})});
   await w.jumpToChatSearchResult({thread_id:id,sequence:1,history_version:'v1',q:'[needle]'});assert(ownedContext.querySelector('mark'),'owned chat receives the same safe typed context');

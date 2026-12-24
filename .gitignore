@@ -35,3 +35,33 @@ signing.properties
 local.properties
 work/
 outputs/
+
+# Local native builds, device captures and signing inputs
+target/
+.generated/
+out/
+*.apk
+*.apk.idsig
+*.aab
+*.tgz
+*.tar
+*.p12
+*.pem
+*.key
+google-services.json
+*service-account*.json
+**/private/
+/mirror.png
+/mirror-peerlink-receipt-*.json
+/tmp-apk-inspect*/
+/rust-preview/android/target-native-libs/
+/rust-preview/native-ui/android-preview/
+/rust-preview/native-ui/crates/push-sender/verification.json
+/rust-preview/**/receipt.json
+/rust-preview/**/*-receipt.json
+
+# Working notes of this machine: devices, hosts, private chats
+/docs/BAN-GIAO.md
+/docs/NGHIEM-THU.md
+/docs/YEU-CAU-2312.md
+/docs/worker-provider-compat-20261215.md

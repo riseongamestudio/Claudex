@@ -1,0 +1,71 @@
+import { Theme } from "theme.slint";
+
+// Reports the wanted value and never writes its own input, so a caller may
+// bind `value` one way (video position) without the binding breaking on drag.
+export component Slider inherits FocusScope {
+    in property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <string> accessible-name;
+    callback moved(float);
+
+    property <bool> dragging: false;
+    property <float> wanted;
+    property <float> span: max(0.0001, root.maximum - root.minimum);
+    property <float> shown: clamp(((root.dragging ? root.wanted : root.value) - root.minimum) / root.span, 0, 1);
+    property <length> knob: 14px;
+    property <length> travel: max(1px, self.width - root.knob);
+
+    function put(next: float) {
+        root.wanted = clamp(next, root.minimum, root.maximum);
+        root.moved(root.wanted);
+    }
+
+    min-width: 0px;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: slider;
+    accessible-label: root.accessible-name;
+    accessible-enabled: root.enabled;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.span / 20;
+    accessible-action-increment => { root.put(root.value + root.span / 20); }
+    accessible-action-decrement => { root.put(root.value - root.span / 20); }
+    key-pressed(e) => {
+        if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.put(root.value - root.span / 20); return accept; }
+        if e.text == Key.RightArrow || e.text == Key.UpArrow { root.put(root.value + root.span / 20); return accept; }
+        return reject;
+    }
+
+    Rectangle {
+        x: 0px; y: (parent.height - self.height) / 2; width: parent.width; height: 4px;
+        border-radius: 2px; background: Theme.raised;
+        Rectangle {
+            x: 0px; width: root.knob / 2 + root.travel * root.shown; height: parent.height;
+            border-radius: 2px; background: Theme.text-secondary;
+        }
+    }
+    Rectangle {
+        property <length> size: area.pressed || area.has-hover ? root.knob + 2px : root.knob;
+        x: root.knob / 2 + root.travel * root.shown - self.width / 2; y: (parent.height - self.height) / 2;
+        width: self.size; height: self.size; border-radius: self.size / 2; background: Theme.text;
+        border-width: root.has-focus ? 2px : 0px; border-color: Theme.accent;
+        animate size { duration: Theme.motion-hover; easing: Theme.ease; }
+    }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.put(root.minimum + (self.mouse-x - root.knob / 2) / root.travel * root.span);
+                root.dragging = true;
+            } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if self.pressed { root.put(root.minimum + (self.mouse-x - root.knob / 2) / root.travel * root.span); }
+        }
+    }
+}

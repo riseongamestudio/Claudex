@@ -23,7 +23,6 @@ import re
 import secrets
 import select
 import sqlite3
-import statistics
 import struct
 import sys
 import tempfile
@@ -52,6 +51,10 @@ from notification_preferences import NotificationPreferences
 from updates import UpdateChecker, client_update_status
 from android_updates import AndroidUpdates, AndroidUpdateUnavailable, APK_NAME, DOWNLOAD_PATH
 from agent_threads import AgentThreads
+from account_activity import summarize_speeds, visible_speed, RECENT_SECONDS
+from watchdog import Watchdog
+from watchdog_adapter import DesktopWatchdogAdapter
+from subagent_recovery import SubagentRecovery
 from pet import PetManager
 from pet_actions import PetActions
 from pet_notifications import ActivityLedger
@@ -1735,6 +1738,7 @@ def project_log(row, emails):
             "total_tokens": int(numeric(row["totalTokens"])) or inp + out,
             "latency_ms": numeric(row["latencyMs"]),
             "http_status": safe_text(status, 20), "error": bool(error),
+            "error_category": safe_text(row['errorCategory'], 100),
             "error_message": safe_text(row["errorMessage"] or row["errorCategory"], 500)}
 
 
@@ -1778,7 +1782,7 @@ def desktop_catalog(root, ids, refresh_bucket):
                         catalog[thread_id] = {
                             'name': safe_text(name or title, 400),
                             'archived': bool(archived),
-                            'main': not parent and kind in (None, '', 'user', 'agent_forked_thread'),
+                            'main': not parent and kind in (None, '', 'user', 'agent_forked_thread', 'agent_created_thread'),
                         }
                 return catalog
         except (OSError, sqlite3.Error, ValueError):
@@ -1798,7 +1802,7 @@ def active_desktop_rollouts(root, since, refresh_bucket):
                     WHERE updated_at >= ? AND archived = 0
                       AND originator LIKE 'Codex Desktop%'
                       AND COALESCE(attached_thread_parent_id, '') = ''
-                      AND COALESCE(thread_source, '') IN ('', 'user', 'agent_forked_thread')
+                      AND COALESCE(thread_source, '') IN ('', 'user', 'agent_forked_thread', 'agent_created_thread')
                     ORDER BY updated_at DESC
                 """, (since,)).fetchall()
             result = []
@@ -2070,24 +2074,22 @@ class Monitor:
                                                       for field in ("requests", "tokens", "errors")}
                                              for period, prefix in (("1h", "h"), ("24h", "d"))}
                         self.metrics_ready = True
-                speed_rows = {}
-                # Explicit approved columns only: output_generation_ms measures output
-                # generation, excluding time to first response and reasoning latency.
+                speed_rows = []
+                # Provider output includes reasoning. This interval starts at the
+                # first protocol event, not necessarily the first visible token.
+                # Only recent completed successes can supply a displayed rate.
                 for speed in conn.execute(
-                        "SELECT account_id, output_tokens, output_generation_ms, service_tier, requested_service_tier "
-                        "FROM request_logs WHERE timestamp >= ? AND timestamp <= ?", (int((now - 3600) * 1000), int(now * 1000))):
+                        "SELECT account_id, timestamp, success, http_status, error_category, output_tokens, "
+                        "output_generation_ms, service_tier, requested_service_tier "
+                        "FROM request_logs WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp DESC, id DESC",
+                        (int((now - RECENT_SECONDS) * 1000), int(now * 1000))):
                     key = "id:" + str(speed["account_id"]) if speed["account_id"] in emails else REMOVED_KEY
-                    bucket = speed_rows.setdefault(key, {"samples": [], "requests": 0, "fast": 0})
-                    bucket["requests"] += 1
-                    tier = str(speed["requested_service_tier"] or speed["service_tier"] or "").lower()
-                    bucket["fast"] += tier in {"priority", "fast"}
-                    duration = numeric(speed["output_generation_ms"])
-                    if numeric(speed["output_tokens"]) >= 200 and duration > 0:
-                        bucket["samples"].append(numeric(speed["output_tokens"]) * 1000 / duration)
-                speeds = {key: {"speed_n": len(b["samples"]),
-                                "speed_tps": statistics.median(b["samples"]) if len(b["samples"]) >= 3 else None,
-                                "fast_share": b["fast"] * 100 / b["requests"] if b["requests"] else None,
-                                "speed_requests": b["requests"]} for key, b in speed_rows.items()}
+                    speed_rows.append({'account_key': key, 'timestamp': numeric(speed['timestamp']) / 1000,
+                                       'success': speed['success'], 'http_status': speed['http_status'],
+                                       'error_category': speed['error_category'],
+                                       'output_tokens': speed['output_tokens'], 'duration_ms': speed['output_generation_ms'],
+                                       'tier': speed['requested_service_tier'] or speed['service_tier']})
+                speeds = summarize_speeds(speed_rows, now)
                 # The oldest selectable window is yesterday at local midnight.
                 since_ms = int(min(cutoff("2d", now), now - 86400) * 1000)
                 # Quota/auth timestamps change independently of account identity.
@@ -2280,7 +2282,6 @@ class Monitor:
             latest = self.latest_requests.get(session.id)
             result["current_account"] = latest["account"] if latest else ""
             result["current_account_key"] = latest["account_key"] if latest else ""
-            result["current_speed_tps"] = self.speed_stats.get(result["current_account_key"], {}).get("speed_tps")
             labels = set(result["accounts"] + ([result["current_account"]] if result["current_account"] else []))
             result["account_titles"] = {label: _EMAILS["details"].get(key, {}).get("title", label)
                                       for key, label in _EMAILS["map"].items() if label in labels}
@@ -2288,6 +2289,7 @@ class Monitor:
                 result["accounts"].append(result["current_account"])
             return result
         item.update(self.derived("session_requests", session.id, facts))
+        item['current_speed_tps'] = self.account_speed(item['current_account_key'], now)['speed_tps']
         item["model"] = item["model"] or (rows[0]["model"] if rows else "")
         item["last_activity"] = max(item["last_activity"], rows[0]["timestamp"] if rows else 0)
         item["local"] = True
@@ -2306,16 +2308,20 @@ class Monitor:
         for row in self.requests:
             rows_by_account.setdefault(row["account_key"], []).append(row)
         accounts = []
+        latest_keys = [key for key, rows in rows_by_account.items() if rows]
+        latest_sources = dict(zip(latest_keys, self.request_sources([rows_by_account[key][0] for key in latest_keys])))
         for key, rows in rows_by_account.items():
             account = registered.get(key) or REMOVED_LABEL
             last = rows[0]["timestamp"] if rows else 0
-            errors = [r for r in rows[:5] if r["error"]]
+            errors = [rows[0]] if rows and rows[0]['error'] and 0 <= now - last <= RECENT_SECONDS else []
             meta = _EMAILS["details"].get(key.removeprefix("id:"), {})
             auth_error = meta.get("auth_error") is True and now - (meta.get("auth_checked_at") or 0) <= 1200
             state = "error" if errors or auth_error else "working" if last >= now - 120 else "idle"
             accounts.append({"key": key, "account": account, "last_request": last, "state": state,
                              **_EMAILS["details"].get(key.removeprefix("id:"), {}),
-                             **self.speed_stats.get(key, {"speed_n": 0, "speed_tps": None, "fast_share": None, "speed_requests": 0}),
+                             **self.account_speed(key, now),
+                             'latest_request': latest_sources.get(key),
+                             'request_recent': bool(last and 0 <= now - last <= RECENT_SECONDS),
                              "meta_at": _EMAILS["meta_at"],
                              "meta_stale": not _EMAILS["meta_at"] or now - _EMAILS["meta_at"] > 1200 or
                                            (bool(_EMAILS["details"].get(key.removeprefix("id:"), {}).get("usage_updated_at")) and
@@ -2326,6 +2332,36 @@ class Monitor:
                              "stats": {"1h": counters([r for r in rows if r["timestamp"] >= now - 3600]),
                                        "24h": counters([r for r in rows if r["timestamp"] >= now - 86400])}})
         return sorted(accounts, key=lambda a: a["last_request"], reverse=True)
+
+    def account_speed(self, key, now):
+        metadata = _EMAILS['details'].get(key.removeprefix('id:'), {})
+        return visible_speed(self.speed_stats.get(key), metadata, now)
+
+    def request_sources(self, rows):
+        """Fresh bounded identity metadata, without changing cached request facts."""
+        ids = tuple(sorted({row.get('thread_id') for row in rows
+                            if isinstance(row.get('thread_id'), str) and ID_PATTERN.fullmatch(row['thread_id'])}))
+        if not ids:
+            return [{**{k: copy.deepcopy(v) for k, v in row.items() if not k.startswith('_')},
+                     'thread_title': 'Chưa rõ chat', 'thread_source': 'unknown', 'thread_parent_title': ''} for row in rows]
+        titles = desktop_catalog(SESSION_ROOT.parent, ids, int(time.time() // 3))
+        local = {session.id: session.title for session in getattr(self, 'files', {}).copy().values() if session.id in ids}
+        metadata = AGENT_THREADS.metadata_many(ids)
+        parents = AGENT_THREADS.metadata_many(meta['parent_id'] for meta in metadata.values() if meta.get('parent_id'))
+        sources = {}
+        for identifier in ids:
+            meta = metadata.get(identifier, {})
+            agent = meta.get('is_agent') is True
+            title = ((meta.get('native_name') or meta.get('title') or meta.get('name')) if agent else
+                     titles.get(identifier, {}).get('name') or meta.get('title') or local.get(identifier))
+            parent = parents.get(meta.get('parent_id')) if agent else None
+            sources[identifier] = {'thread_title': safe_text(title or 'Chat ' + identifier[:8], 400),
+                                   'thread_source': 'subagent' if agent else 'exec' if meta.get('source') == 'exec' else
+                                                    'desktop' if meta.get('source') == 'vscode' else 'unknown',
+                                   'thread_parent_title': safe_text((parent or {}).get('title'), 400)}
+        return [{**{k: copy.deepcopy(v) for k, v in row.items() if not k.startswith('_')},
+                 **sources.get(row.get('thread_id'), {'thread_title': 'Chưa rõ chat', 'thread_source': 'unknown',
+                                                      'thread_parent_title': ''})} for row in rows]
 
     @staticmethod
     def _call_view(entry, output=None, running=False, turn_start=0, full=False, compact=False):
@@ -2935,7 +2971,7 @@ class Monitor:
                     "sessions": items, "parsed_sessions": sum(s.caught_up or s.waiting_for_record_end for s in self.files.values()),
                     "total_sessions": len(self.files), "discovery_complete": self.discovered,
                     "metrics_ready": self.metrics_ready,
-                    "speed_as_of": self.speed_as_of, "speed_source": "request_logs.output_generation_ms",
+                    "speed_as_of": self.speed_as_of, "speed_source": "recent_successful_provider_output_including_reasoning",
                     "loading_sessions": sum(not (s.caught_up or s.waiting_for_record_end) for s in self.files.values()) + int(not self.discovered),
                     "warnings": self.warnings + ([self.log_warning] if self.log_warning else [])}
             if wall_view:
@@ -3000,8 +3036,7 @@ class Monitor:
                     if row['account_key'] == account_key and row['timestamp'] >= since]
             # Same bounded, already-sanitized field projection as chat request
             # history. Internal incremental-cache metadata never reaches UI.
-            visible = [{key: copy.deepcopy(value) for key, value in row.items() if not key.startswith('_')}
-                       for row in rows[offset:offset + limit]]
+            visible = self.request_sources(rows[offset:offset + limit])
             return {'account_key': account_key, 'window': window, 'requests': visible,
                     'offset': offset, 'limit': limit, 'request_total': len(rows),
                     'has_more': offset + limit < len(rows), 'stats': counters(rows)}
@@ -3018,7 +3053,7 @@ class Monitor:
             session = next((s for s in self.files.values() if s.id == session_id), None)
         if session is None and not rows:
             return None
-        page = {"requests": rows[offset:offset + limit], "request_total": len(rows), "offset": offset,
+        page = {"requests": self.request_sources(rows[offset:offset + limit]), "request_total": len(rows), "offset": offset,
                 "limit": limit, "has_more": offset + limit < len(rows)}
         if requests_only:
             return page
@@ -3028,7 +3063,7 @@ class Monitor:
                     "status": "unknown", "cwd": "", "project": "", "model": rows[0]["model"],
                     "start": rows[-1]["timestamp"], "last_activity": rows[0]["timestamp"],
                     "current_account": rows[0]["account"], "current_account_key": rows[0]["account_key"],
-                    "current_speed_tps": self.speed_stats.get(rows[0]["account_key"], {}).get("speed_tps"),
+                    "current_speed_tps": self.account_speed(rows[0]["account_key"], now)['speed_tps'],
                     "pending_call": None, "pending_calls": [], "drafting_since": None,
                     "accounts": sorted({r["account"] for r in rows}), "account_keys": sorted({r["account_key"] for r in rows}), **counters(rows)}
             return {"session": item, "timeline": [], "entries_seen": 0, "skipped_lines": 0, **page}
@@ -3500,6 +3535,13 @@ ATTACHMENTS = Attachments(CONTROL_FOLDER / 'attachments',
                           lambda thread_id: CONTROL.threads.get(thread_id) or request_owner_metadata(thread_id))
 NOTIFICATION_CONTROL = NotificationControl(CONTROL, EXTERNAL, PERMISSION_HOOK, HUMAN_INPUT, NOTIFIER, auth=CONTROL_AUTH)
 CHAT_CONTROLS = ChatControls(CONTROL_FOLDER / 'chat-controls', CONTROL, EXTERNAL)
+WATCHDOG_ADAPTER = DesktopWatchdogAdapter(MONITOR, EXTERNAL, AGENT_THREADS, desktop_catalog,
+                                          SESSION_ROOT.parent, is_desktop_session, is_subagent_session)
+WATCHDOG = Watchdog(CONTROL_FOLDER / 'watchdog.sqlite', WATCHDOG_ADAPTER.read_candidates,
+                    WATCHDOG_ADAPTER.send, lambda message: None,
+                    repair=None)
+SUBAGENT_RECOVERY = SubagentRecovery(CONTROL_FOLDER / 'subagent-recovery.sqlite', MONITOR, EXTERNAL,
+                                     AGENT_THREADS, is_subagent_session)
 
 
 _IDENTITY_LOCK = threading.Lock()
@@ -3779,6 +3821,12 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     raise ControlError('Không lưu được cài đặt thông báo.', 500)
                 self.json(200, value)
+                return
+            if route == '/api/control/watchdog':
+                if set(body) != {'enabled'} or type(body.get('enabled')) is not bool:
+                    raise ControlError('Cài đặt tự tiếp tục không hợp lệ.', 400)
+                WATCHDOG.set_enabled(body['enabled'])
+                self.json(200, WATCHDOG.status())
                 return
             if route == '/api/control/push':
                 device_token = body.get('token')
@@ -4082,6 +4130,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not local or not CONTROL_AUTH.check(token):
                     raise ControlError('Thiết lập khởi động trên máy tính', 403)
                 self.json(200, desktop_preferences().snapshot())
+            except ControlError as exc:
+                self.json(exc.status, {'error': str(exc)})
+            return
+        if url.path == '/api/control/watchdog':
+            try:
+                local, token = self.control_context(write=bool(self.headers.get('Origin')))
+                if not CONTROL_AUTH.check(token):
+                    raise ControlError('Cần ghép nối thiết bị để xem tự tiếp tục.', 401)
+                self.json(200, WATCHDOG.status())
             except ControlError as exc:
                 self.json(exc.status, {'error': str(exc)})
             return
@@ -4445,6 +4502,8 @@ def main():
             advertiser.start()
         MONITOR.start()
         EXTERNAL.start()
+        WATCHDOG.start()
+        SUBAGENT_RECOVERY.start()
         PET.attach(args.port)
         if __import__("sys").stdout:
             print("Cockdex: http://127.0.0.1:%d" % args.port, flush=True)
@@ -4453,6 +4512,8 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
+            WATCHDOG.stop()
+            SUBAGENT_RECOVERY.stop()
             PET.stop()
             PERMISSION_HOOK.close()
             HUMAN_INPUT.close()

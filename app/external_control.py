@@ -464,7 +464,8 @@ class ExternalControl:
                     if action == 'interrupt':
                         result = self.relay.interrupt(thread_id, operation, epoch=native_interrupt_epoch)
                     else:
-                        result = self.relay.send_message(thread_id, body.get('text', ''), operation, body.get('images'))
+                        result = self.relay.send_message(thread_id, body.get('text', ''), operation,
+                                                         body.get('images'), resume_goal=body.get('resume_goal', False))
                 else:
                     mapped = 'queue' if transport == 'cli-queue' else 'attach' if action == 'connect' else action
                     result = self.cli.perform({**body, 'action': mapped})

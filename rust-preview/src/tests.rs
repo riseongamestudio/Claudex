@@ -13,27 +13,62 @@ fn accents() {
 #[test]
 fn roles() {
     let annotated = "\r\n# Response annotations:\r\nEach item contains text selected...\n<response-annotations>\n[{\"text\":\"A\",\"annotation\":\"Một\"},{\"text\":\"B\",\"annotation\":\"Hai\"}]\n</response-annotations>\n\n## My request:\nThêm";
-    assert_eq!(extract(entry("user",annotated).as_bytes(),0).unwrap().text,
-               "A\nMột\nB\nHai\nThêm");
+    assert_eq!(
+        extract(entry("user", annotated).as_bytes(), 0)
+            .unwrap()
+            .text,
+        "A\nMột\nB\nHai\nThêm"
+    );
     let directive = r#":codex-annotation{index="1" id="abc-123"}"#;
-    let literal = format!("{}{}{}", char::from(96),directive,char::from(96));
-    assert_eq!(extract(entry("assistant",&format!("{literal} Ví dụ {directive}")).as_bytes(),0).unwrap().text,
-               format!("{literal} Ví dụ"));
-    let goal = entry("user", r#"<codex_internal_context source="goal">Continue working</codex_internal_context>"#);
+    let literal = format!("{}{}{}", char::from(96), directive, char::from(96));
+    assert_eq!(
+        extract(
+            entry("assistant", &format!("{literal} Ví dụ {directive}")).as_bytes(),
+            0
+        )
+        .unwrap()
+        .text,
+        format!("{literal} Ví dụ")
+    );
+    let goal = entry(
+        "user",
+        r#"<codex_internal_context source="goal">Continue working</codex_internal_context>"#,
+    );
     assert!(extract(goal.as_bytes(), 0).is_none());
     for r in ["system", "developer", "tool"] {
         assert!(extract(entry(r, "private").as_bytes(), 0).is_none())
     }
     let mut notice: Value = serde_json::from_str(&entry("assistant", "Yêu cầu thất bại.")).unwrap();
     for (role, id, label) in [
-        ("assistant", "msg_cockpit_switch_0123456789abcdef0123456789abcdef", SWITCH_NOTICE),
-        ("assistant", "msg_cockpit_switch_0123456789abcdef0123456789abcdef0", "Codex"),
-        ("user", "msg_cockpit_switch_0123456789abcdef0123456789abcdef", "Bạn"),
+        (
+            "assistant",
+            "msg_cockpit_switch_0123456789abcdef0123456789abcdef",
+            SWITCH_NOTICE,
+        ),
+        (
+            "assistant",
+            "msg_cockpit_switch_0123456789abcdef0123456789abcdef0",
+            "Codex",
+        ),
+        (
+            "user",
+            "msg_cockpit_switch_0123456789abcdef0123456789abcdef",
+            "Bạn",
+        ),
     ] {
         notice["payload"]["id"] = serde_json::json!(id);
         notice["payload"]["role"] = serde_json::json!(role);
-        notice["payload"]["content"][0]["type"] = serde_json::json!(if role=="user" {"input_text"}else{"output_text"});
-        assert_eq!(extract(&serde_json::to_vec(&notice).unwrap(), 0).unwrap().who, label);
+        notice["payload"]["content"][0]["type"] = serde_json::json!(if role == "user" {
+            "input_text"
+        } else {
+            "output_text"
+        });
+        assert_eq!(
+            extract(&serde_json::to_vec(&notice).unwrap(), 0)
+                .unwrap()
+                .who,
+            label
+        );
     }
     assert!(extract(entry("user", "<environment_context>abc").as_bytes(), 0).is_none());
     assert_eq!(
@@ -51,18 +86,34 @@ fn search_append_partial_and_context() {
         chrono::Utc::now().timestamp_nanos_opt().unwrap()
     ));
     let mut f = File::create_new(&path).unwrap();
-    let summary=entry("assistant","internal-only");
-    f.write_all(summary.replace("\"role\"", "\"phase\":\"final_answer\",\"role\"").as_bytes()).unwrap();
-    writeln!(f,"{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\"}}}}").unwrap();
-    writeln!(f,"{{\"type\":\"compacted\",\"payload\":{{\"message\":\"summary internal-only\"}}}}").unwrap();
-    assert!(messages(&path,"internal-only",60).unwrap().0.is_empty());
+    let summary = entry("assistant", "internal-only");
+    f.write_all(
+        summary
+            .replace("\"role\"", "\"phase\":\"final_answer\",\"role\"")
+            .as_bytes(),
+    )
+    .unwrap();
+    writeln!(
+        f,
+        "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\"}}}}"
+    )
+    .unwrap();
+    writeln!(
+        f,
+        "{{\"type\":\"compacted\",\"payload\":{{\"message\":\"summary internal-only\"}}}}"
+    )
+    .unwrap();
+    assert!(messages(&path, "internal-only", 60).unwrap().0.is_empty());
     for i in 0..75 {
         f.write_all(entry("user", &format!("dòng {i}")).as_bytes())
             .unwrap()
     }
     // Content may precede the type tag when another writer serializes this record.
-    let last = entry("assistant", "Đã **kiểm** [thử](https://example.org)")
-        .replacen('{', &format!(r#"{{"metadata":"{}","#, "x".repeat(320)), 1);
+    let last = entry("assistant", "Đã **kiểm** [thử](https://example.org)").replacen(
+        '{',
+        &format!(r#"{{"metadata":"{}","#, "x".repeat(320)),
+        1,
+    );
     f.write_all(&last.as_bytes()[..27]).unwrap();
     assert!(messages(&path, "kiem thu", 60).unwrap().0.is_empty());
     let (tail, more) = messages(&path, "", 60).unwrap();
@@ -143,21 +194,33 @@ fn attachment_only_history_is_searchable() {
     // Cross the streaming boundary inside an image, then check the original
     // bytes and the address of the following record after compaction.
     let first = std::fs::metadata(&path).unwrap().len();
-    let mut writer = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let mut writer = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
     let url = format!("data:image/png;base64,{}", "AQID".repeat(70000));
     let mut parts = vec![
         serde_json::json!({"type":"input_text","text":"<image name=[Image #1] path=fixture>"}),
         serde_json::json!({"type":"input_image","image_url":url}),
-        serde_json::json!({"type":"input_text","text":"</image>"})];
+        serde_json::json!({"type":"input_text","text":"</image>"}),
+    ];
     parts.push(serde_json::json!({"type":"input_text","text":"Ảnh đẹp"}));
     let record = serde_json::json!({"type":"response_item","timestamp":"2026-12-16T00:00:00Z","payload":{"type":"message","role":"user","content":parts}});
     writeln!(writer, "{record}").unwrap();
     let following = writer.stream_position().unwrap();
-    writer.write_all(entry("assistant", "Sau ảnh").as_bytes()).unwrap();
+    writer
+        .write_all(entry("assistant", "Sau ảnh").as_bytes())
+        .unwrap();
     drop(writer);
     let rows = messages(&path, "anh", 60).unwrap().0;
     assert_eq!(rows[0].text, "Ảnh đẹp");
-    assert_eq!((rows[0].pos, rows[0].images, rows[1].pos), (first, 1, following));
-    assert_eq!(crate::attachments::read_images(path.clone(), first, 0).unwrap(), (vec![url], None));
+    assert_eq!(
+        (rows[0].pos, rows[0].images, rows[1].pos),
+        (first, 1, following)
+    );
+    assert_eq!(
+        crate::attachments::read_images(path.clone(), first, 0).unwrap(),
+        (vec![url], None)
+    );
     std::fs::remove_file(path).unwrap();
 }

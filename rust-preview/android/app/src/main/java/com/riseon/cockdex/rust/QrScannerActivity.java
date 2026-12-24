@@ -39,6 +39,7 @@ import org.json.JSONObject;
 public final class QrScannerActivity extends Activity implements SurfaceHolder.Callback {
  public static final String EXTRA_PAYLOAD="cockdex.pairing.qr";
  private static final String PREFIX="cockdex-pair:1:";
+ private static final String NATIVE_PREFIX="cockdex:pair:v1:";
  private static final int CAMERA_PERMISSION=79;
  private final ExecutorService decoder=Executors.newSingleThreadExecutor();
  private final AtomicBoolean decoding=new AtomicBoolean(false),finished=new AtomicBoolean(false);
@@ -107,23 +108,43 @@ public final class QrScannerActivity extends Activity implements SurfaceHolder.C
    PlanarYUVLuminanceSource source=new PlanarYUVLuminanceSource(bytes,width,height,0,0,width,height,false);
    EnumMap<DecodeHintType,Object> hints=new EnumMap<>(DecodeHintType.class);hints.put(DecodeHintType.TRY_HARDER,Boolean.TRUE);hints.put(DecodeHintType.CHARACTER_SET,"UTF-8");
    String payload=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(source)),hints).getText();
-   if(valid(payload)&&finished.compareAndSet(false,true))runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()){setResult(RESULT_OK,new Intent().putExtra(EXTRA_PAYLOAD,payload));finish();}});
-   else if(!finished.get())runOnUiThread(()->{if(!isDestroyed())instructions.setText("Mã này không phải mã ghép nối Cockdex hợp lệ. Hãy quét mã đang hiện trên PC.");});
+   String code=pairingCode(payload);
+   if(code!=null&&finished.compareAndSet(false,true))runOnUiThread(()->{
+    if(isFinishing()||isDestroyed())return;
+    if(getIntent().getBooleanExtra("nativePairing",false)){
+     ((com.riseon.cockdex.ClaudexApplication)getApplication()).setPendingPairingCode(code);
+     NativeQrBridge.returnToNative(this);
+    }else{
+     setResult(RESULT_OK,new Intent().putExtra(EXTRA_PAYLOAD,payload));finish();
+    }
+   });
+   else if(!finished.get())runOnUiThread(()->{if(!isDestroyed())instructions.setText("Mã này không phải mã ghép nối Claudex hợp lệ. Hãy quét mã đang hiện trên PC.");});
   }catch(Exception ignored){}finally{decoding.set(false);Arrays.fill(bytes,(byte)0);}
  }
- private static boolean valid(String text){
+ private static String pairingCode(String text){
   try{
-   if(text==null||text.length()>4096||!text.startsWith(PREFIX))return false;
-   String encoded=text.substring(PREFIX.length());if(!encoded.matches("[A-Za-z0-9_-]+"))return false;
+   if(text!=null&&text.startsWith(NATIVE_PREFIX)){
+    String code=text.substring(NATIVE_PREFIX.length());
+    return validCode(code)?code:null;
+   }
+   if(text==null||text.length()>4096||!text.startsWith(PREFIX))return null;
+   String encoded=text.substring(PREFIX.length());if(!encoded.matches("[A-Za-z0-9_-]+"))return null;
    JSONObject value=new JSONObject(new String(Base64.decode(encoded,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING),StandardCharsets.UTF_8));
-   if(value.getInt("v")!=1||!"cockdex".equals(value.getString("app")))return false;
-   String code=value.getString("code");if(!code.matches("[A-Za-z0-9_-]{64}")||Base64.decode(code,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING).length!=48)return false;
-   String address=value.getString("address");if("auto".equals(address))return true;
-   if(!address.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}:[0-9]{1,5}"))return false;
-   String[] parts=address.split(":");int port=Integer.parseInt(parts[1]);if(port<1||port>65535)return false;
+   if(value.getInt("v")!=1||!"claudex".equals(value.getString("app")))return null;
+   String code=value.getString("code");if(!validCode(code)||Base64.decode(code,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING).length!=48)return null;
+   String address=value.getString("address");if("auto".equals(address))return code;
+   if(!address.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}:[0-9]{1,5}"))return null;
+   String[] parts=address.split(":");int port=Integer.parseInt(parts[1]);if(port<1||port>65535)return null;
    String[] octets=parts[0].split("\\.");int a=Integer.parseInt(octets[0]),b=Integer.parseInt(octets[1]);
-   for(String octet:octets)if(Integer.parseInt(octet)>255)return false;
-   return a==10||a==172&&b>=16&&b<=31||a==192&&b==168;
+   for(String octet:octets)if(Integer.parseInt(octet)>255)return null;
+   return (a==10||a==172&&b>=16&&b<=31||a==192&&b==168)?code:null;
+  }catch(Exception ignored){return null;}
+ }
+ private static boolean validCode(String code){
+  try{
+   if(code==null||!(code.matches("[A-Za-z0-9_-]{43}")||code.matches("[A-Za-z0-9_-]{64}")))return false;
+   int expected=code.length()==43?32:48;
+   return Base64.decode(code,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING).length==expected;
   }catch(Exception ignored){return false;}
  }
 }

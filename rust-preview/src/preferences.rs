@@ -20,7 +20,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             notifications: NotificationPreferences {
-                enabled: false,
+                enabled: true,
                 ..Default::default()
             },
             startup: StartupSettings {
@@ -90,7 +90,11 @@ fn apply(old: Prefs, new: Prefs) -> Result<(), String> {
         }
         os_integration::apply_startup(&new.startup)?;
         let actual = os_integration::startup_registration(&new.startup);
-        if !actual.is_ok_and(|v| v.enabled == new.startup.enabled && v.command_matches) {
+        if !actual.is_ok_and(|v| {
+            v.enabled == new.startup.enabled
+                && v.show_window == new.startup.show_window
+                && v.command_matches
+        }) {
             let _ = os_integration::apply_startup(&old.startup);
             return Err("Không xác nhận được cài đặt khởi động.".into());
         }
@@ -186,14 +190,15 @@ pub fn Settings(
 ) -> Element {
     // Freeze section order for this opening so a background check cannot move a tap target.
     let checks = use_context::<Signal<crate::updates::CheckState>>();
-    let mut phone = use_signal(||false);
+    let mut phone = use_signal(|| false);
     let update_first = use_hook(move || checks.peek().available.is_some());
     let p = prefs();
     let change = use_callback(move |i: usize| {
         if saving() {
             return;
         }
-        let mut next = p;
+        let old = prefs.peek().clone();
+        let mut next = old;
         let value = match i {
             0 => &mut next.notifications.enabled,
             1 => &mut next.notifications.questions,
@@ -211,7 +216,7 @@ pub fn Settings(
         saving.set(true);
         failure.set(String::new());
         dioxus::dioxus_core::spawn_forever(async move {
-            match tokio::task::spawn_blocking(move || apply(p, next)).await {
+            match tokio::task::spawn_blocking(move || apply(old, next)).await {
                 Ok(Ok(())) => prefs.set(next),
                 Ok(Err(e)) => failure.set(e),
                 Err(_) => failure.set("Không lưu được cài đặt.".into()),
@@ -220,7 +225,9 @@ pub fn Settings(
         });
     });
     let transfer = use_callback(move |_: ()| {
-        if saving() || sandbox() {return;}
+        if saving() || sandbox() {
+            return;
+        }
         saving.set(true);
         failure.set(String::new());
         dioxus::dioxus_core::spawn_forever(async move {
@@ -263,7 +270,7 @@ pub fn Settings(
     for (i,(name,value)) in rows.into_iter().enumerate(){
     if i==4{div{class:"prefGroup","Khôi phục"}}
     if i==5{div{class:"prefGroup","Ứng dụng"}}
-    button{class:"prefRow",role:"switch",aria_checked:value,disabled:saving()||(i>0&&i<4&&!p.notifications.enabled)||(i==6&&!p.startup.enabled),onclick:move|_|change.call(i),span{"{name}"}span{class:"switchTrack"}}
+    button{class:"prefRow",role:"switch",aria_checked:value,disabled:saving()||(i>0&&i<4&&!p.notifications.enabled),onclick:move|_|change.call(i),span{"{name}"}span{class:"switchTrack"}}
     if i==4{small{"Giữ model và effort của phiên. Không tự tiếp tục khi bạn chủ động dừng."} if cfg!(windows) && p.retry && health().contains(crate::services::OLD_RETRY) {
         button{class:"prefRow",disabled:saving(),onclick:move|_|transfer.call(()),
             span{"Chuyển tự thử lại sang Cockdex Rust"}Icon{name:"chevron"}}
@@ -291,9 +298,12 @@ pub(crate) struct RecoveryEntry {
 // Opening Settings must never run Watchdog::initialize: it converts interrupted
 // submissions to uncertain and would race a live dispatch.
 pub(crate) fn recovery_entries() -> rusqlite::Result<Vec<RecoveryEntry>> {
-    let file = relay::base().map_err(|_| rusqlite::Error::InvalidPath("recovery".into()))?
+    let file = relay::base()
+        .map_err(|_| rusqlite::Error::InvalidPath("recovery".into()))?
         .join("rust-preview/recovery.sqlite");
-    if matches!(file.try_exists(), Ok(false)) { return Ok(Vec::new()); }
+    if matches!(file.try_exists(), Ok(false)) {
+        return Ok(Vec::new());
+    }
     let db = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(std::time::Duration::from_millis(180))?;
     let mut q = db.prepare(
@@ -307,9 +317,15 @@ pub(crate) fn recovery_entries() -> rusqlite::Result<Vec<RecoveryEntry>> {
     let rows = q.query_map([], |r| {
         let state: String = r.get(2)?;
         let reason: String = r.get(3)?;
-        let clock = |seconds: f64| chrono::DateTime::from_timestamp(seconds as i64,0)
-            .map(|t| t.with_timezone(&chrono::Local).format("%d/%m · %H:%M").to_string())
-            .unwrap_or_default();
+        let clock = |seconds: f64| {
+            chrono::DateTime::from_timestamp(seconds as i64, 0)
+                .map(|t| {
+                    t.with_timezone(&chrono::Local)
+                        .format("%d/%m · %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default()
+        };
         let label = match state.as_str() {
             "accepted" => "Codex đã nhận yêu cầu tiếp tục",
             "submitted" => "Đang chờ biên nhận",
@@ -323,16 +339,25 @@ pub(crate) fn recovery_entries() -> rusqlite::Result<Vec<RecoveryEntry>> {
                 "retry_window_expired" => "Đã hết thời gian thử lại",
                 "pending_native_request" => "Đang chờ bạn trả lời",
                 "pending_uncertain_operation" => "Còn thao tác chưa rõ kết quả",
-                "goal_identity_changed" | "goal_not_resumable" => "Mục tiêu đã thay đổi hoặc tạm dừng",
+                "goal_identity_changed" | "goal_not_resumable" => {
+                    "Mục tiêu đã thay đổi hoặc tạm dừng"
+                }
                 "failed_turn_changed" => "Trạng thái chat đã thay đổi",
                 _ => "Không thể tiếp tục tự động",
-            }
+            },
         };
         let due: f64 = r.get(4)?;
-        let label = if state=="queued" && due > chrono::Utc::now().timestamp() as f64 {
-            format!("Chờ thử lại lúc {}",clock(due))
-        } else { label.to_owned() };
-        Ok(RecoveryEntry { thread:r.get(0)?, at:clock(r.get(1)?), state, label })
+        let label = if state == "queued" && due > chrono::Utc::now().timestamp() as f64 {
+            format!("Chờ thử lại lúc {}", clock(due))
+        } else {
+            label.to_owned()
+        };
+        Ok(RecoveryEntry {
+            thread: r.get(0)?,
+            at: clock(r.get(1)?),
+            state,
+            label,
+        })
     })?;
     rows.collect()
 }
@@ -342,14 +367,25 @@ fn RecoveryLog(chats: Signal<crate::history::Res<Vec<crate::history::Chat>>>) ->
     let mut entries = use_signal(|| None);
     use_future(move || async move {
         loop {
-            let snapshot = tokio::task::spawn_blocking(recovery_entries).await.ok().and_then(Result::ok);
-            if *entries.peek()!=Some(snapshot.clone()) { entries.set(Some(snapshot)); }
+            let snapshot = tokio::task::spawn_blocking(recovery_entries)
+                .await
+                .ok()
+                .and_then(Result::ok);
+            if *entries.peek() != Some(snapshot.clone()) {
+                entries.set(Some(snapshot));
+            }
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
     });
-    let Some(snapshot) = entries() else { return rsx!{} };
-    let Some(rows) = snapshot else {return rsx!{small{"Chưa đọc được nhật ký khôi phục."}}};
-    if rows.is_empty(){return rsx!{}}
+    let Some(snapshot) = entries() else {
+        return rsx! {};
+    };
+    let Some(rows) = snapshot else {
+        return rsx! {small{"Chưa đọc được nhật ký khôi phục."}};
+    };
+    if rows.is_empty() {
+        return rsx! {};
+    }
     rsx! {
         details {class:"retryLog",
             summary {"Nhật ký khôi phục"}
@@ -432,7 +468,7 @@ fn RelaySetup() -> Element {
             if !note().is_empty(){small{role:"status","{note}"}}
         };
     }
-    #[cfg(not(any(windows,target_os="macos")))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         rsx! {}
     }
@@ -506,14 +542,23 @@ fn UpdateSettings() -> Element {
         dioxus::dioxus_core::spawn_forever(crate::updates::refresh(checks));
     };
     let transfer = move |_| {
-        if checks.peek().busy || sandbox {return}
-        let Some(update) = checks.peek().available.clone() else {return};
+        if checks.peek().busy || sandbox {
+            return;
+        }
+        let Some(update) = checks.peek().available.clone() else {
+            return;
+        };
         let package = checks.peek().verified.clone();
         let opening = package.is_some();
         {
             let mut s = checks.write();
             s.busy = true;
-            s.message = if opening {"Đang xác minh trước khi mở…"} else {"Đang tải và xác minh gói cập nhật…"}.into();
+            s.message = if opening {
+                "Đang xác minh trước khi mở…"
+            } else {
+                "Đang tải và xác minh gói cập nhật…"
+            }
+            .into();
         }
         // The settings sheet may disappear while curl is still writing.
         dioxus::dioxus_core::spawn_forever(async move {
@@ -525,12 +570,18 @@ fn UpdateSettings() -> Element {
                     let root = relay::base()?.join("rust-preview");
                     crate::updates::stage(&update, &root)
                 }
-            }).await;
+            })
+            .await;
             let mut s = checks.write();
             match result {
                 Ok(Ok(package)) => {
                     s.verified = Some(package);
-                    s.message = if opening {"Đã yêu cầu mở gói cập nhật."} else {"Đã tải và xác minh gói cập nhật."}.into();
+                    s.message = if opening {
+                        "Đã yêu cầu mở gói cập nhật."
+                    } else {
+                        "Đã tải và xác minh gói cập nhật."
+                    }
+                    .into();
                 }
                 failure => {
                     s.verified = None;
@@ -567,7 +618,7 @@ mod tests {
     fn prefs_round_trip_and_first_read_has_no_effect() {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let mut p = read_at(&root).unwrap();
-        assert!(!p.notifications.enabled);
+        assert!(p.notifications.enabled);
         assert!(!root.exists());
         p.notifications.muted = true;
         p.tray = false;

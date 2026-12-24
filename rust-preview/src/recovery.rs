@@ -23,7 +23,7 @@ const TICK_SCAN_BUDGET: u64 = 64 * 1024 * 1024;
 /// Caller schedules this on an ordinary background thread and owns the ledger/UI preference.
 /// The old Python watchdog must be explicitly disabled; this module never changes it.
 pub fn tick(watchdog: &mut Watchdog) -> Result<TickReport> {
-    let prefs=crate::preferences::load()?;
+    let prefs = crate::preferences::load()?;
     if !watchdog.enabled()? || !prefs.retry {
         return Ok(TickReport::default());
     }
@@ -42,7 +42,9 @@ pub fn tick(watchdog: &mut Watchdog) -> Result<TickReport> {
     // at capacity would repeatedly stat thousands of unrelated rollouts.
     {
         let active: HashSet<&Path> = chats.iter().map(|c| c.path.as_path()).collect();
-        cache().lock().map_err(|_| "cache_unavailable")?
+        cache()
+            .lock()
+            .map_err(|_| "cache_unavailable")?
             .retain(|path, _| active.contains(path.as_path()));
     }
     for chat in chats {
@@ -50,7 +52,13 @@ pub fn tick(watchdog: &mut Watchdog) -> Result<TickReport> {
             // Even an already-finished newer turn supersedes an older queued retry.
             // Absence from a budget-limited scan is never proof of cancellation.
             // Opting in must not revive an old failure from before installation.
-            if row["status"]=="failed" && row["ended_at"].as_f64().is_none_or(|t|t*1000.0 < prefs.retry_since_ms as f64){continue}
+            if row["status"] == "failed"
+                && row["ended_at"]
+                    .as_f64()
+                    .is_none_or(|t| t * 1000.0 < prefs.retry_since_ms as f64)
+            {
+                continue;
+            }
             rows.push(row);
         }
     }
@@ -85,8 +93,11 @@ impl NativeAdapter {
     }
     fn fresh(&self, candidate: &Candidate) -> Result<Preflight> {
         let prefs = crate::preferences::load()?;
-        if !prefs.retry || candidate.raw["ended_at"].as_f64()
-            .is_none_or(|end| end * 1000.0 < prefs.retry_since_ms as f64) {
+        if !prefs.retry
+            || candidate.raw["ended_at"]
+                .as_f64()
+                .is_none_or(|end| end * 1000.0 < prefs.retry_since_ms as f64)
+        {
             return Err("retry_disabled".into());
         }
         let now = clock()?;
@@ -164,7 +175,15 @@ impl NativeAdapter {
         }
         if !binding.is_null() {
             let current = &state["goal"];
-            if !controls || *binding != json!([chat.id, current["createdAt"], current["status"], current["updatedAt"]]) {
+            if !controls
+                || *binding
+                    != json!([
+                        chat.id,
+                        current["createdAt"],
+                        current["status"],
+                        current["updatedAt"]
+                    ])
+            {
                 return Err("goal_identity_changed".into());
             }
         }
@@ -209,9 +228,12 @@ impl Adapter for NativeAdapter {
         });
         let checked = match checked {
             Ok(v) => v,
-            Err(reason) if matches!(reason.as_str(),
-                "relay_preflight_unavailable" | "source_changed" | "source_unavailable"
-            ) => {
+            Err(reason)
+                if matches!(
+                    reason.as_str(),
+                    "relay_preflight_unavailable" | "source_changed" | "source_unavailable"
+                ) =>
+            {
                 return Err("not_dispatched".into());
             }
             Err(_) => {
@@ -303,25 +325,36 @@ fn guard_old_ledger(path: &Path) -> Result<()> {
 // row that the previous watchdog consults before each dispatch. A stale file
 // alone is never evidence that the previous process is running.
 pub(crate) fn transfer_retry() -> Result<crate::preferences::Prefs> {
-    if crate::preferences::sandbox() { return Err("Chế độ kiểm thử".into()); }
+    if crate::preferences::sandbox() {
+        return Err("Chế độ kiểm thử".into());
+    }
     let client = relay::Client::open()?;
     let f = client.call("/v1/status", None)?;
-    if f["alive"] != true || f["epoch"] != client.epoch || f["guarded_retry"] != true
-        || f["native_chat_controls"] != true || f["human_messages"] != true {
+    if f["alive"] != true
+        || f["epoch"] != client.epoch
+        || f["guarded_retry"] != true
+        || f["native_chat_controls"] != true
+        || f["human_messages"] != true
+    {
         return Err("Cần kết nối relay Rust hỗ trợ khôi phục trước khi chuyển.".into());
     }
-    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
         .ok_or("Không tìm thấy dữ liệu Cockdex cũ.")?;
     let root = relay::base()?.join("rust-preview");
     let mut prefs = crate::preferences::load()?;
-    if !prefs.retry { return Err("Tự thử lại đã tắt.".into()); }
+    if !prefs.retry {
+        return Err("Tự thử lại đã tắt.".into());
+    }
     let mut chosen = None;
     for name in ["Cockdex", "CodexPoolMonitor"] {
         let path = local.join(name).join("watchdog.sqlite");
         match guard_old_ledger(&path) {
             Ok(()) => (),
             Err(e) if e == "legacy_watchdog_enabled" && chosen.is_none() => chosen = Some(path),
-            _ => return Err("Hãy kiểm tra cài đặt thử lại của các bản cũ trước khi chuyển.".into()),
+            _ => {
+                return Err("Hãy kiểm tra cài đặt thử lại của các bản cũ trước khi chuyển.".into());
+            }
         }
     }
     let path = chosen.ok_or("Trạng thái đã thay đổi. Đang kiểm tra lại.")?;
@@ -335,19 +368,40 @@ pub(crate) fn transfer_retry() -> Result<crate::preferences::Prefs> {
 fn transfer_at(path: &Path, save_cutoff: impl FnOnce() -> Result<()>) -> Result<()> {
     const BUSY: &str = "Chưa thể chuyển. Bản cũ vẫn giữ cài đặt thử lại.";
     let meta = std::fs::symlink_metadata(path).map_err(|_| BUSY)?;
-    if !meta.is_file() || meta.file_type().is_symlink() { return Err(BUSY.into()); }
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE |
-        OpenFlags::SQLITE_OPEN_NOFOLLOW).map_err(|_| BUSY)?;
-    db.busy_timeout(Duration::from_millis(250)).map_err(|_| BUSY)?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err(BUSY.into());
+    }
+    let mut db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| BUSY)?;
+    db.busy_timeout(Duration::from_millis(250))
         .map_err(|_| BUSY)?;
-    let pending: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM operations WHERE state='submitted'
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|_| BUSY)?;
+    let pending: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM operations WHERE state='submitted'
             OR (state='queued' AND due_at + ?1 > ?2))",
-        rusqlite::params![watchdog::FRESH_SECONDS, clock()?], |row| row.get(0)).map_err(|_| BUSY)?;
-    if pending { return Err("Bản cũ còn lượt đang chờ hoặc đang gửi. Hãy đợi xử lý xong.".into()); }
-    if tx.execute("UPDATE settings SET value='false' WHERE key='enabled' AND value='true'", [])
-        .map_err(|_| BUSY)? != 1 { return Err(BUSY.into()); }
+            rusqlite::params![watchdog::FRESH_SECONDS, clock()?],
+            |row| row.get(0),
+        )
+        .map_err(|_| BUSY)?;
+    if pending {
+        return Err("Bản cũ còn lượt đang chờ hoặc đang gửi. Hãy đợi xử lý xong.".into());
+    }
+    if tx
+        .execute(
+            "UPDATE settings SET value='false' WHERE key='enabled' AND value='true'",
+            [],
+        )
+        .map_err(|_| BUSY)?
+        != 1
+    {
+        return Err(BUSY.into());
+    }
     save_cutoff()?;
     tx.commit().map_err(|_| BUSY)?;
     guard_old_ledger(path).map_err(|_| "Chưa xác nhận được trạng thái sau khi chuyển.".to_string())
@@ -490,9 +544,14 @@ fn observe_budget(
         // allocating a second copy of the conversation or inline images.
         if line.len() > 256 * 1024 {
             #[derive(serde::Deserialize)]
-            struct Header { r#type: String }
-            let header: Header = serde_json::from_slice(line).map_err(|_| "source_record_invalid")?;
-            if header.r#type == "compacted" { continue; }
+            struct Header {
+                r#type: String,
+            }
+            let header: Header =
+                serde_json::from_slice(line).map_err(|_| "source_record_invalid")?;
+            if header.r#type == "compacted" {
+                continue;
+            }
         }
         let item: Value = serde_json::from_slice(line).map_err(|_| "source_record_invalid")?;
         // Desktop can reapply its current settings while a quota retry is
@@ -500,13 +559,20 @@ fn observe_budget(
         // Require the same thread and both effective settings. A mismatch
         // cancels this retry even if a subsequent snapshot changes back.
         let p = &item["payload"];
-        if state.status == "failed" && item["type"] == "event_msg"
+        if state.status == "failed"
+            && item["type"] == "event_msg"
             && p["type"] == "thread_settings_applied"
         {
             let settings = &p["thread_settings"];
             if p["thread_id"] != id
-                || state.model.as_deref().is_none_or(|m| settings["model"] != m)
-                || state.effort.as_deref().is_none_or(|e| settings["reasoning_effort"] != e)
+                || state
+                    .model
+                    .as_deref()
+                    .is_none_or(|m| settings["model"] != m)
+                || state
+                    .effort
+                    .as_deref()
+                    .is_none_or(|e| settings["reasoning_effort"] != e)
             {
                 state.blocked_by_input = true;
             }
@@ -545,9 +611,12 @@ fn task_tail(file: &mut File, len: u64, budget: &mut u64) -> Result<Option<Vec<u
             .map_err(|_| "source_unavailable")?;
         let old = bytes.len();
         bytes.resize(old + count as usize, 0);
-        file.read_exact(&mut bytes[old..]).map_err(|_| "source_unavailable")?;
+        file.read_exact(&mut bytes[old..])
+            .map_err(|_| "source_unavailable")?;
         bytes[old..].reverse();
-        if bytes.first() != Some(&b'\n') { return Ok(None); }
+        if bytes.first() != Some(&b'\n') {
+            return Ok(None);
+        }
         // In reverse order each newline begins a record. Only examine
         // complete records, retaining the unfinished prefix for the next read.
         let mut cursor = old.max(1);
@@ -558,11 +627,14 @@ fn task_tail(file: &mut File, len: u64, budget: &mut u64) -> Result<Option<Vec<u
                 None => break,
             };
             let line = &mut bytes[completed..boundary];
-            if line.len() > MAX_LINE { return Ok(None); }
+            if line.len() > MAX_LINE {
+                return Ok(None);
+            }
             if finder.find(line).is_some() {
                 line.reverse();
-                let found = serde_json::from_slice::<Value>(line).is_ok_and(|item|
-                    item["type"] == "event_msg" && item["payload"]["type"] == "task_started");
+                let found = serde_json::from_slice::<Value>(line).is_ok_and(|item| {
+                    item["type"] == "event_msg" && item["payload"]["type"] == "task_started"
+                });
                 line.reverse();
                 if found {
                     bytes.truncate(boundary);
@@ -571,10 +643,14 @@ fn task_tail(file: &mut File, len: u64, budget: &mut u64) -> Result<Option<Vec<u
                 }
             }
             completed = boundary;
-            if boundary == bytes.len() { break; }
+            if boundary == bytes.len() {
+                break;
+            }
             cursor = boundary + 1;
         }
-        if bytes.len() - completed > MAX_LINE { return Ok(None); }
+        if bytes.len() - completed > MAX_LINE {
+            return Ok(None);
+        }
         end = start;
     }
     Ok(None)
@@ -613,35 +689,63 @@ impl Turn {
         let p = &item["payload"];
         // Only the failed turn's own context is evidence of its effective
         // configuration. Never inherit a preceding turn or write these values.
-        if item["type"] == "turn_context" && self.status == "running"
-            && self.id.is_some() && p["turn_id"].as_str() == self.id.as_deref()
+        if item["type"] == "turn_context"
+            && self.status == "running"
+            && self.id.is_some()
+            && p["turn_id"].as_str() == self.id.as_deref()
         {
-            let field = |v: &Value| v.as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 256)
-                .map(str::to_owned);
+            let field = |v: &Value| {
+                v.as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 256)
+                    .map(str::to_owned)
+            };
             self.model = field(&p["model"]);
             self.effort = field(&p["effort"]);
         }
         // Desktop may persist the automatic goal transition after task_complete.
         // This is metadata, not a newer user turn. Keep its identity for native
         // readback, without caching the goal objective or budget.
-        if self.status == "failed" && item["type"] == "event_msg" && p["type"] == "thread_goal_updated" {
+        if self.status == "failed"
+            && item["type"] == "event_msg"
+            && p["type"] == "thread_goal_updated"
+        {
             let goal = &p["goal"];
-            if matches!(goal["status"].as_str(), Some("blocked" | "usageLimited" | "usage_limited"))
-                && goal["threadId"] == p["threadId"]
-                && goal["createdAt"].as_i64().is_some_and(|t| t > 0 && t as f64 <= self.ended)
+            if matches!(
+                goal["status"].as_str(),
+                Some("blocked" | "usageLimited" | "usage_limited")
+            ) && goal["threadId"] == p["threadId"]
+                && goal["createdAt"]
+                    .as_i64()
+                    .is_some_and(|t| t > 0 && t as f64 <= self.ended)
                 && goal["updatedAt"].is_i64()
             {
-                self.terminal_goal = Some(json!([goal["threadId"], goal["createdAt"], goal["status"], goal["updatedAt"]]));
+                self.terminal_goal = Some(json!([
+                    goal["threadId"],
+                    goal["createdAt"],
+                    goal["status"],
+                    goal["updatedAt"]
+                ]));
                 return;
             }
             self.blocked_by_input = true;
         }
-        if item["type"] == "event_msg" && matches!(p["type"].as_str(),
-            Some("task_complete" | "task_failed" | "turn_failed" | "turn_aborted" |
-                 "task_aborted" | "shutdown_complete"))
+        if item["type"] == "event_msg"
+            && matches!(
+                p["type"].as_str(),
+                Some(
+                    "task_complete"
+                        | "task_failed"
+                        | "turn_failed"
+                        | "turn_aborted"
+                        | "task_aborted"
+                        | "shutdown_complete"
+                )
+            )
         {
-            if p["turn_id"].as_str().is_some_and(|id| self.id.as_deref() != Some(id)) {
+            if p["turn_id"]
+                .as_str()
+                .is_some_and(|id| self.id.as_deref() != Some(id))
+            {
                 return;
             }
             let (status, error) = terminal(p);
@@ -692,15 +796,24 @@ impl Turn {
     }
     fn row(self, id: &str, epoch: &str) -> Option<Value> {
         let turn = self.id?;
-        if self.blocked_by_input || matches!(self.status.as_str(),
-            "cancelled" | "completed" | "blocked" | "stopped")
+        if self.blocked_by_input
+            || matches!(
+                self.status.as_str(),
+                "cancelled" | "completed" | "blocked" | "stopped"
+            )
         {
             return Some(json!({"thread_id":id,"turn_id":turn,"status":"superseded"}));
         }
-        if !matches!(self.status.as_str(), "failed" | "running") { return None; }
+        if !matches!(self.status.as_str(), "failed" | "running") {
+            return None;
+        }
         let mut row = json!({"terminal_goal":self.terminal_goal,"owner_id":epoch,"thread_id":id,"turn_id":turn,"source":"desktop","is_subagent":false,"pending_approval":false,"pending_tool_count":self.pending.len(),"status":self.status,"ended_at":self.ended,"last_activity_at":self.last,"error":self.error});
-        if let Some(model) = self.model { row["model"] = json!(model); }
-        if let Some(effort) = self.effort { row["effort"] = json!(effort); }
+        if let Some(model) = self.model {
+            row["model"] = json!(model);
+        }
+        if let Some(effort) = self.effort {
+            row["effort"] = json!(effort);
+        }
         Some(row)
     }
 }
@@ -796,7 +909,7 @@ mod tests {
         });
         state.feed(&lifecycle);
         assert_eq!(state.last, state.ended);
-        assert_eq!(state.terminal_goal, Some(json!(["t",100,"blocked",200])));
+        assert_eq!(state.terminal_goal, Some(json!(["t", 100, "blocked", 200])));
         // Cross the former 2 MiB cutoff and a chunk boundary. A nested
         // task_started marker in compacted history is not a new turn.
         let path = std::env::temp_dir().join(format!("watch-{}.jsonl", uuid::Uuid::new_v4()));
@@ -804,8 +917,15 @@ mod tests {
             "padding":"x".repeat(2 * 1024 * 1024)}});
         let header = json!({"type":"session_meta","payload":{"id":"t","source":"vscode","originator":"Codex Desktop"}});
         let mut bytes = Vec::new();
-        for item in [header, event("task_started", "a", 1), event("task_started", "b", 1),
-                     same, snapshot, current_failed, lifecycle] {
+        for item in [
+            header,
+            event("task_started", "a", 1),
+            event("task_started", "b", 1),
+            same,
+            snapshot,
+            current_failed,
+            lifecycle,
+        ] {
             serde_json::to_writer(&mut bytes, &item).unwrap();
             bytes.push(b'\n');
         }
@@ -825,7 +945,10 @@ mod tests {
         serde_json::to_writer(&mut bytes, &settings).unwrap();
         bytes.push(b'\n');
         std::fs::write(&path, &bytes).unwrap();
-        assert_eq!(observe(&path, "t", "o").unwrap().unwrap().row["status"], "superseded");
+        assert_eq!(
+            observe(&path, "t", "o").unwrap().unwrap().row["status"],
+            "superseded"
+        );
         bytes.pop();
         std::fs::write(&path, bytes).unwrap();
         assert!(observe(&path, "t", "o").unwrap().is_none());
@@ -856,16 +979,26 @@ mod tests {
         assert!(old_enabled("unknown").is_err());
         let path = std::env::temp_dir().join(format!("{}.sqlite", uuid::Uuid::new_v4()));
         let db = Connection::open(&path).unwrap();
-        db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+        db.execute_batch(
+            "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
             INSERT INTO settings VALUES('enabled','true');
             CREATE TABLE operations(state TEXT,due_at REAL);
-            INSERT INTO operations VALUES('submitted',0);").unwrap();
+            INSERT INTO operations VALUES('submitted',0);",
+        )
+        .unwrap();
         assert!(transfer_at(&path, || panic!("busy transfer")).is_err());
-        db.execute("UPDATE operations SET state='queued',due_at=?1",[clock().unwrap()]).unwrap();
+        db.execute(
+            "UPDATE operations SET state='queued',due_at=?1",
+            [clock().unwrap()],
+        )
+        .unwrap();
         assert!(transfer_at(&path, || panic!("queued transfer")).is_err());
         db.execute("UPDATE operations SET due_at=0", []).unwrap();
         assert!(transfer_at(&path, || Err("write failed".into())).is_err());
-        assert_eq!(guard_old_ledger(&path).unwrap_err(), "legacy_watchdog_enabled");
+        assert_eq!(
+            guard_old_ledger(&path).unwrap_err(),
+            "legacy_watchdog_enabled"
+        );
         transfer_at(&path, || Ok(())).unwrap();
         assert!(guard_old_ledger(&path).is_ok());
         drop(db);

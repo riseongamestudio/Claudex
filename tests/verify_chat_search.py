@@ -13,6 +13,14 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'app'))
 from chat_search import visible_search_text
+annotation_rows = [{'text': 'Selected quote needle', 'annotation': 'User reply needle', 'id': 'private-metadata'}]
+annotated = ('# Response annotations:\nEach item contains text selected from an earlier Codex response and may include a user comment.\n'
+             '<response-annotations>\n' + json.dumps(annotation_rows) + '\n</response-annotations>\n\n## My request:\nExtra request')
+visible_annotation = visible_search_text({'kind':'user','text':annotated})
+assert visible_annotation == 'Selected quote needle\n\nUser reply needle\n\nExtra request'
+assert 'private-metadata' not in visible_annotation
+assert visible_search_text({'kind':'user','text':'Example:\n'+annotated}) == 'Example:\n'+annotated
+assert visible_search_text({'kind':'user','text':annotated.replace('"annotation": "User reply needle"','"annotation": 12')}) != visible_annotation
 
 # Synthetic carriers exercise the verified display projection, never private logs.
 bridge_carrier = '[SYNTHETIC_BRIDGE_PRIVATE_HEADER] VISIBLE_BRIDGE_BODY'

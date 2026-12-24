@@ -1,0 +1,188 @@
+import { Theme } from "theme.slint";
+
+export struct QuestionOption {
+    label: string,
+    description: string,
+    selected: bool,
+}
+
+export struct QuestionItem {
+    id: string,
+    title: string,
+    header: string,
+    options: [QuestionOption],
+    is-other: bool,
+    other-selected: bool,
+    is-secret: bool,
+    multi-select: bool,
+    answer: string,
+}
+
+export struct QuestionCard {
+    signature: string,
+    delivery: string,
+    can-answer: bool,
+    answer-valid: bool,
+    items: [QuestionItem],
+}
+
+component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 46px;
+    border-radius: 9px;
+    background: !enabled ? Theme.pressed : touch.pressed ? Theme.accent : touch.has-hover ? Theme.accent-bright : Theme.accent;
+    animate background {duration:Theme.motion-hover; }
+    Text { text: root.text; color: root.enabled ? Theme.accent-ink : Theme.text-secondary; font-weight: 600; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+    touch := TouchArea { accessible-role: button; accessible-label: root.text; enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component QuestionOptionRow inherits Rectangle {
+    in property <QuestionOption> option;
+    in property <bool> locked;
+    callback clicked;
+    height: max(option.description != "" ? 56px : 46px, labels.preferred-height + 14px);
+    min-width: 0px;
+    border-radius: 9px;
+    background: option.selected ? Theme.hover : hit.has-hover ? Theme.input : Theme.elevated;
+    border-width: 1px;
+    border-color: option.selected ? Theme.accent : Theme.pressed;
+    animate background {duration:Theme.motion-hover; }
+    animate border-color {duration:Theme.motion-hover; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: option.selected ? Theme.accent : Theme.text-muted;
+            background: option.selected ? Theme.accent : transparent;
+            Text { text: option.selected ? "✓" : ""; color: Theme.accent-ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; width: parent.width; height: parent.height; }
+        }
+        labels := VerticalLayout {
+            spacing: 2px;
+            alignment: center;
+            Text { text: option.label; color: Theme.text; font-size: 12px; wrap: word-wrap; }
+            if option.description != "" : Text { text: option.description; color: Theme.text-secondary; font-size: 10px; wrap: word-wrap; }
+        }
+    }
+    hit := TouchArea { enabled: !root.locked; accessible-role: button; accessible-label: option.label; clicked => { root.clicked(); } }
+}
+
+component QuestionItemPanel inherits VerticalLayout {
+    in property <QuestionItem> item;
+    in property <bool> locked;
+    callback select(int);
+    callback edit(string);
+    callback use-other;
+    spacing: 7px;
+    if item.header != "" : Text { text: item.header; color: Theme.text; font-size: 11px; font-weight: 600; }
+    Text { text: item.title; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+    for option[i] in item.options : QuestionOptionRow { option: option; locked: root.locked; clicked => { root.select(i); } }
+    if item.is-other && item.options.length > 0 && !root.locked : QuestionOptionRow {
+        option: {label:"Trả lời khác", description:"", selected:item.other-selected};
+        clicked => { root.use-other(); }
+    }
+    if item.is-other || item.options.length == 0 : Rectangle {
+        property <bool> editing: item.options.length == 0 || item.other-selected;
+        height: self.editing ? 46px : 0px;
+        clip: true;
+        animate height {duration:Theme.motion-screen; easing:Theme.ease; }
+        border-radius: 9px;
+        border-width: 1px;
+        background: Theme.panel;
+        border-color: edit-field.has-focus ? Theme.accent : Theme.pressed;
+        animate border-color {duration:Theme.motion-hover;}
+        if edit-field.text == "" && edit-field.preedit-text == "" : Text {
+            x:12px; width:max(1px,parent.width - 24px); height:46px;
+            vertical-alignment:center; overflow:elide; color:Theme.text-secondary; font-size:13px;
+            text:item.is-secret ? "Nhập câu trả lời riêng tư" : "Nhập câu trả lời";
+        }
+        edit-field := TextInput {
+            x:12px; y:0px; width:max(1px, parent.width - (clear.visible ? 54px : 24px)); height:46px;
+            enabled: !root.locked && parent.editing;
+            single-line:true; vertical-alignment:center; color:Theme.text; font-size:13px;
+            text: item.answer;
+            input-type: item.is-secret ? InputType.password : InputType.text;
+            edited => { root.edit(self.text); }
+            accessible-label: item.is-secret ? "Câu trả lời riêng tư" : "Câu trả lời";
+        }
+        clear := Rectangle {
+            x:parent.width - 44px; y:1px; width:44px; height:44px;
+            visible:edit-field.enabled && edit-field.text!="";
+            Rectangle {x:7px;y:7px;width:30px;height:30px;border-radius:9px;
+                background:hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : transparent;
+                animate background {duration:Theme.motion-hover;}
+                Path {x:9px;y:9px;width:12px;height:12px;stroke:Theme.text;stroke-width:1.5px;commands:"M1 1 L11 11 M11 1 L1 11";}
+            }
+            hit := TouchArea { enabled:clear.visible; accessible-role:button; accessible-label:"Xóa câu trả lời";
+                clicked=>{root.edit("");edit-field.focus();}
+            }
+        }
+    }
+}
+
+component QuestionCardPanel inherits Rectangle {
+    in property <QuestionCard> card;
+    in property <bool> busy;
+    callback select(string, int);
+    callback edit(string, string);
+    callback use-other(string);
+    callback submit;
+    min-width: 0px;
+    height: body.preferred-height + 20px;
+    border-radius: 12px;
+    background: Theme.elevated;
+    border-width: 1px;
+    border-color: Theme.border;
+    body := VerticalLayout { x: 10px; y: 10px; width: parent.width - 20px; height: self.preferred-height; spacing: 9px;
+        HorizontalLayout { height: 22px; spacing: 8px;
+            Text { text: card.delivery == "accepted" ? "Đã trả lời" : card.delivery != "" ? "Đang xác minh" : "Cần bạn trả lời"; color:card.delivery == "accepted" ? Theme.success : Theme.accent; font-size: 13px; font-weight: 700; horizontal-stretch: 1; }
+
+        }
+        for item in card.items : QuestionItemPanel {
+            item: item;
+            locked: root.busy || !card.can-answer || card.delivery != "";
+            select(index) => { root.select(item.id, index); }
+            edit(value) => { root.edit(item.id, value); }
+            use-other => { root.use-other(item.id); }
+        }
+        if card.delivery == "" : HorizontalLayout { height: 46px; spacing: 7px;
+            if !card.can-answer : Text { text: "Câu hỏi này cần được xử lý trên máy tính."; color: Theme.text-secondary; font-size: 11px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+            if card.can-answer && card.delivery == "" : Button { text: root.busy ? "Đang gửi…" : "Gửi câu trả lời"; enabled: card.can-answer && card.answer-valid && !root.busy; clicked => { root.submit(); } }
+        }
+    }
+}
+
+export component QuestionsView inherits Rectangle {
+    in-out property <string> thread-id;
+    in-out property <[QuestionCard]> cards;
+    in-out property <bool> busy: false;
+    in-out property <string> error;
+    in-out property <string> status;
+    callback refresh;
+    callback select(string, string, int);
+    callback edit(string, string, string);
+    callback use-other(string, string);
+    callback submit(string);
+    background: transparent;
+    height: content.preferred-height;
+    min-width: 0px;
+    Timer { interval: 2s; running: root.thread-id != "" && !root.busy; triggered => { root.refresh(); } }
+    content := VerticalLayout { width: parent.width; spacing: 10px;
+        if root.status != "" : Text { text: root.status; color: Theme.success; font-size: 12px; wrap: word-wrap; }
+        if root.error != "" : Text { text: root.error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
+        for card in root.cards : QuestionCardPanel {
+            card: card; busy:root.busy;
+            select(id, index) => { root.select(card.signature, id, index); }
+            edit(id, value) => { root.edit(card.signature, id, value); }
+            use-other(id) => { root.use-other(card.signature, id); }
+            submit => { root.submit(card.signature); }
+        }
+    }
+}

@@ -11,10 +11,10 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 NAMES = {
-    'windows-x64': 'Cockdex-windows-x64.zip',
-    'macos-arm64': 'Cockdex-macos-arm64.zip',
-    'macos-x64': 'Cockdex-macos-x64.zip',
-    'android': 'Cockdex-android.apk',
+    'windows-x64': 'Claudex-windows-x64.zip',
+    'macos-arm64': 'Claudex-macos-arm64.zip',
+    'macos-x64': 'Claudex-macos-x64.zip',
+    'android': 'Claudex-android.apk',
 }
 VERSION = re.compile(r'(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\Z')
 
@@ -39,39 +39,39 @@ def desktop(path, target, version, windows_exe):
         if len(names) != len(set(names)) or archive.testzip():
             raise ValueError('Corrupt ZIP or duplicate ZIP members')
         if target == 'windows-x64':
-            if set(names) != {'Cockdex.exe', 'desktop-relay/CodexDesktopRelay.exe', 'LICENSE', 'README.md'}:
+            if set(names) != {'Claudex.exe', 'desktop-relay/CodexDesktopRelay.exe', 'LICENSE', 'README.md'}:
                 raise ValueError('Windows ZIP differs from package-windows.py layout')
             if windows_exe is None or not windows_exe.is_file():
                 raise ValueError('Windows requires --windows-exe from the matching release build')
-            if archive.read('Cockdex.exe') != windows_exe.read_bytes():
+            if archive.read('Claudex.exe') != windows_exe.read_bytes():
                 raise ValueError('Windows ZIP executable does not match --windows-exe')
-            relay=windows_exe.with_name('cockdex-desktop-relay.exe')
+            relay=windows_exe.with_name('claudex-desktop-relay.exe')
             if not relay.is_file() or archive.read('desktop-relay/CodexDesktopRelay.exe') != relay.read_bytes():
                 raise ValueError('Windows relay does not match the companion release build')
-            binary = archive.read('Cockdex.exe')
+            binary = archive.read('Claudex.exe')
             # The product version string table is emitted by build.rs, not the ZIP name.
             for field in ('ProductVersion', 'FileVersion'):
                 key = (field + '\0').encode('utf-16le')
                 at = binary.find(key)
                 if at < 0 or binary.find(key, at + len(key)) >= 0:
-                    raise ValueError('Missing or duplicate Cockdex version resource')
+                    raise ValueError('Missing or duplicate Claudex version resource')
                 value = (at + len(key) + 3) & ~3
                 if not binary.startswith((version + '\0').encode('utf-16le'), value):
-                    raise ValueError('Cockdex.exe version differs from manifest')
+                    raise ValueError('Claudex.exe version differs from manifest')
             pe = int.from_bytes(binary[60:64], 'little') if len(binary) >= 64 else -1
             if (binary[:2] != b'MZ' or pe < 64 or pe + 6 > len(binary)
                     or binary[pe:pe + 4] != b'PE\0\0'
                     or binary[pe + 4:pe + 6] != b'\x64\x86'):
                 raise ValueError('Windows executable is not x64 PE')
         else:
-            info = plistlib.loads(archive.read('Cockdex.app/Contents/Info.plist'))
+            info = plistlib.loads(archive.read('Claudex.app/Contents/Info.plist'))
             if (info.get('CFBundleIdentifier') != 'com.riseon.cockdex.rust'
                     or info.get('CFBundleShortVersionString') != version
-                    or info.get('CFBundleExecutable') != 'Cockdex'):
+                    or info.get('CFBundleExecutable') != 'Claudex'):
                 raise ValueError('macOS bundle identity/version does not match release')
             # Native thin Mach-O headers emitted by the existing macOS packaging script.
-            binary = archive.read('Cockdex.app/Contents/MacOS/Cockdex')
-            relay = archive.read('Cockdex.app/Contents/Helpers/CodexDesktopRelay')
+            binary = archive.read('Claudex.app/Contents/MacOS/Claudex')
+            relay = archive.read('Claudex.app/Contents/Helpers/CodexDesktopRelay')
             cpu = 0x0100000C if target == 'macos-arm64' else 0x01000007
             if len(relay) < 8 or relay[:8] != binary[:8]:
                 raise ValueError('macOS relay architecture does not match application')
@@ -101,7 +101,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', required=True, help='Stable X.Y.Z, shared by every supplied asset')
     parser.add_argument('--package', action='append', required=True, metavar='TARGET=PATH')
-    parser.add_argument('--output', type=Path, required=True, help='New Cockdex-update.json file; never overwritten')
+    parser.add_argument('--output', type=Path, required=True, help='New Claudex-update.json file; never overwritten')
     parser.add_argument('--windows-exe', type=Path)
     parser.add_argument('--aapt', type=Path)
     parser.add_argument('--apksigner-jar', type=Path)
@@ -114,8 +114,8 @@ def main(argv=None):
         cargo = tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))
         if cargo['package']['version'] != args.version:
             raise ValueError('Requested release version differs from Cargo.toml')
-        if args.output.name != 'Cockdex-update.json' or args.output.exists():
-            raise ValueError('Output must be a new file named Cockdex-update.json')
+        if args.output.name != 'Claudex-update.json' or args.output.exists():
+            raise ValueError('Output must be a new file named Claudex-update.json')
         packages = []
         seen = set()
         for entry in args.package:

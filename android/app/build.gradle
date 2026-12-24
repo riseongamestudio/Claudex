@@ -13,8 +13,8 @@ android {
         applicationId 'com.riseon.cockdex'
         minSdk 26
         targetSdk 35
-        versionCode 29
-        versionName '0.1.40'
+        versionCode 39
+        versionName '0.1.41'
         testInstrumentationRunner 'com.riseon.cockdex.PairingRouteInstrumentation'
         resValue 'string', 'cockpit_version', versionName
     }

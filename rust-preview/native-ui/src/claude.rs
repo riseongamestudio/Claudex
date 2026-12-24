@@ -1,0 +1,1490 @@
+//! Claude Code sessions, from Claude Desktop and from the command line. Both
+//! keep their history in the same files; each record is turned into the ones
+//! Codex would have written, so one reader shows either kind of session.
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// Where a session lives. It stays there: neither kind is turned into the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Host {
+    Desktop,
+    Cli,
+}
+
+impl Host {
+    pub(crate) fn kind(self) -> &'static str {
+        match self {
+            Host::Desktop => "Claude",
+            Host::Cli => "Claude CLI",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Listed {
+    /// Stays the same for as long as the session exists. See [`identity`].
+    pub id: String,
+    /// What Claude Desktop calls it, for commands and links.
+    pub desktop_id: Option<String>,
+    pub title: String,
+    pub cwd: String,
+    pub path: PathBuf,
+    pub updated: i64,
+    pub host: Host,
+    pub archived: bool,
+    pub model: String,
+    pub effort: String,
+    pub permission: String,
+    /// When the turn in progress began, in milliseconds.
+    pub since: Option<i64>,
+    /// The turn stands still until someone answers.
+    pub waiting: bool,
+}
+
+#[derive(Clone)]
+struct Live {
+    /// Names the history it writes now.
+    history: String,
+    busy: bool,
+    waiting: bool,
+    since: i64,
+    desktop: bool,
+    cli: bool,
+    name: String,
+    cwd: String,
+}
+
+/// What a session is known by here. Clearing the context gives a session of
+/// Claude Desktop's another history, but never another name.
+fn identity(desktop: &str, history: &str) -> String {
+    let name = desktop.strip_prefix("local_");
+    let name = name.filter(|name| super::uuid(name));
+    name.unwrap_or(history).to_owned()
+}
+/// The same for the process that writes this history, once Claude has said so.
+pub(crate) fn owner(history: &str) -> Option<String> {
+    let live = live(&std::env::home_dir()?.join(".claude"), &alive);
+    let mut rows = live.into_iter();
+    Some(rows.find(|(_, live)| live.history == history)?.0)
+}
+
+/// Where Claude Desktop keeps its session cards on this machine.
+fn desktop_dirs() -> Vec<PathBuf> {
+    const CARDS: &str = "claude-code-sessions";
+    let mut dirs = Vec::new();
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            dirs.extend(entries(&local.join("Claude-Data")).map(|p| p.join(CARDS)));
+        }
+        if let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            dirs.push(roaming.join("Claude").join(CARDS));
+        }
+    } else if let Some(home) = std::env::home_dir() {
+        dirs.push(home.join("Library/Application Support/Claude").join(CARDS));
+    }
+    dirs.retain(|dir| dir.is_dir());
+    dirs
+}
+
+/// Whether a process still runs, and is Claude's as far as can be told.
+#[cfg(windows)]
+fn alive(pid: i64) -> bool {
+    use windows_sys::Win32::{Foundation::CloseHandle, System::Threading::*};
+    let Ok(pid) = u32::try_from(pid) else {
+        return false;
+    };
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return false;
+        }
+        let mut name = [0u16; 1024];
+        let mut len = name.len() as u32;
+        let known = QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(process);
+        let name = String::from_utf16_lossy(&name[..len as usize]).to_lowercase();
+        known && (name.contains("claude") || name.ends_with("node.exe"))
+    }
+}
+#[cfg(unix)]
+fn alive(pid: i64) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    // Signal 0 only asks; it is never delivered.
+    i32::try_from(pid).is_ok_and(|pid| pid > 0 && unsafe { kill(pid, 0) } == 0)
+}
+
+static LAST: std::sync::Mutex<Option<HashMap<String, Listed>>> = std::sync::Mutex::new(None);
+
+/// Every session on this machine that is not archived.
+pub(crate) fn sessions() -> Vec<Listed> {
+    let Some(root) = std::env::home_dir().map(|home| home.join(".claude")) else {
+        return vec![];
+    };
+    if !root.join("projects").is_dir() {
+        return vec![];
+    }
+    let mut rows = list(&root, &desktop_dirs(), &alive);
+    rows.retain(|row| !row.archived);
+    let running = live_now();
+    for row in rows.iter_mut().filter(|row| row.since.is_some()) {
+        if let Some(live) = running.get(&row.id) {
+            row.since = live.busy.then_some(live.since);
+        }
+    }
+    let last = rows.iter().map(|r| (r.id.clone(), r.clone()));
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(last.collect());
+    rows
+}
+
+/// The history of a listed session: an empty one until it is spoken to.
+pub(crate) fn source(id: &str) -> Option<PathBuf> {
+    let row = find(id)?;
+    if row.path.is_file() {
+        return Some(row.path);
+    }
+    let blank = blank()?;
+    (row.host == Host::Cli && live_now().contains_key(id)).then_some(blank)
+}
+pub(crate) fn blank() -> Option<PathBuf> {
+    let path = std::env::home_dir()?.join(".claudex/claude-relay/blank.jsonl");
+    if !path.is_file() {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::File::create_new(&path).ok()?;
+    }
+    Some(path)
+}
+/// A turn that its plugin saw end after the last change of status is over,
+/// unless a message waits to begin the next.
+fn finish(rows: &mut HashMap<String, Live>, over: &HashMap<String, (i64, Option<i64>)>) {
+    for (id, live) in rows
+        .iter_mut()
+        .filter(|(_, live)| live.busy && !live.waiting)
+    {
+        match over.get(id) {
+            Some((at, given)) if *at >= live.since => {
+                live.busy = given.is_some();
+                live.since = given.unwrap_or(live.since);
+            }
+            _ => {}
+        }
+    }
+}
+fn live_now() -> HashMap<String, Live> {
+    let mut rows = std::env::home_dir()
+        .map(|home| live(&home.join(".claude"), &alive))
+        .unwrap_or_default();
+    finish(&mut rows, &crate::claude_host::over());
+    let mut begun = BEGUN.lock().unwrap_or_else(|e| e.into_inner());
+    begun.retain(|id, _| rows.get(id).is_some_and(|live| live.busy));
+    for (id, live) in rows.iter_mut().filter(|(_, live)| live.busy) {
+        live.since = *begun.entry(id.clone()).or_insert(live.since);
+    }
+    rows
+}
+/// When each running turn began. The status file tells only of its last
+/// change, and going on after an answer is one.
+static BEGUN: std::sync::Mutex<std::collections::BTreeMap<String, i64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Changes whenever any session starts, ends or stops at a question.
+pub(crate) fn pulse() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let compacting = crate::claude_host::compacting();
+    let mut rows: Vec<_> = live_now()
+        .into_iter()
+        .map(|(id, live)| {
+            let compacting = compacting.contains(&id);
+            (id, live.history, compacting, live.busy, live.waiting)
+        })
+        .collect();
+    rows.sort_unstable();
+    let mut hash = std::hash::DefaultHasher::new();
+    rows.hash(&mut hash);
+    hash.finish()
+}
+
+/// Every session with a process: whether a turn runs, and whether it waits.
+pub(crate) fn turns() -> HashMap<String, (bool, bool)> {
+    let live = live_now().into_iter();
+    live.map(|(id, live)| (id, (live.busy, live.waiting)))
+        .collect()
+}
+
+/// What the last turn said at its end; nothing if it was cut short or failed.
+pub(crate) fn ending(path: &Path) -> Option<String> {
+    said_last(&tail(path)?)
+}
+fn tail(path: &Path) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let from = file.metadata().ok()?.len().saturating_sub(256 * 1024);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = vec![];
+    file.take(256 * 1024).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Why a resting session stopped; empty if its last turn ended well. Few files
+/// change between two lists, so only those are read again.
+pub(crate) fn failure(path: &Path) -> String {
+    use std::sync::{LazyLock, Mutex};
+    type Known = HashMap<PathBuf, (u64, std::time::SystemTime, String)>;
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Default::default);
+    let Ok(meta) = path.metadata() else {
+        return String::new();
+    };
+    let Ok(at) = meta.modified() else {
+        return String::new();
+    };
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((len, when, reason)) = known.get(path)
+        && (*len, *when) == (meta.len(), at)
+    {
+        return reason.clone();
+    }
+    let reason = tail(path).and_then(|bytes| failed_last(&bytes));
+    let reason = reason.unwrap_or_default();
+    known.insert(path.to_owned(), (meta.len(), at, reason.clone()));
+    reason
+}
+fn failed_last(tail: &[u8]) -> Option<String> {
+    for line in tail.split(|b| *b == b'\n').rev().filter(|l| shown(l)) {
+        let Ok(line) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if line["isSidechain"] == true {
+            continue;
+        }
+        if line["isApiErrorMessage"] == true {
+            let said = text(&line["message"]["content"][0], "text");
+            return Some(reason(text(&line, "error"), said));
+        }
+        // Shortening the context or logging in answers nobody.
+        let typed = text(&line["message"], "content");
+        let command = ["<command-", "<local-command-", "<bash-"];
+        if !command.iter().any(|tag| typed.starts_with(tag)) && !records(&line).is_empty() {
+            return None;
+        }
+    }
+    None
+}
+/// Claude Code's own words for a failure, in the ones used for Codex.
+fn reason(code: &str, said: &str) -> String {
+    let has = |words: &[&str]| words.iter().any(|word| said.contains(word));
+    let plain = match code {
+        "rate_limit" => {
+            let limit = if has(&["session limit", "5-hour limit"]) {
+                "Hết hạn mức 5 giờ"
+            } else if has(&["weekly limit"]) {
+                "Hết hạn mức tuần"
+            } else {
+                "Hết hạn mức sử dụng"
+            };
+            let until = said.split_once("resets ").map(|(_, at)| at);
+            let until = until.and_then(|at| clock(at.split(" (").next()?));
+            return until.map_or(limit.into(), |at| {
+                format!("{limit} · dùng lại được lúc {at}")
+            });
+        }
+        "server_error" if has(&["Overloaded", "overloaded"]) => "Máy chủ quá tải",
+        "server_error" if has(&["reach the API", "onnection", "timed out", "No response"]) => {
+            "Lỗi kết nối"
+        }
+        "server_error" if has(&["stopped arriving"]) => "Luồng phản hồi bị gián đoạn",
+        "server_error" => "Lỗi máy chủ",
+        _ if has(&["payment is past due"]) => "Gói Claude của tài khoản này chưa được thanh toán",
+        "oauth_org_not_allowed" => "Tổ chức không cho dùng gói Claude ở đây",
+        "authentication_failed" if has(&["Cloudflare"]) => "Lỗi kết nối",
+        "authentication_failed" => "Tài khoản Claude cần đăng nhập lại",
+        "invalid_request" if has(&["too long", "Autocompact"]) => "Vượt giới hạn ngữ cảnh",
+        "invalid_request" => "Yêu cầu không hợp lệ",
+        _ => "Phiên dừng do lỗi",
+    };
+    plain.into()
+}
+/// "Dec 17, 5:40pm" as it is written here: "17:40 ngày 17/12".
+fn clock(at: &str) -> Option<String> {
+    const MONTHS: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    let (day, time) = at
+        .rsplit_once(", ")
+        .map_or((None, at), |(d, t)| (Some(d), t));
+    let time = time.trim();
+    let late = time.ends_with("pm");
+    let time = time
+        .strip_suffix("pm")
+        .or_else(|| time.strip_suffix("am"))?;
+    let (hour, minute) = time.split_once(':').unwrap_or((time, "00"));
+    let hour = hour.parse::<u32>().ok()? % 12 + if late { 12 } else { 0 };
+    let minute = minute.parse::<u32>().ok()?;
+    let Some(day) = day else {
+        return Some(format!("{hour}:{minute:02}"));
+    };
+    let (month, day) = day.split_once(' ')?;
+    let month = MONTHS.find(month).filter(|_| month.len() == 3)? / 3 + 1;
+    let day = day.parse::<u32>().ok()?;
+    Some(format!("{hour}:{minute:02} ngày {day}/{month}"))
+}
+fn said_last(tail: &[u8]) -> Option<String> {
+    let mut newest = true;
+    for line in tail.split(|b| *b == b'\n').rev().filter(|l| shown(l)) {
+        let Ok(line) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if line["isSidechain"] == true {
+            continue;
+        }
+        if line["isApiErrorMessage"] == true {
+            return None;
+        }
+        // A reply always ends with a reason; one that was cut off has none.
+        if line["type"] == "assistant" && std::mem::take(&mut newest) {
+            let reason = line["message"].get("stop_reason");
+            if reason.is_some_and(Value::is_null) {
+                return None;
+            }
+        }
+        // Shortening the context, or a command of Claude Code's own, keeps
+        // the session busy too, but nobody was answered.
+        if line["isCompactSummary"] == true
+            || text(&line["message"], "content").starts_with("<local-command-stdout>")
+        {
+            return None;
+        }
+        for row in records(&line).iter().rev() {
+            let said = &row["payload"];
+            if said["role"] == "assistant" {
+                return Some(text(&said["content"][0], "text").to_owned());
+            }
+            // An interruption stands alone; after a reply its edge is the end.
+            if line["type"] == "user" && row["type"] == "event_msg" {
+                return None;
+            }
+            // Stopped before a word of an answer.
+            if said["role"] == "user" || said["type"] == PEER {
+                return None;
+            }
+        }
+    }
+    Some(String::new())
+}
+
+/// Whether the session is shortening its context, as its plugin says.
+pub(crate) fn compacting(id: &str) -> bool {
+    crate::claude_host::compacting().contains(id) && busy(id)
+}
+
+/// Whether a turn is under way, asked of the session's own process.
+pub(crate) fn busy(id: &str) -> bool {
+    live_now().get(id).is_some_and(|live| live.busy)
+}
+
+/// Claude Desktop's own name for a session of its that no process runs now.
+pub(crate) fn asleep(id: &str) -> Option<String> {
+    let name = find(id)?.desktop_id?;
+    (!live_now().contains_key(id)).then_some(name)
+}
+
+/// One listed session. Lists are made every few seconds, so the last one
+/// answers; only before the first is it worth making one.
+pub(crate) fn find(id: &str) -> Option<Listed> {
+    let known = || {
+        let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        last.as_ref().map(|rows| rows.get(id).cloned())
+    };
+    match known() {
+        Some(found) => found,
+        None => {
+            sessions();
+            known().flatten()
+        }
+    }
+}
+
+/// The title of a session by Claude Desktop's own name for it.
+pub(crate) fn titled(desktop: &str) -> Option<String> {
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let mut rows = last.as_ref()?.values();
+    let row = rows.find(|row| row.desktop_id.as_deref() == Some(desktop))?;
+    Some(row.title.clone())
+}
+
+/// The same, without ever making a list.
+pub(crate) fn known(id: &str) -> Option<Listed> {
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    last.as_ref()?.get(id).cloned()
+}
+
+/// Histories grow to gigabytes. A phone addresses rows by their place in what
+/// was read, so the start is chosen once per session and then kept.
+pub(crate) fn start(path: &Path) -> u64 {
+    use std::io::{BufRead, BufReader, Seek, SeekFrom};
+    use std::sync::{LazyLock, Mutex};
+    const KEPT: u64 = 1024 * 1024 * 1024;
+    static STARTS: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
+    let mut starts = STARTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(at) = starts.get(path) {
+        return *at;
+    }
+    let find = || -> std::io::Result<u64> {
+        let mut file = std::fs::File::open(path)?;
+        let from = file.metadata()?.len().saturating_sub(KEPT);
+        if from == 0 {
+            return Ok(0);
+        }
+        file.seek(SeekFrom::Start(from))?;
+        let mut skipped = BufReader::new(file);
+        let mut line = Vec::new();
+        Ok(from + skipped.read_until(b'\n', &mut line)? as u64)
+    };
+    let at = find().unwrap_or(0);
+    starts.insert(path.to_owned(), at);
+    at
+}
+
+/// Whether a line can hold something to show; most of a history cannot.
+pub(crate) fn shown(line: &[u8]) -> bool {
+    [
+        br#""type":"assistant""#.as_slice(),
+        br#""type":"user""#,
+        br#""type":"queued_command""#,
+    ]
+    .iter()
+    .any(|kind| memchr::memmem::find(line, kind).is_some())
+}
+
+/// One record alone, as Codex would have written it; Codex's own is unchanged.
+pub(crate) fn native(record: Value) -> Value {
+    if !matches!(
+        record["type"].as_str(),
+        Some("assistant" | "user" | "attachment")
+    ) {
+        return record;
+    }
+    let mut rows = records(&record);
+    rows.retain(|row| row["type"] == "response_item");
+    if rows.is_empty() {
+        record
+    } else {
+        rows.swap_remove(0)
+    }
+}
+
+fn read(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+}
+fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+    value[key].as_str().unwrap_or_default()
+}
+
+/// Sessions with a process now, by what they are known by. A file left by a process that
+/// died is ignored: its pid is gone, or belongs to something else.
+fn live(root: &Path, alive: &dyn Fn(i64) -> bool) -> HashMap<String, Live> {
+    entries(&root.join("sessions"))
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .filter_map(|p| read(&p))
+        .filter(|v| v["pid"].as_i64().is_some_and(alive))
+        .map(|v| {
+            let history = text(&v, "sessionId").to_owned();
+            let id = identity(text(&v, "hostSessionId"), &history);
+            let row = Live {
+                // Waiting for an answer is in the middle of a turn too.
+                busy: matches!(text(&v, "status"), "busy" | "waiting"),
+                waiting: text(&v, "status") == "waiting",
+                since: v["statusUpdatedAt"].as_i64().unwrap_or(0),
+                desktop: text(&v, "entrypoint").starts_with("claude-desktop"),
+                cli: text(&v, "entrypoint") == "cli" && super::uuid(&history),
+                name: text(&v, "name").into(),
+                cwd: text(&v, "cwd").into(),
+                history,
+            };
+            (id, row)
+        })
+        .collect()
+}
+
+/// Desktop keeps one copy of a session's card per account and organisation.
+/// The copy used last is the one that tells the truth.
+fn cards(root: &Path) -> Vec<Value> {
+    let mut best = HashMap::<String, Value>::new();
+    let files = entries(root)
+        .flat_map(|account| entries(&account))
+        .filter(|org| {
+            org.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(super::uuid)
+        })
+        .filter_map(|org| std::fs::read_dir(org).ok())
+        .flatten()
+        .flatten();
+    for file in files {
+        let name = file.file_name();
+        let name = name.to_str().unwrap_or("");
+        if !name.starts_with("local_") || !name.ends_with(".json") {
+            continue;
+        }
+        let Some(card) = card(&file) else { continue };
+        let id = text(&card, "sessionId").to_owned();
+        let at = |v: &Value| v["lastActivityAt"].as_i64().unwrap_or(0);
+        if best.get(&id).is_none_or(|old| at(old) < at(&card)) {
+            best.insert(id, card);
+        }
+    }
+    best.into_values().collect()
+}
+
+/// A card holds tens of kilobytes and hundreds are kept, but few ever change:
+/// read one again only when its file did, and keep just what a list needs.
+fn card(file: &std::fs::DirEntry) -> Option<Value> {
+    use std::sync::{LazyLock, Mutex};
+    type Known = HashMap<PathBuf, (u64, std::time::SystemTime, Value)>;
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Default::default);
+    let meta = file.metadata().ok()?;
+    let (path, len, at) = (file.path(), meta.len(), meta.modified().ok()?);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((l, t, card)) = known.get(&path)
+        && (*l, *t) == (len, at)
+    {
+        return Some(card.clone());
+    }
+    let mut card = read(&path)?;
+    card.as_object_mut()?.retain(|key, _| {
+        [
+            "sessionId",
+            "cliSessionId",
+            "title",
+            "cwd",
+            "lastActivityAt",
+            "isArchived",
+            "model",
+            "effort",
+            "permissionMode",
+        ]
+        .contains(&key.as_str())
+    });
+    known.insert(path, (len, at, card.clone()));
+    Some(card)
+}
+
+fn transcripts(root: &Path) -> HashMap<String, PathBuf> {
+    entries(&root.join("projects"))
+        .flat_map(|project| entries(&project))
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        .filter_map(|p| {
+            let id = p.file_stem()?.to_str()?.to_owned();
+            super::uuid(&id).then_some((id, p))
+        })
+        .collect()
+}
+
+/// How much of a history is looked at for its title.
+const HEAD: u64 = 512 * 1024;
+
+/// What the first records say about a session no card describes.
+fn heading(path: &Path) -> Option<(String, String, bool)> {
+    use std::io::{BufRead, BufReader, Read};
+    let file = std::fs::File::open(path).ok()?;
+    let (mut title, mut cwd, mut entry) = (String::new(), String::new(), String::new());
+    // A slash command names a session only while nothing was said in it.
+    let mut command = String::new();
+    for line in BufReader::new(file.take(HEAD))
+        .split(b'\n')
+        .map_while(Result::ok)
+        .take(200)
+    {
+        let Ok(v) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if cwd.is_empty() {
+            cwd = text(&v, "cwd").into();
+        }
+        if entry.is_empty() {
+            entry = text(&v, "entrypoint").into();
+        }
+        if title.is_empty()
+            && let Some(first) = records(&v)
+                .iter()
+                .map(|r| &r["payload"])
+                .find(|p| p["role"] == "user" || p["type"] == PEER)
+        {
+            let said = &first["content"];
+            let said = said.as_str().unwrap_or_else(|| text(&said[0], "text"));
+            let typed = super::imported::user_text(said);
+            let line = typed.as_deref().unwrap_or(said).lines();
+            let line = line.map(str::trim).find(|l| !l.is_empty());
+            let line = line.unwrap_or_default().chars().take(90).collect();
+            if typed.is_none() {
+                title = line;
+            } else if command.is_empty() {
+                command = line;
+            }
+        }
+        if !title.is_empty() && !cwd.is_empty() && !entry.is_empty() {
+            break;
+        }
+    }
+    if title.is_empty() {
+        title = command;
+    }
+    (!title.is_empty()).then_some((title, cwd, entry == "cli"))
+}
+
+/// `root` is `~/.claude`; `desktop` holds Claude Desktop's session cards.
+pub(crate) fn list(root: &Path, desktop: &[PathBuf], alive: &dyn Fn(i64) -> bool) -> Vec<Listed> {
+    let live = live(root, alive);
+    let files = transcripts(root);
+    let modified = |path: &Path| {
+        let at = path.metadata().ok()?.modified().ok()?;
+        Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
+    };
+    let since = |id: &str| live.get(id).filter(|l| l.busy).map(|l| l.since);
+    let waiting = |id: &str| live.get(id).is_some_and(|l| l.waiting);
+    let mut seen = HashSet::new();
+    let mut rows = Vec::new();
+    for card in desktop.iter().flat_map(|dir| cards(dir)) {
+        let written = text(&card, "cliSessionId");
+        let id = identity(text(&card, "sessionId"), written);
+        // The process knows of a new history before the card does.
+        let now = live.get(&id).and_then(|l| files.get(&l.history));
+        let Some(path) = now.or_else(|| files.get(written)) else {
+            continue;
+        };
+        if !seen.insert(written.to_owned()) {
+            continue;
+        }
+        rows.push(Listed {
+            desktop_id: Some(text(&card, "sessionId").into()),
+            title: text(&card, "title").into(),
+            cwd: text(&card, "cwd").into(),
+            path: path.clone(),
+            updated: card["lastActivityAt"].as_i64().unwrap_or(0),
+            host: Host::Desktop,
+            archived: card["isArchived"] == true,
+            model: text(&card, "model").into(),
+            effort: text(&card, "effort").into(),
+            permission: text(&card, "permissionMode").into(),
+            since: since(&id),
+            waiting: waiting(&id),
+            id,
+        });
+    }
+    let desktop = live.values().filter(|l| l.desktop);
+    seen.extend(desktop.map(|l| l.history.clone()));
+    for (id, path) in files {
+        if seen.contains(&id) {
+            continue;
+        }
+        // Without a card, only what was started on the command line counts:
+        // the rest are Desktop's own leftovers.
+        let Some((title, cwd, true)) = remembered(&path) else {
+            continue;
+        };
+        let named = live.get(&id);
+        rows.push(Listed {
+            desktop_id: None,
+            title: named
+                .map(|l| l.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or(title),
+            cwd: named.map_or(cwd, |l| l.cwd.clone()),
+            updated: modified(&path).unwrap_or(0),
+            path,
+            host: Host::Cli,
+            archived: false,
+            model: String::new(),
+            effort: String::new(),
+            permission: String::new(),
+            since: since(&id),
+            waiting: waiting(&id),
+            id,
+        });
+    }
+    // One just opened on the command line writes nothing until it is spoken to.
+    for (id, l) in &live {
+        if l.desktop || !l.cli || seen.contains(id) || rows.iter().any(|r| r.id == *id) {
+            continue;
+        }
+        let folder = Path::new(&l.cwd).file_name().and_then(|n| n.to_str());
+        rows.push(Listed {
+            id: id.clone(),
+            desktop_id: None,
+            title: if l.name.is_empty() {
+                folder.unwrap_or("Claude").into()
+            } else {
+                l.name.clone()
+            },
+            cwd: l.cwd.clone(),
+            path: root.join("projects").join(format!("{id}.jsonl")),
+            updated: l.since,
+            host: Host::Cli,
+            archived: false,
+            model: String::new(),
+            effort: String::new(),
+            permission: String::new(),
+            since: since(id),
+            waiting: l.waiting,
+        });
+    }
+    rows.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
+    rows
+}
+
+/// A file's first records never change, so each file is looked at once. One
+/// that names nothing yet is looked at again only when it has grown, and never
+/// once all that is looked at was there.
+fn remembered(path: &Path) -> Option<(String, String, bool)> {
+    use std::sync::{LazyLock, Mutex};
+    type Known = HashMap<PathBuf, (u64, Option<(String, String, bool)>)>;
+    static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Default::default);
+    let len = path.metadata().ok()?.len();
+    if let Some((seen, found)) = KNOWN.lock().ok()?.get(path)
+        && (found.is_some() || *seen == len || *seen >= HEAD)
+    {
+        return found.clone();
+    }
+    let found = heading(path);
+    let mut known = KNOWN.lock().ok()?;
+    known.insert(path.to_owned(), (len, found.clone()));
+    found
+}
+
+fn item(at: &Value, payload: Value) -> Value {
+    json!({"timestamp":at,"type":"response_item","payload":payload})
+}
+
+/// No call made before this is still running.
+fn edge(at: &Value) -> Value {
+    json!({"timestamp":at,"type":"event_msg","payload":{"type":"task_complete"}})
+}
+
+fn picture(part: &Value) -> Option<Value> {
+    let source = &part["source"];
+    (part["type"] == "image" && source["type"] == "base64").then(|| {
+        let url = format!(
+            "data:{};base64,{}",
+            text(source, "media_type"),
+            text(source, "data")
+        );
+        json!({"type":"input_image","image_url":url})
+    })
+}
+
+/// A message or result body: plain text, or a list of text and pictures.
+fn parts(content: &Value) -> Vec<Value> {
+    if let Some(text) = content.as_str() {
+        return vec![json!({"type":"input_text","text":text})];
+    }
+    let content = content.as_array().into_iter().flatten();
+    content
+        .filter_map(|part| match part["type"].as_str()? {
+            "text" => Some(json!({"type":"input_text","text":part["text"]})),
+            "image" => picture(part),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the person wrote, without the notes Claude's app set around it and the
+/// marks it set around what was pasted.
+fn own_words(text: &str) -> String {
+    const NOTES: [&str; 2] = ["system-reminder", "side-sessions-event"];
+    let mut rest = text.trim();
+    while let Some(less) = NOTES.iter().find_map(|tag| {
+        let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+        let after = rest.strip_prefix(&open).and_then(|t| t.split_once(&close));
+        let before = || rest.strip_suffix(&close)?.rsplit_once(&open);
+        after.map(|t| t.1).or_else(|| before().map(|t| t.0))
+    }) {
+        rest = less.trim();
+    }
+    let mut own = String::with_capacity(rest.len());
+    loop {
+        let marks = ["<pasted_content id=\"", "</pasted_content id=\""];
+        let next = marks.iter().filter_map(|mark| rest.find(mark)).min();
+        let Some((at, end)) = next.and_then(|at| Some((at, at + rest[at..].find('>')? + 1))) else {
+            own.push_str(rest);
+            return own.trim().to_owned();
+        };
+        own.push_str(&rest[..at]);
+        rest = rest[end..].trim_start_matches(['\r', '\n']);
+    }
+}
+
+/// The payload type of a message another session or a helper sent here.
+pub(crate) const PEER: &str = "claude_peer";
+
+/// Messages from elsewhere, each without the frame written for the model.
+fn peers(at: &Value, origin: &Value, content: &Value) -> Vec<Value> {
+    let raw = parts(content);
+    let raw: Vec<_> = raw.iter().map(|part| text(part, "text")).collect();
+    let raw = raw.join("\n");
+    let attribute = |name: &str| {
+        let head = raw.split_once("-message ")?.1.split_once(">\n")?.0;
+        let value = head.split_once(&format!("{name}=\""))?.1;
+        Some(value.split_once('"')?.0.to_owned())
+    };
+    // Older versions kept the words only inside the frame.
+    let framed = || {
+        let (_, rest) = raw.split_once("-message ")?;
+        let (_, rest) = rest.split_once(">\n")?;
+        let ends = ["\n</cross-session-message>", "\n</agent-message>"];
+        let end = ends.iter().filter_map(|end| rest.rfind(end)).max()?;
+        Some(rest[..end].to_owned())
+    };
+    let bodies: Vec<String> = match origin["members"].as_array() {
+        Some(all) if !all.is_empty() => all.iter().map(|m| text(m, "body").into()).collect(),
+        _ => {
+            let body = origin["handbackReportText"]
+                .as_str()
+                .or_else(|| origin["body"].as_str());
+            vec![
+                body.map(str::to_owned)
+                    .or_else(framed)
+                    .unwrap_or(raw.clone()),
+            ]
+        }
+    };
+    let name = Some(text(origin, "name").to_owned()).filter(|n| !n.is_empty());
+    let mut name = name.or_else(|| attribute("name")).unwrap_or_default();
+    let desktop = ["fromSession", "from"]
+        .iter()
+        .map(|key| text(origin, key))
+        .find(|id| id.starts_with("local_"))
+        .unwrap_or_default();
+    let helper = origin["senderTaskId"].is_string();
+    let mut rows = vec![];
+    for body in bodies {
+        let (mut body, mut codex) = (body.as_str(), "");
+        if let Some((id, rest)) = body
+            .strip_prefix("[From Codex Desktop task \"")
+            .and_then(|rest| rest.split_once('"'))
+            .filter(|(id, _)| super::uuid(id))
+        {
+            codex = id;
+            name.clear();
+            body = rest.split_once("\n\n").map_or(rest, |(_, said)| said);
+        }
+        // Claude Desktop's note to the model on where the words came from.
+        const NOTE: &str = "<artifact-content-authored-by-others/>\nThe session that sent";
+        let mut body = body.split(NOTE).next().unwrap_or(body).to_owned();
+        if let Some((_, report)) = body
+            .strip_prefix("[Subagent hand-back]")
+            .and_then(|rest| rest.split_once("The report follows:\n"))
+        {
+            let lines = report.lines().map(|l| l.strip_prefix("  ").unwrap_or(l));
+            body = lines.collect::<Vec<_>>().join("\n");
+        }
+        if !body.trim().is_empty() {
+            rows.push(item(
+                at,
+                json!({"type":PEER,"content":body.trim(),"sender":codex,"name":name,
+                    "claude":desktop,"helper":helper}),
+            ));
+        }
+    }
+    rows
+}
+
+fn spoken(at: &Value, content: Vec<Value>) -> Vec<Value> {
+    let content: Vec<_> = content
+        .into_iter()
+        .filter_map(|mut part| {
+            if part["type"] == "input_text" {
+                let own = own_words(text(&part, "text"));
+                if own.is_empty() {
+                    return None;
+                }
+                part["text"] = quotations(&own).unwrap_or(own).into();
+            }
+            Some(part)
+        })
+        .collect();
+    if content.is_empty() {
+        return vec![];
+    }
+    vec![item(
+        at,
+        json!({"type":"message","role":"user","content":content}),
+    )]
+}
+
+/// An answer to quoted parts of a reply, as Claude Desktop writes it: every
+/// quotation under a mark of its own, with its answer below.
+fn quotations(said: &str) -> Option<String> {
+    const MARK: &str = "<!-- reply";
+    if !said.starts_with(MARK) {
+        return None;
+    }
+    let mut pairs: Vec<(Vec<&str>, Vec<&str>)> = Vec::new();
+    for line in said.lines() {
+        if line.starts_with(MARK) && line.trim_end().ends_with("-->") {
+            pairs.push(Default::default());
+            continue;
+        }
+        let (quote, answer) = pairs.last_mut()?;
+        match line.strip_prefix('>') {
+            Some(quoted) if answer.is_empty() => {
+                quote.push(quoted.strip_prefix(' ').unwrap_or(quoted))
+            }
+            _ => answer.push(line),
+        }
+    }
+    let pairs: Vec<_> = pairs
+        .into_iter()
+        .map(|(quote, answer)| (quote.join("\n"), answer.join("\n").trim().to_owned()))
+        .collect();
+    Some(crate::display::encode_replies(&pairs, ""))
+}
+
+/// Claude links files from the folder it works in, which can be one below the
+/// folder the session was opened in.
+fn linked(said: &Value, folder: &str) -> Value {
+    let Some(said) = said.as_str().filter(|_| !folder.is_empty()) else {
+        return said.clone();
+    };
+    crate::display::file_links::with_absolute_links(said, |link| {
+        let mut above = std::path::Path::new(folder).ancestors();
+        let file = above.find_map(|dir| Some(dir.join(link)).filter(|file| file.is_file()))?;
+        file.to_str().map(str::to_owned)
+    })
+    .into()
+}
+
+/// What was sent from here, as it was typed: a path at the start had to be sent
+/// as code, for Claude takes no words of a plugin's that begin with a slash.
+fn typed(origin: &Value, content: &Value) -> Value {
+    let sent = content.as_str().filter(|_| origin["name"] == "claudex");
+    let path = sent
+        .and_then(|t| t.strip_prefix("`/"))
+        .and_then(|t| t.split_once('`'));
+    match path {
+        Some((path, rest)) if !path.contains(char::is_whitespace) => {
+            format!("/{path}{rest}").into()
+        }
+        _ => content.clone(),
+    }
+}
+
+/// Whether a prompt was written by someone, rather than by Claude Code itself.
+fn written(origin: &Value, content: &Value) -> bool {
+    match origin["kind"].as_str() {
+        Some("human" | "peer") => true,
+        // Typed by the person somewhere else, such as in this app.
+        Some("plugin") => {
+            let command = |t: &str| t.trim_start().starts_with("<command-name>");
+            let command = content.as_str().is_some_and(command);
+            origin["asUser"] == true || (origin["name"] == "claudex" && command)
+        }
+        Some(_) => false,
+        // Older versions recorded no origin.
+        None => {
+            let start = content.as_str().or_else(|| content[0]["text"].as_str());
+            !start.is_some_and(|t| {
+                ["<task-notification>", "[SYSTEM "]
+                    .iter()
+                    .any(|tag| t.trim_start().starts_with(tag))
+            })
+        }
+    }
+}
+
+fn result(part: &Value) -> Value {
+    let content = parts(&part["content"]);
+    let failed = part["is_error"] == true;
+    let output = if content.iter().any(|p| p["type"] == "input_image") {
+        Value::Array(content)
+    } else {
+        let body = content
+            .iter()
+            .filter_map(|p| p["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        super::imported::output(failed, &body)
+    };
+    json!({"type":"function_call_output","call_id":part["tool_use_id"],"output":output})
+}
+
+fn changed(old: &str, new: &str) -> String {
+    let lines = |mark: char, text: &str| {
+        text.lines()
+            .map(|line| format!("{mark}{line}\n"))
+            .collect::<String>()
+    };
+    format!("@@\n{}{}", lines('-', old), lines('+', new))
+}
+
+/// Codex's name for the same tool, and which payload field holds its input.
+fn call(name: &str, input: &Value) -> (String, &'static str, String) {
+    let arguments = |name: &str, value: Value| (name.to_owned(), "arguments", value.to_string());
+    let file = text(input, "file_path");
+    match name {
+        "Bash" | "PowerShell" => arguments(
+            "exec_command",
+            json!({"cmd":input["command"],"title":input["description"]}),
+        ),
+        "Read" => super::imported::read_file(file),
+        "Write" => {
+            let body: String = text(input, "content")
+                .lines()
+                .map(|line| format!("+{line}\n"))
+                .collect();
+            let patch = format!("*** Begin Patch\n*** Add File: {file}\n{body}*** End Patch");
+            ("apply_patch".into(), "input", patch)
+        }
+        "Edit" | "MultiEdit" => {
+            let single = [input.clone()];
+            let edits = input["edits"].as_array().map_or(&single[..], Vec::as_slice);
+            let body: String = edits
+                .iter()
+                .map(|e| changed(text(e, "old_string"), text(e, "new_string")))
+                .collect();
+            let patch = format!("*** Begin Patch\n*** Update File: {file}\n{body}*** End Patch");
+            ("apply_patch".into(), "input", patch)
+        }
+        "NotebookEdit" => {
+            let file = text(input, "notebook_path");
+            (
+                "apply_patch".into(),
+                "input",
+                format!("*** Update File: {file}"),
+            )
+        }
+        "WebSearch" | "WebFetch" => arguments("web_search", input.clone()),
+        "Agent" | "Task" => arguments("spawn_agent", json!({"title":input["description"]})),
+        "SendMessage" | "mcp__ccd_session_mgmt__send_message" => {
+            let to = ["to", "session_id", "recipient"];
+            let to = to
+                .iter()
+                .map(|key| text(input, key))
+                .find(|to| !to.is_empty());
+            let to = to.unwrap_or_default();
+            let name = if to.starts_with("local_") {
+                "send_to_claude"
+            } else {
+                "send_message"
+            };
+            arguments(name, json!({"target":to,"message":input["message"]}))
+        }
+        "AskUserQuestion" => arguments(
+            "request_user_input_async",
+            super::imported::questions(input),
+        ),
+        _ => arguments(name, input.clone()),
+    }
+}
+
+/// One line of a Claude history as the records Codex would have written.
+pub(crate) fn records(line: &Value) -> Vec<Value> {
+    // A helper's own conversation is kept in the same file in older versions.
+    if line["isSidechain"] == true {
+        return vec![];
+    }
+    let at = &line["timestamp"];
+    let content = &line["message"]["content"];
+    match line["type"].as_str() {
+        // The session's state tells of it for as long as it matters.
+        Some("assistant") if line["isApiErrorMessage"] == true => vec![edge(at)],
+        Some("assistant") => content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|part| match part["type"].as_str()? {
+                "text" => Some(item(
+                    at,
+                    json!({"type":"message","role":"assistant",
+                    "content":[{"type":"output_text","text":linked(&part["text"],text(line,"cwd"))}]}),
+                )),
+                "tool_use" => {
+                    let (name, key, input) = call(text(part, "name"), &part["input"]);
+                    let id = &part["id"];
+                    Some(item(
+                        at,
+                        json!({"type":"function_call","call_id":id,"name":name,key:input}),
+                    ))
+                }
+                _ => None,
+            })
+            // The reply that asks for no more tools ends the turn.
+            .chain(
+                matches!(
+                    line["message"]["stop_reason"].as_str(),
+                    Some("end_turn" | "stop_sequence" | "refusal" | "max_tokens")
+                )
+                .then(|| edge(at)),
+            )
+            .collect(),
+        Some("user") => {
+            let answers = content.as_array().into_iter().flatten();
+            let answers: Vec<_> = answers
+                .filter(|part| part["type"] == "tool_result")
+                .map(|part| item(at, result(part)))
+                .collect();
+            let peer = line["origin"]["kind"] == "peer";
+            if !answers.is_empty() {
+                return answers;
+            }
+            if line["isCompactSummary"] == true
+                || line["isMeta"] == true && !peer
+                || !written(&line["origin"], content)
+            {
+                return vec![];
+            }
+            let said = content.as_str().or_else(|| content[0]["text"].as_str());
+            if said.is_some_and(|t| t.starts_with("[Request interrupted by user")) {
+                return vec![edge(at)];
+            }
+            if peer {
+                return peers(at, &line["origin"], content);
+            }
+            spoken(at, parts(&typed(&line["origin"], content)))
+        }
+        // What was typed while a turn ran is kept as an attachment to it.
+        Some("attachment") => {
+            let queued = &line["attachment"];
+            if queued["type"] != "queued_command" || !written(&queued["origin"], &queued["prompt"])
+            {
+                return vec![];
+            }
+            if queued["origin"]["kind"] == "peer" {
+                return peers(at, &queued["origin"], &queued["prompt"]);
+            }
+            spoken(at, parts(&typed(&queued["origin"], &queued["prompt"])))
+        }
+        _ => vec![],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AT: &str = "2026-12-23T03:00:00Z";
+
+    #[test]
+    fn a_session_is_named_by_what_was_said_not_by_a_command() {
+        let path =
+            std::env::temp_dir().join(format!("claudex-heading-{}.jsonl", std::process::id()));
+        let said = |text: &str| {
+            json!({"type":"user","timestamp":AT,"cwd":"C:/a","entrypoint":"cli",
+                "message":{"role":"user","content":text}})
+            .to_string()
+        };
+        let login = said(
+            "<command-name>/login</command-name>\n <command-message>login</command-message>\n <command-args></command-args>",
+        );
+        let title = |lines: &[String]| {
+            std::fs::write(&path, lines.join("\n")).unwrap();
+            heading(&path).unwrap().0
+        };
+        let only = title(&[login.clone()]);
+        let both = title(&[login, said("chào")]);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((only.as_str(), both.as_str()), ("/login", "chào"));
+    }
+    fn assistant(part: Value) -> Value {
+        json!({"type":"assistant","timestamp":AT,"message":{"role":"assistant","content":[part]}})
+    }
+    fn user(content: Value) -> Value {
+        json!({"type":"user","timestamp":AT,"message":{"role":"user","content":content}})
+    }
+
+    #[test]
+    fn answers_to_quoted_parts_are_kept_as_pairs() {
+        let said = "<!-- reply 2 -->\n> một\n> hai\n\nđúng\n\n<!-- reply -->\n> ba\n\n\u{1ea3}, > bốn\n\n\n";
+        let kept = records(&user(said.into()));
+        let kept = kept[0]["payload"]["content"][0]["text"].as_str().unwrap();
+        let pairs = [("một\nhai", "đúng"), ("ba", "\u{1ea3}, > bốn")];
+        let pairs = pairs.map(|(quote, answer)| (quote.to_owned(), answer.to_owned()));
+        assert_eq!(kept, crate::display::encode_replies(&pairs, ""));
+        assert_eq!(quotations("nói về <!-- reply -->"), None);
+    }
+
+    #[test]
+    fn prompts_replies_and_mid_turn_messages_are_kept_and_bookkeeping_is_not() {
+        let said = |v: &Value| {
+            records(v)
+                .first()
+                .map(|r| r["payload"]["content"][0]["text"].clone())
+        };
+        let mut human = user(json!("chào"));
+        human["origin"] = json!({"kind":"human"});
+        assert_eq!(said(&human), Some(json!("chào")));
+        assert_eq!(said(&user(json!("tin cũ"))), Some(json!("tin cũ")));
+        assert_eq!(said(&user(json!("<task-notification>x"))), None);
+        let mut noticed = user(json!("x"));
+        noticed["origin"] = json!({"kind":"task-notification"});
+        assert_eq!(said(&noticed), None);
+        noticed["origin"] = json!({"kind":"plugin","name":"x"});
+        assert_eq!(said(&noticed), None);
+        noticed["origin"]["asUser"] = json!(true);
+        assert_eq!(said(&noticed), Some(json!("x")));
+        let mut sent = user(json!("`/tmp/log` là gì? `a`"));
+        sent["origin"] = json!({"kind":"plugin","name":"claudex","asUser":true});
+        assert_eq!(said(&sent), Some(json!("/tmp/log là gì? `a`")));
+        let command = json!("<command-name>/clear</command-name>\n<command-args></command-args>");
+        sent["origin"] = json!({"kind":"plugin","name":"claudex"});
+        assert_eq!(said(&sent), None);
+        sent["message"]["content"] = command;
+        assert!(said(&sent).is_some());
+        let mut noted = user(json!(
+            "<system-reminder>\na\n</system-reminder>\n\nxem <b>\n<pasted_content id=\"a1\">\nlog\n</pasted_content id=\"a1\">\n<system-reminder>b</system-reminder>"
+        ));
+        noted["origin"] = json!({"kind":"human"});
+        assert_eq!(said(&noted), Some(json!("xem <b>\nlog")));
+        let event =
+            "<system-reminder>a</system-reminder>\n<side-sessions-event>b</side-sessions-event>";
+        assert_eq!(said(&user(json!(event))), None);
+        for flag in ["isMeta", "isCompactSummary", "isSidechain"] {
+            let mut hidden = user(json!("x"));
+            hidden[flag] = json!(true);
+            assert_eq!(said(&hidden), None, "{flag}");
+        }
+        let queued = json!({"type":"attachment","timestamp":AT,
+            "attachment":{"type":"queued_command","prompt":"chen vào","origin":{"kind":"human"}}});
+        assert_eq!(said(&queued), Some(json!("chen vào")));
+        assert_eq!(
+            said(&assistant(json!({"type":"text","text":"xong"}))),
+            Some(json!("xong"))
+        );
+        assert!(records(&assistant(json!({"type":"thinking","thinking":"x"}))).is_empty());
+    }
+
+    #[test]
+    fn a_message_from_elsewhere_names_its_sender_and_loses_its_frame() {
+        const TASK: &str = "00000341-0000-4000-8000-000000000007";
+        let peer = |origin: Value, content: &str| {
+            let mut line = user(json!(content));
+            line["origin"] = origin;
+            line["isMeta"] = json!(true);
+            let rows = records(&line);
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0]["payload"];
+            ["content", "name", "claude", "sender"].map(|key| text(row, key).to_owned())
+        };
+        let framed = "Another Claude session sent a message:\n<cross-session-message from=\"local_a\" name=\"Lead\">\nLàm đi\n</cross-session-message>\n\nThis came from another Claude session.";
+        assert_eq!(
+            peer(json!({"kind":"peer","from":"local_a"}), framed),
+            ["Làm đi", "Lead", "local_a", ""]
+        );
+        let said = json!({"kind":"peer","from":"uds:x","fromSession":"local_b","name":"Main","body":"chào"});
+        assert_eq!(peer(said, framed), ["chào", "Main", "local_b", ""]);
+        let report = "[Subagent hand-back] The text below… The report follows:\n  Đạt.\n    - một";
+        let helper =
+            json!({"kind":"peer","from":"a1","senderTaskId":"a1","name":"Explore","body":report});
+        assert_eq!(peer(helper, ""), ["Đạt.\n  - một", "Explore", "", ""]);
+        let codex = format!(
+            "[From Codex Desktop task \"{}\"; bridge message \"x\"]\nAI collaborator context.\n\nXem giúp.\n\nCảm ơn.",
+            TASK
+        );
+        let codex = json!({"kind":"peer","from":"Codex task","name":"Codex task","body":codex});
+        assert_eq!(peer(codex, ""), ["Xem giúp.\n\nCảm ơn.", "", "", TASK]);
+    }
+
+    #[test]
+    fn a_turn_ends_with_its_last_words_unless_it_was_cut_short() {
+        let tail = |rows: &[Value]| {
+            let lines: Vec<_> = rows.iter().map(Value::to_string).collect();
+            said_last(lines.join("\n").as_bytes())
+        };
+        let mut reply = assistant(json!({"type":"text","text":"xong rồi"}));
+        reply["message"]["stop_reason"] = json!("end_turn");
+        let asked = user(json!("làm đi"));
+        assert_eq!(
+            tail(&[asked.clone(), reply.clone()]).as_deref(),
+            Some("xong rồi")
+        );
+        let cut = user(json!([{"type":"text","text":"[Request interrupted by user]"}]));
+        assert_eq!(tail(&[reply.clone(), asked.clone(), cut]), None);
+        assert_eq!(tail(&[reply.clone(), asked.clone()]), None);
+        let mut partial = assistant(json!({"type":"text","text":"xong r"}));
+        partial["message"]["stop_reason"] = Value::Null;
+        assert_eq!(tail(&[asked.clone(), partial.clone()]), None);
+        // Only the last piece of a reply carries the reason.
+        assert_eq!(
+            tail(&[asked, partial, reply.clone()]).as_deref(),
+            Some("xong rồi")
+        );
+        let ran = user(json!(
+            "<local-command-stdout>Compacted </local-command-stdout>"
+        ));
+        assert_eq!(tail(&[reply.clone(), ran]), None);
+        let mut summary = user(json!("The conversation so far"));
+        summary["isCompactSummary"] = json!(true);
+        assert_eq!(tail(&[reply.clone(), summary.clone()]), None);
+        // In the middle of a turn the work goes on, and ends as always.
+        assert_eq!(tail(&[summary, reply.clone()]).as_deref(), Some("xong rồi"));
+        reply["isApiErrorMessage"] = json!(true);
+        assert_eq!(tail(&[reply]), None);
+    }
+
+    #[test]
+    fn a_turn_is_over_once_its_plugin_says_so() {
+        let live = |waiting, since| Live {
+            history: String::new(),
+            busy: true,
+            waiting,
+            since,
+            desktop: true,
+            cli: false,
+            name: String::new(),
+            cwd: String::new(),
+        };
+        let mut rows = HashMap::from([
+            ("ended".to_owned(), live(false, 10)),
+            ("again".to_owned(), live(false, 30)),
+            ("given".to_owned(), live(false, 10)),
+            ("asks".to_owned(), live(true, 10)),
+            ("alone".to_owned(), live(false, 10)),
+        ]);
+        let over = ["ended", "again", "asks"].map(|id| (id.to_owned(), (20, None)));
+        let mut over = HashMap::from(over);
+        over.insert("given".into(), (20, Some(25)));
+        finish(&mut rows, &over);
+        assert!(rows["given"].busy && rows["given"].since == 25);
+        assert!(!rows["ended"].busy);
+        assert!(rows["again"].busy && rows["asks"].busy && rows["alone"].busy);
+    }
+
+    #[test]
+    fn a_failure_shows_until_something_else_is_said() {
+        let failed = |code: &str, said: &str| {
+            let mut line = assistant(json!({"type":"text","text":said}));
+            line["isApiErrorMessage"] = json!(true);
+            line["error"] = json!(code);
+            line
+        };
+        let tail = |rows: &[&Value]| {
+            let lines: Vec<_> = rows.iter().map(|row| row.to_string()).collect();
+            failed_last(lines.join("\n").as_bytes())
+        };
+        let limit = failed(
+            "rate_limit",
+            "You've hit your 5-hour limit · resets 1:30am (Asia/Ho_Chi_Minh)",
+        );
+        let asked = user(json!("làm đi"));
+        let ran = user(json!(
+            "<local-command-stdout>Compacted </local-command-stdout>"
+        ));
+        assert_eq!(
+            tail(&[&asked, &limit, &ran]).as_deref(),
+            Some("Hết hạn mức 5 giờ · dùng lại được lúc 1:30")
+        );
+        assert_eq!(tail(&[&limit, &asked]), None);
+        assert!(records(&limit).iter().all(|row| row["type"] == "event_msg"));
+        let week = "You've hit your weekly limit · resets Dec 17, 12pm (Asia/Ho_Chi_Minh)";
+        assert_eq!(
+            reason("rate_limit", week),
+            "Hết hạn mức tuần · dùng lại được lúc 12:00 ngày 17/12"
+        );
+        assert_eq!(clock("12am").as_deref(), Some("0:00"));
+        assert_eq!(clock("soon"), None);
+        assert_eq!(
+            reason("server_error", "API Error: Connection lost mid-response."),
+            "Lỗi kết nối"
+        );
+        assert_eq!(reason("new", "?"), "Phiên dừng do lỗi");
+    }
+
+    #[test]
+    fn a_tool_call_and_its_result_share_an_id_and_an_edit_keeps_its_lines() {
+        let edit = assistant(json!({"type":"tool_use","id":"t1","name":"Edit",
+            "input":{"file_path":"/x/a.rs","old_string":"một\nhai","new_string":"ba"}}));
+        let p = records(&edit)[0]["payload"].clone();
+        assert_eq!(
+            (&p["name"], &p["call_id"]),
+            (&json!("apply_patch"), &json!("t1"))
+        );
+        assert!(text(&p, "input").contains("@@\n-một\n-hai\n+ba\n"));
+        let failed = user(
+            json!([{"type":"tool_result","tool_use_id":"t1","is_error":true,
+            "content":"Exit code 2\nhỏng"}]),
+        );
+        let p = records(&failed)[0]["payload"].clone();
+        assert_eq!(
+            (&p["call_id"], &p["output"]["exit_code"]),
+            (&json!("t1"), &json!(2))
+        );
+        let seen = user(json!([{"type":"tool_result","tool_use_id":"t2",
+            "content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA"}}]}]));
+        assert_eq!(
+            records(&seen)[0]["payload"]["output"][0]["image_url"],
+            "data:image/png;base64,AA"
+        );
+    }
+
+    #[test]
+    fn a_session_is_listed_once_where_it_belongs() {
+        let base = std::env::temp_dir().join(format!("claudex-{}", uuid::Uuid::new_v4()));
+        let id = |n: u8| format!("00000000-0000-4000-8000-0000000000{n:02}");
+        let put = |path: PathBuf, body: String| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        };
+        let root = base.join("claude");
+        for (n, entry) in [(1, "claude-desktop"), (2, "cli"), (3, "claude-desktop")] {
+            let mut first = user(json!(format!("việc {n}")));
+            first["entrypoint"] = json!(entry);
+            first["cwd"] = json!("/w");
+            put(
+                root.join(format!("projects/p/{}.jsonl", id(n))),
+                format!("{first}\n"),
+            );
+        }
+        // Two accounts hold a card for the first; the newer one was renamed.
+        for (account, at, title) in [(11, 5, "cũ"), (12, 9, "mới")] {
+            let card = json!({"sessionId":format!("local_{}", id(30)),"cliSessionId":id(1),"title":title,
+                "cwd":"/w","lastActivityAt":at,"isArchived":false,"model":"m"});
+            put(
+                base.join(format!("desktop/{}/{}/local_a.json", id(account), id(20))),
+                card.to_string(),
+            );
+        }
+        put(
+            root.join("sessions/9.json"),
+            json!({"pid":9,"sessionId":id(4),"status":"waiting","statusUpdatedAt":4,
+                "entrypoint":"cli","cwd":"/w/moi"})
+            .to_string(),
+        );
+        for (pid, n) in [(7, 1), (8, 2)] {
+            put(
+                root.join(format!("sessions/{pid}.json")),
+                json!({"pid":pid,"sessionId":id(n),"status":"busy","statusUpdatedAt":3,
+                    "hostSessionId":if n==1{json!(format!("local_{}", id(30)))}else{Value::Null},
+                    "entrypoint":if n==1{"claude-desktop"}else{"cli"},"cwd":"/w"})
+                .to_string(),
+            );
+        }
+        let rows = list(&root, &[base.join("desktop")], &|pid| pid != 8);
+        // The context was cleared: another history, still the same session.
+        put(
+            root.join("sessions/7.json"),
+            json!({"pid":7,"sessionId":id(3),"status":"idle","entrypoint":"claude-desktop",
+                "hostSessionId":format!("local_{}", id(30))})
+            .to_string(),
+        );
+        let cleared = list(&root, &[base.join("desktop")], &|pid| pid != 8);
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(cleared.len(), 3, "{cleared:?}");
+        let cleared = cleared.iter().find(|r| r.id == id(30)).unwrap();
+        assert!(cleared.path.ends_with(format!("{}.jsonl", id(3))));
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        // Nothing was said in it yet, so it has no history to be found by.
+        let opened = rows.iter().find(|r| r.id == id(4)).unwrap();
+        assert_eq!((opened.title.as_str(), opened.waiting), ("moi", true));
+        let desktop = rows.iter().find(|r| r.host == Host::Desktop).unwrap();
+        assert_eq!((desktop.title.as_str(), desktop.since), ("mới", Some(3)));
+        assert_eq!(desktop.id, id(30));
+        let cli = rows.iter().find(|r| r.id == id(2)).unwrap();
+        // Its process is gone, so what the file says about a turn is stale.
+        assert_eq!((cli.title.as_str(), cli.since), ("việc 2", None));
+        assert_eq!(cli.desktop_id, None);
+    }
+}

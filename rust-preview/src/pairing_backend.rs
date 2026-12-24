@@ -351,7 +351,9 @@ fn worker(rx: mpsc::Receiver<Command>, state: Arc<Mutex<View>>, stop: Arc<Atomic
                         next.interface = interface.name.clone();
                         next.ip = interface.ip;
                         next.enabled = true;
-                        next.remote = false;
+                        if !next.has_key {
+                            next.remote = true;
+                        }
                         let found = if next.has_key {
                             NativeVault.read(&next.generation)
                         } else {
@@ -382,7 +384,6 @@ fn worker(rx: mpsc::Receiver<Command>, state: Arc<Mutex<View>>, stop: Arc<Atomic
                     key = None;
                     if let Some(mut next) = intent.clone() {
                         next.enabled = false;
-                        next.remote = false;
                         let old = next.generation.clone();
                         let revoke = matches!(command, Command::Revoke);
                         if revoke {

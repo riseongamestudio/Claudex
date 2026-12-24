@@ -1,0 +1,307 @@
+// Recent photos and videos, shown where the phone keyboard was.
+import { Theme, Spinner } from "theme.slint";
+
+export struct MediaCell {
+    id: string,
+    thumb: image,
+    // Empty for photos.
+    duration: string,
+    video: bool,
+    // 1-based place in the draft, 0 while not attached.
+    order: int,
+    busy: bool,
+}
+
+// Android fills this. Desktop leaves `supported` false and keeps its file dialog.
+export global MediaState {
+    in-out property <bool> supported;
+    in-out property <bool> open;
+    in-out property <[MediaCell]> cells;
+    // 0: no access. 1: whole library. 2: only what was picked in Android's dialog.
+    in-out property <int> access: 1;
+    in-out property <bool> loading;
+    callback shown();
+    // First visible cell, number of cells that fit, thumbnail size in pixels.
+    callback window(int, int, int);
+    callback toggle(string);
+    callback camera();
+    callback allow();
+}
+
+export global MediaMetrics {
+    public pure function columns(width: length) -> int {
+        return max(3, floor(width / 110px));
+    }
+    public pure function cell(width: length) -> length {
+        return (width - (columns(width) - 1) * 2px) / columns(width);
+    }
+    public pure function first-cell(scrolled: length, pitch: length, columns: int) -> int {
+        return max(0, floor(scrolled / pitch)) * columns;
+    }
+    // One extra row covers the rows cut by both edges.
+    public pure function cell-count(view: length, pitch: length, columns: int) -> int {
+        return (ceil(view / pitch) + 1) * columns;
+    }
+    // As tall as the keyboard it replaces, 40% of the window before one was seen.
+    public pure function panel-height(keyboard: length, window: length) -> length {
+        return max(240px, keyboard > 0px ? min(keyboard, window * 0.6) : window * 0.4);
+    }
+}
+
+component PanelLink inherits Rectangle {
+    in property <string> label;
+    in property <bool> filled;
+    callback clicked();
+    width: caption.preferred-width + 24px;
+    height: 36px;
+    border-radius: Theme.radius-control;
+    background: touch.pressed ? Theme.pressed : root.filled ? Theme.accent-fill : transparent;
+    animate background { duration: Theme.motion-hover; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    caption := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component MediaTileCell inherits Rectangle {
+    in property <MediaCell> item;
+    callback clicked();
+    background: Theme.elevated;
+    clip: true;
+    accessible-role: button;
+    accessible-label: (root.item.video ? "Video " + root.item.duration : "Ảnh") + (root.item.order > 0 ? " · Đã chọn" : "");
+    accessible-action-default => { root.clicked(); }
+    Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.item.thumb;
+        image-fit: cover;
+    }
+    Rectangle {
+        background: touch.pressed ? #00000060 : root.item.order > 0 ? #00000048 : transparent;
+        animate background { duration: Theme.motion-hover; }
+    }
+    if root.item.video: Rectangle {
+        x: 5px;
+        y: parent.height - self.height - 5px;
+        width: length.preferred-width + 26px;
+        height: 18px;
+        border-radius: 9px;
+        background: #000000a8;
+        Path {
+            x: 7px;
+            y: 5px;
+            width: 7px;
+            height: 8px;
+            viewbox-width: 7;
+            viewbox-height: 8;
+            fill: #ffffff;
+            commands: "M0 0 L7 4 L0 8 Z";
+        }
+        length := Text {
+            x: 19px;
+            height: parent.height;
+            text: root.item.duration;
+            color: #ffffff;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+    if root.item.order > 0: Rectangle {
+        border-width: 3px;
+        border-color: #ffffff;
+    }
+    if root.item.order > 0: Rectangle {
+        x: parent.width - self.width - 6px;
+        y: 6px;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: #ffffff;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.item.order;
+            color: #1f1d1b;
+            font-size: 13px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if root.item.busy: Rectangle {
+        background: #00000070;
+        Spinner {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 26px;
+            height: 26px;
+            ink: #ffffff;
+        }
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component CameraCell inherits Rectangle {
+    callback clicked();
+    background: touch.pressed ? Theme.pressed : Theme.input;
+    animate background { duration: Theme.motion-hover; }
+    accessible-role: button;
+    accessible-label: "Chụp ảnh";
+    accessible-action-default => { root.clicked(); }
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 - 9px;
+        width: 34px;
+        height: 34px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: Theme.text;
+        stroke-width: 1.8px;
+        commands: "M3 8 H7 L9 5 H15 L17 8 H21 V19 H3 Z M12 10 A3.3 3.3 0 1 1 12 16.6 A3.3 3.3 0 1 1 12 10";
+    }
+    Text {
+        y: parent.height / 2 + 12px;
+        width: parent.width;
+        height: 18px;
+        text: "Chụp ảnh";
+        color: Theme.text-secondary;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MediaPanel inherits Rectangle {
+    // Height of the system navigation bar under the panel.
+    in property <length> bottom-inset;
+    callback browse();
+    background: Theme.canvas;
+    clip: true;
+    // Taps between the cells must not reach what the panel covers.
+    TouchArea {}
+
+    private property <int> columns: MediaMetrics.columns(self.width);
+    private property <length> cell: MediaMetrics.cell(self.width);
+    private property <length> pitch: self.cell + 2px;
+    // Cell 0 is the camera.
+    private property <int> total: MediaState.cells.length + 1;
+    private property <int> first: MediaMetrics.first-cell(-grid.content-y, self.pitch, self.columns);
+    private property <int> fitting: MediaMetrics.cell-count(grid.height, self.pitch, self.columns);
+    private property <int> pixels: min(360, round(self.cell / 1phx));
+    private property <string> shown-window: self.first + ":" + self.fitting + ":" + self.pixels;
+    function report() {
+        MediaState.window(root.first, root.fitting, root.pixels);
+    }
+    init => { root.report(); }
+    changed shown-window => { root.report(); }
+
+    Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Theme.border;
+    }
+    header := Rectangle {
+        y: 1px;
+        height: 40px;
+        if MediaState.access != 2: Text {
+            x: 14px;
+            height: parent.height;
+            text: "Ảnh và video gần đây";
+            color: Theme.text-secondary;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        if MediaState.access == 2: PanelLink {
+            x: 4px;
+            y: 2px;
+            label: "Chọn thêm ảnh";
+            clicked => { MediaState.allow(); }
+        }
+        PanelLink {
+            x: parent.width - self.width - 4px;
+            y: 2px;
+            label: "Tất cả tệp";
+            clicked => { root.browse(); }
+        }
+    }
+    grid := Flickable {
+        x: 0px;
+        y: header.y + header.height;
+        width: parent.width;
+        height: max(0px, parent.height - self.y);
+        content-width: self.width;
+        content-height: max(self.height, ceil(root.total / root.columns) * root.pitch + root.bottom-inset);
+        for slot in max(0, min(root.fitting, root.total - root.first)): spot := Rectangle {
+            property <int> index: root.first + slot;
+            x: mod(self.index, root.columns) * root.pitch;
+            y: floor(self.index / root.columns) * root.pitch;
+            width: root.cell;
+            height: root.cell;
+            if self.index == 0: CameraCell {
+                clicked => { MediaState.camera(); }
+            }
+            if self.index > 0: MediaTileCell {
+                item: MediaState.cells[spot.index - 1];
+                clicked => { MediaState.toggle(self.item.id); }
+            }
+        }
+        // Next to the camera cell, so the panel explains itself at any height.
+        if MediaState.access == 0: Rectangle {
+            x: root.pitch;
+            y: 0px;
+            width: max(0px, grid.width - self.x);
+            height: root.cell;
+            VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+                padding-left: 10px;
+                padding-right: 10px;
+                Text {
+                    text: "Chưa được phép xem ảnh và video.";
+                    color: Theme.text-secondary;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    PanelLink {
+                        label: "Cho phép";
+                        filled: true;
+                        clicked => { MediaState.allow(); }
+                    }
+                }
+            }
+        }
+        if MediaState.access != 0 && MediaState.cells.length == 0: Text {
+            x: root.pitch;
+            y: 0px;
+            width: max(0px, grid.width - self.x);
+            height: root.cell;
+            text: MediaState.loading ? "Đang đọc thư viện…" : "Chưa có ảnh hoặc video.";
+            color: Theme.text-secondary;
+            font-size: 13px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}

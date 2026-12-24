@@ -82,7 +82,8 @@ fn question_schema(request: &Value) -> Res<Vec<Question>> {
             header: q["header"].as_str().unwrap_or("").into(),
             other: q["isOther"] == true || request["transport"] == "desktop-question",
             secret: q["isSecret"] == true,
-            multiple: request["transport"] != "desktop-question" && (q["multiSelect"] == true || q["allowMultiple"] == true),
+            multiple: request["transport"] != "desktop-question"
+                && (q["multiSelect"] == true || q["allowMultiple"] == true),
             options,
         });
     }
@@ -307,7 +308,7 @@ pub fn answer(id: &str, request: &Value, response: &Value) -> Res<Value> {
     if current["epoch"] != c.epoch {
         return Err("Kết nối Desktop đã thay đổi; chưa gửi".into());
     }
-    let prepared=c.prepare(path,Some(body))?;
+    let prepared = c.prepare(path, Some(body))?;
     let db = ledger()?;
     let op = uuid::Uuid::new_v4().to_string();
     if db.execute("INSERT OR IGNORE INTO question_answers(identity,operation_id,state) VALUES(?,?,'submitted')",params![key,op]).map_err(|_|"Không lưu được biên nhận; chưa gửi")?!=1 {
@@ -316,15 +317,22 @@ pub fn answer(id: &str, request: &Value, response: &Value) -> Res<Value> {
     }
     // From this durable boundary onward every missing/invalid response is uncertain. Never retry.
     let reply = prepared.submit();
-    if let Ok(v)=&reply && path=="/v1/question/respond" && v["epoch"]==c.epoch && v["thread_id"]==id
-        && v["submitted"]==false && v["state"]=="rejected" && v["may_have_sent"]==false {
+    if let Ok(v) = &reply
+        && path == "/v1/question/respond"
+        && v["epoch"] == c.epoch
+        && v["thread_id"] == id
+        && v["submitted"] == false
+        && v["state"] == "rejected"
+        && v["may_have_sent"] == false
+    {
         db.execute("DELETE FROM question_answers WHERE identity=? AND operation_id=? AND state='submitted'",params![key,op]).map_err(|_|UNKNOWN)?;
-        return Err(match v["reason"].as_str(){
-            Some("question_changed")=>"Câu hỏi đã thay đổi. Hãy kiểm tra lại lựa chọn.",
-            Some("verification_failed")=>"Chưa xác minh được câu hỏi trong lịch sử. Chưa gửi.",
-            Some("not_ready")=>"Phiên Codex chưa sẵn sàng. Chưa gửi.",
-            _=>"Codex từ chối câu trả lời. Bạn có thể thử lại.",
-        }.into());
+        return Err(match v["reason"].as_str() {
+            Some("question_changed") => "Câu hỏi đã thay đổi. Hãy kiểm tra lại lựa chọn.",
+            Some("verification_failed") => "Chưa xác minh được câu hỏi trong lịch sử. Chưa gửi.",
+            Some("not_ready") => "Phiên Codex chưa sẵn sàng. Chưa gửi.",
+            _ => "Codex từ chối câu trả lời. Bạn có thể thử lại.",
+        }
+        .into());
     }
     let accepted = reply.as_ref().is_ok_and(|v| {
         v["submitted"] == true
@@ -360,13 +368,23 @@ struct PendingStatus {
 pub fn pending_status_ids() -> Vec<String> {
     use std::sync::Arc;
     static STATUS: OnceLock<Arc<Mutex<PendingStatus>>> = OnceLock::new();
-    let shared = STATUS.get_or_init(|| Arc::new(Mutex::new(PendingStatus::default()))).clone();
-    let Ok(client) = relay::Client::open() else { return vec![] };
+    let shared = STATUS
+        .get_or_init(|| Arc::new(Mutex::new(PendingStatus::default())))
+        .clone();
+    let Ok(client) = relay::Client::open() else {
+        return vec![];
+    };
     let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
     if state.epoch != client.epoch {
-        state.epoch = client.epoch.clone(); state.ids.clear(); state.checked = None;
+        state.epoch = client.epoch.clone();
+        state.ids.clear();
+        state.checked = None;
     }
-    if !state.busy && state.checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(3)) {
+    if !state.busy
+        && state
+            .checked
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(3))
+    {
         state.busy = true;
         let target = shared.clone();
         std::thread::spawn(move || {
@@ -387,39 +405,63 @@ fn pending_snapshot_ids(client: &relay::Client) -> Res<Vec<String>> {
     if snapshot["alive"] != true || snapshot["epoch"] != client.epoch {
         return Err("Kết nối câu hỏi Desktop chưa sẵn sàng".into());
     }
-    let mut ids = snapshot["pending"].as_array().ok_or("Danh sách câu hỏi không hợp lệ")?
-        .iter().filter(|r|r["state"].as_str().is_none_or(|s|s=="pending"))
-        .filter_map(|r|r["thread_id"].as_str())
-        .filter(|id|uuid::Uuid::parse_str(id).is_ok()).map(str::to_owned).collect::<Vec<_>>();
+    let mut ids = snapshot["pending"]
+        .as_array()
+        .ok_or("Danh sách câu hỏi không hợp lệ")?
+        .iter()
+        .filter(|r| r["state"].as_str().is_none_or(|s| s == "pending"))
+        .filter_map(|r| r["thread_id"].as_str())
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
     if snapshot["async_questions"] == true {
         // One indexed chat listing, then metadata-cache hits for unchanged
         // rollouts. No per-chat relay calls or answer-ledger reads.
         type AsyncStatus = HashMap<String, (u64, Option<SystemTime>, bool, i64)>;
         static ASYNC: OnceLock<Mutex<AsyncStatus>> = OnceLock::new();
-        let mut previous = ASYNC.get_or_init(Mutex::default).lock().map_err(|_| "Không đọc được câu hỏi")?;
+        let mut previous = ASYNC
+            .get_or_init(Mutex::default)
+            .lock()
+            .map_err(|_| "Không đọc được câu hỏi")?;
         let mut chats = history::list(&history::home())?;
-        chats.sort_by_key(|chat| (previous.get(&chat.id).map_or(0,|v|v.3), std::cmp::Reverse(chat.updated)));
-        let current: HashSet<_> = chats.iter().map(|chat|chat.id.clone()).collect();
-        previous.retain(|id,_|current.contains(id.as_str()));
+        chats.sort_by_key(|chat| {
+            (
+                previous.get(&chat.id).map_or(0, |v| v.3),
+                std::cmp::Reverse(chat.updated),
+            )
+        });
+        let current: HashSet<_> = chats.iter().map(|chat| chat.id.clone()).collect();
+        previous.retain(|id, _| current.contains(id.as_str()));
         let mut scanned = 0;
         for chat in chats {
-            let Ok(meta) = std::fs::metadata(&chat.path) else { previous.remove(&chat.id); continue };
-            let stamp = (meta.len(),meta.modified().ok());
-            let changed = previous.get(&chat.id).is_none_or(|v|(v.0,v.1)!=stamp);
-            if changed && (scanned < 4 || previous.get(&chat.id).is_some_and(|v|v.2)) {
+            let Ok(meta) = std::fs::metadata(&chat.path) else {
+                previous.remove(&chat.id);
+                continue;
+            };
+            let stamp = (meta.len(), meta.modified().ok());
+            let changed = previous.get(&chat.id).is_none_or(|v| (v.0, v.1) != stamp);
+            if changed && (scanned < 4 || previous.get(&chat.id).is_some_and(|v| v.2)) {
                 scanned += 1;
                 // A partial write is transient. Do not cache it as a resolved question.
-                let Ok(cards)=async_cards_chat(&chat) else {
-                    if previous.get(&chat.id).is_some_and(|v|v.2){ids.push(chat.id);}
+                let Ok(cards) = async_cards_chat(&chat) else {
+                    if previous.get(&chat.id).is_some_and(|v| v.2) {
+                        ids.push(chat.id);
+                    }
                     continue;
                 };
                 let pending = !cards.is_empty();
-                previous.insert(chat.id.clone(),(stamp.0,stamp.1,pending,chrono::Utc::now().timestamp()));
+                previous.insert(
+                    chat.id.clone(),
+                    (stamp.0, stamp.1, pending, chrono::Utc::now().timestamp()),
+                );
             }
-            if previous.get(&chat.id).is_some_and(|v|v.2) { ids.push(chat.id); }
+            if previous.get(&chat.id).is_some_and(|v| v.2) {
+                ids.push(chat.id);
+            }
         }
     }
-    ids.sort_unstable(); ids.dedup();
+    ids.sort_unstable();
+    ids.dedup();
     Ok(ids)
 }
 
@@ -562,8 +604,15 @@ fn project_async(cards: &mut Vec<Value>, v: &Value, id: &str) -> Res<()> {
         let text = text.trim();
         // Free text has no per-question key. Never dismiss multiple outstanding
         // requests or a multi-part card on an ambiguous steer.
-        if cards.len()==1 && cards[0]["params"]["questions"].as_array().is_some_and(|qs|qs.len()==1)
-            && !text.is_empty() && !text.starts_with('<') && !text.starts_with("# Response annotations:") && !text.starts_with("# Files mentioned by the user:"){
+        if cards.len() == 1
+            && cards[0]["params"]["questions"]
+                .as_array()
+                .is_some_and(|qs| qs.len() == 1)
+            && !text.is_empty()
+            && !text.starts_with('<')
+            && !text.starts_with("# Response annotations:")
+            && !text.starts_with("# Files mentioned by the user:")
+        {
             cards.clear();
         }
         if text.starts_with(REPLY_START) && text.ends_with(REPLY_END) {
@@ -625,7 +674,7 @@ pub fn Questions(id: String) -> Element {
     use_future(move || async move {
         loop {
             let id = active();
-            if !crate::preferences::sandbox() || std::env::args_os().any(|a|a=="--smoke") {
+            if !crate::preferences::sandbox() || std::env::args_os().any(|a| a == "--smoke") {
                 let target = id.clone();
                 let next = tokio::task::spawn_blocking(move || read(&target))
                     .await
@@ -743,11 +792,11 @@ mod tests {
             cards[0]["params"]["questions"][0]["options"][0]["label"],
             "Option full text"
         );
-        let mut other=item.clone();
-        other["payload"]["item"]["id"]=json!("other");
-        project_async(&mut cards,&other,"t").unwrap();
+        let mut other = item.clone();
+        other["payload"]["item"]["id"] = json!("other");
+        project_async(&mut cards, &other, "t").unwrap();
         project_async(&mut cards,&json!({"type":"event_msg","payload":{"type":"user_message","message":"Unrelated note"}}),"t").unwrap();
-        assert_eq!(cards.len(),2);
+        assert_eq!(cards.len(), 2);
         let text = format!(
             "{REPLY_START}\n{}\n{REPLY_END}",
             json!([{"questionItemId":id,"question":"A long title","answer":"Option full text"}])
@@ -758,9 +807,19 @@ mod tests {
             "t",
         )
         .unwrap();
-        assert_eq!(cards.len(),1);
-        assert!(cards[0]["params"]["questions"][0]["id"].as_str().unwrap().contains("other"));
-        project_async(&mut cards,&json!({"type":"event_msg","payload":{"type":"user_message","message":"Free reply"}}),"t").unwrap();
+        assert_eq!(cards.len(), 1);
+        assert!(
+            cards[0]["params"]["questions"][0]["id"]
+                .as_str()
+                .unwrap()
+                .contains("other")
+        );
+        project_async(
+            &mut cards,
+            &json!({"type":"event_msg","payload":{"type":"user_message","message":"Free reply"}}),
+            "t",
+        )
+        .unwrap();
         assert!(cards.is_empty());
     }
 }

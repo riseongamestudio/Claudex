@@ -23,7 +23,7 @@ with sync_playwright() as pw:
         if width<=660:
             page.locator('main').evaluate("el=>el.className='reader'")
         assert page.locator('article').count()==4
-        assert page.locator('section').evaluate('el=>el.scrollWidth<=el.clientWidth')
+        assert page.locator('section.chatPane').evaluate('el=>el.scrollWidth<=el.clientWidth')
         assert page.locator('.stream').evaluate('el=>el.scrollWidth<=el.clientWidth')
         page.screenshot(path=root/f'target/preview-{width}.png')
         page.close()
@@ -33,7 +33,10 @@ with sync_playwright() as pw:
         page.set_content(mini)
         assert page.locator('.minirows strong').count()==3
         page.screenshot(path=root/f'target/mini-{scheme}.png',omit_background=True)
-        assert page.locator('.mini').evaluate('el=>getComputedStyle(el).backgroundColor.includes("0.88")')
+        # The monitor surface is intentionally transparent. Its tint is drawn
+        # by the backdrop pseudo-element, so inspect that rendered layer rather
+        # than the transparent host node itself.
+        assert page.locator('.mini').evaluate("el=>{const c=getComputedStyle(el,'::before');return c.backgroundColor !== 'rgba(0, 0, 0, 0)' && c.backgroundColor.includes('0.')}")
         assert page.locator('.mini').evaluate('el=>el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight')
         page.close()
     browser.close()

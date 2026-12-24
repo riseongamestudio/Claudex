@@ -294,6 +294,16 @@
  }
  startupToggle.onchange=()=>loadDesktop({startup:startupToggle.checked});
  startupMode.onchange=()=>loadDesktop({show_window:startupMode.value==='window'});
+ const watchdogSection=document.createElement('section');watchdogSection.className='settings-pet';watchdogSection.hidden=androidPlatform;
+ const watchdogTitle=document.createElement('h3');watchdogTitle.textContent='Tự tiếp tục công việc';
+ const watchdogLabel=document.createElement('label');watchdogLabel.className='settings-pet-toggle';
+ const watchdogText=document.createElement('span');watchdogText.textContent='Tiếp tục chat Desktop bị lỗi tạm thời';
+ const watchdogToggle=document.createElement('input');watchdogToggle.type='checkbox';watchdogToggle.id='settings-watchdog';watchdogToggle.disabled=true;watchdogToggle.setAttribute('role','switch');watchdogLabel.append(watchdogText,watchdogToggle);
+ const watchdogStatus=document.createElement('p');watchdogStatus.className='settings-note';watchdogStatus.setAttribute('role','status');
+ watchdogSection.append(watchdogTitle,watchdogLabel,watchdogStatus);updatesDialog.append(watchdogSection);
+ let watchdogBusy=false;
+ async function loadWatchdog(patch){if(watchdogBusy)return;watchdogBusy=true;watchdogToggle.disabled=true;try{const state=await window.monitorControl.watchdogSettings(patch);watchdogToggle.checked=state.enabled===true;watchdogToggle.setAttribute('aria-checked',String(watchdogToggle.checked));const alert=state.last_alert,receipt=state.last_dispatch;setText(watchdogStatus,state.last_error?'Chưa đọc được kết nối Desktop. Sẽ tự kiểm tra lại.':alert?'Chat '+String(alert.thread_id||'').slice(0,8)+' chưa có tiến triển '+Math.floor((alert.idle_seconds||0)/60)+' phút. Chỉ cảnh báo, không dừng lệnh.':receipt?'Lần khôi phục cuối: '+({accepted:'đã gửi',uncertain:'chưa rõ kết quả, không gửi lại',rejected:'không gửi vì trạng thái đã đổi'}[receipt.state]||receipt.state):'Chờ đúng thời điểm reset khi hết hạn mức. Không tự duyệt, dừng hay gửi lại thao tác chưa rõ kết quả.');}catch(error){setText(watchdogStatus,error.message||'Chưa đọc được trạng thái tự tiếp tục.');}finally{watchdogBusy=false;watchdogToggle.disabled=false;}}
+ watchdogToggle.onchange=()=>loadWatchdog({enabled:watchdogToggle.checked});
  const petSection=document.createElement('section');petSection.className='settings-pet';petSection.hidden=androidPlatform;
  const petTitle=document.createElement('h3');petTitle.textContent='Pet trên máy tính';
  const petEnableLabel=document.createElement('label');petEnableLabel.className='settings-pet-toggle';
@@ -418,7 +428,7 @@
  }
  function initialUpdates(){if(!updatesStarted){updatesStarted=true;checkUpdates();}}
  window.addEventListener('cockdex-update-required',()=>{if(!updatesDialog.open)updatesButton.click();updatesStatus.scrollIntoView?.({block:'nearest'});checkUpdates();});
- updatesButton.onclick=()=>{if(navigation?.defer(()=>updatesButton.click()))return;if(navigation&&!navigation.openLayer('settings'))return;updatesReturn=document.activeElement;closeMobileDrawer();renderUpdates();if(updatesDialog.showModal)updatesDialog.showModal();else updatesDialog.setAttribute('open','');updatesDialog.focus({preventScroll:true});initialUpdates();loadPet();loadDesktop();loadNotifications();
+ updatesButton.onclick=()=>{if(navigation?.defer(()=>updatesButton.click()))return;if(navigation&&!navigation.openLayer('settings'))return;updatesReturn=document.activeElement;closeMobileDrawer();renderUpdates();if(updatesDialog.showModal)updatesDialog.showModal();else updatesDialog.setAttribute('open','');updatesDialog.focus({preventScroll:true});initialUpdates();loadPet();loadDesktop();loadNotifications();if(!androidPlatform)loadWatchdog();
   if(androidPlatform)window.monitorControl?.connectionStatus?.().then(state=>setHidden(unpair,state.local||!state.authenticated)).catch(()=>setHidden(unpair,true));
  };
  function closeSettings(){if(updatesDialog.close)updatesDialog.close();else updatesDialog.removeAttribute('open');navigation?.closeLayer('settings');if(updatesReturn?.isConnected&&!updatesReturn.closest('[inert]'))updatesReturn.focus({preventScroll:true});else by('sidebar-open').focus({preventScroll:true});}

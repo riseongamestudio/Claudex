@@ -201,10 +201,17 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
     // An observer event cannot supply this authority or override a manual pause.
     let goal = &st["goal"];
     let binding = &cfg["resume_on_normal"];
-    let resume = early.is_none() && prev != "NORMAL" && s["mode"] == "NORMAL"
-        && binding["thread_id"] == target && binding["created_at"].is_i64()
-        && binding["created_at"] == goal["createdAt"] && goal["threadId"] == target
-        && matches!(goal["status"].as_str(), Some("blocked" | "usageLimited" | "usage_limited"))
+    let resume = early.is_none()
+        && prev != "NORMAL"
+        && s["mode"] == "NORMAL"
+        && binding["thread_id"] == target
+        && binding["created_at"].is_i64()
+        && binding["created_at"] == goal["createdAt"]
+        && goal["threadId"] == target
+        && matches!(
+            goal["status"].as_str(),
+            Some("blocked" | "usageLimited" | "usage_limited")
+        )
         && goal["updatedAt"].is_i64();
     // Earlier relays accept only blocked. An unsupported guard must never
     // prevent the quota notification itself from being delivered.
@@ -222,8 +229,10 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
         "CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,status TEXT,at REAL,turn TEXT)",
     )
     .map_err(|_| "schema")?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS goal_receipts(id TEXT PRIMARY KEY, outcome TEXT NOT NULL)")
-        .map_err(|_| "goal schema")?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS goal_receipts(id TEXT PRIMARY KEY, outcome TEXT NOT NULL)",
+    )
+    .map_err(|_| "goal schema")?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| "busy")?;
@@ -262,8 +271,11 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
     };
     let mut body = json!({"epoch":c.epoch,"thread_id":target,"operation_id":id,"text":msg,"images":[],"resume_goal":false});
     if resume && guarded {
-        if read(&home.join("config.json"))? != cfg { return Ok(status("changed")); }
-        body["quota_goal_after_delivery"] = json!([goal["createdAt"],goal["status"],goal["updatedAt"]]);
+        if read(&home.join("config.json"))? != cfg {
+            return Ok(status("changed"));
+        }
+        body["quota_goal_after_delivery"] =
+            json!([goal["createdAt"], goal["status"], goal["updatedAt"]]);
     }
     let prepared = c.prepare("/v1/message", Some(body))?;
     if early.is_some() {
@@ -302,15 +314,20 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
         && let Some(turn) = r["turn_id"].as_str().filter(|t| Uuid::parse_str(t).is_ok())
     {
         let mut v = status("accepted");
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| "busy")?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "busy")?;
         if resume {
             let outcome = match (guarded, r["quota_goal"].as_str()) {
                 (false, _) => "unsupported",
                 (true, Some(s @ ("active" | "skipped_changed" | "rejected"))) => s,
                 _ => "uncertain",
             };
-            tx.execute("INSERT INTO goal_receipts VALUES(?1,?2)", params![id, outcome])
-                .map_err(|_| "goal receipt")?;
+            tx.execute(
+                "INSERT INTO goal_receipts VALUES(?1,?2)",
+                params![id, outcome],
+            )
+            .map_err(|_| "goal receipt")?;
             v["quota_goal"] = json!(outcome);
         }
         if tx.execute(
@@ -320,7 +337,8 @@ fn pass(home: &Path, inspect: bool) -> Res<Value> {
                 "UPDATE deliveries SET status='accepted',turn=?1 WHERE id=?2 AND status='uncertain'"
             },
             params![turn, id],
-        ) != Ok(1) {
+        ) != Ok(1)
+        {
             return Ok(status("uncertain"));
         }
         tx.commit().map_err(|_| "receipt")?;

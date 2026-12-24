@@ -4,6 +4,11 @@ use dioxus::prelude::*;
 mod backend;
 use backend::{Command, Controller, View};
 
+// Keep one pairing controller for the entire desktop process.  Recreating it
+// on a root-component remount can briefly drop the listener while the UI is
+// still visible, which makes a paired phone report a timeout after restart.
+static PROCESS_CONTROLLER: std::sync::OnceLock<Controller> = std::sync::OnceLock::new();
+
 fn pairing_qr(address: &str, code: &str) -> Result<String, String> {
     // No URI is opened and the secret is never sent to an image/QR service.
     let bytes = serde_json::to_vec(
@@ -21,21 +26,20 @@ fn pairing_qr(address: &str, code: &str) -> Result<String, String> {
 
 // Keep the listener alive while the settings page is closed.
 pub fn use_host() {
+    // The pairing host is a process-lifetime service.  Do not gate it on
+    // `DesktopContext` discovery during the first render.  On a cold restart
+    // Dioxus can mount the root before that context is available, which left
+    // the desktop UI alive while the phone listener was never started.
+    // Smoke/demo modes remain explicitly disabled.
     let inactive = std::env::args()
-        .any(|a| matches!(a.as_str(), "--demo" | "--demo-html" | "--smoke" | "--check"))
-        || try_consume_context::<dioxus::desktop::DesktopContext>().is_none();
-    use_context_provider(move || {
-        if inactive {
-            None
-        } else {
-            Some(Controller::new())
-        }
-    });
+        .any(|a| matches!(a.as_str(), "--demo" | "--demo-html" | "--smoke" | "--check"));
+    let controller = (!inactive).then(|| PROCESS_CONTROLLER.get_or_init(Controller::new).clone());
+    use_context_provider(move || controller.clone());
 }
 #[component]
 pub fn Pairing() -> Element {
-    let controller=use_context::<Option<Controller>>();
-    let inactive=controller.is_none();
+    let controller = use_context::<Option<Controller>>();
+    let inactive = controller.is_none();
     let mut view = use_signal(View::default);
     let mut reveal = use_signal(|| false);
     let mut show_lan = use_signal(|| false);
@@ -47,7 +51,10 @@ pub fn Pairing() -> Element {
         async move {
             if let Some(controller) = poller {
                 loop {
-                    if reveal_deadline.peek().is_some_and(|end| end <= std::time::Instant::now()) {
+                    if reveal_deadline
+                        .peek()
+                        .is_some_and(|end| end <= std::time::Instant::now())
+                    {
                         reveal.set(false);
                         reveal_deadline.set(None);
                     }
@@ -67,7 +74,11 @@ pub fn Pairing() -> Element {
         selected.read().clone()
     };
     let auto = current.remote && current.online && (!show_lan() || current.endpoint.is_none());
-    let destination = if auto { Some("auto".to_owned()) } else { current.endpoint.clone() };
+    let destination = if auto {
+        Some("auto".to_owned())
+    } else {
+        current.endpoint.clone()
+    };
     let remote = controller.clone();
     let enable = controller.clone();
     let disable = controller.clone();

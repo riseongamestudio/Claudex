@@ -1,0 +1,114 @@
+//! Native macOS notification bridge. Installation requests the user's permission;
+//! successful `notify` means accepted for asynchronous scheduling, not delivered.
+//! Call install once after the app event loop starts, from the packaged .app.
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::ffi::{CStr, CString, c_char};
+
+    // The package also has a cdylib target: build-script rustc-link-lib alone
+    // attaches to that library, while this module belongs to the binary.
+    #[link(name = "claudex_mac_notifications", kind = "static")]
+    #[link(name = "UserNotifications", kind = "framework")]
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {
+        fn claudex_notifications_install() -> *mut c_char;
+        fn claudex_notifications_notify(
+            id: *const c_char,
+            title: *const c_char,
+            body: *const c_char,
+            question: bool,
+            silent: bool,
+        ) -> *mut c_char;
+        fn claudex_notifications_poll_click() -> *mut c_char;
+        fn claudex_notifications_free(value: *mut c_char);
+        fn claudex_present_window(view: *mut std::ffi::c_void) -> i32;
+        fn claudex_take_reopen() -> i32;
+        fn claudex_shell_install(rgb: *const f64);
+    }
+
+    fn take(value: *mut c_char) -> Option<String> {
+        if value.is_null() {
+            return None;
+        }
+        let result = unsafe { CStr::from_ptr(value) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { claudex_notifications_free(value) };
+        Some(result)
+    }
+
+    pub fn install() -> Result<(), String> {
+        take(unsafe { claudex_notifications_install() }).map_or(Ok(()), Err)
+    }
+
+    /// Call on the UI thread, after the Slint window exists.
+    pub fn shell_install(dark: slint::Color, light: slint::Color) {
+        let part = |v: u8| f64::from(v) / 255.0;
+        let rgb = [dark, light].map(|c| [part(c.red()), part(c.green()), part(c.blue())]);
+        // Read during the call only.
+        unsafe { claudex_shell_install(rgb.as_flattened().as_ptr()) }
+    }
+    pub fn take_reopen() -> bool {
+        unsafe { claudex_take_reopen() != 0 }
+    }
+
+    pub fn notify(
+        id: &str,
+        title: &str,
+        body: &str,
+        question: bool,
+        silent: bool,
+    ) -> Result<(), String> {
+        if id.is_empty() {
+            return Err("notification ID is empty".into());
+        }
+        let id = CString::new(id).map_err(|_| "notification ID contains NUL")?;
+        let title = CString::new(title).map_err(|_| "notification title contains NUL")?;
+        let body = CString::new(body).map_err(|_| "notification body contains NUL")?;
+        take(unsafe {
+            claudex_notifications_notify(
+                id.as_ptr(),
+                title.as_ptr(),
+                body.as_ptr(),
+                question,
+                silent,
+            )
+        })
+        .map_or(Ok(()), Err)
+    }
+
+    pub fn poll_click() -> Option<String> {
+        take(unsafe { claudex_notifications_poll_click() })
+    }
+
+    /// Raise the exact Slint window following an explicit user activation.
+    /// `view` must be a live borrowed NSView on the main UI thread.
+    pub unsafe fn present_window(view: *mut std::ffi::c_void) -> bool {
+        unsafe { claudex_present_window(view) != 0 }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod platform {
+    pub fn install() -> Result<(), String> {
+        Err("macOS notifications unavailable on this platform".into())
+    }
+    pub fn notify(
+        _id: &str,
+        _title: &str,
+        _body: &str,
+        _question: bool,
+        _silent: bool,
+    ) -> Result<(), String> {
+        Err("macOS notifications unavailable on this platform".into())
+    }
+    pub fn poll_click() -> Option<String> {
+        None
+    }
+}
+
+pub use platform::{install, notify, poll_click};
+
+#[cfg(target_os = "macos")]
+pub use platform::{present_window, shell_install, take_reopen};

@@ -1,6 +1,7 @@
 const assert=require('assert/strict'),fs=require('fs'),path=require('path'),{JSDOM}=require('jsdom');
 const html=fs.readFileSync(path.join(__dirname,'../app/index.html'),'utf8');
-const dom=new JSDOM(html,{url:'http://127.0.0.1:8765/',runScripts:'dangerously',pretendToBeVisual:true}),w=dom.window;
+const callbacks=[];
+const dom=new JSDOM(html,{url:'http://127.0.0.1:8765/',runScripts:'dangerously',pretendToBeVisual:true,beforeParse(w){w.ResizeObserver=class{constructor(fn){this.callback=fn;}observe(target){callbacks.push({target,callback:this.callback});}};w.requestAnimationFrame=fn=>{fn();return 1;};}}),w=dom.window;
 try{
  w.scrollTo=()=>{};w.matchMedia=()=>({matches:false});w.eval('startMonitor=function(){};window.AutomationUI={renderUnit};');
  const id='00000000-0000-0000-0000-000000000501',automation={kind:'heartbeat',phase:'response',automation_id:id,decision:'NOTIFY',source_digest:'secret-metadata'};
@@ -9,7 +10,7 @@ try{
  assert.equal(short.querySelector('.chat-automation-label').textContent,'Nhắc lịch');assert(short.textContent.includes('Nhắc kiểm tra bản build.'));
  assert(!short.textContent.includes(id)&&!short.textContent.includes('NOTIFY')&&!short.textContent.includes('secret-metadata'));
  const unit={kind:'assistant',sequence:2,text:'Nội dung kiểm tra dài. '.repeat(40),automation};
- const long=mount(unit),body=long.querySelector('.chat-markdown'),toggle=long.querySelector('.more-button');
+ const long=mount(unit),body=long.querySelector('.chat-markdown');Object.defineProperty(body,'scrollHeight',{value:500,configurable:true});body.style.lineHeight='24px';callbacks.find(row=>row.target===body).callback([{target:body,contentRect:{width:300}}]);const toggle=long.querySelector('.more-button');
  assert(body.classList.contains('user-clamped'));assert.equal(toggle.getAttribute('aria-expanded'),'false');assert.equal(toggle.getAttribute('aria-controls'),body.id);
  toggle.click();assert(!body.classList.contains('user-clamped'));assert.equal(toggle.getAttribute('aria-expanded'),'true');
  assert(!mount(unit).querySelector('.chat-markdown').classList.contains('user-clamped'),'Expansion survives polling');

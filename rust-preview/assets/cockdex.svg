@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
-<defs><linearGradient id="copper" x1="0" x2=".75" y1="0" y2="1"><stop stop-color="#ed8747"/><stop offset=".52" stop-color="#c55626"/><stop offset="1" stop-color="#913519"/></linearGradient></defs>
-<rect x="2" y="2" width="104" height="104" rx="27" fill="url(#copper)"/>
-<g fill="none" stroke-linecap="round" stroke-linejoin="round">
-<path d="M 79 31 C 63 14 29 19 23 47 C 18 70 36 87 57 85 C 66 84 74 80 79 74" stroke="#fff6e5" stroke-width="12"/>
-<path d="M 45 42 L 57 53 L 45 64" stroke="#fff6e5" stroke-width="8"/>
-<path d="M 66 63 H 79" stroke="#ffce80" stroke-width="8"/>
-</g></svg>

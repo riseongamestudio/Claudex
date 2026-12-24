@@ -230,7 +230,7 @@ fn native_notification(n: &Notice, p: &NotificationPreferences, exe: &Path) -> S
         let Some(exe) = exe.to_str() else {
             return Submission::NotStarted("Đường dẫn ứng dụng không hợp lệ".into());
         };
-        let payload = serde_json::json!({"app":APP_ID,"exe":exe,"title":n.title,"body":n.body,"tag":notice_tag(n),"audio":if p.muted{""}else{n.kind.windows_sound()}});
+        let payload = serde_json::json!({"app":APP_ID,"exe":exe,"thread":n.thread,"title":n.title,"body":n.body,"tag":notice_tag(n),"audio":if p.muted{""}else{n.kind.windows_sound()}});
         return hidden_powershell(&format!(
             "$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}'))|ConvertFrom-Json;{}",
             STANDARD.encode(payload.to_string()),
@@ -277,6 +277,14 @@ $shell=New-Object -ComObject WScript.Shell
 $shortcut=$shell.CreateShortcut($link)
 $shortcut.TargetPath=[string]$p.exe
 $shortcut.Arguments=''
+# Protocol activation carries the target of each individual toast.
+$key=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Classes\cockdex-rust')
+try {
+  $key.SetValue('','URL:Cockdex Rust')
+  $key.SetValue('URL Protocol','')
+  $command=$key.CreateSubKey('shell\open\command')
+  try { $command.SetValue('',('"'+[string]$p.exe+'" --notice-uri "%1"')) } finally { $command.Dispose() }
+} finally { $key.Dispose() }
 $shortcut.WorkingDirectory=[IO.Path]::GetDirectoryName([string]$p.exe)
 $shortcut.Description='Cockdex'
 $shortcut.Save()
@@ -287,7 +295,8 @@ $title=[Security.SecurityElement]::Escape([string]$p.title)
 $body=[Security.SecurityElement]::Escape([string]$p.body)
 $audio=if([string]::IsNullOrEmpty([string]$p.audio)){'<audio silent="true"/>'}else{'<audio src="'+[Security.SecurityElement]::Escape([string]$p.audio)+'"/>'}
 $xml=New-Object Windows.Data.Xml.Dom.XmlDocument
-$xml.LoadXml('<toast><visual><binding template="ToastGeneric"><text>'+$title+'</text><text>'+$body+'</text></binding></visual>'+$audio+'</toast>')
+$launch='cockdex-rust://thread/'+[Guid]::Parse([string]$p.thread).ToString('D')
+$xml.LoadXml('<toast activationType="protocol" launch="'+$launch+'"><visual><binding template="ToastGeneric"><text>'+$title+'</text><text>'+$body+'</text></binding></visual>'+$audio+'</toast>')
 $toast=[Windows.UI.Notifications.ToastNotification]::new($xml)
 $toast.Tag=[string]$p.tag
 $toast.Group='cockdex-rust'
@@ -323,6 +332,26 @@ pub struct StartupRegistration {
 /// The caller must actually create its tray and honor this result; this function never hides UI.
 pub fn start_hidden(args: &[String], settings: &StartupSettings) -> bool {
     args.iter().any(|a| a == "--background") && !settings.show_window
+}
+
+/// Register the toast activation protocol before the first notification is emitted.
+/// Toast delivery must not be the only place that creates this registration: a fresh
+/// install can show a notification before the first settings/notification action.
+#[cfg(windows)]
+pub fn ensure_protocol_registration() -> Result<()> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe.to_str().ok_or("Đường dẫn ứng dụng không hợp lệ")?;
+    let payload = serde_json::json!({"exe": exe});
+    let script = format!(
+        r#"$ErrorActionPreference='Stop';$p=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}'))|ConvertFrom-Json;$k=[Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Classes\cockdex-rust');try{{$k.SetValue('','URL:Cockdex Rust');$k.SetValue('URL Protocol','');$c=$k.CreateSubKey('shell\open\command');try{{$c.SetValue('',('"'+[string]$p.exe+'" --notice-uri "%1"'))}}finally{{$c.Dispose()}}}}finally{{$k.Dispose()}}"#,
+        STANDARD.encode(payload.to_string())
+    );
+    submitted(hidden_powershell(&script))
+}
+
+#[cfg(not(windows))]
+pub fn ensure_protocol_registration() -> Result<()> {
+    Ok(())
 }
 
 pub fn apply_startup(settings: &StartupSettings) -> Result<()> {

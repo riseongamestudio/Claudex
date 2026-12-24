@@ -17,7 +17,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity implements AppUpdate.Observer {
- static { System.loadLibrary("cockdex_phone"); }
+ static { System.loadLibrary("claudex_phone"); }
  static native String renderMarkdown(String text);
  static native String call(String address,String key,String body);
  static native void initRemote(android.content.Context context);
@@ -106,10 +106,42 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   return context.getSharedPreferences(name,0);
  }
  static boolean hasSavedConnection(android.content.Context context){android.content.SharedPreferences prefs=savedPreferences(context);return !prefs.getString("address","").isEmpty()&&!prefs.getString("token","").isEmpty();}
+ static String route(android.content.Context context,String address){
+  // A saved pairing is a PeerLink identity, not a permanent LAN address.
+  // Always let the transport select direct/relay after Wi-Fi, 4G, or PC
+  // network changes. The address remains only as legacy bootstrap metadata.
+  if(!address.isEmpty())return "auto";
+  return address;
+ }
+ private static volatile String lastRoute="";
+ static String connectedCall(android.content.Context context,String address,String token,String body) {
+  initRemote(context.getApplicationContext());
+  String selected=route(context,address);
+  String result=call(selected,token,body);
+  // Auto-discovery is preferred after pairing, but a saved LAN/bootstrap
+  // endpoint remains a safe read-only fallback when discovery is unavailable
+  // (for example an ADB-reverse fixture or a fresh Wi-Fi route). Never retry
+  // writes here: an ambiguous send must remain single-dispatch.
+  if(!selected.equals(address)&&resultHasError(result)&&readOnlyBody(body))result=call(address,token,body);
+  try {
+   JSONObject data=new JSONObject(result);
+   org.json.JSONArray path=data.optJSONArray("_transport");
+   if(path!=null && !lastRoute.equals(path.toString())){
+    lastRoute=path.toString();android.util.Log.i("ClaudexRoute","Authenticated response "+lastRoute);
+   }
+   if(data.has("refresh_in_ms")&&!data.has("error"))StatsWidget.publish(context,data);
+  } catch(org.json.JSONException ignored){}
+  return result;
+ }
+ static boolean resultHasError(String result){try{return new JSONObject(result).has("error");}catch(Exception ignored){return true;}}
+ static boolean readOnlyBody(String body){
+  try{String action=new JSONObject(body).optString("action");return java.util.Arrays.asList("list","metrics","overview","accounts","notices","recovery_log","history","photo","detail","video","agents","timers","requests","goal_info","questions","models","receipt","upload_status","state").contains(action);}
+  catch(Exception ignored){return false;}
+ }
  static String savedCall(android.content.Context context,String body){
   try{android.content.SharedPreferences prefs=savedPreferences(context);String address=prefs.getString("address","");String[] parts=prefs.getString("token","").split("\\.");if(address.isEmpty()||parts.length!=2)return "{\"error\":\"Chưa ghép nối\"}";
    Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(parts[0],Base64.NO_WRAP)));
-   String token=new String(cipher.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),StandardCharsets.UTF_8);return call(address,token,body);
+   String token=new String(cipher.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),StandardCharsets.UTF_8);return connectedCall(context,address,token,body);
   }catch(Exception|UnsatisfiedLinkError failure){return "{\"error\":\"Không đọc được kết nối thông báo\"}";}
  }
  private void reply(int seq,String response){
@@ -173,6 +205,11 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
      if("pair".equals(q.optString("action"))){
       String addr=q.getString("address").trim(),code=q.optString("code").trim();
       if(code.isEmpty())code=secret;
+      // The first pairing probe must use the endpoint the user entered. The
+      // saved pairing may use PeerLink auto-discovery afterwards, but forcing
+      // `auto` before the identity is saved makes loopback/QR bootstrap
+      // endpoints unreachable (and leaves the setup screen showing a generic
+      // connection error).
       String result=call(addr,code,"{\"action\":\"list\"}");
       JSONObject response=new JSONObject(result);
       synchronized(MainActivity.this){
@@ -191,8 +228,8 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
        if(!edit.commit())throw new Exception();
        host="";credential="";scope="";notifications.connectionChanged();BackgroundNotifications.stop(MainActivity.this);reply(seq,"{}");pairingRequest=0;
       }
-      if("auto".equals(selected)&&!secret.isEmpty())try{call("auto",secret,"{\"action\":\"__disconnect_remote\"}");}catch(UnsatisfiedLinkError ignored){}
-     }else reply(seq,call(selected,secret,body));
+      if(!secret.isEmpty())try{call("auto",secret,"{\"action\":\"__disconnect_remote\"}");}catch(UnsatisfiedLinkError ignored){}
+     }else reply(seq,connectedCall(MainActivity.this,selected,secret,body));
     }catch(Exception ex){reply(seq,"{\"error\":\"Không thể lưu hoặc đọc kết nối.\"}");}
    });
   }
@@ -205,8 +242,13 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   notifications=MobileNotifications.get(this);
   updates=AppUpdate.get(this);
   view=new ChatWebView(this);
+  // Keep the WebView root exposed to Android accessibility from the first
+  // frame.  UiAutomation can otherwise see an empty hierarchy during a cold
+  // launch even though the page is already being restored.
+  view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+  view.setFocusable(true);
   gallery=new Gallery(this,new Gallery.Callback(){
-    public void emit(String json){if(view!=null)view.evaluateJavascript("window.CockdexGallery&&window.CockdexGallery.receive("+json+")",null);}
+    public void emit(String json){if(view!=null)view.evaluateJavascript("window.ClaudexGallery&&window.ClaudexGallery.receive("+json+")",null);}
     public void files(Uri[] uris){ValueCallback<Uri[]> cb=chooser;chooser=null;if(cb!=null)cb.onReceiveValue(uris);}
   });
   view.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(i.getSystemWindowInsetLeft(),i.getSystemWindowInsetTop(),i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom());return i.consumeSystemWindowInsets();});
@@ -214,7 +256,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   settings.setJavaScriptEnabled(true);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
   // Only user-selected document URIs are granted by ACTION_OPEN_DOCUMENT.
   settings.setAllowContentAccess(true);
-  // Persist local presentation choices under the fixed cockdex.invalid asset origin.
+  // Persist local presentation choices under the fixed claudex.invalid asset origin.
   settings.setBlockNetworkLoads(true);settings.setDomStorageEnabled(true);settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
   view.setWebViewClient(new WebViewClient(){
     @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){return true;}
@@ -230,7 +272,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
     return true;
    }
   });
-  view.addJavascriptInterface(new Local(),"Cockdex");
+  view.addJavascriptInterface(new Local(),"Claudex");
   setContentView(view);
   if(android.os.Build.VERSION.SDK_INT>=33)registerSystemBack();
   try(java.io.InputStream in=getAssets().open("index.html")){
@@ -245,7 +287,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
     String tag="<script src=\""+asset+"\"></script>";
     html=html.contains(tag)?html.replace(tag,inline):html+inline;
    }
-   view.loadDataWithBaseURL("https://cockdex.invalid/",html,"text/html","UTF-8",null);
+   view.loadDataWithBaseURL("https://claudex.invalid/",html,"text/html","UTF-8",null);
   }catch(Exception e){finish();}
  }
  private void openNoticeTarget(){String thread=getIntent().getStringExtra("noticeThread");if(thread!=null&&view!=null)view.evaluateJavascript("window.openNoticeThread&&window.openNoticeThread("+JSONObject.quote(thread)+")",null);}
@@ -262,12 +304,12 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
  private void confirmUpdate(){
   if(updates==null||updates.isBusy()||updates.version().isEmpty()||isFinishing()||isDestroyed()||!resumed||(updateDialog!=null&&updateDialog.isShowing()))return;
   final boolean install=updates.isReady();
-  updateDialog=new android.app.AlertDialog.Builder(this).setTitle(install?"Cài Cockdex "+updates.version()+"?":"Tải Cockdex "+updates.version()+"?")
-   .setMessage(install?"Gói sẽ được kiểm tra lại trước khi mở trình cài đặt Android. Bạn quyết định cài đặt trong màn hình hệ thống.":"Tải APK từ bản phát hành GitHub chính thức. Cockdex sẽ kiểm tra SHA-256, dung lượng, tên gói, phiên bản và chữ ký trước khi cho phép cài.")
+  updateDialog=new android.app.AlertDialog.Builder(this).setTitle(install?"Cài Claudex "+updates.version()+"?":"Tải Claudex "+updates.version()+"?")
+   .setMessage(install?"Gói sẽ được kiểm tra lại trước khi mở trình cài đặt Android. Bạn quyết định cài đặt trong màn hình hệ thống.":"Tải APK từ bản phát hành GitHub chính thức. Claudex sẽ kiểm tra SHA-256, dung lượng, tên gói, phiên bản và chữ ký trước khi cho phép cài.")
    .setNegativeButton("Để sau",null).setPositiveButton(install?"Tiếp tục cài đặt":"Tải bản cập nhật",(dialog,which)->{if(install)updates.install(this);else updates.download();}).create();
   updateDialog.setOnDismissListener(dialog->{updateDialog=null;if(updates!=null&&!isDestroyed())updates.attach(this);});updateDialog.show();
  }
- private void deliverQrPayload(){if(view==null||pendingQrPayload.isEmpty())return;final String payload=pendingQrPayload;view.evaluateJavascript("window.CockdexQr?(window.CockdexQr.scanned("+JSONObject.quote(payload)+"),true):false",result->{if("true".equals(result)&&pendingQrPayload.equals(payload))pendingQrPayload="";});}
+ private void deliverQrPayload(){if(view==null||pendingQrPayload.isEmpty())return;final String payload=pendingQrPayload;view.evaluateJavascript("window.ClaudexQr?(window.ClaudexQr.scanned("+JSONObject.quote(payload)+"),true):false",result->{if("true".equals(result)&&pendingQrPayload.equals(payload))pendingQrPayload="";});}
  @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);openNoticeTarget();}
  private boolean resumed;
  void routeChanged(){
@@ -275,6 +317,7 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
    view.evaluateJavascript("window.routeChanged?.()",null);
  }
  @Override protected void onResume(){super.onResume();resumed=true;if(updates!=null)updates.attach(this);
+  sendBroadcast(new Intent(this,StatsWidget.class).setAction("com.riseon.cockdex.rust.UPDATE_STATS"));
   if(view!=null&&"com.riseon.cockdex".equals(getPackageName())){
    view.removeCallbacks(updateTick);view.postDelayed(updateTick,15000);
   }
@@ -313,5 +356,5 @@ public final class MainActivity extends Activity implements AppUpdate.Observer {
   getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,this::navigateBack);
  }
- @Override protected void onDestroy(){synchronized(this){pairingRequest=0;}resumed=false;if(updateDialog!=null){updateDialog.setOnDismissListener(null);updateDialog.dismiss();updateDialog=null;}if(updates!=null)updates.detach(this);if(gallery!=null)gallery.close();if(notifications!=null)notifications.close(this);NetworkChanges.stop(this);if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();if(view!=null){view.removeJavascriptInterface("Cockdex");view.destroy();view=null;}super.onDestroy();}
+ @Override protected void onDestroy(){synchronized(this){pairingRequest=0;}resumed=false;if(updateDialog!=null){updateDialog.setOnDismissListener(null);updateDialog.dismiss();updateDialog=null;}if(updates!=null)updates.detach(this);if(gallery!=null)gallery.close();if(notifications!=null)notifications.close(this);NetworkChanges.stop(this);if(chooser!=null){chooser.onReceiveValue(null);chooser=null;}queue.shutdownNow();if(view!=null){view.removeJavascriptInterface("Claudex");view.destroy();view=null;}super.onDestroy();}
 }

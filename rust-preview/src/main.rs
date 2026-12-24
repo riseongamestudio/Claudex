@@ -2,32 +2,32 @@
 mod accounts;
 mod activity;
 mod attachments;
-mod draft_store;
+mod backdrop;
 mod composer;
+mod draft_store;
 mod history;
-mod rollout_media;
 mod incoming;
 #[cfg(target_os = "macos")]
 mod mac_setup;
 mod markup;
-mod monitor;
 mod mobile_notices;
+mod monitor;
 mod notices;
 mod os_integration;
 mod pairing;
 mod preferences;
 mod questions;
 mod recovery;
+mod rollout_media;
 mod services;
-mod tray;
-mod updates;
-mod ui;
-mod viewprefs;
 mod stats_window;
-mod backdrop;
+mod tray;
+mod ui;
+mod updates;
+mod viewprefs;
 mod watchdog;
-use ui::Icon;
 use dioxus::html::HasFileData;
+use ui::Icon;
 mod quota_notify;
 mod relay;
 #[cfg(windows)]
@@ -40,21 +40,42 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-const CSS: &str = concat!(include_str!("style.css"),include_str!("video-preview.css"));
+const CSS: &str = concat!(include_str!("style.css"), include_str!("video-preview.css"));
 fn main() {
     // Set WebView2's clear color before any worker or browser process starts.
     #[cfg(windows)]
-    unsafe {std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR","00000000")};
+    unsafe {
+        std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "00000000")
+    };
 
     let args: Vec<_> = std::env::args().collect();
+    // Install the toast activation handler before any background notification
+    // worker can publish a clickable toast.
+    #[cfg(windows)]
+    if os_integration::ensure_protocol_registration().is_err() {
+        eprintln!("Cockdex: không đăng ký được liên kết mở thông báo");
+    }
+    if args
+        .iter()
+        .skip(1)
+        .any(|a| matches!(a.as_str(), "--notice-uri" | "--notice-thread"))
+        && tray::notice_arg(&args).is_none()
+    {
+        std::process::exit(2);
+    }
     if let Some(flag @ ("--quota5-notify" | "--quota5-inspect")) = args.get(1).map(String::as_str) {
-        if quota_notify::run(flag == "--quota5-inspect").is_err() { std::process::exit(1); }
+        if quota_notify::run(flag == "--quota5-inspect").is_err() {
+            std::process::exit(1);
+        }
         return;
     }
     if args.get(1).map(String::as_str) == Some("--check-updates") {
         match updates::check(env!("CARGO_PKG_VERSION")) {
             Ok(result) => println!("{}", serde_json::json!(result)),
-            Err(e) => { eprintln!("{e}"); std::process::exit(1); }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
         }
         return;
     }
@@ -64,22 +85,45 @@ fn main() {
             let data = sync_host::dispatch(&serde_json::json!({
                 "action": if page == "accounts" { "accounts" } else { "overview" },
                 "page": page, "days": 7
-            })).expect("dashboard read failed");
+            }))
+            .expect("dashboard read failed");
             if page == "statistics" {
                 for key in ["days", "models"] {
                     let rows = data[key].as_array().unwrap();
-                    let total = |name: &str| rows.iter().filter_map(|r| r[name].as_i64()).sum::<i64>();
-                    println!("{key} at={} count={} failed={} tokens={}",data["now"],total("count"),total("failed"),total("tokens"));
+                    let total =
+                        |name: &str| rows.iter().filter_map(|r| r[name].as_i64()).sum::<i64>();
+                    println!(
+                        "{key} at={} count={} failed={} tokens={}",
+                        data["now"],
+                        total("count"),
+                        total("failed"),
+                        total("tokens")
+                    );
                 }
             }
-            if page=="sessions" {
-                let sessions=data["sessions"].as_array().unwrap();
-                println!("preview coverage={}/{} bytes={}",sessions.iter().filter(|v|v["messages"].as_array().is_some_and(|a|!a.is_empty())).count(),sessions.len(),data.to_string().len());
+            if page == "sessions" {
+                let sessions = data["sessions"].as_array().unwrap();
+                println!(
+                    "preview coverage={}/{} bytes={}",
+                    sessions
+                        .iter()
+                        .filter(|v| v["messages"].as_array().is_some_and(|a| !a.is_empty()))
+                        .count(),
+                    sessions.len(),
+                    data.to_string().len()
+                );
             }
             let count = |key: &str| data[key].as_array().map_or(0, Vec::len);
-            println!("{page}: accounts={} sessions={} days={} models={} requests={} warnings={} ms={}",
-                count("accounts"), count("sessions"), count("days"), count("models"),
-                count("requests"), count("warnings"), now.elapsed().as_millis());
+            println!(
+                "{page}: accounts={} sessions={} days={} models={} requests={} warnings={} ms={}",
+                count("accounts"),
+                count("sessions"),
+                count("days"),
+                count("models"),
+                count("requests"),
+                count("warnings"),
+                now.elapsed().as_millis()
+            );
         }
         return;
     }
@@ -91,7 +135,8 @@ fn main() {
         );
         println!(
             "reported={:?} hours={:?} week={:?} auth={:?} speed={:?} active={:?} partial={}",
-            s.reported_hours, s.hours,
+            s.reported_hours,
+            s.hours,
             s.week,
             s.auth,
             s.speed,
@@ -105,19 +150,31 @@ fn main() {
         return;
     }
     #[cfg(windows)]
-    if args.get(1).map(String::as_str)==Some("--upgrade-relay") {
-        match relay_setup::inspect(){
-            Ok(relay_setup::Mode::Upgrade)=>match relay_setup::apply(relay_setup::Mode::Upgrade){
-                Ok(s)=>println!("{s}"),Err(s)=>{eprintln!("{s}");std::process::exit(1)}
-            },
-            _=>{eprintln!("Không có relay được quản lý cần nâng cấp.");std::process::exit(1)}
+    if args.get(1).map(String::as_str) == Some("--upgrade-relay") {
+        match relay_setup::inspect() {
+            Ok(relay_setup::Mode::Upgrade) => {
+                match relay_setup::apply(relay_setup::Mode::Upgrade) {
+                    Ok(s) => println!("{s}"),
+                    Err(s) => {
+                        eprintln!("{s}");
+                        std::process::exit(1)
+                    }
+                }
+            }
+            _ => {
+                eprintln!("Không có relay được quản lý cần nâng cấp.");
+                std::process::exit(1)
+            }
         }
         return;
     }
-    if args.get(1).map(String::as_str)==Some("--relay-status") {
-        match relay::status(){
-            Ok(status)=>println!("{status}"),
-            Err(reason)=>{eprintln!("{reason}");std::process::exit(1)}
+    if args.get(1).map(String::as_str) == Some("--relay-status") {
+        match relay::status() {
+            Ok(status) => println!("{status}"),
+            Err(reason) => {
+                eprintln!("{reason}");
+                std::process::exit(1)
+            }
         }
         return;
     }
@@ -149,7 +206,11 @@ fn main() {
     }
     if args.len() > 1
         && args.iter().skip(1).any(|a| {
-            a.starts_with("--") && !matches!(a.as_str(), "--smoke" | "--demo" | "--background")
+            a.starts_with("--")
+                && !matches!(
+                    a.as_str(),
+                    "--smoke" | "--demo" | "--background" | "--notice-thread" | "--notice-uri"
+                )
         })
     {
         eprintln!("Unknown option");
@@ -162,13 +223,20 @@ fn main() {
     let _owner = if preferences::sandbox() {
         None
     } else {
-        let claim = relay::base().and_then(|home|
-            tray::acquire(&home.join("rust-preview"), args.iter().any(|a| a=="--background"))
-                .map_err(|e| e.to_string()));
+        let claim = relay::base().and_then(|home| {
+            tray::acquire(
+                &home.join("rust-preview"),
+                args.iter().any(|a| a == "--background"),
+            )
+            .map_err(|e| e.to_string())
+        });
         match claim {
             Ok(Some(owner)) => Some(owner),
             Ok(None) => return,
-            Err(e) => { eprintln!("Cockdex: {e}"); std::process::exit(1); }
+            Err(e) => {
+                eprintln!("Cockdex: {e}");
+                std::process::exit(1);
+            }
         }
     };
     let window = dioxus::desktop::WindowBuilder::new()
@@ -192,9 +260,9 @@ fn main() {
         .with_icon({
             let pixels = image::load_from_memory(include_bytes!("../assets/cockdex.ico"))
                 .expect("embedded Cockdex icon")
-                .resize_exact(32,32,image::imageops::FilterType::Lanczos3)
+                .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
                 .into_rgba8();
-            dioxus::desktop::tao::window::Icon::from_rgba(pixels.into_raw(),32,32).unwrap()
+            dioxus::desktop::tao::window::Icon::from_rgba(pixels.into_raw(), 32, 32).unwrap()
         })
         .with_menu(None);
     #[cfg(target_os = "macos")]
@@ -215,7 +283,9 @@ fn main() {
     } else {
         config
     };
-    dioxus::LaunchBuilder::desktop().with_cfg(config).launch(App)
+    dioxus::LaunchBuilder::desktop()
+        .with_cfg(config)
+        .launch(App)
 }
 fn check() -> Res<()> {
     let start = Instant::now();
@@ -264,7 +334,10 @@ fn check() -> Res<()> {
         }
         let elapsed_ms = t.elapsed().as_secs_f64() * 1000.;
         let (context, _, newer) = history::context_page(&chat.path, key.pos, 30)?;
-        if !newer || !context.iter().any(|m| m.pos == key.pos && m.text == key.text)
+        if !newer
+            || !context
+                .iter()
+                .any(|m| m.pos == key.pos && m.text == key.text)
             || !context.iter().any(|m| m.pos > key.pos)
         {
             return Err("Thiếu ngữ cảnh của kết quả".into());
@@ -316,7 +389,7 @@ fn demo_msgs(idx: &str, q: &str) -> Vec<Arc<Msg>> {
         .filter(|(_, s)| fold(s).contains(&fold(q)))
         .map(|(i, s)| {
             Arc::new(Msg {
-                blocks:vec![],
+                blocks: vec![],
                 images: 0,
                 filenames: Vec::new(),
                 pos: i as u64,
@@ -338,7 +411,9 @@ fn use_presence(open: Signal<bool>) -> bool {
         } else if *retained.peek() {
             spawn(async move {
                 tokio::time::sleep(Duration::from_millis(155)).await;
-                if !*open.peek() { retained.set(false); }
+                if !*open.peek() {
+                    retained.set(false);
+                }
             });
         }
     });
@@ -351,39 +426,89 @@ fn App() -> Element {
     preferences::use_relay_progress();
     let update_state = updates::use_background_updates();
     let update_available = update_state.read().available.is_some();
-    let settings_label = if update_available { "Cài đặt · Có bản cập nhật" } else { "Cài đặt" };
+    let settings_label = if update_available {
+        "Cài đặt · Có bản cập nhật"
+    } else {
+        "Cài đặt"
+    };
     let demo = std::env::args().any(|a| a == "--demo" || a == "--demo-html");
     use_future(move || async move {
         if std::env::args().any(|a| a == "--smoke") {
             tokio::time::sleep(Duration::from_millis(350)).await;
-            let script=if std::env::var_os("COCKDEX_QA_LOCAL_CLIPBOARD").is_some(){
-                format!("window.localClipboardOnly=true;{}",include_str!("smoke.js"))
-            }else if std::env::var_os("COCKDEX_REOPEN_ONLY").is_some(){
-                format!("window.reopenOnly=true;{}",include_str!("smoke.js"))
-            }else if std::env::var_os("COCKDEX_QA_REOPEN").is_some(){
-                format!("window.saveForReopen=true;{}",include_str!("smoke.js"))
-            }else{include_str!("smoke.js").into()};
+            let script = if std::env::var_os("COCKDEX_QA_LOCAL_CLIPBOARD").is_some() {
+                format!(
+                    "window.localClipboardOnly=true;{}",
+                    include_str!("smoke.js")
+                )
+            } else if std::env::var_os("COCKDEX_REOPEN_ONLY").is_some() {
+                format!("window.reopenOnly=true;{}", include_str!("smoke.js"))
+            } else if std::env::var_os("COCKDEX_QA_REOPEN").is_some() {
+                format!("window.saveForReopen=true;{}", include_str!("smoke.js"))
+            } else {
+                include_str!("smoke.js").into()
+            };
             // Hidden WebKit throttles DOM timers when there is no native activity.
             // Keep the isolated smoke window responsive without activating it.
             #[cfg(target_os = "macos")]
             spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(3)).await;
-                    let _=document::eval("return document.readyState").await;
+                    let _ = document::eval("return document.readyState").await;
                 }
             });
-            let result=document::eval(&script).await;
+            let result = document::eval(&script).await;
             eprintln!("Smoke: {result:?}");
-            std::process::exit(if matches!(result,Ok(ref v) if v==if std::env::var_os("COCKDEX_QA_LOCAL_CLIPBOARD").is_some(){"local-clipboard-ok"}else if std::env::var_os("COCKDEX_QA_VIDEO").is_some() && std::env::var_os("COCKDEX_REOPEN_ONLY").is_none(){"pass-video"}else{"pass"}) {
-                0
-            } else {
-                1
+            std::process::exit(
+                if matches!(result,Ok(ref v) if v==if std::env::var_os("COCKDEX_QA_LOCAL_CLIPBOARD").is_some(){"local-clipboard-ok"}else if std::env::var_os("COCKDEX_QA_VIDEO").is_some() && std::env::var_os("COCKDEX_REOPEN_ONLY").is_none(){"pass-video"}else{"pass"})
+                {
+                    0
+                } else {
+                    1
+                },
+            );
+        }
+    });
+    let monitor_stats = monitor::use_stats(demo || std::env::args().any(|a| a == "--smoke"));
+    let mut landing = use_signal(|| accounts::AccountView::Accounts);
+    // Toast activation is delivered to the already running owner process.
+    // Keep it as a signal so the route change happens in Rust instead of
+    // relying on a JS function that may not exist in the current WebView.
+    let mut notice_target = use_signal(|| tray::notice_arg(&std::env::args().collect::<Vec<_>>()));
+    use_future(move || async move {
+        let mut events = document::eval(concat!(
+            include_str!("../android/app/src/main/assets/quotes.js"),
+            "\n",
+            include_str!("interactions.js")
+        ));
+        while let Ok(path) = events.recv::<String>().await {
+            std::thread::spawn(move || {
+                let path = std::path::Path::new(&path);
+                if !path.is_absolute()
+                    || path.to_string_lossy().starts_with(['\\', '/']) && cfg!(windows)
+                {
+                    return;
+                }
+                #[cfg(windows)]
+                if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
+                {
+                    return;
+                }
+                if !path.exists() {
+                    return;
+                }
+                #[cfg(windows)]
+                let _ = std::process::Command::new("explorer.exe")
+                    .arg("/select,")
+                    .arg(path)
+                    .spawn();
+                #[cfg(target_os = "macos")]
+                let _ = std::process::Command::new("/usr/bin/open")
+                    .arg("-R")
+                    .arg(path)
+                    .spawn();
             });
         }
     });
-    let monitor_stats = monitor::use_stats(demo || std::env::args().any(|a| a=="--smoke"));
-    let mut landing = use_signal(|| accounts::AccountView::Accounts);
-    use_future(move || async move {let _=document::eval(concat!(include_str!("../android/app/src/main/assets/quotes.js"),"\n",include_str!("interactions.js"))).await;});
     let mut chats = use_signal(move || {
         if demo {
             Ok(demo_list())
@@ -394,86 +519,174 @@ fn App() -> Element {
     let mut selected =
         use_signal(move || chats.read().as_ref().ok().and_then(|l| l.first().cloned()));
     let mut busy = use_signal(|| false);
-    let (drafts,mut files)=draft_store::use_drafts();
-    let mut drop_error=use_signal(||None::<(String,String)>);
-    let mut sending=use_signal(Vec::<composer::Sending>::new);
+    let (drafts, mut files) = draft_store::use_drafts();
+    let mut drop_error = use_signal(|| None::<(String, String)>);
+    let mut sending = use_signal(Vec::<composer::Sending>::new);
 
     let mut filter = use_signal(String::new);
     let mut q = use_signal(String::new);
     let mut limit = use_signal(|| 60usize);
+    // Older-page loading is edge-triggered. A prepend changes scrollHeight
+    // and emits another scroll event, so without this latch every remaining
+    // page can be loaded recursively while the user is still at the edge.
+    let mut history_load_armed = use_signal(|| true);
+    let mut history_load_chat = use_signal(String::new);
     let prefs = use_signal(|| preferences::load().unwrap_or_default());
-    let welcome=use_signal(preferences::first_launch);
+    let welcome = use_signal(preferences::first_launch);
     let mut settings = use_signal(|| false);
     let saving_prefs = use_signal(|| false);
     let prefs_error = use_signal(String::new);
     let health = use_signal(String::new);
     let mut accounts = use_signal(|| false);
-    let mut rail = use_signal(|| viewprefs::get("rail",0)==1);
-    let rail_right=use_signal(||viewprefs::get("rail-right",0)==1);
-    let mut rail_width=use_signal(||viewprefs::get("rail-width",0));
-    let requested_width=match rail_width(){0=>"clamp(244px,25vw,314px)".to_owned(),w=>format!("{}px",w.clamp(244,640))};
+    let mut rail = use_signal(|| viewprefs::get("rail", 0) == 1);
+    let rail_right = use_signal(|| viewprefs::get("rail-right", 0) == 1);
+    let mut rail_width = use_signal(|| viewprefs::get("rail-width", 0));
+    let requested_width = match rail_width() {
+        0 => "clamp(244px,25vw,314px)".to_owned(),
+        w => format!("{}px", w.clamp(244, 640)),
+    };
     let mut peek_rail = use_signal(|| false);
-    let sessions_view = use_signal(|| viewprefs::get("sessions_view",0).min(2));
-    let mut readonly = use_signal(||false);
-    let mut missing_source = use_signal(||false);
+    let sessions_view = use_signal(|| viewprefs::get("sessions_view", 0).min(2));
+    let mut readonly = use_signal(|| false);
+    let mut missing_source = use_signal(|| false);
     let mut inspector = use_signal(|| false);
-    let mut agent_target=use_signal(||None::<(String,String)>);
-    let mut opts=use_signal(||false);
-    let mut state_filter=use_signal(||viewprefs::get("state_filter",0).min(5));
-    let mut order=use_signal(||viewprefs::get("order",0).min(3));
-    let mut density=use_signal(||viewprefs::get("density",1).min(2));
-    let mut grouping=use_signal(||viewprefs::get("grouping",0).min(2));
-    let show_opts=use_presence(opts);
-    let show_welcome=use_presence(welcome);
-    let show_settings=use_presence(settings);
-    let show_inspector=use_presence(inspector);
+    let mut agent_target = use_signal(|| None::<(String, String)>);
+    let mut opts = use_signal(|| false);
+    let mut state_filter = use_signal(|| viewprefs::get("state_filter", 0).min(5));
+    let mut order = use_signal(|| viewprefs::get("order", 0).min(3));
+    let mut density = use_signal(|| viewprefs::get("density", 1).min(2));
+    let mut grouping = use_signal(|| viewprefs::get("grouping", 0).min(2));
+    let show_opts = use_presence(opts);
+    let show_welcome = use_presence(welcome);
+    let show_settings = use_presence(settings);
+    let show_inspector = use_presence(inspector);
     let mut search = use_signal(|| false);
     // Navigation alone requests focus. A background history refresh must never move the caret.
-    let mut entered = use_signal(||0u64);
-    use_effect(move||{
-        if entered()>0 && !*readonly.peek() && !*inspector.peek() && !*settings.peek(){
-            let _=document::eval("document.querySelector('.chatPane .composer > textarea')?.focus({preventScroll:true})");
+    let mut entered = use_signal(|| 0u64);
+    use_effect(move || {
+        if entered() > 0 && !*readonly.peek() && !*inspector.peek() && !*settings.peek() {
+            let _ = document::eval(
+                "document.querySelector('.chatPane .composer > textarea')?.focus({preventScroll:true})",
+            );
         }
     });
-    use_effect(move||if search(){let _=document::eval("document.querySelector('.chatPane .searchSlide input')?.focus({preventScroll:true})");});
-    let mut dark = use_signal(|| ["auto","dark","light"][viewprefs::get("theme",0).min(2)]);
-    let mut source=use_signal(||viewprefs::get("sidebar_source",1).min(3));
-    let mut reverse=use_signal(||viewprefs::get("sidebar_reverse",0).min(1));
-    let mut view=use_signal(||viewprefs::get("sidebar_layout",0).min(2));
-    use_effect(move||{
-        for (k,v) in [("rail",rail() as usize),("theme",match dark(){"dark"=>1,"light"=>2,_=>0}),
-            ("state_filter",state_filter()),("order",order()),("density",density()),("grouping",grouping()),
-            ("sidebar_source",source()),("sidebar_reverse",reverse()),("sidebar_layout",view()),("sessions_view",sessions_view())]{
-            viewprefs::set(k,v);
+    use_effect(move || {
+        if search() {
+            let _ = document::eval(
+                "document.querySelector('.chatPane .searchSlide input')?.focus({preventScroll:true})",
+            );
+        }
+    });
+    let mut dark = use_signal(|| ["auto", "dark", "light"][viewprefs::get("theme", 0).min(2)]);
+    let mut source = use_signal(|| viewprefs::get("sidebar_source", 1).min(3));
+    let mut reverse = use_signal(|| viewprefs::get("sidebar_reverse", 0).min(1));
+    let mut view = use_signal(|| viewprefs::get("sidebar_layout", 0).min(2));
+    use_effect(move || {
+        for (k, v) in [
+            ("rail", rail() as usize),
+            (
+                "theme",
+                match dark() {
+                    "dark" => 1,
+                    "light" => 2,
+                    _ => 0,
+                },
+            ),
+            ("state_filter", state_filter()),
+            ("order", order()),
+            ("density", density()),
+            ("grouping", grouping()),
+            ("sidebar_source", source()),
+            ("sidebar_reverse", reverse()),
+            ("sidebar_layout", view()),
+            ("sessions_view", sessions_view()),
+        ] {
+            viewprefs::set(k, v);
         }
     });
     let mut tick = use_signal(|| 0u64);
-    let extra=use_resource(move||{
-        let kind=source(); let _=tick();
-        async move { if kind==1||demo {return vec![]}
-            tokio::task::spawn_blocking(move||viewprefs::extras(kind)).await.unwrap_or_default()
+    let extra = use_resource(move || {
+        let kind = source();
+        let _ = tick();
+        async move {
+            if kind == 1 || demo {
+                return vec![];
+            }
+            tokio::task::spawn_blocking(move || viewprefs::extras(kind))
+                .await
+                .unwrap_or_default()
         }
     });
     let mut away = use_signal(|| false);
     let mut mobile = use_signal(|| false);
     let mut focus = use_signal(|| None::<u64>);
-    let open_child=use_callback(move |(path,reference):(std::path::PathBuf,String)|{
-        let Some(parent)=chats.peek().as_ref().ok().and_then(|all|all.iter().find(|c|c.path==path)).cloned() else{return};
-        let Some(child)=status::child_id(&parent.id,&reference) else{return};
-        let Ok(c)=status::child(&parent.id,&child) else{return};
-        if selected.peek().as_ref().is_none_or(|s|s.id!=parent.id){
-            selected.set(Some(parent));q.set(String::new());limit.set(60);focus.set(None);search.set(false);away.set(false);
-        }
-        readonly.set(false);mobile.set(true);accounts.set(false);
-        agent_target.set(Some((child,c.name)));inspector.set(true);
+    use_effect(move || {
+        let Some(id) = notice_target() else { return };
+        let local = chats
+            .read()
+            .as_ref()
+            .ok()
+            .and_then(|items| items.iter().find(|c| c.id == id).cloned());
+        let external = local.is_none();
+        let Some(chat) = local.or_else(|| accounts::local_source(&id)) else {
+            return;
+        };
+        selected.set(Some(chat));
+        accounts.set(false);
+        mobile.set(true);
+        readonly.set(external);
+        inspector.set(false);
+        settings.set(false);
+        search.set(false);
+        entered += 1;
+        q.set(String::new());
+        opts.set(false);
+        limit.set(60);
+        focus.set(None);
+        away.set(false);
+        notice_target.set(None);
     });
-    use_context_provider(||ui::OpenChild(open_child));
+
+    let open_child = use_callback(move |(path, reference): (std::path::PathBuf, String)| {
+        let Some(parent) = chats
+            .peek()
+            .as_ref()
+            .ok()
+            .and_then(|all| all.iter().find(|c| c.path == path))
+            .cloned()
+        else {
+            return;
+        };
+        let Some(child) = status::child_id(&parent.id, &reference) else {
+            return;
+        };
+        let Ok(c) = status::child(&parent.id, &child) else {
+            return;
+        };
+        if selected.peek().as_ref().is_none_or(|s| s.id != parent.id) {
+            selected.set(Some(parent));
+            q.set(String::new());
+            limit.set(60);
+            focus.set(None);
+            search.set(false);
+            away.set(false);
+        }
+        readonly.set(false);
+        mobile.set(true);
+        accounts.set(false);
+        agent_target.set(Some((child, c.name)));
+        inspector.set(true);
+    });
+    use_context_provider(|| ui::OpenChild(open_child));
     use_future(move || async move {
         if demo {
             return;
         }
         loop {
-            tokio::time::sleep(Duration::from_secs(6)).await;
+            // Keep the visible conversation current without requiring a tab
+            // switch. The JSONL cache is invalidated by file length/mtime, so
+            // this is a cheap metadata check when nothing changed.
+            tokio::time::sleep(Duration::from_secs(2)).await;
             if let Ok(new) = tokio::task::spawn_blocking(|| history::list(&history::home())).await {
                 if let Ok(list) = &new {
                     let current = selected.peek().clone();
@@ -482,7 +695,10 @@ fn App() -> Element {
                         .and_then(|c| list.iter().find(|x| x.id == c.id))
                         .or_else(|| list.first())
                         .cloned();
-                    if !busy() && !*readonly.peek() && current.as_ref().map(|c| &c.id) != next.as_ref().map(|c| &c.id) {
+                    if !busy()
+                        && !*readonly.peek()
+                        && current.as_ref().map(|c| &c.id) != next.as_ref().map(|c| &c.id)
+                    {
                         q.set(String::new());
                         limit.set(60);
                         focus.set(None);
@@ -492,8 +708,12 @@ fn App() -> Element {
                 if *chats.peek() != new {
                     chats.set(new)
                 }
-                if q.peek().is_empty() && !*away.peek() && focus.peek().is_none() {
+                if q.peek().is_empty() && focus.peek().is_none() {
                     // Keep enough history to fill tall windows after tool groups collapse.
+                    // Do this even while the reader is scrolled up. The DOM
+                    // keeps the user's scroll position, while new messages
+                    // become available immediately instead of leaving a stale
+                    // conversation until the next navigation.
                     tick += 1;
                 }
             }
@@ -501,12 +721,22 @@ fn App() -> Element {
     });
     let mut partial =
         use_signal(|| None::<((String, String, usize, Option<u64>), u64, Vec<Arc<Msg>>)>);
-    let pages = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(None::<(String,Vec<Arc<Msg>>,bool)>)));
-    let recent_pages=use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(std::collections::VecDeque::<(String,Vec<Arc<Msg>>,bool)>::new())));
-    let saved_pages=recent_pages.clone();
+    let pages = use_hook(|| {
+        std::rc::Rc::new(std::cell::RefCell::new(
+            None::<(String, Vec<Arc<Msg>>, bool)>,
+        ))
+    });
+    let recent_pages = use_hook(|| {
+        std::rc::Rc::new(std::cell::RefCell::new(std::collections::VecDeque::<(
+            String,
+            Vec<Arc<Msg>>,
+            bool,
+        )>::new()))
+    });
+    let saved_pages = recent_pages.clone();
     let results = use_resource(move || {
-        let recent_pages=saved_pages.clone();
-        let pages=pages.clone();
+        let recent_pages = saved_pages.clone();
+        let pages = pages.clone();
         let chat = selected();
         let query = q();
         let n = limit();
@@ -527,31 +757,51 @@ fn App() -> Element {
                     return Ok((demo_msgs(&c.id, &query), false, false));
                 }
                 if let Some(pos) = anchor {
-                    return tokio::task::spawn_blocking(move || history::context_page(&c.path, pos, n / 2))
-                        .await.map_err(|e| e.to_string())?;
+                    return tokio::task::spawn_blocking(move || {
+                        history::context_page(&c.path, pos, n / 2)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?;
                 }
                 if query.is_empty() {
-                    let prior=pages.borrow().clone().filter(|(id,rows,_)|*id==c.id && n>60 && !rows.is_empty());
-                    let cursor=prior.as_ref().filter(|(_,rows,more)|*more && n>rows.len()).and_then(|(_,rows,_)|rows.first().map(|m|m.pos));
-                    let path=c.path.clone();
-                    let (mut batch,mut more)=tokio::task::spawn_blocking(move|| history::before_page(&path,"",60,cursor)).await.map_err(|e|e.to_string())??;
-                    if let Some((_,rows,old_more))=prior {
-                        if cursor.is_some(){batch.extend(rows)}
-                        else if let Some(first)=batch.first() && let Ok(i)=rows.binary_search_by_key(&first.pos,|m|m.pos){
-                            let start=i.saturating_sub(n.saturating_sub(batch.len()));
-                            batch.splice(..0,rows[start..i].iter().cloned());
-                            more=old_more||start>0;
+                    let prior = pages
+                        .borrow()
+                        .clone()
+                        .filter(|(id, rows, _)| *id == c.id && n > 60 && !rows.is_empty());
+                    let cursor = prior
+                        .as_ref()
+                        .filter(|(_, rows, more)| *more && n > rows.len())
+                        .and_then(|(_, rows, _)| rows.first().map(|m| m.pos));
+                    let path = c.path.clone();
+                    let (mut batch, mut more) = tokio::task::spawn_blocking(move || {
+                        history::before_page(&path, "", 60, cursor)
+                    })
+                    .await
+                    .map_err(|e| e.to_string())??;
+                    if let Some((_, rows, old_more)) = prior {
+                        if cursor.is_some() {
+                            batch.extend(rows)
+                        } else if let Some(first) = batch.first()
+                            && let Ok(i) = rows.binary_search_by_key(&first.pos, |m| m.pos)
+                        {
+                            let start = i.saturating_sub(n.saturating_sub(batch.len()));
+                            batch.splice(..0, rows[start..i].iter().cloned());
+                            more = old_more || start > 0;
                         }
                     }
                     {
-                        let mut cache=recent_pages.borrow_mut();
-                        cache.retain(|v|v.0!=c.id);
-                        let start=batch.len().saturating_sub(60);
-                        cache.push_front((c.id.clone(),batch[start..].to_vec(),more||start!=0));
+                        let mut cache = recent_pages.borrow_mut();
+                        cache.retain(|v| v.0 != c.id);
+                        let start = batch.len().saturating_sub(60);
+                        cache.push_front((
+                            c.id.clone(),
+                            batch[start..].to_vec(),
+                            more || start != 0,
+                        ));
                         cache.truncate(8);
                     }
-                    *pages.borrow_mut()=Some((c.id,batch.clone(),more));
-                    return Ok((batch,more,false));
+                    *pages.borrow_mut() = Some((c.id, batch.clone(), more));
+                    return Ok((batch, more, false));
                 }
                 if !query.is_empty() {
                     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -567,74 +817,135 @@ fn App() -> Element {
                         partial.set(Some((tag.clone(), percent, rows)));
                     }
                 }
-                job.await.map_err(|e| e.to_string())?.map(|(rows, more)| (rows, more, false))
+                job.await
+                    .map_err(|e| e.to_string())?
+                    .map(|(rows, more)| (rows, more, false))
             }
             .await;
             (tag, value)
         }
     });
-    use_effect(move||{
-        let view=results.read();
-        let Some((tag,Ok((rows,_,_))))=view.as_ref() else{return};
-        if !tag.1.is_empty() || tag.3.is_some(){return}
-        let queue=sending.read();
-        if queue.is_empty(){return}
-        let mut seen=std::collections::HashSet::new();
-        let mut done=Vec::new();
-        for item in queue.iter().filter(|m|m.thread==tag.0) {
-            if let Some(row)=rows.iter().find(|r|!seen.contains(&r.pos)&&item.matches(r)){
+    use_effect(move || {
+        let view = results.read();
+        // The edge latch is released only after the requested page has
+        // committed.  This prevents the browser's anchor-restoration event
+        // from recursively loading every older page, while allowing the next
+        // real scroll event from a continuous upward drag to fetch again.
+        let Some((tag, Ok((rows, _, _)))) = view.as_ref() else {
+            return;
+        };
+        if !tag.1.is_empty() || tag.3.is_some() {
+            return;
+        }
+        let queue = sending.read();
+        if queue.is_empty() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut done = Vec::new();
+        for item in queue.iter().filter(|m| m.thread == tag.0) {
+            if let Some(row) = rows
+                .iter()
+                .find(|r| !seen.contains(&r.pos) && item.matches(r))
+            {
                 seen.insert(row.pos);
-                done.push((item.op,row.pos));
+                done.push((item.op, row.pos));
             }
         }
         drop(queue);
-        if !done.is_empty(){
-            let mut queue=sending.write();
-            for (op,pos) in done {
-                if let Some(i)=queue.iter().position(|m|m.op==op){
-                    let sent=queue.remove(i);
-                    for m in queue.iter_mut().skip(i).filter(|m|m.thread==sent.thread&&m.text==sent.text){m.start=m.start.max(pos+1);}
+        if !done.is_empty() {
+            let mut queue = sending.write();
+            for (op, pos) in done {
+                if let Some(i) = queue.iter().position(|m| m.op == op) {
+                    let sent = queue.remove(i);
+                    for m in queue
+                        .iter_mut()
+                        .skip(i)
+                        .filter(|m| m.thread == sent.thread && m.text == sent.text)
+                    {
+                        m.start = m.start.max(pos + 1);
+                    }
                 }
             }
         }
     });
     let needle = fold(&filter());
     let active = monitor_stats.read().active_ids.clone().unwrap_or_default();
-    let mut visible_chats=chats.read().as_ref().cloned().unwrap_or_default();
-    let external=extra.read();
-    if source()>1 {visible_chats.clear()}
-    let mut active=active;
-    if source()!=1 && let Some(data)=external.as_ref(){
-        for (kind,chat,running) in data{
-            if source()!=0 && source()!=*kind {continue}
-            if *running {active.push(chat.id.clone());}
+    let mut visible_chats = chats.read().as_ref().cloned().unwrap_or_default();
+    let external = extra.read();
+    if source() > 1 {
+        visible_chats.clear()
+    }
+    let mut active = active;
+    if source() != 1
+        && let Some(data) = external.as_ref()
+    {
+        for (kind, chat, running) in data {
+            if source() != 0 && source() != *kind {
+                continue;
+            }
+            if *running {
+                active.push(chat.id.clone());
+            }
             visible_chats.push(chat.clone());
         }
     }
-    let now=ui::use_minutes();
-    visible_chats.retain(|c|{
-        let running=active.contains(&c.id);
-        let recent=now.saturating_sub(c.updated)<=1800;
-        (needle.is_empty()||fold(&c.name).contains(&needle)||c.id.contains(&needle)) &&
-            match state_filter(){1=>running,2=>!running,3=>recent&&!running,4=>recent||running,5=>monitor_stats.read().pending_ids.contains(&c.id),_=>true}
+    let now = ui::use_minutes();
+    visible_chats.retain(|c| {
+        let running = active.contains(&c.id);
+        let recent = now.saturating_sub(c.updated) <= 1800;
+        (needle.is_empty() || fold(&c.name).contains(&needle) || c.id.contains(&needle))
+            && match state_filter() {
+                1 => running,
+                2 => !running,
+                3 => recent && !running,
+                4 => recent || running,
+                5 => monitor_stats.read().pending_ids.contains(&c.id),
+                _ => true,
+            }
     });
-    match order(){
-        1=>visible_chats.sort_by_cached_key(|c|fold(&c.name)),
-        2|3=>{
-            let stats=monitor_stats.read();
-            let running_first=order()==2;
-            visible_chats.sort_by_cached_key(|c|(running_first&&!active.contains(&c.id),
-                std::cmp::Reverse(stats.active_since.get(&c.id).copied().unwrap_or(c.updated))));
-        },
-        _=>{}
+    match order() {
+        1 => visible_chats.sort_by_cached_key(|c| fold(&c.name)),
+        2 | 3 => {
+            let stats = monitor_stats.read();
+            let pending = stats.pending_ids.clone();
+            let running_first = order() == 2;
+            visible_chats.sort_by_cached_key(|c| {
+                (
+                    running_first && !active.contains(&c.id),
+                    !pending.contains(&c.id),
+                    std::cmp::Reverse(stats.active_since.get(&c.id).copied().unwrap_or(c.updated)),
+                )
+            });
+        }
+        _ => {}
     }
-    if reverse()==1 {visible_chats.reverse();}
-    let group=|c:&Chat|match grouping(){
-        1=>if active.contains(&c.id){"Đang chạy"}else{"Đang nghỉ"},
-        2=>if now.saturating_sub(c.updated)<86400{"Gần đây"}else{"Trước đó"},
-        _=>""
+    if reverse() == 1 {
+        visible_chats.reverse();
+    }
+    let group = |c: &Chat| match grouping() {
+        1 => {
+            if active.contains(&c.id) {
+                "Đang chạy"
+            } else {
+                "Đang nghỉ"
+            }
+        }
+        2 => {
+            if now.saturating_sub(c.updated) < 86400 {
+                "Gần đây"
+            } else {
+                "Trước đó"
+            }
+        }
+        _ => "",
     };
-    if grouping()!=0 {visible_chats.sort_by_key(|c|match group(c){"Đang chạy"|"Gần đây"=>0,_=>1});}
+    if grouping() != 0 {
+        visible_chats.sort_by_key(|c| match group(c) {
+            "Đang chạy" | "Gần đây" => 0,
+            _ => 1,
+        });
+    }
     let cur = selected();
     let id = cur.as_ref().map(|c| c.id.clone()).unwrap_or_default();
     let path = cur.as_ref().map(|c| c.path.clone()).unwrap_or_default();
@@ -648,13 +959,19 @@ fn App() -> Element {
         results
             .read()
             .as_ref()
-            .filter(|(tag, _)| tag.0==id && tag.1==q() && tag.2<=limit() && tag.3==focus())
+            .filter(|(tag, _)| tag.0 == id && tag.1 == q() && tag.2 <= limit() && tag.3 == focus())
             .map(|(_, page)| page.clone())
     };
 
-    let panel=panel.or_else(|| {
-        if !q().is_empty()||focus().is_some(){return None}
-        recent_pages.borrow().iter().find(|v|v.0==id).map(|v|Ok((v.1.clone(),v.2,false)))
+    let panel = panel.or_else(|| {
+        if !q().is_empty() || focus().is_some() {
+            return None;
+        }
+        recent_pages
+            .borrow()
+            .iter()
+            .find(|v| v.0 == id)
+            .map(|v| Ok((v.1.clone(), v.2, false)))
     });
     let mut progress = None;
     let panel = panel.or_else(|| {
@@ -666,21 +983,29 @@ fn App() -> Element {
         progress = Some(*percent);
         Some(Ok((rows.clone(), false, false)))
     });
-    let (has_older,has_newer)=match &panel{
-        Some(Ok((_,older,newer))) if progress.is_none() && results.read().as_ref().is_some_and(|(tag,_)|tag.2==limit()) => (*older,*newer),
-        _=>(false,false)
+    let (has_older, has_newer) = match &panel {
+        Some(Ok((_, older, newer)))
+            if progress.is_none()
+                && results
+                    .read()
+                    .as_ref()
+                    .is_some_and(|(tag, _)| tag.2 == limit()) =>
+        {
+            (*older, *newer)
+        }
+        _ => (false, false),
     };
-    let waiting_history=panel.is_none();
-    let inline=std::env::args().any(|a|a=="--mini-html") && demo;
-    let mut monitor_input=use_signal(||viewprefs::get("monitor-input",1)!=0);
-    let mut mini=stats_window::use_monitor(monitor_stats,chats,dark,monitor_input);
+    let waiting_history = panel.is_none();
+    let inline = std::env::args().any(|a| a == "--mini-html") && demo;
+    let mut monitor_input = use_signal(|| viewprefs::get("monitor-input", 1) != 0);
+    let mut mini = stats_window::use_monitor(monitor_stats, chats, dark, monitor_input);
 
     let layout = if mobile() { "reader" } else { "library" };
     rsx! {
     style {"{CSS}"}
     style{{include_str!("accounts.css")}}
     main {class:layout,style:"--rail-request:{requested_width}","data-side":if rail_right(){"right"}else{"left"},"data-rail":if !rail(){"wide"}else if peek_rail(){"peek"}else{"small"},"data-mode":dark(),"data-mini":if inline{"yes"}else{"no"},
-    if !preferences::sandbox(){tray::Tray{hide:prefs().tray} services::Background{prefs,chats,health}}
+    if !preferences::sandbox(){tray::Tray{hide:prefs().tray,notice_target} services::Background{prefs,chats,health}}
     if show_welcome{preferences::Welcome{prefs,opened:welcome}}
 
     if show_settings{preferences::Settings{rail_right,prefs,opened:settings,health,chats,saving:saving_prefs,failure:prefs_error}}
@@ -690,6 +1015,19 @@ fn App() -> Element {
     onmouseleave:move|_|{if !opts(){peek_rail.set(false)}},
     onkeydown:move|e|{if rail()&&e.key()==Key::Escape {peek_rail.set(false)}},
     div{class:"railGrip",role:"separator",tabindex:"0",aria_orientation:"vertical",aria_label:"Độ rộng thanh bên",title:"Kéo để đổi độ rộng · Nhấp đúp để đặt lại",
+        ondoubleclick:move |_|{rail_width.set(0);viewprefs::set("rail-width",0);},
+        onkeydown:move|e|{
+            let current=rail_width();
+            let next=match e.key(){
+                Key::ArrowLeft if !rail_right()=>Some(if current==0{298}else{current.saturating_sub(16).max(244)}),
+                Key::ArrowRight if !rail_right()=>Some((if current==0{298}else{current+16}).min(640)),
+                Key::ArrowLeft=>Some((if current==0{298}else{current+16}).min(640)),
+                Key::ArrowRight=>Some(if current==0{298}else{current.saturating_sub(16).max(244)}),
+                Key::Home=>Some(0),
+                _=>None,
+            };
+            if let Some(width)=next{e.prevent_default();rail_width.set(width);viewprefs::set("rail-width",width);}
+        },
         input{r#type:"text",hidden:true,oninput:move|e|{
             if let Ok(w)=e.value().parse::<usize>(){rail_width.set(w);viewprefs::set("rail-width",w)}
         }}
@@ -785,11 +1123,28 @@ fn App() -> Element {
     div{class:"disclosure searchSlide","data-open":search(),aria_hidden:!search(),inert:if !search(){Some("inert")}else{None},div{class:"disclosureClip",div{class:"field",Icon{name:"find"} input{disabled:busy()||!search(),r#type:"search",placeholder:"Tìm trong toàn bộ hội thoại",value:q,oninput:move|e|{q.set(e.value());focus.set(None);limit.set(60)},onkeydown:move|e|if e.key()==Key::Escape{q.set(String::new());focus.set(None);search.set(false);limit.set(60)}}}}}
     if focus().is_some(){button{class:"older",onclick:move|_|focus.set(None),"← Kết quả tìm kiếm"}}
     if let Some(pct)=progress{div{class:"scan",role:"status","Đang quét lịch sử · {pct}%" progress{max:"100",value:"{pct}"}}}
-    div{class:"stream",key:"{id}",aria_busy:waiting_history,onscroll:move|e|{let offset=e.scroll_top().abs();
+    div{class:"stream",key:"{id}","data-chat-id":"{id}",aria_busy:waiting_history,onscroll:move|e|{let offset=e.scroll_top().abs();
+        if history_load_chat.peek().as_str()!=id.as_str() {
+            history_load_chat.set(id.clone());
+            history_load_armed.set(true);
+        }
         let far=offset>180.;if far!=away(){away.set(far)}
         let top=(e.scroll_height()-e.client_height()) as f64-offset;
-        if (has_older && top<480. && (offset>0. || (top<=1. && e.client_height()>0 && focus.peek().is_none()))) || (has_newer && offset<120. && top>0.) {
-            if results.peek().as_ref().is_some_and(|(tag,_)|tag.2==*limit.peek()){limit+=60;}
+        // Re-arm after the user has moved a short distance away from the
+        // edge.  A large threshold makes a continuous upward drag stall at
+        // the newly loaded page boundary, while zero threshold reintroduces
+        // the recursive prepend loop.
+        if top >= 96. { history_load_armed.set(true); }
+        let near_history_edge = (has_older && top<480. && (offset>0. || (top<=1. && e.client_height()>0 && focus.peek().is_none()))) || (has_newer && offset<120. && top>0.);
+        if near_history_edge
+            && *history_load_armed.peek()
+            && results
+                .peek()
+                .as_ref()
+                .is_some_and(|(tag, _)| tag.2 == *limit.peek())
+        {
+            history_load_armed.set(false);
+            limit += 60;
         }},
     if !search(){
         for item in sending.read().iter().rev().filter(|m|m.thread==id){
@@ -846,12 +1201,15 @@ fn App() -> Element {
 }
 
 #[component]
-fn Overview(stats:Signal<monitor::Stats>)->Element{
-    let s=stats.read();
-    let percent=|n:Option<f64>| n.map(|v|format!("{v:.0}%")).unwrap_or_else(||"—".into());
-    let rate=s.speed.map(|v|format!("{}{v:.1}%",if s.depletion_partial{"≥ "}else{""})).unwrap_or_else(||"—".into());
-    let auth=s.auth.map(|n|n.to_string()).unwrap_or_else(||"—".into());
-    rsx!{div{class:"overview",
+fn Overview(stats: Signal<monitor::Stats>) -> Element {
+    let s = stats.read();
+    let percent = |n: Option<f64>| n.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "—".into());
+    let rate = s
+        .speed
+        .map(|v| format!("{}{v:.1}%", if s.depletion_partial { "≥ " } else { "" }))
+        .unwrap_or_else(|| "—".into());
+    let auth = s.auth.map(|n| n.to_string()).unwrap_or_else(|| "—".into());
+    rsx! {div{class:"overview",
         for (label,value,tip) in [("5 giờ",percent(s.reported_hours.or(s.hours)),"Tổng hạn mức 5 giờ còn lại"),("Tuần",percent(s.week),"Tổng hạn mức tuần còn lại"),("5h / giờ",rate,"Mức tiêu hao hạn mức 5 giờ trong 60 phút qua"),("Lỗi auth",auth,"Số tài khoản lỗi xác thực")]{
             div{title:if label=="5 giờ"{format!("{tip} · Khả dụng sau giới hạn tuần và xác thực: {}",percent(s.hours))}else{tip.to_string()},small{"{label}"} b{class:if label=="Lỗi auth" && s.auth.unwrap_or(0)>0{"authAlert"}else{""},"{value}"}}
         }

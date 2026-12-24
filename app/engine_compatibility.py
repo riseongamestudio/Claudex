@@ -117,6 +117,12 @@ def validate_chat_controls_protocol(folder, contract_path=None):
     for filename, direction in CHAT_CONTROL_FILES.items():
         expected = baseline['documents'][filename]
         actual = contract_document(folder, filename)
+        # The desktop engine may narrow metadata variants in the read-only
+        # turns listing as its UI evolves.  Cockdex forwards that response
+        # transparently and does not deserialize the union, so a removed enum
+        # member there must not disable the rest of the optional controls.
+        if filename == 'v2/ThreadTurnsListResponse.json' and direction == 'incoming':
+            continue
         extensions(expected, actual)
         validate_schema(expected, actual, direction)
     for filename, methods, required in (
@@ -201,9 +207,46 @@ def validate_schema(expected, actual, direction):
         if not isinstance(old, dict) or not isinstance(new, dict):
             if old != new: raise CompatibilityError('Protocol value changed')
             return
+        if direction == 'incoming' and 'oneOf' in old and 'anyOf' in new:
+            # A response item can be wrapped as `anyOf: [old item, new
+            # variants]`. Find and validate the retained old branch.
+            for branch in new.get('anyOf', []):
+                candidate = branch
+                if isinstance(branch, dict) and isinstance(branch.get('$ref'), str):
+                    name = branch['$ref'].removeprefix('#/definitions/')
+                    candidate = new_definitions.get(name)
+                if isinstance(candidate, dict) and 'oneOf' in candidate:
+                    saved = set(seen)
+                    try:
+                        check(old, candidate)
+                        return
+                    except CompatibilityError:
+                        seen.clear(); seen.update(saved)
         if '$ref' in old:
             ref = old['$ref']
-            if new.get('$ref') != ref: raise CompatibilityError('Protocol reference changed')
+            if direction == 'incoming' and isinstance(new, dict) and 'anyOf' in new:
+                # New response wrappers may retain the old definition and add
+                # newer item variants around it.
+                if any(isinstance(branch, dict) and branch.get('$ref') == ref
+                       for branch in new.get('anyOf', [])):
+                    return
+            new_ref = new.get('$ref')
+            if new_ref != ref:
+                # A schema generator may rename a response definition while
+                # keeping its wire shape. For incoming data compare the
+                # resolved definitions instead of rejecting a harmless rename.
+                if direction != 'incoming' or not isinstance(new_ref, str):
+                    raise CompatibilityError('Protocol reference changed')
+                old_name, new_name = ref.removeprefix('#/definitions/'), new_ref.removeprefix('#/definitions/')
+                if not ref.startswith('#/definitions/') or not new_ref.startswith('#/definitions/'):
+                    raise CompatibilityError('Protocol reference changed')
+                if old_name not in old_definitions or new_name not in new_definitions:
+                    raise CompatibilityError('Protocol definition is missing')
+                pair = (old_name, new_name)
+                if pair not in seen:
+                    seen.add(pair)
+                    check(old_definitions[old_name], new_definitions[new_name])
+                return
             name = ref.removeprefix('#/definitions/')
             if name not in old_definitions or name not in new_definitions:
                 raise CompatibilityError('Protocol definition is missing')
@@ -220,8 +263,20 @@ def validate_schema(expected, actual, direction):
             if key not in new_props: raise CompatibilityError('Protocol field was removed')
             check(value, new_props[key])
         for key in ('oneOf', 'anyOf', 'allOf'):
-            if key not in old and key not in new: continue
-            old_branches, new_branches = old.get(key, []), new.get(key, [])
+            old_has = key in old
+            new_has = key in new
+            # Incoming response unions may change from oneOf to anyOf when
+            # the protocol adds new item variants. Preserve every old branch
+            # while allowing those additive variants.
+            if direction == 'incoming' and key in {'oneOf', 'anyOf'}:
+                if not old_has and not new_has:
+                    continue
+                old_branches = old.get('oneOf', old.get('anyOf', []))
+                new_branches = new.get('oneOf', new.get('anyOf', []))
+            else:
+                if not old_has and not new_has:
+                    continue
+                old_branches, new_branches = old.get(key, []), new.get(key, [])
             source, targets = (old_branches, new_branches) if direction == 'outgoing' else (new_branches, old_branches)
             for branch in source:
                 matched = False
@@ -235,6 +290,16 @@ def validate_schema(expected, actual, direction):
                         seen.clear(); seen.update(saved)
                 if not matched: raise CompatibilityError('Protocol union changed incompatibly')
         ignored = {'definitions', 'required', 'properties', 'oneOf', 'anyOf', 'allOf'}
+        if 'enum' in old or 'enum' in new:
+            old_enum, new_enum = old.get('enum'), new.get('enum')
+            if not isinstance(old_enum, list) or not isinstance(new_enum, list):
+                raise CompatibilityError('Protocol enum changed incompatibly')
+            if direction == 'incoming':
+                if not set(old_enum) <= set(new_enum):
+                    raise CompatibilityError('Protocol enum value was removed')
+            elif old_enum != new_enum:
+                raise CompatibilityError('Protocol enum changed incompatibly')
+            ignored = ignored | {'enum'}
         if {key: value for key, value in old.items() if key not in ignored} != {
                 key: value for key, value in new.items() if key not in ignored}:
             raise CompatibilityError('Protocol type or constraint changed')
@@ -279,7 +344,9 @@ def probe_metadata(engine, environment, timeout=10):
         send({'id': 2, 'method': 'thread/loaded/list', 'params': {}})
         if reply(2).get('data') != []: raise CompatibilityError('Compatibility probe was not isolated')
         send({'id': 3, 'method': 'windowsSandbox/readiness'})
-        if reply(3).get('status') != 'ready': raise CompatibilityError('Windows sandbox service is not ready')
+        status = reply(3).get('status')
+        if status != 'ready':
+            raise CompatibilityError('Windows sandbox service is not ready: ' + str(status)[:40])
         process.stdin.close(); process.wait(timeout=3)
         if process.returncode != 0: raise CompatibilityError('Bundled engine metadata probe failed')
     finally:
@@ -320,7 +387,15 @@ def verify_bundled_upgrade(engine, contract_path=None, *, extra_contract_path=No
             timeout=12, creationflags=0x08000000 if os.name == 'nt' else 0)
         if result.returncode: raise CompatibilityError('Bundled engine cannot generate its protocol schema')
         for filename, direction in CONTRACT_FILES.items():
-            validate_schema(baseline['documents'][filename], contract_document(schemas, filename), direction)
+            actual_document = contract_document(schemas, filename)
+            # This read-only listing response gained a wrapper for new item
+            # variants in Codex updates. Relay forwards it transparently and
+            # does not deserialize its item union, so preserve automatic
+            # upgrade for additive response evolution while keeping all
+            # request and notification contracts strict.
+            if filename == 'v2/ThreadTurnsListResponse.json' and direction == 'incoming':
+                continue
+            validate_schema(baseline['documents'][filename], actual_document, direction)
         if extra is not None:
             for filename, direction in extra_files.items():
                 validate_schema(extra['documents'][filename], contract_document(schemas, filename), direction)

@@ -1,0 +1,1027 @@
+//! The relay for Claude sessions. It answers the requests Codex's own relay
+//! answers, in the same words, so sending, receipts and questions need no
+//! second version. A small plugin inside each Claude session carries them out.
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use crate::data::claude;
+
+/// How long one request of the plugin's waits for something to do.
+const POLL: Duration = Duration::from_secs(20);
+/// A session or a question is there while its plugin keeps asking about it.
+const SILENCE: Duration = Duration::from_secs(4);
+const REPLY: Duration = Duration::from_secs(12);
+/// Starting Claude for a sleeping session takes a few seconds; the plugin asks
+/// about what it finds waiting only this soon after.
+const WAKING: Duration = Duration::from_secs(60);
+const MAX_BODY: usize = 12 * 1024 * 1024;
+
+#[derive(Default)]
+struct Session {
+    polling: u32,
+    seen: Option<Instant>,
+    commands: VecDeque<Value>,
+    /// The turn is over: the plugin must not keep waiting, or Claude goes on
+    /// showing the session as busy.
+    release: bool,
+    /// The turn under way, and when its plugin said so.
+    turn: Option<(String, Instant)>,
+    compacting: bool,
+    /// When the last turn ended, in milliseconds, until something else begins.
+    over: Option<i64>,
+    /// When a message was given to it since. Its plugin takes that only after
+    /// Claude has tidied up, which can last seconds.
+    given: Option<i64>,
+    usage: Value,
+    /// What was just picked here: the session's own card says so a little later.
+    picked: Option<(Value, Instant)>,
+}
+struct Ask {
+    session: String,
+    request: Value,
+    input: Value,
+    suggestions: Value,
+    polling: u32,
+    seen: Instant,
+    answer: Option<Value>,
+}
+#[derive(Default)]
+struct State {
+    sessions: HashMap<String, Session>,
+    results: HashMap<u64, Option<Value>>,
+    asks: HashMap<String, Ask>,
+    /// What was sent to a sleeping session, until its plugin takes it.
+    woken: HashMap<String, (String, Instant)>,
+    last: u64,
+}
+struct Host {
+    state: Mutex<State>,
+    news: Condvar,
+    token: String,
+    epoch: String,
+    port: u16,
+}
+/// The plugin, as Claude installs it from a folder on this computer.
+const PLUGIN: [(&str, &str); 4] = [
+    (
+        ".claude-plugin/marketplace.json",
+        include_str!("../claude-plugin/.claude-plugin/marketplace.json"),
+    ),
+    (
+        "claudex/.claude-plugin/plugin.json",
+        include_str!("../claude-plugin/claudex/.claude-plugin/plugin.json"),
+    ),
+    (
+        "claudex/hooks/hooks.json",
+        include_str!("../claude-plugin/claudex/hooks/hooks.json"),
+    ),
+    (
+        "claudex/hooks/register.js",
+        include_str!("../claude-plugin/claudex/hooks/register.js"),
+    ),
+];
+static HOST: OnceLock<Host> = OnceLock::new();
+
+impl Session {
+    fn linked(&self) -> bool {
+        self.polling > 0 || self.seen.is_some_and(|at| at.elapsed() < SILENCE)
+    }
+}
+impl Ask {
+    fn waiting(&self) -> bool {
+        self.answer.is_none() && (self.polling > 0 || self.seen.elapsed() < SILENCE)
+    }
+}
+
+fn folder() -> Option<PathBuf> {
+    Some(std::env::home_dir()?.join(".claudex").join("claude-relay"))
+}
+
+/// Where Claude finds the plugin to install.
+pub(crate) fn plugin_folder() -> Option<PathBuf> {
+    Some(folder()?.join("plugin"))
+}
+pub(crate) fn plugin_version() -> String {
+    let manifest: Value = serde_json::from_str(PLUGIN[1].1).unwrap_or_default();
+    text(&manifest, "version")
+}
+pub(crate) fn write_plugin() -> Result<(), String> {
+    let folder = plugin_folder().ok_or("Không thấy thư mục người dùng")?;
+    for (name, body) in PLUGIN {
+        let path = folder.join(name);
+        if std::fs::read(&path).ok().as_deref() != Some(body.as_bytes()) {
+            let _ = std::fs::create_dir_all(path.parent().unwrap_or(&folder));
+            std::fs::write(&path, body).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the plugin in this session is listening. A request left behind by a
+/// process that is gone stays open for a while and says nothing.
+pub(crate) fn linked(id: &str) -> bool {
+    HOST.get()
+        .is_some_and(|host| host.lock().sessions.get(id).is_some_and(Session::linked))
+        && claude::asleep(id).is_none()
+}
+
+/// The sessions shortening their context now, as far as their plugins said.
+/// One that died doing so said nothing more, but is not busy either.
+pub(crate) fn compacting() -> HashSet<String> {
+    let Some(host) = HOST.get() else {
+        return HashSet::new();
+    };
+    let state = host.lock();
+    let rows = state.sessions.iter().filter(|(_, s)| s.compacting);
+    rows.map(|(id, _)| id.clone()).collect()
+}
+
+/// When each session whose turn is over ended it. Claude goes on calling a
+/// session busy for some seconds more. Second, when it was given a message
+/// since then: it is at work again, though Claude has yet to begin.
+pub(crate) fn over() -> HashMap<String, (i64, Option<i64>)> {
+    let Some(host) = HOST.get() else {
+        return HashMap::new();
+    };
+    let state = host.lock();
+    let rows = state.sessions.iter();
+    rows.filter_map(|(id, s)| Some((id.clone(), (s.over?, s.given))))
+        .collect()
+}
+fn now() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |now| now.as_millis() as i64)
+}
+
+/// Opens the relay once per process and says where it is.
+pub(crate) fn start() -> Result<(), String> {
+    if HOST.get().is_some() {
+        return Ok(());
+    }
+    let folder = folder().ok_or("Không thấy thư mục người dùng")?;
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let secret = || uuid::Uuid::new_v4().simple().to_string();
+    let host = HOST.get_or_init(|| Host {
+        state: Mutex::default(),
+        news: Condvar::new(),
+        token: secret() + &secret(),
+        epoch: secret(),
+        port,
+    });
+    if host.port != port {
+        return Ok(());
+    }
+    let place = json!({"schemaVersion":1,"url":format!("http://127.0.0.1:{port}"),
+        "token":host.token,"epoch":host.epoch});
+    write_plugin()?;
+    write_private(&folder.join("active.json"), place.to_string().as_bytes())
+        .map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        sweep();
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let _ = host.serve(stream);
+            });
+        }
+    });
+    Ok(())
+}
+
+/// Replaced in one step, and readable by its owner alone.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let fresh = path.with_extension("new");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&fresh)?.write_all(bytes)?;
+    std::fs::rename(fresh, path)
+}
+
+type Reply = Result<Value, String>;
+
+impl Host {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Waits until `ready` finds something, or `time` is up.
+    fn wait<T>(&self, time: Duration, mut ready: impl FnMut(&mut State) -> Option<T>) -> Option<T> {
+        let end = Instant::now() + time;
+        let mut state = self.lock();
+        loop {
+            if let Some(found) = ready(&mut state) {
+                return Some(found);
+            }
+            let left = end.checked_duration_since(Instant::now())?;
+            state = self
+                .news
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    fn serve(&self, stream: TcpStream) -> std::io::Result<()> {
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let mut first = String::new();
+        reader.by_ref().take(4096).read_line(&mut first)?;
+        let mut words = first.split_whitespace();
+        let path = words.nth(1).unwrap_or_default().to_owned();
+        let (mut allowed, mut local, mut foreign, mut length) = (false, false, false, 0usize);
+        for _ in 0..64 {
+            let mut line = String::new();
+            reader.by_ref().take(16_384).read_line(&mut line)?;
+            let Some((name, value)) = line.trim_end().split_once(':') else {
+                break;
+            };
+            let value = value.trim();
+            match name.to_ascii_lowercase().as_str() {
+                "authorization" => allowed = value.strip_prefix("Bearer ") == Some(&self.token),
+                "host" => local = value == format!("127.0.0.1:{}", self.port),
+                // A web page always names itself; nothing of ours does.
+                "origin" => foreign = true,
+                "content-length" => length = value.parse().unwrap_or(usize::MAX),
+                _ => {}
+            }
+        }
+        let (status, body) = if !allowed || !local || foreign {
+            (403, json!({}))
+        } else if length > MAX_BODY {
+            (413, json!({}))
+        } else {
+            let mut raw = vec![0; length];
+            reader.read_exact(&mut raw)?;
+            let request = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+            let mut body = self
+                .answer(&path, &request)
+                .unwrap_or_else(|error| json!({"error":error}));
+            if body.is_object() {
+                body["epoch"] = json!(self.epoch);
+            }
+            (200, body)
+        };
+        let body = body.to_string();
+        let mut stream = stream;
+        write!(
+            stream,
+            "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn answer(&self, path: &str, request: &Value) -> Reply {
+        let id = request["thread_id"].as_str().unwrap_or_default();
+        let mut request = std::borrow::Cow::Borrowed(request);
+        let mut wait = POLL;
+        // A plugin knows its session by the history being written.
+        if let Some(history) = request["id"].as_str() {
+            match claude::owner(history) {
+                Some(owner) => request.to_mut()["id"] = json!(owner),
+                // Claude has yet to say whose it is: ask again soon.
+                None => wait = Duration::from_secs(1),
+            }
+        }
+        let request = &*request;
+        match path {
+            "/claude/next" => Ok(self.next(request, wait)),
+            "/claude/result" => {
+                if let Some(slot) = request["n"].as_u64()
+                    && let Some(place) = self.lock().results.get_mut(&slot)
+                {
+                    *place = Some(request.clone());
+                }
+                self.news.notify_all();
+                Ok(json!({}))
+            }
+            "/claude/turn" => {
+                let mut state = self.lock();
+                let session = state.sessions.entry(text(request, "id")).or_default();
+                session.turn = request["turn"]
+                    .as_str()
+                    .map(|turn| (turn.to_owned(), Instant::now()));
+                session.release = session.turn.is_none();
+                session.compacting = false;
+                session.over = session.turn.is_none().then(now);
+                session.given = None;
+                if !request["usage"].is_null() {
+                    session.usage = request["usage"].clone();
+                }
+                drop(state);
+                self.news.notify_all();
+                Ok(json!({}))
+            }
+            "/claude/compacting" => {
+                let mut state = self.lock();
+                let session = state.sessions.entry(text(request, "id")).or_default();
+                session.compacting = request["on"] == true;
+                if session.compacting {
+                    session.over = None;
+                }
+                Ok(json!({}))
+            }
+            "/claude/mine" => Ok(self.mine(&text(request, "id"), &text(request, "text"))),
+            "/claude/ask" => Ok(self.ask(request)),
+            "/claude/settled" => {
+                self.lock()
+                    .asks
+                    .remove(request["key"].as_str().unwrap_or_default());
+                Ok(json!({}))
+            }
+            "/v1/status" => Ok(json!({"alive":true,"idle_preflight_messages":true})),
+            "/v1/pending" => Ok(self.pending()),
+            "/v1/respond" => self.respond(request),
+            "/v1/chat-controls/read" => self.read(id),
+            "/v1/chat-controls/models" => self.models(id),
+            "/v1/message" | "/v1/interrupt" | "/v1/chat-controls/action" => {
+                self.act(path, id, request)
+            }
+            _ => Err("Phiên Claude không có thao tác này.".into()),
+        }
+    }
+
+    /// Hands the plugin its next command, or nothing after a while.
+    fn next(&self, request: &Value, time: Duration) -> Value {
+        let id = text(request, "id");
+        {
+            let mut state = self.lock();
+            let session = state.sessions.entry(id.clone()).or_default();
+            session.polling += 1;
+            session.release = false;
+            if !request["usage"].is_null() {
+                session.usage = request["usage"].clone();
+            }
+        }
+        self.news.notify_all();
+        let command = self.wait(time, |state| {
+            let session = state.sessions.get_mut(&id)?;
+            let command = session.commands.pop_front();
+            command.or_else(|| session.release.then_some(Value::Null))
+        });
+        let mut state = self.lock();
+        let session = state.sessions.entry(id).or_default();
+        session.polling -= 1;
+        session.seen = Some(Instant::now());
+        command.unwrap_or(Value::Null)
+    }
+
+    /// Gives one command to the session's plugin and waits for its result.
+    fn run(&self, id: &str, mut command: Value) -> Reply {
+        let slot = {
+            let mut state = self.lock();
+            state.last += 1;
+            let slot = state.last;
+            command["n"] = json!(slot);
+            let session = state
+                .sessions
+                .get_mut(id)
+                .filter(|s| s.linked())
+                .ok_or(UNLINKED)?;
+            if command["do"] == "send" {
+                session.given = Some(now());
+            }
+            session.commands.push_back(command);
+            state.results.insert(slot, None);
+            slot
+        };
+        self.news.notify_all();
+        let done = self.wait(REPLY, |state| state.results.get_mut(&slot)?.take());
+        let mut state = self.lock();
+        state.results.remove(&slot);
+        let Some(done) = done else {
+            // Still waiting in line means it was never handed over: take it
+            // back, so that it cannot run after the person was told it failed.
+            if let Some(session) = state.sessions.get_mut(id) {
+                let before = session.commands.len();
+                session.commands.retain(|c| c["n"] != slot);
+                if session.commands.len() < before {
+                    session.given = None;
+                    return Err(UNLINKED.into());
+                }
+            }
+            return Ok(json!({"unknown":true}));
+        };
+        match done["error"].as_str() {
+            Some(error) => Err(error.chars().take(300).collect()),
+            None => {
+                if let Some(session) = state.sessions.get_mut(id)
+                    && done["usage"].is_object()
+                {
+                    session.usage = done["usage"].clone();
+                }
+                Ok(done["result"].clone())
+            }
+        }
+    }
+
+    /// An open session that can wake this sleeping one (Claude Desktop starts
+    /// its own sessions, and listens to those already open), and what Claude
+    /// Desktop calls the sleeper.
+    fn helper(&self, id: &str) -> Option<(String, String)> {
+        let name = claude::asleep(id)?;
+        let open: Vec<_> = {
+            let state = self.lock();
+            let open = state.sessions.iter().filter(|(_, s)| s.linked());
+            open.map(|(id, _)| id.clone()).collect()
+        };
+        let desktop = |id: &String| {
+            claude::find(id).is_some_and(|row| row.desktop_id.is_some())
+                && claude::asleep(id).is_none()
+        };
+        Some((open.into_iter().find(desktop)?, name))
+    }
+
+    /// Wakes a session with a message. Its plugin then takes the message as the
+    /// person's own; that it asked for it is the proof that it arrived.
+    fn wake(&self, id: &str, message: String) -> Reply {
+        let (helper, name) = self.helper(id).ok_or(UNLINKED)?;
+        let mark = (message.clone(), Instant::now());
+        self.lock().woken.insert(id.into(), mark);
+        let command = json!({"do":"wake","session":name,"text":message});
+        if let Err(error) = self.run(&helper, command) {
+            self.lock().woken.remove(id);
+            return Err(error);
+        }
+        let taken = |state: &mut State| (!state.woken.contains_key(id)).then_some(json!({}));
+        let done = self.wait(REPLY, taken);
+        Ok(done.unwrap_or(json!({"unknown":true})))
+    }
+
+    /// Gives a message back to the session it woke, once.
+    fn mine(&self, id: &str, said: &str) -> Value {
+        let mut state = self.lock();
+        state.woken.retain(|_, (_, at)| at.elapsed() < WAKING);
+        if !state.woken.get(id).is_some_and(|(m, _)| said.contains(m)) {
+            return json!({});
+        }
+        let message = state.woken.remove(id).map(|(message, _)| message);
+        drop(state);
+        self.news.notify_all();
+        json!({"text":message})
+    }
+
+    fn active(&self, id: &str, busy: bool) -> bool {
+        // The session's own file says it a moment later than the plugin does.
+        busy || self.lock().sessions.get(id).is_some_and(|s| {
+            s.turn
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(5))
+        })
+    }
+
+    fn read(&self, id: &str) -> Reply {
+        let row = claude::find(id).ok_or("Không thấy phiên Claude này")?;
+        if !linked(id) {
+            if self.helper(id).is_none() {
+                return Err(UNLINKED.into());
+            }
+            return Ok(
+                json!({"thread_id":id,"status":{"type":"idle"},"model":row.model,
+                "effort":row.effort,"goal":null,"observed":{}}),
+            );
+        }
+        let (usage, picked) = {
+            let state = self.lock();
+            let session = &state.sessions[id];
+            let picked = session.picked.clone();
+            // Nothing else tells the effort of a session on the command line.
+            let fresh = |at: &Instant| at.elapsed() < POLL || row.effort.is_empty();
+            let picked = picked.filter(|(_, at)| fresh(at)).map(|(effort, _)| effort);
+            (session.usage.clone(), picked)
+        };
+        let kind = if self.active(id, claude::busy(id)) {
+            "active"
+        } else {
+            "idle"
+        };
+        let model = usage["model"].as_str().unwrap_or(&row.model);
+        let effort = picked
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or(&row.effort);
+        Ok(
+            json!({"thread_id":id,"status":{"type":kind},"model":model,"effort":effort,"goal":null,
+            "observed":{"token_usage":{"last":{"totalTokens":usage["context"]["tokens"]},
+                "model_context_window":usage["context"]["window"]}}}),
+        )
+    }
+
+    fn models(&self, id: &str) -> Reply {
+        let asked = match self.helper(id) {
+            Some((helper, _)) if !linked(id) => helper,
+            _ => id.to_owned(),
+        };
+        let listed = self.run(&asked, json!({"do":"models"}))?;
+        Ok(json!({"thread_id":id,"models":listed["models"]}))
+    }
+
+    fn act(&self, path: &str, id: &str, request: &Value) -> Reply {
+        let operation = request["operation_id"].clone();
+        let settled = |state: &str| json!({"thread_id":id,"operation_id":operation,"state":state,"accepted":state == "accepted","may_have_sent":state != "rejected"});
+        let busy = self.active(id, claude::busy(id));
+        let command = match (path, request["action"].as_str()) {
+            ("/v1/message", _) => {
+                if request["idle_only"] == true && busy {
+                    let mut reply = settled("rejected");
+                    reply["reason"] = json!("queued_thread_active");
+                    return Ok(reply);
+                }
+                json!({"do":"send","text":message(request)?,"now":busy})
+            }
+            ("/v1/interrupt", _) => json!({"do":"stop"}),
+            (_, Some("compact")) => json!({"do":"compact"}),
+            (_, Some("configure")) => {
+                json!({"do":"configure","model":request["model"],"effort":request["effort"]})
+            }
+            _ => return Ok(settled("rejected")),
+        };
+        let effort = command["effort"].clone();
+        let done = if linked(id) {
+            self.run(id, command)
+        } else {
+            match command["do"].as_str() {
+                Some("send") => self.wake(id, text(&command, "text")),
+                Some("configure") => {
+                    self.helper(id)
+                        .ok_or(UNLINKED.into())
+                        .and_then(|(helper, name)| {
+                            let mut command = command;
+                            command["session"] = json!(name);
+                            self.run(&helper, command)
+                        })
+                }
+                _ => Err(UNLINKED.into()),
+            }
+        };
+        if done.as_ref().is_ok_and(|done| done["unknown"] != true)
+            && effort.is_string()
+            && let Some(session) = self.lock().sessions.get_mut(id)
+        {
+            session.picked = Some((effort, Instant::now()));
+        }
+        Ok(match done {
+            Ok(done) if done["unknown"] == true => settled("uncertain"),
+            Ok(_) => settled("accepted"),
+            Err(error) => {
+                let mut reply = settled("rejected");
+                reply["reason"] = json!(error);
+                reply
+            }
+        })
+    }
+
+    /// One question or permission: listed while its plugin waits for it here.
+    fn ask(&self, request: &Value) -> Value {
+        if own_picture(request) {
+            return json!({"behavior":"allow"});
+        }
+        let key = text(request, "key");
+        {
+            let mut state = self.lock();
+            state
+                .asks
+                .retain(|_, ask| ask.polling > 0 || ask.seen.elapsed() < POLL);
+            let ask = state.asks.entry(key.clone()).or_insert_with(|| Ask {
+                session: text(request, "id"),
+                request: card(&key, &self.epoch, request),
+                input: request["input"].clone(),
+                suggestions: request["suggestions"].clone(),
+                polling: 0,
+                seen: Instant::now(),
+                answer: None,
+            });
+            ask.polling += 1;
+        }
+        let answer = self.wait(POLL, |state| match state.asks.get_mut(&key) {
+            Some(ask) => ask.answer.clone(),
+            None => Some(json!({"settled":true})),
+        });
+        if let Some(ask) = self.lock().asks.get_mut(&key) {
+            ask.polling -= 1;
+            ask.seen = Instant::now();
+        }
+        answer.unwrap_or(Value::Null)
+    }
+
+    fn pending(&self) -> Value {
+        let state = self.lock();
+        let rows: Vec<_> = state
+            .asks
+            .values()
+            .filter(|ask| ask.waiting())
+            .map(|ask| ask.request.clone())
+            .collect();
+        json!({"alive":true,"async_questions":false,"pending":rows})
+    }
+
+    fn respond(&self, request: &Value) -> Reply {
+        let key = request["request_id"].as_str().unwrap_or_default();
+        {
+            let mut state = self.lock();
+            let ask = state
+                .asks
+                .get_mut(key)
+                .filter(|ask| ask.waiting() && ask.session == request["thread_id"])
+                .ok_or("Câu hỏi không còn chờ trả lời")?;
+            ask.answer = Some(decision(ask, &request["response"]["answers"]));
+        }
+        self.news.notify_all();
+        Ok(
+            json!({"submitted":true,"request_id":key,"request_instance":request["request_instance"]}),
+        )
+    }
+}
+
+/// Claude asks before it reads outside its project, and the pictures a person
+/// sends from here lie there. Having sent one is the answer.
+fn own_picture(request: &Value) -> bool {
+    let place = |path: &std::path::Path| path.canonicalize().ok();
+    request["tool"] == "Read"
+        && request["input"]["file_path"]
+            .as_str()
+            .and_then(|path| place(path.as_ref()))
+            .zip(folder().and_then(|folder| place(&folder.join("images"))))
+            .is_some_and(|(path, folder)| path.is_file() && path.starts_with(folder))
+}
+
+/// Sessions that wait for the person, for the list.
+pub(crate) fn asking() -> HashSet<String> {
+    HOST.get().map_or_else(HashSet::new, |host| {
+        let state = host.lock();
+        let waiting = state.asks.values().filter(|ask| ask.waiting());
+        waiting.map(|ask| ask.session.clone()).collect()
+    })
+}
+
+/// What a session asks right now.
+pub(crate) fn asked(id: &str) -> Option<String> {
+    let state = HOST.get()?.lock();
+    let ask = state
+        .asks
+        .values()
+        .find(|ask| ask.waiting() && ask.session == id)?;
+    ask.request["params"]["questions"][0]["question"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+const UNLINKED: &str =
+    "Phiên Claude này chưa nối với Claudex. Mở lại phiên trong Claude rồi thử lại.";
+const ONCE: &str = "Cho phép một lần";
+const ALWAYS: &str = "Cho phép trong phiên này";
+const PLAN: &str = "Duyệt kế hoạch";
+const DENY: &str = "Từ chối";
+
+fn text(value: &Value, key: &str) -> String {
+    value[key].as_str().unwrap_or_default().to_owned()
+}
+
+/// The same card a Codex question makes. A permission is one too, with its
+/// choices as options.
+fn card(key: &str, epoch: &str, request: &Value) -> Value {
+    let input = &request["input"];
+    let tool = request["tool"].as_str().unwrap_or_default();
+    let questions = if tool == "AskUserQuestion" {
+        let rows = input["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate();
+        rows.map(|(n, q)| {
+            json!({"id":n.to_string(),"question":q["question"],"header":q["header"],
+                "options":q["options"],"multiSelect":q["multiSelect"] == true,"isOther":true})
+        })
+        .collect()
+    } else {
+        let plan = tool == "ExitPlanMode";
+        let mut options = vec![json!({"label":if plan {PLAN} else {ONCE}})];
+        if !plan
+            && request["suggestions"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+        {
+            options.push(json!({"label":ALWAYS,"description":rules(&request["suggestions"])}));
+        }
+        options.push(json!({"label":DENY}));
+        vec![
+            json!({"id":"0","question":subject(tool, input),"options":options,"isOther":true,
+            "header":if plan {PLAN} else {"Claude xin phép"}}),
+        ]
+    };
+    json!({"thread_id":request["id"],"turn_id":request["turn"],"method":"item/tool/requestUserInput",
+        "state":"pending","epoch":epoch,"request_id":key,"request_instance":key,
+        "params":{"itemId":key,"questions":questions}})
+}
+
+/// What a permission is for, in the words that matter to the person.
+fn subject(tool: &str, input: &Value) -> String {
+    let said = [
+        "command",
+        "plan",
+        "file_path",
+        "url",
+        "query",
+        "path",
+        "pattern",
+    ]
+    .iter()
+    .find_map(|key| input[*key].as_str());
+    let why = input["description"].as_str().filter(|why| !why.is_empty());
+    let what = match said {
+        Some(what) => what.to_owned(),
+        None if input.as_object().is_none_or(|o| o.is_empty()) => String::new(),
+        None => serde_json::to_string_pretty(input).unwrap_or_default(),
+    };
+    let what: String = what.chars().take(4000).collect();
+    let head = match tool {
+        "ExitPlanMode" => return what,
+        "Bash" | "PowerShell" => why.unwrap_or("Chạy lệnh").to_owned(),
+        "Write" => "Ghi tệp".into(),
+        "Edit" | "NotebookEdit" => "Sửa tệp".into(),
+        "Read" => "Đọc tệp".into(),
+        "WebFetch" => "Mở trang web".into(),
+        other => match other.strip_prefix("mcp__").and_then(|n| n.split_once("__")) {
+            Some((server, name)) => format!("Dùng {name} của {server}"),
+            None => format!("Dùng công cụ {other}"),
+        },
+    };
+    if what.is_empty() {
+        head
+    } else {
+        format!("{head}\n{what}")
+    }
+}
+
+fn rules(suggestions: &Value) -> String {
+    let rules = suggestions.as_array().into_iter().flatten();
+    rules
+        .flat_map(|s| s["rules"].as_array().into_iter().flatten())
+        .map(|rule| match rule["ruleContent"].as_str() {
+            Some(content) => content.to_owned(),
+            None => text(rule, "toolName"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The person's answer, in the form a permission hook gives.
+fn decision(ask: &Ask, answers: &Value) -> Value {
+    let said = |n: usize| -> Vec<&str> {
+        let rows = answers[n.to_string()]["answers"].as_array();
+        rows.into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    };
+    if let Some(questions) = ask.input["questions"].as_array() {
+        let mut input = ask.input.clone();
+        input["answers"] = questions
+            .iter()
+            .enumerate()
+            .filter_map(|(n, q)| {
+                Some((
+                    q["question"].as_str()?.to_owned(),
+                    json!(said(n).join(", ")),
+                ))
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        return json!({"behavior":"allow","updatedInput":input});
+    }
+    match said(0).first().copied().unwrap_or(DENY) {
+        ONCE => json!({"behavior":"allow"}),
+        // Claude takes a yes to a plan only along with the plan itself.
+        PLAN => json!({"behavior":"allow","updatedInput":ask.input}),
+        ALWAYS => {
+            // For this session only: nothing is written to settings files.
+            let mut updates = ask.suggestions.clone();
+            for update in updates.as_array_mut().into_iter().flatten() {
+                update["destination"] = json!("session");
+            }
+            json!({"behavior":"allow","updatedPermissions":updates})
+        }
+        DENY => json!({"behavior":"deny","message":"Người dùng đã bấm Từ chối."}),
+        reason => json!({"behavior":"deny","message":reason}),
+    }
+}
+
+/// A plugin cannot attach a picture, so Claude gets its place and opens it.
+fn message(request: &Value) -> Result<String, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let said = request["text"].as_str().unwrap_or_default();
+    let pictures: Vec<_> = request["images"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if pictures.is_empty() {
+        return Ok(said.to_owned());
+    }
+    let operation = uuid::Uuid::parse_str(request["operation_id"].as_str().unwrap_or_default())
+        .map_err(|_| "Mã thao tác không hợp lệ")?;
+    let folder = folder()
+        .ok_or("Không thấy thư mục người dùng")?
+        .join("images")
+        .join(operation.to_string());
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let mut lines = Vec::new();
+    for (n, picture) in pictures.iter().enumerate() {
+        let (kind, data) = picture
+            .strip_prefix("data:image/")
+            .and_then(|rest| rest.split_once(";base64,"))
+            .ok_or("Ảnh đính kèm không hợp lệ")?;
+        let kind = if kind == "jpeg" { "jpg" } else { kind };
+        if !kind.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err("Ảnh đính kèm không hợp lệ".into());
+        }
+        let name = format!("anh-{}.{kind}", n + 1);
+        let path = folder.join(&name);
+        let bytes = STANDARD
+            .decode(data)
+            .map_err(|_| "Ảnh đính kèm không hợp lệ")?;
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        lines.push(format!("## {name}: {}", path.display()));
+    }
+    // The words the reader of histories already knows as attachments.
+    const HEAD: &str = "# Files mentioned by the user:\n\n";
+    Ok(match said.strip_prefix(HEAD) {
+        Some(rest) => format!("{HEAD}{}\n\n{rest}", lines.join("\n\n")),
+        None => format!("{HEAD}{}\n\n## My request:\n{said}", lines.join("\n\n")),
+    })
+}
+
+/// Pictures sent long ago are in Claude's own history by now.
+fn sweep() {
+    let Some(folder) = folder() else { return };
+    for entry in std::fs::read_dir(folder.join("images"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| {
+            at.elapsed()
+                .is_ok_and(|age| age > Duration::from_secs(14 * 86_400))
+        });
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(tool: &str, input: Value, suggestions: Value) -> Ask {
+        let request =
+            json!({"id":"s","turn":"t","tool":tool,"input":input,"suggestions":suggestions});
+        Ask {
+            session: "s".into(),
+            request: card("k", "e", &request),
+            input,
+            suggestions,
+            polling: 1,
+            seen: Instant::now(),
+            answer: None,
+        }
+    }
+    fn said(values: &[&str]) -> Value {
+        json!({"0":{"answers":values}})
+    }
+
+    #[test]
+    fn a_permission_offers_only_what_claude_suggested() {
+        let rule = json!([{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"git init *"}],"behavior":"allow","destination":"localSettings"}]);
+        let input = json!({"command":"git init a","description":"Tạo kho"});
+        let with = ask("Bash", input.clone(), rule);
+        let specs = crate::questions::question_schema(&with.request).unwrap();
+        assert_eq!(specs[0].title, "Tạo kho\ngit init a");
+        let labels: Vec<_> = specs[0].options.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, [ONCE, ALWAYS, DENY]);
+        assert_eq!(specs[0].options[1].description, "git init *");
+        let always = decision(&with, &said(&[ALWAYS]));
+        assert_eq!(always["updatedPermissions"][0]["destination"], "session");
+        assert_eq!(decision(&with, &said(&[ONCE])), json!({"behavior":"allow"}));
+        assert_eq!(
+            decision(&with, &said(&[PLAN]))["updatedInput"]["command"],
+            "git init a"
+        );
+        assert_eq!(
+            decision(&with, &said(&["Dùng thư mục khác"]))["message"],
+            "Dùng thư mục khác"
+        );
+        // No answer at all must never become a yes.
+        assert_eq!(decision(&with, &Value::Null)["behavior"], "deny");
+        let without = ask("Bash", input, Value::Null);
+        let specs = crate::questions::question_schema(&without.request).unwrap();
+        assert_eq!(specs[0].options.len(), 2);
+    }
+
+    #[test]
+    fn answers_go_back_under_the_words_that_were_asked() {
+        let input = json!({"questions":[{"question":"Màu nào?","header":"Màu","multiSelect":true,"options":[{"label":"Xanh"},{"label":"Đỏ"}]}]});
+        let ask = ask("AskUserQuestion", input, Value::Null);
+        assert!(crate::questions::question_schema(&ask.request).unwrap()[0].multiple);
+        let reply = decision(&ask, &said(&["Xanh", "Đỏ"]));
+        assert_eq!(reply["updatedInput"]["answers"]["Màu nào?"], "Xanh, Đỏ");
+        assert!(reply["updatedInput"]["questions"].is_array());
+    }
+
+    fn host() -> &'static Host {
+        Box::leak(Box::new(Host {
+            state: Mutex::default(),
+            news: Condvar::new(),
+            token: "t".into(),
+            epoch: "e".into(),
+            port: 1,
+        }))
+    }
+
+    #[test]
+    fn a_command_reaches_a_listening_session_once() {
+        let host = host();
+        assert!(host.run("s", json!({"do":"stop"})).is_err());
+        let plugin = std::thread::spawn(move || {
+            let command = host.next(&json!({"id":"s"}), POLL);
+            host.answer(
+                "/claude/result",
+                &json!({"n":command["n"],"result":{"did":command["do"]}}),
+            )
+        });
+        host.wait(Duration::from_secs(5), |state| {
+            state
+                .sessions
+                .get("s")
+                .filter(|s| s.polling > 0)
+                .map(|_| ())
+        })
+        .unwrap();
+        let done = host.run("s", json!({"do":"stop"})).unwrap();
+        assert_eq!(done["did"], "stop");
+        plugin.join().unwrap().unwrap();
+        assert!(host.lock().sessions["s"].commands.is_empty());
+        assert!(host.lock().results.is_empty());
+    }
+
+    #[test]
+    fn what_woke_a_session_is_handed_back_once_and_only_to_it() {
+        let host = host();
+        let mark = ("chào".to_owned(), Instant::now());
+        host.lock().woken.insert("s".into(), mark);
+        assert_eq!(host.mine("other", "chào"), json!({}));
+        assert_eq!(host.mine("s", "tin khác"), json!({}));
+        assert_eq!(host.mine("s", "<from a>chào</from>")["text"], "chào");
+        assert_eq!(host.mine("s", "chào"), json!({}));
+    }
+
+    #[test]
+    fn a_question_is_listed_while_it_waits_and_answered_once() {
+        let host = host();
+        let request = json!({"key":"k","id":"s","tool":"Bash","input":{"command":"ls"}});
+        let plugin = std::thread::spawn(move || host.ask(&request));
+        host.wait(Duration::from_secs(5), |state| {
+            state.asks.get("k").map(|_| ())
+        });
+        let pending = host.pending();
+        assert_eq!(pending["pending"][0]["thread_id"], "s");
+        let reply = json!({"thread_id":"s","request_id":"k","response":{"answers":said(&[ONCE])}});
+        assert_eq!(host.respond(&reply).unwrap()["submitted"], true);
+        assert_eq!(plugin.join().unwrap()["behavior"], "allow");
+        assert!(host.respond(&reply).is_err());
+        assert_eq!(host.pending()["pending"], json!([]));
+    }
+
+    #[test]
+    fn only_a_picture_sent_from_here_is_read_without_asking() {
+        let read = |path: &std::path::Path| {
+            own_picture(&json!({"tool":"Read","input":{"file_path":path}}))
+        };
+        let images = folder().unwrap().join("images");
+        assert!(!read(&images));
+        assert!(!read(&images.join("../active.json")));
+        assert!(!read(&std::env::current_exe().unwrap()));
+        assert!(!own_picture(
+            &json!({"tool":"Write","input":{"file_path":images}})
+        ));
+    }
+
+    #[test]
+    #[ignore = "opens the real relay for five minutes, for trying it by hand"]
+    fn live_relay() {
+        start().unwrap();
+        for _ in 0..60 {
+            claude::sessions();
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    }
+}

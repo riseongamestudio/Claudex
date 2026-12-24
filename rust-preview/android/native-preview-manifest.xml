@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.riseon.cockdex.nativepreview">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+    <application android:label="Claudex" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:hasCode="false">
+        <activity android:name="android.app.NativeActivity" android:exported="true" android:screenOrientation="landscape">
+            <meta-data android:name="android.app.lib_name" android:value="claudex_native_ui"/>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+

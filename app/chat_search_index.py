@@ -78,7 +78,7 @@ class VisibleSearchIndex:
     written to disk, and no query/result cache retains user search terms.
     """
     def __init__(self, *, max_bytes=64 * 1024 * 1024, snapshot_bytes=32 * 1024 * 1024,
-                 max_rows=100000, max_snapshots=8, max_source_bytes=512 * 1024 * 1024,
+                 max_rows=100000, max_snapshots=8, max_source_bytes=2 * 1024 * 1024 * 1024,
                  page_size=64, max_waiters=16):
         values = (max_bytes, snapshot_bytes, max_rows, max_snapshots, max_source_bytes, page_size, max_waiters)
         if (any(type(value) is not int or value < 1 for value in values) or snapshot_bytes > max_bytes
@@ -142,7 +142,7 @@ class VisibleSearchIndex:
             raise SearchIndexError('Conversation generation changed during search')
 
     @staticmethod
-    def _hash(source, previous=None):
+    def _hash(source, previous=None, allow_append=False):
         """Hash the full admitted prefix; head/tail samples cannot prove append-only."""
         hasher, consumed = hashlib.sha256(), 0
         with Path(source.path).open('rb') as stream:
@@ -164,7 +164,14 @@ class VisibleSearchIndex:
                     raise SearchIndexError('Cached source prefix was rewritten')
             after = _stamp(os.fstat(stream.fileno()))
             current = _stamp(Path(source.path).stat())
-            if after != before or current != before:
+            # A live rollout may append complete records after the admitted
+            # prefix while an uncached search is reading it.  The bytes we
+            # hashed are still the prefix; permit only a size/mtime advance
+            # when the caller explicitly asks for append-safe validation.
+            same_identity = after[:2] == before[:2] == current[:2]
+            append_only = (allow_append and same_identity
+                           and after[2] > before[2] and current[2] >= after[2])
+            if (after != before or current != before) and not append_only:
                 raise SearchIndexError('Source changed during fingerprinting; retry')
         return hasher.hexdigest(), current
 
@@ -239,9 +246,13 @@ class VisibleSearchIndex:
             return previous, 'hit'
         try:
             if (previous is None or not previous.digest) and source.stamp[2] != source.end:
-                # Without an older proven digest, unread growth cannot prove
-                # that indexed offsets still describe an append-only prefix.
-                raise SearchIndexError('Source has unread appended bytes; wait for history indexing')
+                # The Session has already admitted and indexed every record up
+                # to source.end. An active rollout may append bytes after that
+                # boundary while search is requested. Search the proven admitted
+                # prefix now; the next session refresh extends the snapshot.
+                # _hash() still fingerprints exactly the admitted prefix and
+                # rejects replacement/truncation before returning results.
+                pass
             if previous is not None and not previous.oversized and boundary <= previous.source.count:
                 # A historical snapshot stays usable after an append, even if
                 # the latest admitted history would exceed the cache capacity.
@@ -254,14 +265,16 @@ class VisibleSearchIndex:
             if source.end > self.max_source_bytes:
                 if previous is not None and previous.digest:
                     old_boundary = replace(source, end=previous.source.end, count=previous.source.count)
-                    _, stamp = self._hash(old_boundary, previous)
-                digest, stamp = '', source.stamp
+                    _, stamp = self._hash(old_boundary, previous, allow_append=True)
+                digest, stamp = self._hash(source, previous, allow_append=True)
             elif previous is not None and previous.digest:
                 # Append reuse requires full prefix verification, even if only a
                 # historical through-boundary is requested. No sampling shortcut.
                 digest, stamp = self._hash(source, previous)
             else:
-                digest, stamp = self._hash(source)
+                # The source boundary is the last admitted record, so bytes
+                # appended after it during the initial fingerprint are safe.
+                digest, stamp = self._hash(source, allow_append=True)
             rows, size, oversized = self._build(session, source, project, previous, text_limit)
             # Rehash after replay: reject same-size edits or rewrite+append races.
             if not oversized:
@@ -354,8 +367,16 @@ class VisibleSearchIndex:
                 self._same_session(session, source)
                 if projection_current is not None and not projection_current():
                     raise SearchIndexError('Display provenance generation changed')
-                if _stamp(Path(source.path).stat()) != snapshot.source.stamp:
+                final_stat = _stamp(Path(source.path).stat())
+                if final_stat[:2] != snapshot.source.stamp[:2] or final_stat[2] < snapshot.source.stamp[2]:
                     raise SearchIndexError('Source changed during uncached search; retry')
+                # Validate the exact admitted prefix.  Growth after that
+                # boundary is an allowed append; any rewrite/truncation is not.
+                final_source = replace(source, stamp=final_stat)
+                admitted = replace(final_source, end=snapshot.source.end, count=snapshot.source.count)
+                final_digest, _ = self._hash(admitted, snapshot, allow_append=True)
+                if final_digest != snapshot.digest:
+                    raise SearchIndexError('Source prefix changed during uncached search; retry')
                 result['cache'] = {'status': 'oversized_uncached', 'complete': True,
                                    'reason': snapshot.oversized, 'retained_bytes': self.bytes}
                 return result
@@ -376,9 +397,17 @@ class VisibleSearchIndex:
             self._same_session(session, source)
             if projection_current is not None and not projection_current():
                 raise SearchIndexError('Display provenance generation changed')
-            # Detect changes during query CPU without rescanning the source bytes.
-            if _stamp(Path(source.path).stat()) != snapshot.source.stamp:
+            # An active rollout may append while matching. Revalidate the
+            # admitted prefix when the file stamp advances; rewrite/truncate
+            # remains a hard failure.
+            final_stat = _stamp(Path(source.path).stat())
+            if final_stat[:2] != snapshot.source.stamp[:2] or final_stat[2] < snapshot.source.stamp[2]:
                 raise SearchIndexError('Source changed while matching; retry')
+            if final_stat != snapshot.source.stamp:
+                admitted = replace(source, stamp=final_stat, end=snapshot.source.end, count=snapshot.source.count)
+                final_digest, _ = self._hash(admitted, snapshot, allow_append=True)
+                if final_digest != snapshot.digest:
+                    raise SearchIndexError('Source prefix changed while matching; retry')
             return {'matches': matches, 'total': total, 'offset': offset, 'limit': limit,
                     'has_more': offset + len(matches) < total, 'entries_seen': boundary,
                     'history_version': source.version, 'cache': {'status': status, 'complete': True,

@@ -21,7 +21,7 @@ public final class UpdateApkProvider extends ContentProvider {
  public ParcelFileDescriptor openFile(Uri uri,String mode)throws FileNotFoundException{if(!"r".equals(mode))throw new FileNotFoundException("Read-only update");return ParcelFileDescriptor.open(file(uri),ParcelFileDescriptor.MODE_READ_ONLY);}
  public Cursor query(Uri uri,String[] projection,String selection,String[] args,String order){try{
   File value=file(uri);String[] columns=projection==null?new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE}:projection;MatrixCursor cursor=new MatrixCursor(columns);Object[] row=new Object[columns.length];
-  for(int i=0;i<columns.length;i++){if(OpenableColumns.DISPLAY_NAME.equals(columns[i]))row[i]="Cockdex-android.apk";else if(OpenableColumns.SIZE.equals(columns[i]))row[i]=value.length();}cursor.addRow(row);return cursor;
+  for(int i=0;i<columns.length;i++){if(OpenableColumns.DISPLAY_NAME.equals(columns[i]))row[i]="Claudex-android.apk";else if(OpenableColumns.SIZE.equals(columns[i]))row[i]=value.length();}cursor.addRow(row);return cursor;
  }catch(FileNotFoundException failure){return null;}}
  public Uri insert(Uri uri,ContentValues values){throw new UnsupportedOperationException();}
  public int update(Uri uri,ContentValues values,String selection,String[] args){throw new UnsupportedOperationException();}

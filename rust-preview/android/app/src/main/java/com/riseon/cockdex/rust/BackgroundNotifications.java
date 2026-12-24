@@ -38,7 +38,7 @@ public final class BackgroundNotifications extends Service {
    Intent open=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
    PendingIntent tap=PendingIntent.getActivity(this,0,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
    PendingIntent stop=PendingIntent.getService(this,0,new Intent(this,BackgroundNotifications.class).setAction(STOP),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-   Notification notice=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle("Thông báo Cockdex đang bật")
+   Notification notice=new Notification.Builder(this,CHANNEL).setSmallIcon(com.riseon.cockdex.R.drawable.ic_claudex_notice).setContentTitle("Thông báo Claudex đang bật")
     .setContentText("Nhận câu hỏi và kết quả khi ứng dụng ở nền.").setContentIntent(tap).setOngoing(true).setOnlyAlertOnce(true)
     .setVisibility(Notification.VISIBILITY_PRIVATE).setCategory(Notification.CATEGORY_SERVICE)
     .addAction(new Notification.Action.Builder(null,"Tắt thông báo nền",stop).build()).build();

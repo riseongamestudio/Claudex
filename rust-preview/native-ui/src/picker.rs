@@ -1,0 +1,587 @@
+//! Read the selected thread's actual settings. Only a deliberate effort pick
+//! submits the pair. Never apply optimistic labels or replay a lost action.
+use crate::App;
+use crate::display::model_label;
+use serde_json::{Value, json};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+};
+type Rpc = Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
+fn catalog_model_label(row: &Value) -> String {
+    let id = row["model"].as_str().unwrap_or_default();
+    let advertised = row["name"]
+        .as_str()
+        .or_else(|| row["display_name"].as_str())
+        .filter(|name| !name.trim().is_empty());
+    let candidate = advertised.unwrap_or(id);
+    // A relay may advertise the id in `name`; always normalize that case too.
+    model_label(candidate)
+}
+
+fn state_model_label(state: &Value, id: &str) -> String {
+    let advertised = state["model_display_name"]
+        .as_str()
+        .or_else(|| state["model_name"].as_str())
+        .filter(|name| !name.trim().is_empty());
+    model_label(advertised.unwrap_or(id))
+}
+fn title(v: &str) -> String {
+    if v == "xhigh" {
+        return "Extra High".into();
+    }
+    let mut it = v.chars();
+    it.next()
+        .map(|c| c.to_uppercase().to_string() + it.as_str())
+        .unwrap_or_default()
+}
+fn strings(rows: Vec<SharedString>) -> ModelRc<SharedString> {
+    ModelRc::from(Rc::new(VecModel::from(rows)))
+}
+fn inspect(rpc: &Rpc, id: &str, action: &str) -> Result<Value, String> {
+    let result = rpc(&json!({"action":action,"thread":id}))?;
+    if let Some(err) = result["error"].as_str() {
+        return Err(err.to_owned());
+    }
+    if result["thread"] != id {
+        return Err("Kết quả không khớp với phiên".into());
+    }
+    Ok(result)
+}
+fn set_state(ui: &App, v: &Value) {
+    if v.is_null() || v.get("context").is_some() {
+        crate::context_window::publish(ui, &v["context"]);
+    }
+    ui.set_turn_active(v["status"] == "active");
+    ui.set_resume_turn(
+        v["resume_turn"]
+            .as_str()
+            .filter(|_| v["status"] != "active")
+            .unwrap_or_default()
+            .into(),
+    );
+    let g = &v["goal"];
+    if g["threadId"] == ui.get_selected_id().as_str() && !g.is_null() {
+        ui.set_goal_status(g["status"].as_str().unwrap_or_default().into());
+        ui.set_goal_title(g["objective"].as_str().unwrap_or_default().into());
+        ui.set_goal_snapshot(g.to_string().into());
+    } else {
+        ui.set_goal_status("".into());
+        ui.set_goal_title("".into());
+        ui.set_goal_snapshot("".into());
+        ui.set_goal_visible(false);
+    }
+    let model = v["model"].as_str().unwrap_or_default();
+    let effort = v["effort"].as_str().unwrap_or_default();
+    ui.set_actual_model(model.into());
+    ui.set_actual_effort(effort.into());
+    ui.set_model_name(if model.is_empty() {
+        "Model".into()
+    } else {
+        state_model_label(v, model).into()
+    });
+    ui.set_effort_name(if effort.is_empty() {
+        "Effort".into()
+    } else {
+        title(effort).into()
+    });
+}
+fn select(ui: &App, rows: &[Value], index: usize) {
+    let Some(row) = rows.get(index) else { return };
+    ui.set_model_index(index as i32);
+    let items = row["efforts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v["value"].as_str())
+        .map(|s| title(s).into())
+        .collect();
+    ui.set_effort_choices(strings(items));
+    ui.set_effort_index(if row["model"] == ui.get_actual_model().as_str() {
+        row["efforts"]
+            .as_array()
+            .and_then(|e| {
+                e.iter()
+                    .position(|v| v["value"] == ui.get_actual_effort().as_str())
+            })
+            .map_or(-1, |i| i as i32)
+    } else {
+        -1
+    });
+}
+pub fn bind(ui: &App, call: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static) {
+    let rpc: Rpc = Arc::new(call);
+    bind_goal(ui, rpc.clone());
+    bind_turn(ui, rpc.clone());
+    let catalog = Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+    let weak = ui.as_weak();
+    let request = rpc.clone();
+    ui.on_read_settings(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let id = ui.get_selected_id().to_string();
+        let seq = ui.get_picker_generation().wrapping_add(1);
+        ui.set_picker_generation(seq);
+        ui.set_picker_visible(false);
+        ui.set_picker_busy(false);
+        ui.set_turn_menu(false);
+        ui.set_turn_error("".into());
+        set_state(&ui, &Value::Null);
+        if id.is_empty() {
+            return;
+        }
+        let w = weak.clone();
+        let r = request.clone();
+        thread::spawn(move || {
+            let result = inspect(&r, &id, "state");
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = w.upgrade()
+                    && ui.get_picker_generation() == seq
+                    && ui.get_selected_id() == id
+                    && !ui.get_turn_busy()
+                    && let Ok(v) = result
+                {
+                    set_state(&ui, &v);
+                }
+            });
+        });
+    });
+    let weak = ui.as_weak();
+    let request = rpc.clone();
+    let loaded = catalog.clone();
+    ui.on_open_picker(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let id = ui.get_selected_id().to_string();
+        if id.is_empty()
+            || ui.get_picker_busy()
+            || ui.get_turn_busy()
+            || ui.get_goal_busy()
+            || ui.get_session_readonly()
+        {
+            return;
+        }
+        let seq = ui.get_picker_generation().wrapping_add(1);
+        ui.set_picker_generation(seq);
+        ui.set_picker_visible(true);
+        ui.set_picker_busy(true);
+        ui.set_picker_error("".into());
+        ui.set_model_choices(ModelRc::default());
+        ui.set_effort_choices(ModelRc::default());
+        loaded.borrow_mut().clear();
+        let w = weak.clone();
+        let r = request.clone();
+        thread::spawn(move || {
+            let result = inspect(&r, &id, "state").and_then(|state| {
+                let models = inspect(&r, &id, "models")?;
+                let rows: Vec<_> = models["models"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| {
+                        v["model"].is_string()
+                            && v["efforts"].as_array().is_some_and(|l| {
+                                !l.is_empty() && l.iter().all(|e| e["value"].is_string())
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                if rows.is_empty() {
+                    return Err("Không có model khả dụng".into());
+                }
+                Ok((state, rows))
+            });
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = w.upgrade() else { return };
+                if ui.get_picker_generation() != seq || ui.get_selected_id() != id {
+                    return;
+                }
+                // Back/Escape can dismiss the picker while the read is still
+                // in flight.  Do not publish a late catalog into a closed
+                // surface (or leave its busy flag latched); the next explicit
+                // open will start a fresh generation.
+                if !ui.get_picker_visible() {
+                    ui.set_picker_busy(false);
+                    return;
+                }
+                ui.set_picker_busy(false);
+                match result {
+                    Err(e) => ui.set_picker_error(e.into()),
+                    Ok((state, rows)) => {
+                        set_state(&ui, &state);
+                        ui.set_model_choices(strings(
+                            rows.iter().map(|v| catalog_model_label(v).into()).collect(),
+                        ));
+                        let index = rows
+                            .iter()
+                            .position(|v| v["model"] == state["model"])
+                            .unwrap_or(0);
+                        select(&ui, &rows, index);
+                        ui.invoke_set_catalog(serde_json::to_string(&rows).unwrap().into());
+                    }
+                }
+            });
+        });
+    });
+    let loaded = catalog.clone();
+    ui.on_set_catalog(move |serialized| {
+        *loaded.borrow_mut() = serde_json::from_str(&serialized).unwrap_or_default()
+    });
+    let loaded = catalog.clone();
+    let weak = ui.as_weak();
+    ui.on_pick_model(move |idx| {
+        if let Some(ui) = weak.upgrade()
+            && !ui.get_picker_busy()
+        {
+            select(&ui, &loaded.borrow(), idx as usize);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_pick_effort(move|idx|{
+        let Some(ui)=weak.upgrade() else{return};
+        if ui.get_picker_busy() || ui.get_turn_busy() || ui.get_goal_busy() || ui.get_session_readonly() || !ui.get_picker_visible(){return}
+        let rows=catalog.borrow();
+        let Some(row)=rows.get(ui.get_model_index() as usize) else{return};
+        let Some(effort)=row["efforts"][idx as usize]["value"].as_str().map(str::to_owned) else{return};
+        let model=row["model"].as_str().unwrap().to_owned();
+        let id=ui.get_selected_id().to_string();
+        let seq=ui.get_picker_generation();
+        if model==ui.get_actual_model().as_str() && effort==ui.get_actual_effort().as_str(){ui.set_picker_visible(false);return}
+        let w=weak.clone();let r=rpc.clone();
+        ui.set_picker_busy(true);ui.set_picker_error("".into());
+        thread::spawn(move||{
+            let result=(||->Result<Value,String>{
+                let state=inspect(&r,&id,"state")?;
+                let op=uuid::Uuid::new_v4().to_string();
+                let reply=r(&json!({"action":"configure","thread":id,"operation":op,"epoch":state["epoch"],"goal":state["goal"],"model":model,"effort":effort}))?;
+                if reply["thread"]!=id || reply["operation"]!=op || reply["receipt"]!="accepted"{
+                    return Err(reply["error"].as_str().unwrap_or("Chưa xác nhận thay đổi").to_owned())
+                }
+                let v=inspect(&r,&id,"state")?;
+                if v["model"]!=model || v["effort"]!=effort{return Err("Chưa xác nhận được cấu hình mới".into())}
+                Ok(v)
+            })();
+            let _=slint::invoke_from_event_loop(move||{
+                let Some(ui)=w.upgrade() else{return};
+                if ui.get_picker_generation()!=seq || ui.get_selected_id()!=id{return}
+                ui.set_picker_busy(false);
+                match result{Ok(v)=>{set_state(&ui,&v);ui.set_picker_visible(false);},Err(e)=>ui.set_picker_error(e.into())}
+            });
+        });
+    });
+}
+
+fn bind_goal(ui: &App, rpc: Rpc) {
+    let w = ui.as_weak();
+    let reading = Rc::new(std::cell::Cell::new(false));
+    let lock = reading.clone();
+    let read = rpc.clone();
+    ui.on_refresh_goal(move || {
+        let Some(ui) = w.upgrade() else { return };
+        let id = ui.get_selected_id().to_string();
+        if id.is_empty()
+            || ui.get_session_readonly()
+            || ui.get_goal_busy()
+            || ui.get_picker_busy()
+            || ui.get_turn_busy()
+            || lock.replace(true)
+        {
+            return;
+        }
+        let seq = ui.get_picker_generation();
+        let w = w.clone();
+        let r = read.clone();
+        thread::spawn(move || {
+            let reply = inspect(&r, &id, "state");
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = w.upgrade() else { return };
+                ui.invoke_goal_read_finished();
+                if ui.get_selected_id() == id
+                    && ui.get_picker_generation() == seq
+                    && !ui.get_goal_busy()
+                    && !ui.get_turn_busy()
+                    && let Ok(v) = reply
+                {
+                    set_state(&ui, &v);
+                }
+            });
+        });
+    });
+    ui.on_goal_read_finished(move || reading.set(false));
+    let w = ui.as_weak();
+    ui.on_change_goal(move||{
+        let Some(ui)=w.upgrade() else{return};
+        if ui.get_goal_busy() || ui.get_turn_busy() || ui.get_picker_busy() || !ui.get_goal_visible() || ui.get_session_readonly(){return}
+        let id=ui.get_selected_id().to_string();
+        let Ok(before)=serde_json::from_str::<Value>(ui.get_goal_snapshot().as_str()) else{return};
+        let enabled=match before["status"].as_str(){
+            Some("active")=>false,Some("paused"|"blocked"|"usageLimited"|"usage_limited")=>true,_=>return
+        };
+        if before["threadId"]!=id{return}
+        ui.set_goal_busy(true);
+        ui.set_goal_error("".into());
+        ui.set_picker_generation(ui.get_picker_generation().wrapping_add(1));
+        let w=w.clone();
+        let r=rpc.clone();
+        thread::spawn(move||{
+            let result=(||->Result<Value,String>{
+                let state=inspect(&r,&id,"state")?;
+                if ["threadId","id","createdAt","updatedAt","objective","status","tokenBudget"].iter().any(|k|state["goal"][*k]!=before[*k]){return Err("Mục tiêu đã thay đổi. Hãy kiểm tra lại.".into())}
+                let op=uuid::Uuid::new_v4().to_string();
+                let reply=r(&json!({"action":"goal","enabled":enabled,"thread":id,"epoch":state["epoch"],"operation":op,"goal":before}))?;
+                if reply["thread"]!=id || reply["operation"]!=op || reply["receipt"]!="accepted"{return Err(reply["error"].as_str().unwrap_or("Chưa xác nhận được thay đổi.").to_owned())}
+                let v=inspect(&r,&id,"state")?;
+                let after=&v["goal"];
+                if after["status"]!= (if enabled{"active"}else{"paused"}) || ["threadId","id","createdAt","objective","tokenBudget"].iter().any(|k|after[*k]!=before[*k]) {return Err("Chưa xác nhận được trạng thái mới.".into())}
+                Ok(v)
+            })();
+            let _=slint::invoke_from_event_loop(move||{
+                let Some(ui)=w.upgrade() else{return};
+                ui.set_goal_busy(false);
+                if ui.get_selected_id()!=id{return}
+                match result{Ok(v)=>set_state(&ui,&v),Err(e)=>{ui.set_goal_error(e.into());ui.invoke_refresh_goal();}}
+            });
+        });
+    });
+}
+
+fn validate_turn(state: &Value, action: &str, active: bool, resume: &str) -> Result<(), String> {
+    if state["epoch"].as_str().is_none_or(str::is_empty) || !state["status"].is_string() {
+        return Err("Chưa đọc được trạng thái phiên.".into());
+    }
+    if state["pending"].as_str().is_some_and(|s| !s.is_empty()) {
+        return Err("Có thao tác chưa rõ kết quả. Kiểm tra trong Codex trước khi thử lại.".into());
+    }
+    let now_active = state["status"] == "active";
+    let valid = match action {
+        "stop" => active && now_active,
+        "resume" => {
+            !active
+                && !now_active
+                && !resume.is_empty()
+                && state["resume_turn"].as_str() == Some(resume)
+        }
+        "compact" => !active && !now_active,
+        _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("Trạng thái lượt đã thay đổi. Hãy kiểm tra lại.".into())
+    }
+}
+
+fn submit_turn(
+    rpc: &Rpc,
+    id: &str,
+    action: &str,
+    resume: &str,
+    state: &Value,
+) -> Result<Value, String> {
+    let operation = uuid::Uuid::new_v4().to_string();
+    // Submit exactly once. A lost response only permits a read of this same
+    // operation's receipt; it never creates another request or operation ID.
+    let reply = rpc(&json!({
+        "action":action,"thread":id,"operation":operation,
+        "epoch":state["epoch"],"goal":state["goal"],"turn":resume
+    }));
+    let receipt = rpc(&json!({"action":"receipt","thread":id,"operation":operation}));
+    let accepted = match &receipt {
+        Ok(v) => v["thread"] == id && v["operation"] == operation && v["receipt"] == "accepted",
+        // The mutation response itself is also a durable operation receipt.
+        Err(_) => reply.as_ref().is_ok_and(|v| {
+            v["thread"] == id && v["operation"] == operation && v["receipt"] == "accepted"
+        }),
+    };
+    if !accepted {
+        let error = receipt
+            .as_ref()
+            .ok()
+            .and_then(|v| v["error"].as_str())
+            .or_else(|| reply.as_ref().ok().and_then(|v| v["error"].as_str()))
+            .unwrap_or("Chưa rõ kết quả. Kiểm tra trong Codex trước khi thử lại.");
+        return Err(format!("{error} Mã thao tác: {operation}"));
+    }
+    inspect(rpc, id, "state").map_err(|e| {
+        format!("Đã nhận thao tác, chưa đọc được trạng thái mới: {e} Mã thao tác: {operation}")
+    })
+}
+
+fn bind_turn(ui: &App, rpc: Rpc) {
+    let weak = ui.as_weak();
+    // This lock survives changing the selected thread. Do not clear it on a
+    // navigation callback while an operation may still be in flight.
+    let in_flight = Arc::new(AtomicBool::new(false));
+    ui.on_turn_action(move |action| {
+        let Some(ui) = weak.upgrade() else { return };
+        let action = action.to_string();
+        let id = ui.get_selected_id().to_string();
+        if !matches!(action.as_str(), "stop" | "resume" | "compact")
+            || id.is_empty()
+            || ui.get_session_readonly()
+            || ui.get_turn_busy()
+            || ui.get_goal_busy()
+            || ui.get_picker_busy()
+            || in_flight.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let active = ui.get_turn_active();
+        let resume = ui.get_resume_turn().to_string();
+        let seq = ui.get_picker_generation();
+        in_flight.store(true, Ordering::Release);
+        ui.set_turn_busy(true);
+        ui.set_turn_menu(true);
+        ui.set_turn_error("".into());
+        let w = weak.clone();
+        let r = rpc.clone();
+        let lock = in_flight.clone();
+        thread::spawn(move || {
+            let state = inspect(&r, &id, "state").and_then(|state| {
+                validate_turn(&state, &action, active, &resume)?;
+                Ok(state)
+            });
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = w.upgrade() else { return };
+                if ui.get_selected_id() != id
+                    || ui.get_picker_generation() != seq
+                    || ui.get_session_readonly()
+                {
+                    lock.store(false, Ordering::Release);
+                    ui.set_turn_busy(false);
+                    ui.invoke_read_settings();
+                    return;
+                }
+                let state = match state {
+                    Ok(state) => state,
+                    Err(error) => {
+                        lock.store(false, Ordering::Release);
+                        ui.set_turn_busy(false);
+                        ui.set_turn_error(error.into());
+                        ui.invoke_refresh_goal();
+                        return;
+                    }
+                };
+                // Validate on the UI thread after the read, immediately before
+                // dispatch, so navigation cannot submit a stale preflight.
+                if ui.get_turn_active() != active
+                    || (action == "resume" && ui.get_resume_turn() != resume)
+                    || ui.get_goal_busy()
+                    || ui.get_picker_busy()
+                {
+                    lock.store(false, Ordering::Release);
+                    ui.set_turn_busy(false);
+                    ui.set_turn_error("Trạng thái lượt đã thay đổi. Hãy kiểm tra lại.".into());
+                    ui.invoke_refresh_goal();
+                    return;
+                }
+                let w = w.clone();
+                thread::spawn(move || {
+                    let result = submit_turn(&r, &id, &action, &resume, &state);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        lock.store(false, Ordering::Release);
+                        let Some(ui) = w.upgrade() else { return };
+                        ui.set_turn_busy(false);
+                        if ui.get_selected_id() != id || ui.get_picker_generation() != seq {
+                            ui.invoke_read_settings();
+                            return;
+                        }
+                        match result {
+                            Ok(state) => {
+                                set_state(&ui, &state);
+                                ui.set_turn_menu(false);
+                            }
+                            Err(error) => {
+                                ui.set_turn_error(error.into());
+                                ui.invoke_refresh_goal();
+                            }
+                        }
+                    });
+                });
+            });
+        });
+    });
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    fn turn_preflight_rejects_changed_resume_active_compact_and_uncertain_operation() {
+        let state = json!({"epoch":"e","status":"idle","resume_turn":"old"});
+        assert!(validate_turn(&state, "resume", false, "old").is_ok());
+        assert!(validate_turn(&state, "resume", false, "new").is_err());
+        assert!(validate_turn(&state, "stop", true, "").is_err());
+        assert!(validate_turn(&state, "compact", false, "").is_ok());
+        let active = json!({"epoch":"e","status":"active"});
+        assert!(validate_turn(&active, "stop", true, "").is_ok());
+        assert!(validate_turn(&active, "compact", false, "").is_err());
+        let pending = json!({"epoch":"e","status":"idle","pending":"unresolved"});
+        assert!(validate_turn(&pending, "compact", false, "").is_err());
+        assert!(validate_turn(&Value::Null, "compact", false, "").is_err());
+    }
+
+    #[test]
+    fn lost_action_response_only_reads_same_operation_receipt_and_state() {
+        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let recorded = calls.clone();
+        let rpc: Rpc = Arc::new(move |request| {
+            recorded.lock().unwrap().push(request.clone());
+            match request["action"].as_str().unwrap() {
+                "resume" => Err("lost response".into()),
+                "receipt" => Ok(json!({"thread":request["thread"],
+                    "operation":request["operation"],"receipt":"accepted"})),
+                "state" => Ok(json!({"thread":"thread","epoch":"e","status":"active"})),
+                _ => panic!("unexpected request"),
+            }
+        });
+        let result = submit_turn(
+            &rpc,
+            "thread",
+            "resume",
+            "interrupted",
+            &json!({"epoch":"e","goal":null}),
+        )
+        .unwrap();
+        assert_eq!(result["status"], "active");
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0]["action"], "resume");
+        assert_eq!(calls[0]["turn"], "interrupted");
+        assert_eq!(calls[1]["action"], "receipt");
+        assert_eq!(calls[0]["operation"], calls[1]["operation"]);
+        assert_eq!(calls[2]["action"], "state");
+    }
+
+    #[test]
+    fn uncertain_receipt_never_resends_and_reports_operation() {
+        let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let recorded = calls.clone();
+        let rpc: Rpc = Arc::new(move |request| {
+            recorded.lock().unwrap().push(request.clone());
+            match request["action"].as_str().unwrap() {
+                "compact" => Err("lost response".into()),
+                "receipt" => Ok(json!({"thread":request["thread"],
+                    "operation":request["operation"],"receipt":"uncertain"})),
+                _ => panic!("uncertain operation must not be retried"),
+            }
+        });
+        let error = submit_turn(
+            &rpc,
+            "thread",
+            "compact",
+            "",
+            &json!({"epoch":"e","goal":null}),
+        )
+        .unwrap_err();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0]["operation"], calls[1]["operation"]);
+        assert!(error.contains(calls[0]["operation"].as_str().unwrap()));
+    }
+}

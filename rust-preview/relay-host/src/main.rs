@@ -37,6 +37,30 @@ struct Host {
     operations: std::path::PathBuf,
     writes: Mutex<()>,
 }
+
+#[test]
+fn idle_preflight_capability_never_claims_atomic_admission() {
+    let host = Host {
+        epoch: "fixture-epoch".into(),
+        prefix: "fixture-".into(),
+        input: Mutex::new(None),
+        usage: Mutex::default(),
+        pending: Mutex::default(),
+        questions: Mutex::default(),
+        initialize_id: Mutex::new(None),
+        ready: AtomicBool::new(false),
+        operations: std::path::PathBuf::from("unused-fixture-ledger"),
+        writes: Mutex::new(()),
+    };
+    for ready in [false, true] {
+        host.ready.store(ready, Ordering::Release);
+        let status = host.api("/v1/status", None).unwrap();
+        assert_eq!(status["idle_preflight_messages"], ready);
+        assert_eq!(status["idle_preflight_atomic"], false);
+        assert!(status.get("idle_only_messages").is_none());
+    }
+}
+
 impl Host {
     fn send(&self, frame: Value) -> Result<(), String> {
         let mut bytes = serde_json::to_vec(&frame).map_err(|_| "invalid")?;
@@ -118,7 +142,7 @@ impl Host {
         let Some(b) = body else {
             return match path {
                 "/v1/status" => Ok(
-                    json!({"epoch":self.epoch,"alive":alive,"transport":"desktop-relay","rust_host":true,"guarded_retry":alive,"quota_goal_after_delivery":alive,"quota_goal_usage_limited":alive,"human_messages":alive,"image_input":alive,"native_interrupt":alive,"native_chat_controls":alive,"async_questions":alive,"supports_lossless_async_questions":alive}),
+                    json!({"epoch":self.epoch,"alive":alive,"transport":"desktop-relay","rust_host":true,"guarded_retry":alive,"quota_goal_after_delivery":alive,"quota_goal_usage_limited":alive,"human_messages":alive,"image_input":alive,"native_interrupt":alive,"native_chat_controls":alive,"async_questions":alive,"supports_lossless_async_questions":alive,"idle_preflight_messages":alive,"idle_preflight_atomic":false}),
                 ),
                 "/v1/pending" => {
                     let mut v = self.questions.lock().unwrap().snapshot(None);
@@ -220,6 +244,18 @@ impl Host {
         }?;
         if !r.is_object() {
             return Err("uncertain".into());
+        }
+        if path == "/v1/message" && messages::retryable_idle_preflight(&b, &r) {
+            // Only read-only idle preflight rejections may retry this operation.
+            // A dispatched or uncertain native send remains durably reserved.
+            let db = rusqlite::Connection::open(&self.operations).map_err(|_| "ledger")?;
+            db.execute(
+                "DELETE FROM submitted WHERE id=?1",
+                [Uuid::parse_str(b["operation_id"].as_str().ok_or("invalid_id")?)
+                    .map_err(|_| "invalid_id")?
+                    .to_string()],
+            )
+            .map_err(|_| "ledger")?;
         }
         r["epoch"] = json!(self.epoch);
         r["thread_id"] = id.clone();

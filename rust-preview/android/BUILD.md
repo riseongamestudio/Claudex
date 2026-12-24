@@ -4,7 +4,7 @@ From `rust-preview`, run `python android/build.py` for the existing debug-signed
 preview. This packages previously compiled JNI libraries; it does not compile
 Rust. Requires Windows, Android SDK build-tools 36.1.0/platform android-36 and
 JDK (`ANDROID_HOME`/`JAVA_HOME`, or the script's installed-tool defaults).
-Supply both `android/libs/{arm64-v8a,x86_64}/libcockdex_phone.so` from the matching
+Supply both `android/libs/{arm64-v8a,x86_64}/libclaudex_phone.so` from the matching
 source build and the existing `~/.android/debug.keystore` for debug mode.
 
 A clean checkout fetches ZXing core 3.5.4 from Maven Central over HTTPS **only if
@@ -18,11 +18,11 @@ coordinates and license details are in `deps/README.md`.
 
 ## Explicit release signing
 
-Set `COCKDEX_ANDROID_KS_PASS` and `COCKDEX_ANDROID_KEY_PASS` privately in the
+Set `CLAUDEX_ANDROID_KS_PASS` and `CLAUDEX_ANDROID_KEY_PASS` privately in the
 build environment, then use:
 
 ```powershell
-python android/build.py --release --version-code 30 --version-name 0.2.0 --keystore C:/private/cockdex-upload.jks --key-alias cockdex-upload
+python android/build.py --release --version-code 30 --version-name 0.2.0 --keystore C:/private/claudex-upload.jks --key-alias claudex-upload
 ```
 
 The version name must match the application Cargo.toml. Choose a
@@ -34,14 +34,14 @@ keystores outside the checkout. The operator must supply and verify the intended
 production/upload certificate; the script cannot identify an arbitrary key's
 ownership. No key is created, rotated, or selected automatically.
 
-Outputs are `android/out/Cockdex-Rust-debug.apk` or
-`android/out/Cockdex-android.apk`. Both are zipaligned for 16 KiB and checked
+Outputs are `android/out/Claudex-Rust-debug.apk` or
+`android/out/Claudex-android.apk`. Both are zipaligned for 16 KiB and checked
 with apksigner. This script produces an APK, not an AAB, and does not install,
 upload, or publish it. Before distribution, independently inspect the version,
 certificate, merged manifest, packaged JNI provenance and actual device behavior.
 
 Release builds use application ID `com.riseon.cockdex` and asset name
-`Cockdex-android.apk`. Debug builds keep `com.riseon.cockdex.rust` for
+`Claudex-android.apk`. Debug builds keep `com.riseon.cockdex.rust` for
 side-by-side testing. The Java/JNI class namespace stays unchanged.
 No legacy preferences or pairing secrets are imported.
 
@@ -58,7 +58,7 @@ download. No legacy preferences or pairing keys are imported.
 ## Interrupted transfer check
 
 To exercise the existing Android acceptance flow with lost upload responses,
-set `COCKDEX_QA_DROP_UPLOAD_ACK=1` for `python -B android/qa.py` only.
+set `CLAUDEX_QA_DROP_UPLOAD_ACK=1` for `python -B android/qa.py` only.
 The loopback byte-counting proxy discards the replies for both large file
 requests after they reach the isolated Rust host. The original fixture still
 requires one chat send and exact bytes. It additionally verifies that the

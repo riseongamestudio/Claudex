@@ -1,0 +1,63 @@
+[package]
+name = "claudex-native-ui"
+version = "0.3.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "claudex-native-ui"
+path = "src/main.rs"
+
+[dependencies]
+chrono = {version="0.4",default-features=false,features=["std","clock"]}
+image = { version="0.25.10", default-features=false, features=["png","jpeg","webp","gif","bmp"] }
+uuid = {version="1",features=["v4"]}
+sha2 = "0.11.3"
+base64 = "0.22.1"
+pulldown-cmark = {version="0.13.6",default-features=false}
+slint = { version="=1.19.1", default-features=false, features=["std","compat-1-18","renderer-femtovg","renderer-software","unstable-fontique-012"] }
+peerlink={git="ssh://git@github-riseon/riseongamestudio/PeerLink.git",rev="a34b63dc7b648e077661e8fe58cb21ff27ac2908"}
+serde_json="1"
+qrcode={version="=0.14.1",default-features=false}
+[target.'cfg(not(target_os="android"))'.dependencies]
+claudex-push-sender = { path="crates/push-sender" }
+memchr = "2"
+serde = { version="1", features=["derive"] }
+rfd = "0.17.2"
+getrandom = "0.4"
+regex = "1"
+zstd = { version="0.13", default-features=false }
+slint = { version="=1.19.1", default-features=false, features=["backend-winit","unstable-winit-030","accessibility","raw-window-handle-06"] }
+raw-window-handle = "0.6.2"
+rusqlite={version="0.32",features=["bundled"]}
+serde_json="1"
+tray-icon = "0.21.3"
+[target.'cfg(target_os="android")'.dependencies]
+slint = { version="=1.19.1", default-features=false, features=["std","compat-1-18","backend-android-activity-06"] }
+jni = "0.21"
+android-activity = "=0.6.1"
+[target.'cfg(windows)'.dependencies]
+stats-backdrop = { package="claudex-stats-blur-spike", path="spikes/stats-blur" }
+keyring = { version = "3", features = ["windows-native"] }
+windows-sys = { version="0.61.2",features=["Win32_Foundation","Win32_System_Diagnostics_ToolHelp","Win32_System_Threading","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_LibraryLoader","Win32_Graphics_Gdi","Win32_Graphics_OpenGL","Win32_System_DataExchange","Win32_System_Memory"] }
+[build-dependencies]
+cc="1"
+slint-build = "=1.19.1"
+
+# Local snapshot of the shared SDK pending an upstream release. Keep the
+# base revision above explicit for reviewing/removing this patch.
+[patch."ssh://git@github-riseon/riseongamestudio/PeerLink.git"]
+peerlink = { path = "vendor/peerlink" }
+
+# i-slint-backend-android-activity 1.19.1 with one line changed (marked
+# "Claudex:" in its Java): an empty field shows no cursor handle.
+[patch.crates-io]
+i-slint-backend-android-activity = { path = "vendor/slint-android" }
+
+[profile.dev]
+debug=0
+
+

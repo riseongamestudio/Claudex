@@ -17,7 +17,7 @@ final class ReleaseCheck {
  }
  static final long MAX_APK_BYTES=512L*1024*1024;
  private static final String REPO="riseongamestudio/Cockdex";
- private static final String APK="Cockdex-android.apk";
+ private static final String APK="Claudex-android.apk";
  static final class Update {
   final String version,url,sha256;final long size;
   Update(String version,String url,String sha256,long size)throws IOException{
@@ -37,7 +37,7 @@ final class ReleaseCheck {
    HttpsURLConnection c=(HttpsURLConnection)u.openConnection();
    try{
     c.setConnectTimeout(10000);c.setReadTimeout(15000);c.setInstanceFollowRedirects(false);
-    c.setRequestProperty("User-Agent","Cockdex-Android");c.setRequestProperty("Accept-Encoding","identity");int status=c.getResponseCode();
+    c.setRequestProperty("User-Agent","Claudex-Android");c.setRequestProperty("Accept-Encoding","identity");int status=c.getResponseCode();
     if(status==301||status==302||status==307||status==308){String next=c.getHeaderField("Location");c.disconnect();if(next==null)throw new IOException("Missing redirect");url=new URL(u,next).toString();continue;}
     if((status==403||status==429)&&host.equals("api.github.com")&&"0".equals(c.getHeaderField("X-RateLimit-Remaining"))){
      try{
@@ -101,7 +101,7 @@ final class ReleaseCheck {
    boolean hasManifest=false,hasApk=false;
    for(int i=0;i<assets.length();i++){
     String name=assets.getJSONObject(i).optString("name");
-    if("Cockdex-update.json".equals(name))hasManifest=true;
+    if("Claudex-update.json".equals(name))hasManifest=true;
     if(APK.equals(name))hasApk=true;
    }
    if(!hasManifest||!hasApk)continue;
@@ -118,11 +118,11 @@ final class ReleaseCheck {
   for(int i=0;i<assets.length();i++){
    JSONObject a=assets.getJSONObject(i);String name=a.getString("name");
    if(!(base+name).equals(a.optString("browser_download_url")))continue;
-   if(name.equals("Cockdex-update.json"))manifest=a;
+   if(name.equals("Claudex-update.json"))manifest=a;
    if(name.equals(APK))apk=a;
   }
   if(manifest==null)return null;
-  byte[] bytes=get(base+"Cockdex-update.json",131072);
+  byte[] bytes=get(base+"Claudex-update.json",131072);
   StringBuilder sha=new StringBuilder("sha256:");
   for(byte b:MessageDigest.getInstance("SHA-256").digest(bytes))sha.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
   if(!sha.toString().equals(manifest.getString("digest"))||manifest.getLong("size")!=bytes.length)throw new IOException();

@@ -19,7 +19,7 @@ exe = args.executable.resolve(strict=True)
 with socket.socket() as probe:
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]
-with tempfile.TemporaryDirectory(prefix="codex-cockpit-smoke-") as profile:
+with tempfile.TemporaryDirectory(prefix="cockdex-smoke-") as profile:
     env = os.environ.copy()
     for key in ("USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "CODEX_HOME"):
         env[key] = str(Path(profile) / key.lower())

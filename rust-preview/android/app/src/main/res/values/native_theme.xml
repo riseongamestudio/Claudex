@@ -1,0 +1,10 @@
+<resources>
+    <!-- Slint takes the text handle and selection colors from colorAccent. -->
+    <style name="ClaudexNative" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#EE8F56</item>
+        <item name="android:windowLightStatusBar">@bool/claudex_light</item>
+        <item name="android:windowBackground">@color/claudex_window</item>
+    </style>
+    <color name="claudex_window">#FBFAF9</color>
+    <bool name="claudex_light">true</bool>
+</resources>

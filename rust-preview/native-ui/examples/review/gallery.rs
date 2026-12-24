@@ -1,0 +1,821 @@
+//! Every main screen with realistic rows, for judging the look as a whole.
+//! CLAUDEX_GALLERY_REVIEW=1 cargo run --example offscreen_review -- target/gallery
+use super::*;
+
+fn scale(w: &MinimalSoftwareWindow, factor: f32) {
+    w.dispatch_event(WindowEvent::ScaleFactorChanged {
+        scale_factor: factor,
+    });
+}
+
+fn row(id: &str, title: &str, kind: &str, age: i32, state: &str) -> Session {
+    Session {
+        id: id.into(),
+        title: title.into(),
+        kind: kind.into(),
+        active: state == "active",
+        pending: state == "pending",
+        unread: state == "unread",
+        since: if state == "active" {
+            FIXTURE_NOW - age
+        } else {
+            0
+        },
+        updated: if age < 3600 {
+            format!("{} phút trước", age / 60)
+        } else {
+            format!("{} giờ trước", age / 3600)
+        }
+        .into(),
+        updated_epoch: FIXTURE_NOW - age,
+        ..Default::default()
+    }
+}
+
+fn chat() -> Vec<Message> {
+    let text = |who: &str, body: &str, time: &str| {
+        display::message((
+            who.into(),
+            body.into(),
+            String::new(),
+            String::new(),
+            time.into(),
+        ))
+    };
+    let action = |id: &str, title: &str, kind: &str, seconds: f64, status: &str| {
+        display::message((
+            "Codex".into(),
+            title.into(),
+            "action".into(),
+            serde_json::json!({"id":id,"kind":kind,"detail":"","seconds":seconds,"status":status})
+                .to_string(),
+            String::new(),
+        ))
+    };
+    display::grouped([
+        text(
+            "Bạn",
+            "Đổi thời gian giữa hai lượt quét thành 5 phút, chạy lại test rồi báo kết quả.",
+            "10:08",
+        ),
+        text(
+            "Codex",
+            "Mình sẽ đọc cấu hình hiện tại trước, sau đó sửa và chạy test.",
+            "10:08",
+        ),
+        action("a", "Đọc tệp config.rs", "read", 0.4, "ok"),
+        action("b", "Sửa 2 tệp", "edit", 1.2, "ok"),
+        action("c", "cargo test --lib", "shell", 17.4, "ok"),
+        text(
+            "Codex",
+            "## Đã đổi\n\nThời gian giữa hai lượt quét là **5 phút**.\n\n- `config.rs`: đổi giá trị mặc định\n- `poll.rs`: bỏ số viết cứng\n\n```rust\npub const POLL: Duration = Duration::from_secs(300);\n```\n\n### Kết quả\n\n| Nền tảng | Test | Ghi chú |\n|---|---|---|\n| Windows | 42 đạt | chạy 17 giây |\n| Android | 40 đạt | bỏ qua 2 test cần mạng |\n\n1. Đã sửa cấu hình\n2. Đã chạy lại test",
+            "10:09",
+        ),
+        text("Bạn", "Chạy thử trên máy thật luôn nhé.", "10:12"),
+        action("d", "Cài bản thử", "shell", 8.1, "ok"),
+        action("e", "Mở ứng dụng", "shell", 2.0, "failed"),
+        text(
+            "Codex",
+            "Cài được nhưng ứng dụng chưa mở. Mình đang xem nhật ký.",
+            "10:13",
+        ),
+        action("f", "Đọc nhật ký", "shell", -1.0, "running"),
+    ])
+}
+
+fn session_rows() -> Vec<Session> {
+    vec![
+        row("fixture-main", "Fish Sort", "Desktop", 9, "active"),
+        row("p", "ABook Lead", "Desktop", 70, "pending"),
+        row("o", "OrganiCat", "Desktop", 32, "active"),
+        row("u", "Main", "Desktop", 1020, "unread"),
+        row("k", "Publisher", "Desktop", 3700, ""),
+        row(
+            "l",
+            "Đọc COMMON.md rồi kiểm tra README của cả nhóm",
+            "CLI",
+            5400,
+            "",
+        ),
+        row("m", "ABook Model Research", "Desktop", 7300, ""),
+        row("n", "Harvey the 2nd", "Agent", 9000, ""),
+        row("q", "Ads", "Desktop", 11000, ""),
+        row("r", "Trò chuyện viết truyện", "Desktop", 14500, ""),
+    ]
+}
+
+fn account_rows() -> Vec<Account> {
+    let account = |name: &str, space: &str, a: f32, b: f32, bad: bool| Account {
+        id: name.into(),
+        name: name.into(),
+        workspace: space.into(),
+        usable: a,
+        weekly: b,
+        locked: if b < 0.1 { a } else { 0. },
+        short_known: !bad,
+        week_known: !bad,
+        week: format!("{}%", (b * 100.) as i32).into(),
+        status: format!("{}%", (a * 100.) as i32).into(),
+        auth_error: bad,
+        current: false,
+    };
+    vec![
+        account("an@example.com", "Riseon", 0.92, 0.64, false),
+        account("binh@example.com", "Riseon", 0.35, 0.05, false),
+        account("chi@example.com", "Cá nhân", 0.0, 0.0, true),
+        account("dung@example.com", "Studio", 0.71, 0.88, false),
+    ]
+}
+
+fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
+    Rc::new(VecModel::from(rows)).into()
+}
+
+const DESKTOP: (u32, u32) = (1650, 1140);
+const PHONE: (u32, u32) = (786, 1704);
+
+/// A fresh window per state, so no overlay leaks into the next shot.
+struct Shot<'a> {
+    ui: App,
+    w: Rc<MinimalSoftwareWindow>,
+    out: &'a Path,
+    mobile: bool,
+}
+
+impl<'a> Shot<'a> {
+    fn new(out: &'a Path, mobile: bool) -> Self {
+        let ui = app();
+        let w = last_window();
+        slash::bind(&ui);
+        ui.global::<Theme>().set_light(light());
+        ui.on_filtered_accounts(|rows, _, _, _, _, _| rows);
+        ui.set_sessions(model(session_rows()));
+        ui.set_selected_title("Fish Sort".into());
+        ui.set_messages(model(chat()));
+        ui.set_accounts(model(account_rows()));
+        ui.set_draft("".into());
+        ui.set_stats_5h("1445%".into());
+        ui.set_stats_week("305%".into());
+        ui.set_stats_rate("589.5%".into());
+        ui.set_stats_auth("8".into());
+        ui.set_mobile_layout(mobile);
+        ui.set_sidebar_collapsed(mobile);
+        scale(&w, if mobile { 2.0 } else { 1.5 });
+        ui.show().unwrap();
+        if !mobile {
+            ui.window().set_size(slint::LogicalSize::new(1100., 760.));
+        }
+        let shot = Self { ui, w, out, mobile };
+        shot.step(900);
+        shot
+    }
+    fn size(&self) -> (u32, u32) {
+        if self.mobile { PHONE } else { DESKTOP }
+    }
+    fn step(&self, ms: u64) {
+        let (width, height) = self.size();
+        step_frames_by(&self.w, width, height, ms, 90);
+    }
+    fn view(&self, view: &str) {
+        if self.mobile {
+            self.ui.set_sidebar_collapsed(false);
+            self.step(500);
+            let i = ["accounts", "stats", "settings"]
+                .iter()
+                .position(|v| *v == view)
+                .unwrap();
+            click(&self.w, 14. + 91. * (i as f32 + 1.5), 38.);
+        } else {
+            self.ui.set_current_view(view.into());
+        }
+        self.step(700);
+    }
+    fn empty_chat(&self) {
+        self.ui.set_messages(model(Vec::<Message>::new()));
+        self.ui.set_turn_active(false);
+        let mut rows = session_rows();
+        rows[0] = row("fixture-main", "Fish Sort", "Desktop", 120, "");
+        self.ui.set_sessions(model(rows));
+    }
+    fn shot(&self, name: &str) {
+        self.step(900);
+        let (width, height) = self.size();
+        let prefix = if self.mobile { "m" } else { "d" };
+        save(
+            &self.w,
+            self.out,
+            &format!("{prefix}-x-{name}"),
+            width,
+            height,
+        );
+        self.ui.hide().unwrap();
+    }
+}
+
+fn picture(width: u32, height: u32) -> slint::Image {
+    let mut buffer = slint::SharedPixelBuffer::<Rgb8Pixel>::new(width, height);
+    for (i, p) in buffer.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = (i as u32 % width, i as u32 / width);
+        *p = Rgb8Pixel {
+            r: (60 + x * 160 / width) as u8,
+            g: (90 + y * 120 / height) as u8,
+            b: 150,
+        };
+    }
+    slint::Image::from_rgb8(buffer)
+}
+
+fn tile(kind: &str, label: &str) -> MediaTile {
+    MediaTile {
+        kind: kind.into(),
+        ref_id: label.into(),
+        preview: if kind == "image" {
+            picture(320, 200)
+        } else {
+            Default::default()
+        },
+        label: label.into(),
+    }
+}
+
+fn plain(who: &str, body: &str, time: &str) -> Message {
+    display::message((
+        who.into(),
+        body.into(),
+        String::new(),
+        String::new(),
+        time.into(),
+    ))
+}
+
+fn overlays(out: &Path, mobile: bool) {
+    let shot = || Shot::new(out, mobile);
+    let (bubble, group) = if mobile {
+        ((250., 472.), (97., 546.))
+    } else {
+        ((955., 430.), (400., 498.))
+    };
+
+    let s = shot();
+    s.ui.set_turn_menu(true);
+    s.shot("turn-menu");
+
+    let s = shot();
+    s.ui.set_turn_active(false);
+    s.ui.set_resume_turn("turn".into());
+    s.ui.set_turn_error("Không nén được ngữ cảnh: máy chủ từ chối yêu cầu.".into());
+    s.ui.set_turn_menu(true);
+    s.shot("turn-menu-idle-error");
+
+    let s = shot();
+    let position = slint::LogicalPosition::new(bubble.0, bubble.1);
+    s.w.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    s.w.dispatch_event(WindowEvent::PointerMoved { position });
+    s.w.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Right,
+    });
+    s.w.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Right,
+    });
+    s.shot("message-menu");
+
+    let s = shot();
+    if mobile {
+        s.ui.set_sidebar_collapsed(false);
+    }
+    s.ui.set_view_open(true);
+    s.shot("session-filter");
+
+    let s = shot();
+    s.view("accounts");
+    s.ui.set_account_sort_open(true);
+    s.shot("account-sort");
+
+    let s = shot();
+    s.ui.set_model_choices(model(vec![
+        "GPT 6.1 Sol".into(),
+        "GPT 6.1 Terra".into(),
+        "GPT 6.1 Luna".into(),
+        "GPT 5.5 Codex".into(),
+    ]));
+    s.ui.set_effort_choices(model(vec![
+        "Low".into(),
+        "Medium".into(),
+        "High".into(),
+        "Extra high".into(),
+    ]));
+    s.ui.set_model_index(0);
+    s.ui.set_effort_index(2);
+    s.ui.set_actual_model("GPT 6.1 Sol".into());
+    s.ui.set_actual_effort("High".into());
+    s.ui.set_picker_visible(true);
+    s.shot("picker");
+
+    let s = shot();
+    s.ui.set_goal_status("active".into());
+    s.ui.set_goal_title(
+        "Đưa thời gian giữa hai lượt quét về 5 phút, test đạt trên Windows và Android".into(),
+    );
+    s.ui.set_goal_visible(true);
+    s.shot("goal");
+
+    let s = shot();
+    s.ui.set_context_used("182.400".into());
+    s.ui.set_context_limit("272.000".into());
+    s.ui.set_context_ratio(0.67);
+    s.ui.set_context_open(true);
+    s.shot("context");
+
+    let s = shot();
+    let worker = |id: &str, title: &str, sub: &str, meta: &str, active, failed| InspectorRow {
+        id: id.into(),
+        title: title.into(),
+        subtitle: sub.into(),
+        meta: meta.into(),
+        active,
+        failed,
+    };
+    s.ui.set_inspector_rows(model(vec![
+        worker(
+            "1",
+            "Kiểm thử Windows",
+            "Đang chạy cargo test",
+            "2 phút",
+            true,
+            false,
+        ),
+        worker(
+            "2",
+            "Dựng bản Android",
+            "Lỗi ký gói: thiếu keystore",
+            "8 phút",
+            false,
+            true,
+        ),
+        worker(
+            "3",
+            "Rà soát tài liệu README và COMMON.md của cả nhóm trước khi phát hành",
+            "Đã xong, không có thay đổi nào cần gộp thêm vào nhánh chính",
+            "1 giờ",
+            false,
+            false,
+        ),
+    ]));
+    s.ui.set_inspector_open(true);
+    s.shot("inspector-rows");
+
+    let s = shot();
+    s.ui.set_inspector_open(true);
+    s.shot("inspector-empty");
+
+    let hit = |who: &str, at: &str, snippet: &str| SearchHit {
+        who: who.into(),
+        at: at.into(),
+        snippet: snippet.into(),
+    };
+    let s = shot();
+    s.ui.set_find_open(true);
+    s.step(400);
+    s.ui.set_find_query("test".into());
+    s.ui.set_find_hits(model(vec![
+        hit(
+            "Bạn",
+            "10:08",
+            "Đổi thời gian giữa hai lượt quét thành 5 phút, chạy lại test rồi báo kết quả.",
+        ),
+        hit(
+            "Codex",
+            "10:08",
+            "Mình sẽ đọc cấu hình hiện tại trước, sau đó sửa và chạy test.",
+        ),
+        hit("Codex", "10:09", "Đã chạy lại test"),
+    ]));
+    s.shot("find-results");
+
+    let s = shot();
+    s.ui.set_find_open(true);
+    s.step(400);
+    s.ui.set_find_query("không có từ này".into());
+    s.shot("find-none");
+
+    let s = shot();
+    let mut rows = session_rows();
+    rows[0] = row("fixture-main", "Fish Sort", "Desktop", 9, "pending");
+    s.ui.set_sessions(model(rows));
+    s.step(400);
+    let option = |label: &str, description: &str, selected| QuestionOption {
+        label: label.into(),
+        description: description.into(),
+        selected,
+    };
+    s.ui.set_question_cards(model(vec![QuestionCard {
+        signature: "q".into(),
+        delivery: "".into(),
+        can_answer: true,
+        answer_valid: true,
+        items: model(vec![
+            QuestionItem {
+                id: "where".into(),
+                title: "Bạn muốn chạy thử bản này ở đâu trước?".into(),
+                header: "Thiết bị".into(),
+                options: model(vec![
+                    option("Máy Windows", "Nhanh nhất, có sẵn nhật ký", true),
+                    option("Điện thoại Android", "Cần cắm cáp và bật gỡ lỗi USB", false),
+                ]),
+                is_other: true,
+                ..Default::default()
+            },
+            QuestionItem {
+                id: "note".into(),
+                title: "Ghi chú thêm cho lần phát hành".into(),
+                header: "Ghi chú".into(),
+                ..Default::default()
+            },
+        ]),
+    }]));
+    s.shot("question");
+
+    let s = shot();
+    s.w.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    click(&s.w, group.0, group.1);
+    s.shot("actions-open");
+
+    opened_actions(&shot);
+
+    let long = (1..=14)
+        .map(|i| format!("Đoạn {i}. Mình đã rà cấu hình, lịch quét và phần ghi nhật ký; mọi thay đổi đều nằm trong `poll.rs`, không đụng tới giao diện hay dữ liệu tài khoản."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let url = "https://example.com/bao-cao/rat-dai/khong-co-khoang-trang/0123456789abcdef0123456789abcdef0123456789abcdef";
+    let s = shot();
+    s.ui.set_turn_active(false);
+    s.ui.set_messages(model(vec![
+        plain("Bạn", &format!("Xem giúp đường dẫn này {url}"), "10:20"),
+        plain("Codex", &long, "10:21"),
+    ]));
+    s.ui.set_follow_end(false);
+    s.ui.set_chat_position(0.);
+    s.shot("long-message");
+
+    let s = shot();
+    s.ui.set_turn_active(false);
+    let mut mine = plain("Bạn", "Gửi bạn ảnh chụp lỗi và tệp nhật ký.", "10:30");
+    mine.media = model(vec![
+        tile("image", "man-hinh.png"),
+        tile("image", "man-hinh-loi.png"),
+    ]);
+    let mut reply = plain(
+        "Codex",
+        "Mình đã đóng gói bản sửa. Video quay lại thao tác và gói cài ở dưới.",
+        "10:31",
+    );
+    reply.media = model(vec![tile("video", "quay-man-hinh.mp4")]);
+    reply.apks = model(vec![
+        ApkLink {
+            name: "Claudex-arm64.apk".into(),
+            path: "build/Claudex-arm64.apk".into(),
+            tag: "APK".into(),
+            web: false,
+        },
+        ApkLink {
+            name: "Báo cáo kiểm thử đầy đủ trên cả hai nền tảng, bản dựng ngày 22 tháng 12.html"
+                .into(),
+            path: "https://example.com/report.html".into(),
+            tag: "WEB".into(),
+            web: true,
+        },
+    ]);
+    s.ui.set_messages(model(vec![mine, reply]));
+    s.shot("attachments");
+
+    let s = shot();
+    s.ui.set_draft("Sửa thêm ba việc:\n1. đổi nhãn nút\n2. thêm test cho lịch quét\n3. cập nhật README\nRồi dựng bản Android.".into());
+    s.ui.set_draft_files(model(vec![
+        DraftFile {
+            name: "man-hinh.png".into(),
+            path: "fixture/man-hinh.png".into(),
+            tile: tile("image", "man-hinh.png"),
+        },
+        DraftFile {
+            name: "nhat-ky-chay-thu-ngay-22-12.log".into(),
+            path: "fixture/nhat-ky.log".into(),
+            tile: tile("", "nhat-ky-chay-thu-ngay-22-12.log"),
+        },
+    ]));
+    s.ui.set_queued_count(2);
+    s.ui.set_queued_preview(
+        "Sau khi xong thì chạy lại toàn bộ test trên máy thật rồi báo cho mình biết".into(),
+    );
+    s.shot("composer-full");
+
+    let s = shot();
+    s.empty_chat();
+    s.ui.set_history_ready(false);
+    s.shot("history-loading");
+
+    let s = shot();
+    s.empty_chat();
+    s.ui.set_history_ready(false);
+    s.ui.set_history_error(true);
+    s.ui.set_connection_status("Không đọc được lịch sử: máy chủ không phản hồi".into());
+    s.shot("history-error");
+
+    let none = |s: &Shot| {
+        s.ui.set_selected_id("".into());
+        s.ui.set_selected_title("Chọn một phiên".into());
+        s.ui.set_messages(model(Vec::<Message>::new()));
+        s.ui.set_turn_active(false);
+        s.ui.set_goal_status("".into());
+    };
+    if !mobile {
+        let s = shot();
+        none(&s);
+        s.shot("no-session");
+    }
+
+    let s = shot();
+    none(&s);
+    s.ui.set_sessions(model(Vec::<Session>::new()));
+    s.ui.set_sidebar_collapsed(false);
+    s.shot("empty-list");
+
+    let lost = "Mất kết nối · đang tự kết nối lại";
+    let s = shot();
+    s.ui.set_connection_status(lost.into());
+    s.shot("disconnected");
+    if mobile {
+        let s = shot();
+        s.ui.set_connection_status(lost.into());
+        s.ui.set_sidebar_collapsed(false);
+        s.shot("disconnected-list");
+    }
+
+    let s = shot();
+    s.ui.set_usage_error(true);
+    s.view("stats");
+    s.shot("stats-error");
+
+    let s = shot();
+    s.ui.set_accounts(model(Vec::<Account>::new()));
+    s.ui.set_account_notice("Không tải được tài khoản: phiên đăng nhập đã hết hạn.".into());
+    s.view("accounts");
+    s.shot("accounts-error");
+
+    let s = shot();
+    let mut mine = account_rows();
+    mine.truncate(2);
+    mine[0].current = true;
+    for row in &mut mine {
+        row.workspace = "Pro".into();
+    }
+    let other = mine[1].id.clone();
+    s.ui.set_claude_accounts(model(mine));
+    s.ui.set_claude_known(true);
+    s.ui.set_account_service(1);
+    s.ui.set_switch_ask(other);
+    s.view("accounts");
+    s.shot("accounts-claude");
+    s.ui.set_account_service(0);
+    s.shot("accounts-codex-tab");
+    if !mobile {
+        let addon = |title: &str, detail: &str, there: bool, action: &str| Addon {
+            title: title.into(),
+            detail: detail.into(),
+            installed: there,
+            action: action.into(),
+            enabled: true,
+        };
+        let s = shot();
+        s.ui.set_addons(model(vec![
+            addon(
+                "Điều khiển phiên Claude",
+                "Nhắn tin, trả lời câu hỏi và dừng phiên Claude ngay trong Claudex",
+                true,
+                "Gỡ",
+            ),
+            addon(
+                "Cầu nối Claude và Codex",
+                "Cho phiên Claude và phiên Codex nhắn cho nhau",
+                false,
+                "Cài",
+            ),
+            addon(
+                "Cockpit Tools",
+                "Giữ tài khoản Codex và Claude, xem hạn mức, đổi tài khoản",
+                true,
+                "",
+            ),
+        ]));
+        s.view("settings");
+        s.shot("settings-addons");
+    }
+
+    if mobile {
+        let s = shot();
+        s.ui.set_paired(false);
+        s.ui.set_connection_status("Chưa ghép nối".into());
+        s.ui.set_sidebar_collapsed(false);
+        s.shot("pairing");
+
+        let s = shot();
+        s.ui.set_paired(false);
+        s.ui.set_connection_status("Chưa ghép nối".into());
+        s.ui.set_sidebar_collapsed(false);
+        s.ui.set_pairing_code("ABCD1234".into());
+        s.ui.set_pairing_notice(
+            "Mã ghép nối không đúng hoặc đã hết hạn. Lấy mã mới trên máy tính rồi thử lại.".into(),
+        );
+        s.shot("pairing-error");
+    }
+}
+
+/// What an unfolded action shows, plus the folded cards around it.
+fn opened_actions<'a>(shot: &dyn Fn() -> Shot<'a>) {
+    let block = |kind: &str, title: &str, body: &str| ToolBlock {
+        kind: kind.into(),
+        title: title.into(),
+        body: body.into(),
+        ..Default::default()
+    };
+    let action = |id: &str, title: &str, kind: &str, brief: &str| {
+        display::message((
+            "Codex".into(),
+            title.into(),
+            "action".into(),
+            serde_json::json!({"id":id,"kind":kind,"brief":brief,"seconds":1.4,"status":"ok","call_pos":id.len(),"outs":[]})
+                .to_string(),
+            String::new(),
+        ))
+    };
+    let peer = |label: serde_json::Value, body: &str| {
+        display::message((
+            "Codex".into(),
+            body.into(),
+            "communication".into(),
+            label.to_string(),
+            "10:21".into(),
+        ))
+    };
+    let prompt = "Kiểm tra ba kho mã rồi báo lại thay đổi trong ngày.\n\n1. Đọc nhật ký\n2. Chạy test\n3. Ghi kết quả vào báo cáo";
+    let mut scheduled = plain("Hẹn giờ", prompt, "10:20");
+    scheduled.author = "Hẹn giờ".into();
+    let rows = vec![
+        scheduled,
+        action(
+            "a",
+            "Chạy lệnh",
+            "shell",
+            "cargo test --lib -- --nocapture poll::",
+        ),
+        peer(
+            serde_json::json!({"direction":"outbound","status":"submitted","recipient_label":"Main · Claude","claude":"x"}),
+            "Đã xong phần đọc cấu hình.",
+        ),
+        action("ab", "Sửa · poll.rs", "patch", "+3  −1"),
+        plain(
+            "Codex",
+            "Đã sửa.\n\n```diff\n@@ -4 +4 @@\n fn wait() {\n-    sleep(60);\n+    sleep(300);\n }\n```\n\n| Máy | Đạt | Ghi chú |\n|---|--:|---|\n| Windows | 269 | chạy 2 giây trên máy đang bận |\n| Mac | 258 | |",
+            "10:22",
+        ),
+        action(
+            "abc",
+            "Xem ảnh · man-hinh.png",
+            "image",
+            "D:/Temp/man-hinh.png",
+        ),
+    ];
+    let mut image = block("image", "", "");
+    image.picture = picture(900, 480);
+    let details = [
+        vec![
+            block("command", "Lệnh", "cargo test --lib -- --nocapture poll::"),
+            block(
+                "output",
+                "Kết quả",
+                "running 2 tests\ntest poll::waits_five_minutes ... ok\ntest poll::stops_when_closed ... ok\n\ntest result: ok. 2 passed; 0 failed",
+            ),
+        ],
+        vec![
+            block("file", "Sửa · src/poll.rs", "+3  −1"),
+            block("gap", "", "impl Poll"),
+            block("same", "", "    fn wait(&self) {"),
+            block("del", "", "        sleep(Duration::from_secs(60));"),
+            block(
+                "add",
+                "",
+                "        // Two scans are five minutes apart.\n        sleep(POLL);\n        self.log(\"scan\");",
+            ),
+            block("same", "", "    }"),
+        ],
+        vec![block("path", "Ảnh", "D:/Temp/man-hinh.png"), image],
+    ];
+    let s = shot();
+    s.ui.set_turn_active(false);
+    s.ui.set_draft("/".into());
+    s.shot("slash");
+    for open in 0..=3 {
+        let s = shot();
+        s.ui.set_turn_active(false);
+        let detail = s.ui.global::<ToolDetail>();
+        detail.set_family(display::code_family().into());
+        let details = details.clone();
+        detail.on_lookup(move |_, source, _, _| {
+            let at: usize = source.split(':').next().unwrap().parse().unwrap();
+            ToolDetails {
+                ready: true,
+                error: "".into(),
+                blocks: model(details[at - 1].clone()),
+            }
+        });
+        s.ui.set_messages(model(rows.clone()));
+        s.w.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        s.step(600);
+        if open > 0 {
+            let mobile = s.mobile;
+            let y = if mobile { MOBILE_ROWS } else { DESKTOP_ROWS }[open - 1];
+            click(&s.w, if mobile { 97. } else { 480. }, y);
+        }
+        s.shot(&format!("details-{open}"));
+    }
+}
+fn light() -> bool {
+    std::env::var_os("CLAUDEX_GALLERY_LIGHT").is_some()
+}
+/// Where the three action rows of `opened_actions` are drawn.
+const DESKTOP_ROWS: [f32; 3] = [140., 240., 598.];
+const MOBILE_ROWS: [f32; 3] = [140., 249., 636.];
+
+/// CLAUDEX_GALLERY_REVIEW picks a part (`pages`, `desktop`, `mobile`), so the
+/// parts can run as separate processes. Any other value draws all of them.
+pub fn run(out: &Path) {
+    match std::env::var("CLAUDEX_GALLERY_REVIEW").as_deref() {
+        Ok("pages") => pages(out),
+        Ok("desktop") => overlays(out, false),
+        Ok("mobile") => overlays(out, true),
+        Ok("details") => {
+            opened_actions(&|| Shot::new(out, false));
+            opened_actions(&|| Shot::new(out, true));
+        }
+        _ => {
+            pages(out);
+            overlays(out, false);
+            overlays(out, true);
+        }
+    }
+}
+
+fn pages(out: &Path) {
+    let ui = app();
+    let w = last_window();
+    ui.global::<Theme>().set_light(light());
+    let mon = fixture_monitor(&ui);
+    mon.global::<Theme>().set_light(false);
+    let mw = last_window();
+    ui.on_filtered_accounts(|rows, _, _, _, _, _| rows);
+    ui.set_sessions(model(session_rows()));
+    ui.set_selected_title("Fish Sort".into());
+    ui.set_messages(Rc::new(VecModel::from(chat())).into());
+    ui.set_draft("".into());
+    ui.set_stats_5h("1445%".into());
+    ui.set_stats_week("305%".into());
+    ui.set_stats_rate("589.5%".into());
+    ui.set_stats_auth("8".into());
+    ui.set_accounts(model(account_rows()));
+    scale(&w, 1.5);
+    scale(&mw, 1.5);
+    mon.show().unwrap();
+    step_frames(&mw, 540, 504, 600);
+    save(&mw, out, "monitor", 540, 504);
+    click(&mw, 272., 24.);
+    step_frames(&mw, 540, 540, 700);
+    save(&mw, out, "d-x-monitor-settings", 540, 540);
+    ui.show().unwrap();
+    ui.window().set_size(slint::LogicalSize::new(1100., 760.));
+    step_frames(&w, 1650, 1140, 1200);
+    save(&w, out, "d-chat", 1650, 1140);
+    for view in ["accounts", "stats", "settings"] {
+        ui.set_current_view(view.into());
+        step_frames(&w, 1650, 1140, 700);
+        save(&w, out, &format!("d-{view}"), 1650, 1140);
+    }
+    ui.set_current_view("sessions".into());
+    ui.set_mobile_layout(true);
+    ui.set_sidebar_collapsed(true);
+    scale(&w, 2.0);
+    step_frames(&w, 786, 1704, 800);
+    save(&w, out, "m-chat", 786, 1704);
+    ui.set_sidebar_collapsed(false);
+    step_frames(&w, 786, 1704, 800);
+    save(&w, out, "m-sessions", 786, 1704);
+    for (i, view) in ["accounts", "stats", "settings"].iter().enumerate() {
+        click(&w, 14. + 91. * (i as f32 + 1.5), 38.);
+        step_frames(&w, 786, 1704, 700);
+        save(&w, out, &format!("m-{view}"), 786, 1704);
+        click(&w, 30., 24.);
+        step_frames(&w, 786, 1704, 700);
+    }
+    ui.hide().unwrap();
+    mon.hide().unwrap();
+}

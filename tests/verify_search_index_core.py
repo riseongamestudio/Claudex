@@ -107,6 +107,35 @@ with tempfile.TemporaryDirectory(prefix='cockdex-search033-tests-') as temporary
     source_capped = VisibleSearchIndex(max_source_bytes=1)
     fails(SearchIndexCapacity, lambda: search(source_capped, large, 'huge'))
     assert source_capped.metrics['source_pages'] == 0
+    # An oversized active rollout may append after the admitted boundary while
+    # the explicit uncached fallback is scanning.  Search the admitted prefix
+    # successfully; a rewrite/truncate must still fail the prefix digest check.
+    active_large = Fixture(temporary, [row('active needle ' + str(i)) for i in range(160)])
+    active_large.pause, active_large.resume = threading.Event(), threading.Event()
+    active_index = VisibleSearchIndex(max_source_bytes=1)
+    active_result = []
+    def active_search():
+        try:
+            active_result.append(search(active_index, active_large, 'needle', oversized='uncached'))
+        except Exception as error:
+            active_result.append(error)
+    active_thread = threading.Thread(target=active_search)
+    active_thread.start()
+    assert active_large.pause.wait(2)
+    active_large.append(row('post-boundary needle'))
+    active_large.resume.set()
+    active_thread.join(3)
+    assert active_result and not isinstance(active_result[0], Exception), active_result
+    assert active_result[0]['total'] == 160 and active_result[0]['cache']['complete']
+    rewritten_large = Fixture(temporary, [row('rewrite needle ' + str(i)) for i in range(160)])
+    rewritten_index = VisibleSearchIndex(max_source_bytes=1)
+    search(rewritten_index, rewritten_large, 'needle', oversized='uncached')
+    original = rewritten_large.path.read_bytes()
+    position = rewritten_large.offsets[80]
+    rewritten_large.path.write_bytes(original[:position] + original[position:].replace(b'rewrite needle', b'changed text', 1))
+    rewritten_large.append(row('post-rewrite needle'))
+    rewritten_large.refresh()
+    fails(SearchIndexError, lambda: search(rewritten_index, rewritten_large, 'needle', oversized='uncached'))
     truncated_text = Fixture(temporary, [row('full text beyond preview')])
     fails(SearchIndexError, lambda: search(VisibleSearchIndex(), truncated_text, 'full', text_limit=4))
     fails(SearchIndexError, lambda: search(VisibleSearchIndex(), fixture, 'needle', project=lambda entries: []))
@@ -139,7 +168,8 @@ with tempfile.TemporaryDirectory(prefix='cockdex-search033-tests-') as temporary
     unread = Fixture(temporary, [row('already admitted')])
     with unread.path.open('a', encoding='utf-8') as stream:
         stream.write(json.dumps(row('not admitted yet')) + '\n')
-    fails(SearchIndexError, lambda: search(VisibleSearchIndex(), unread, 'admitted'))
+    admitted = search(VisibleSearchIndex(), unread, 'admitted')
+    assert admitted['total'] == 1 and admitted['cache']['complete'], 'search admitted history while source is still appending'
 
     for mutation in ('append', 'rewrite'):
         racing, race_cache = Fixture(temporary, [row('ORIGINAL needle')] * 130), VisibleSearchIndex()

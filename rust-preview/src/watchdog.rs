@@ -161,8 +161,8 @@ pub fn retry_at(ended: f64, error: &Value) -> Option<f64> {
                 } else {
                     0
                 };
-            if let Some(local) = DateTime::from_timestamp(ended as i64, 0)
-                .map(|t| t.with_timezone(&Local))
+            if let Some(local) =
+                DateTime::from_timestamp(ended as i64, 0).map(|t| t.with_timezone(&Local))
             {
                 // The provider displays minutes, not seconds. A failure at
                 // 10:18:03 with "10:18 AM" must not wait until tomorrow.
@@ -231,9 +231,11 @@ impl Candidate {
         self.raw["ended_at"].as_f64().unwrap()
     }
     pub fn operation_key(&self) -> String {
-        let bytes =
-            serde_json::to_vec(&json!([self.thread_id(), self.turn_id()])).unwrap();
-        format!("{:x}", Sha256::digest(bytes))
+        let bytes = serde_json::to_vec(&json!([self.thread_id(), self.turn_id()])).unwrap();
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 }
 
@@ -452,28 +454,39 @@ impl Watchdog {
         // Retire only known obsolete, never-submitted work. Missing rows may
         // simply be outside the current scan budget. Preserve every receipt.
         let queued = (|| -> rusqlite::Result<std::collections::HashSet<String>> {
-            let mut query = self.db.prepare(
-                "SELECT DISTINCT thread_id FROM operations WHERE state='queued'"
-            )?;
+            let mut query = self
+                .db
+                .prepare("SELECT DISTINCT thread_id FROM operations WHERE state='queued'")?;
             query.query_map([], |row| row.get(0))?.collect()
-        })().map_err(|_| "watchdog_ledger_unavailable")?;
+        })()
+        .map_err(|_| "watchdog_ledger_unavailable")?;
         if !queued.is_empty() {
-            let mut retire = self.db.prepare(
-                "UPDATE operations SET state='rejected',reason='superseded',updated_at=?1
-                 WHERE state='queued' AND thread_id=?2 AND (turn_id<>?3 OR ?4)"
-            ).map_err(|_| "watchdog_ledger_unavailable")?;
+            let mut retire = self
+                .db
+                .prepare(
+                    "UPDATE operations SET state='rejected',reason='superseded',updated_at=?1
+                 WHERE state='queued' AND thread_id=?2 AND (turn_id<>?3 OR ?4)",
+                )
+                .map_err(|_| "watchdog_ledger_unavailable")?;
             for row in rows {
-                if let (Some(id),Some(turn)) = (row["thread_id"].as_str(),row["turn_id"].as_str())
-                    && queued.contains(id) && !turn.is_empty()
-                    && matches!(row["status"].as_str(),Some("running" | "failed" | "superseded"))
+                if let (Some(id), Some(turn)) = (row["thread_id"].as_str(), row["turn_id"].as_str())
+                    && queued.contains(id)
+                    && !turn.is_empty()
+                    && matches!(
+                        row["status"].as_str(),
+                        Some("running" | "failed" | "superseded")
+                    )
                 {
-                    retire.execute(params![now,id,turn,row["status"]=="superseded"])
+                    retire
+                        .execute(params![now, id, turn, row["status"] == "superseded"])
                         .map_err(|_| "watchdog_ledger_unavailable")?;
                 }
             }
         }
         for raw in rows {
-            if raw["status"] == "superseded" { continue; }
+            if raw["status"] == "superseded" {
+                continue;
+            }
             if !self.enabled()? {
                 break;
             }
@@ -497,7 +510,7 @@ impl Watchdog {
                         idle_seconds: idle as u64,
                     };
                     let key = format!(
-                        "stall:{:x}",
+                        "stall:{}",
                         Sha256::digest(
                             serde_json::to_vec(&json!([
                                 candidate.owner_id(),
@@ -507,6 +520,9 @@ impl Watchdog {
                             ]))
                             .unwrap()
                         )
+                        .iter()
+                        .map(|byte| format!("{byte:02x}"))
+                        .collect::<String>()
                     );
                     let payload = json!({"kind":alert.kind,"thread_id":alert.thread_id,"turn_id":alert.turn_id,"idle_seconds":alert.idle_seconds}).to_string();
                     if self.db.execute("INSERT OR IGNORE INTO alerts(event_key,created_at,payload_json) VALUES(?,?,?)", params![key,now,payload]).map_err(|_| "watchdog_ledger_unavailable")? == 1 { report.alerts.push(alert); }
@@ -540,12 +556,16 @@ impl Watchdog {
             // A second error envelope may update the end timestamp for the
             // same turn. Preserve the original UUID and any uncertain receipt,
             // including ledgers created with timestamp-dependent event keys.
-            let key = self.db.query_row(
-                "SELECT event_key FROM operations WHERE thread_id=? AND turn_id=?
+            let key = self
+                .db
+                .query_row(
+                    "SELECT event_key FROM operations WHERE thread_id=? AND turn_id=?
                  ORDER BY (state='queued'), created_at LIMIT 1",
-                params![candidate.thread_id(), candidate.turn_id()],
-                |r| r.get::<_, String>(0)
-            ).optional().map_err(|_| "watchdog_ledger_unavailable")?
+                    params![candidate.thread_id(), candidate.turn_id()],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|_| "watchdog_ledger_unavailable")?
                 .unwrap_or_else(|| candidate.operation_key());
             self.db
                 .execute(
@@ -601,9 +621,14 @@ impl Watchdog {
                 Ok(v) => v,
                 // No bytes have been submitted. A changing rollout or a transient
                 // relay read must not permanently consume this turn's single retry.
-                Err(reason) if matches!(reason.as_str(),
-                    "relay_preflight_unavailable" | "source_changed" | "source_unavailable"
-                ) => continue,
+                Err(reason)
+                    if matches!(
+                        reason.as_str(),
+                        "relay_preflight_unavailable" | "source_changed" | "source_unavailable"
+                    ) =>
+                {
+                    continue;
+                }
                 Err(reason) => {
                     self.finish(&key, "rejected", safe_reason(&reason), now)?;
                     continue;
@@ -802,12 +827,23 @@ mod tests {
             retry_at(10000.0, &json!({"code":"usageLimit"})),
             Some(10600.0)
         );
-        let now = Local.with_ymd_and_hms(2026, 12, 17, 10, 18, 3).single().unwrap().timestamp() as f64;
-        let quota = |time: &str| json!({"code":"usageLimit","message":format!("Try again at {time}.")});
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 17, 10, 18, 3)
+            .single()
+            .unwrap()
+            .timestamp() as f64;
+        let quota =
+            |time: &str| json!({"code":"usageLimit","message":format!("Try again at {time}.")});
         assert_eq!(retry_at(now, &quota("10:18 AM")), Some(now + 60.0));
         assert_eq!(retry_at(now, &quota("10:19 AM")), Some(now + 117.0));
-        let midnight = Local.with_ymd_and_hms(2026, 12, 18, 0, 1, 0).single().unwrap();
-        assert_eq!(retry_at(now, &quota("12:01 AM")), Some(midnight.timestamp() as f64 + 60.0));
+        let midnight = Local
+            .with_ymd_and_hms(2026, 12, 18, 0, 1, 0)
+            .single()
+            .unwrap();
+        assert_eq!(
+            retry_at(now, &quota("12:01 AM")),
+            Some(midnight.timestamp() as f64 + 60.0)
+        );
         let mut w = watchdog();
         let a = Fake::new();
         let mut r = row();

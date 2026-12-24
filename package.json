@@ -1,5 +1,5 @@
 {
-  "name": "codex-cockpit-tests",
+  "name": "cockdex-tests",
   "private": true,
   "scripts": {
     "test:provider-notices": "node tests/verify_provider_notices_ui.cjs",

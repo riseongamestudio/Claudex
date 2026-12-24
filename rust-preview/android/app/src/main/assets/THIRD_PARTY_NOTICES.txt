@@ -1,8 +1,8 @@
-Cockdex offline QR scanner
+Claudex offline QR scanner
 
 ZXing Core 3.5.4 (com.google.zxing:core)
 Copyright 2007-2025 ZXing authors and contributors.
 https://github.com/zxing/zxing/tree/zxing-3.5.4
 Licensed under the Apache License, Version 2.0.
 The complete license is included in licenses/zxing-core-3.5.4-LICENSE.txt.
-The JAR is unmodified; camera integration and user interface are Cockdex code.
+The JAR is unmodified; camera integration and user interface are Claudex code.

@@ -5,21 +5,26 @@ use dioxus::prelude::*;
 use serde_json::Value;
 use std::{collections::HashMap, time::Duration};
 
-fn split_quote(raw:&str)->(&str,&str){
-    const SEP:&str="\n\n## My request:\n";
+fn split_quote(raw: &str) -> (&str, &str) {
+    const SEP: &str = "\n\n## My request:\n";
     if raw.starts_with("# Response annotations:\n<response-annotations>\n")
-        && let Some(i)=raw.find("\n</response-annotations>\n\n## My request:\n"){
-        return raw.split_at(i+"\n</response-annotations>\n\n## My request:\n".len())
+        && let Some(i) = raw.find("\n</response-annotations>\n\n## My request:\n")
+    {
+        return raw.split_at(i + "\n</response-annotations>\n\n## My request:\n".len());
     }
-    if raw.starts_with("# Quoted message\n> ") && let Some(i)=raw.find(SEP){
-        return raw.split_at(i+SEP.len())
+    if raw.starts_with("# Quoted message\n> ")
+        && let Some(i) = raw.find(SEP)
+    {
+        return raw.split_at(i + SEP.len());
     }
-    ("",raw)
+    ("", raw)
 }
 
-fn replace_draft(id:&str,text:&str) {
-    let values=serde_json::json!([id,text]);
-    let _=document::eval(&format!(r#"{{const [id,value]={values},box=document.querySelector('.chatPane .composer > textarea');if(box?.closest('section')?.dataset.route===id){{const restore=()=>{{if(box.isConnected)box.value=window.CockdexQuotes.restore(box.parentElement.querySelector('.quoteTray'),value)}};if(window.CockdexQuotes)restore();else window.addEventListener('quotes-ready',restore,{{once:true}});}}}}"#));
+fn replace_draft(id: &str, text: &str) {
+    let values = serde_json::json!([id, text]);
+    let _ = document::eval(&format!(
+        r#"{{const [id,value]={values},box=document.querySelector('.chatPane .composer > textarea');if(box?.closest('section')?.dataset.route===id){{const restore=()=>{{if(box.isConnected)box.value=window.CockdexQuotes.restore(box.parentElement.querySelector('.quoteTray'),value)}};if(window.CockdexQuotes)restore();else window.addEventListener('quotes-ready',restore,{{once:true}});}}}}"#
+    ));
 }
 
 #[derive(Clone, PartialEq)]
@@ -33,11 +38,14 @@ pub struct Sending {
 }
 
 impl Sending {
-    pub fn matches(&self, row:&crate::history::Msg)->bool {
-        row.pos>=self.start && row.who=="Bạn" && row.peer.is_none()
-            && (row.text.trim().replace("\r\n","\n")==self.text.trim().replace("\r\n","\n")
-                || (!row.blocks.is_empty() && crate::history::display_reply(&self.text).as_ref()==Some(&row.blocks)))
-            && (self.names.is_empty() || row.images>0 || !row.filenames.is_empty())
+    pub fn matches(&self, row: &crate::history::Msg) -> bool {
+        row.pos >= self.start
+            && row.who == "Bạn"
+            && row.peer.is_none()
+            && (row.text.trim().replace("\r\n", "\n") == self.text.trim().replace("\r\n", "\n")
+                || (!row.blocks.is_empty()
+                    && crate::history::display_reply(&self.text).as_ref() == Some(&row.blocks)))
+            && (self.names.is_empty() || row.images > 0 || !row.filenames.is_empty())
     }
 }
 
@@ -59,23 +67,24 @@ pub fn Composer(
     let mut zoom = use_signal(|| None::<String>);
     let mut notice = use_signal(String::new);
     let mut menu = use_signal(|| false);
-    let mut pending_model=use_signal(String::new);
-    let mut names=use_signal(HashMap::<String,String>::new);
+    let mut pending_model = use_signal(String::new);
+    let mut names = use_signal(HashMap::<String, String>::new);
     let mut context = use_signal(|| false);
     let mut goal = use_signal(|| false);
-    let show_goal=crate::use_presence(goal);
-    let show_menu=crate::use_presence(menu);
-    let show_context=crate::use_presence(context);
+    let show_goal = crate::use_presence(goal);
+    let show_menu = crate::use_presence(menu);
+    let show_context = crate::use_presence(context);
     use_future(move || async move {
         loop {
-            tokio::time::sleep(Duration::from_secs(8)).await;
-            if !busy() {
-                version += 1;
-            }
+            // Relay state must continue to refresh while a turn is active.
+            // Gating this on `busy` left an active chat showing an old
+            // status/context snapshot until another user action occurred.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            version += 1;
         }
     });
     let target = id.clone();
-    let history_file=path.clone();
+    let history_file = path.clone();
     let status = use_resource(move || {
         let id = target.clone();
         let path = path.clone();
@@ -83,8 +92,12 @@ pub fn Composer(
         async move {
             tokio::task::spawn_blocking(move || {
                 let state = relay::read(&id, false);
-                let meter = crate::history::context_meter(state.as_ref().unwrap_or(&Value::Null), &path);
-                (state.and_then(|s| relay::pending(&id).map(|pending| (s, pending))), meter)
+                let meter =
+                    crate::history::context_meter(state.as_ref().unwrap_or(&Value::Null), &path);
+                (
+                    state.and_then(|s| relay::pending(&id).map(|pending| (s, pending))),
+                    meter,
+                )
             })
             .await
             .unwrap_or_else(|_| (Err("Không đọc được trạng thái".into()), Value::Null))
@@ -98,16 +111,32 @@ pub fn Composer(
             if !open {
                 return Ok(Value::Null);
             }
-            let result=tokio::task::spawn_blocking(move || relay::read(&id, true))
+            let result = tokio::task::spawn_blocking(move || relay::read(&id, true))
                 .await
                 .unwrap_or_else(|_| Err("Không đọc được model".into()));
-            if let Ok(v)=&result {
-                names.set(v["models"].as_array().into_iter().flatten().filter_map(|m|Some((m["model"].as_str()?.into(),model_label(m["model"].as_str()?,m["name"].as_str())))).collect());
+            if let Ok(v) = &result {
+                names.set(
+                    v["models"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|m| {
+                            Some((
+                                m["model"].as_str()?.into(),
+                                model_label(m["model"].as_str()?, m["name"].as_str()),
+                            ))
+                        })
+                        .collect(),
+                );
             }
             result
         }
     });
-    let (snapshot_data, meter) = status.read().clone().map(|(data, meter)| (Some(data), meter)).unwrap_or_default();
+    let (snapshot_data, meter) = status
+        .read()
+        .clone()
+        .map(|(data, meter)| (Some(data), meter))
+        .unwrap_or_default();
     let (state, pending) = snapshot_data
         .clone()
         .and_then(Result::ok)
@@ -122,8 +151,8 @@ pub fn Composer(
     let snapshot = state.clone();
     let waiting = pending.is_some();
     let file_id = id.clone();
-    let file_id_for_paste=id.clone();
-    let paste_buffer=use_hook(||std::rc::Rc::new(std::cell::RefCell::new(String::new())));
+    let file_id_for_paste = id.clone();
+    let paste_buffer = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(String::new())));
     let attach = use_callback(move |source: Source| {
         if busy() || waiting {
             return;
@@ -150,23 +179,33 @@ pub fn Composer(
         let chat = target.clone();
         let s = snapshot.clone();
         let sent = matches!(action, Action::Send(..));
-        let op=uuid::Uuid::new_v4();
-        if let Action::Send(text,items)=&action {
-            sending.write().push(Sending{op,thread:chat.clone(),start:history_file.metadata().map_or(0,|m|m.len()),text:text.clone(),names:items.iter().map(|x|x.name.clone()).collect(),accepted:false});
-            let _=document::eval("document.querySelector('.stream')?.scrollTo({top:0})");
+        let op = uuid::Uuid::new_v4();
+        if let Action::Send(text, items) = &action {
+            sending.write().push(Sending {
+                op,
+                thread: chat.clone(),
+                start: history_file.metadata().map_or(0, |m| m.len()),
+                text: text.clone(),
+                names: items.iter().map(|x| x.name.clone()).collect(),
+                accepted: false,
+            });
+            let _ = document::eval("document.querySelector('.stream')?.scrollTo({top:0})");
         }
         let clear = sent || matches!(action, Action::Compact);
         spawn(async move {
             let t = chat.clone();
-            let result = tokio::task::spawn_blocking(move || relay::perform_with_id(&t, &s, action,op)).await;
+            let result =
+                tokio::task::spawn_blocking(move || relay::perform_with_id(&t, &s, action, op))
+                    .await;
             if sent {
-                let mut queue=sending.write();
-                if matches!(&result,Ok(Ok(()))) {
-                    if let Some(m)=queue.iter_mut().find(|m|m.op==op){m.accepted=true}
-                }else{
+                let mut queue = sending.write();
+                if matches!(&result, Ok(Ok(()))) {
+                    if let Some(m) = queue.iter_mut().find(|m| m.op == op) {
+                        m.accepted = true
+                    }
+                } else {
                     // The draft and attachments remain editable after failure.
-                    queue.retain(|m|m.op!=op);
-
+                    queue.retain(|m| m.op != op);
                 }
             }
             match result {
@@ -176,7 +215,7 @@ pub fn Composer(
                     }
                     if clear {
                         drafts.write().remove(&chat);
-                        replace_draft(&chat,"");
+                        replace_draft(&chat, "");
                     }
                     tick += 1;
                 }
@@ -192,14 +231,22 @@ pub fn Composer(
     let model = state["model"].as_str().unwrap_or("Model");
     let effort = state["effort"].as_str().unwrap_or("—");
     let effort_label = effort_name(effort);
-    let model_name=names.read().get(model).cloned().unwrap_or_else(||model_label(model,None));
+    let model_name = names
+        .read()
+        .get(model)
+        .cloned()
+        .unwrap_or_else(|| model_label(model, None));
     let objective = state["goal"]["objective"]
         .as_str()
         .unwrap_or("Chưa có goal");
     let st = state["goal"]["status"].as_str().unwrap_or("");
+    let goal_active = matches!(
+        st,
+        "active" | "running" | "in_progress" | "inProgress" | "queued" | "resuming"
+    );
     let draft = drafts.read().get(&id).cloned().unwrap_or_default();
     // Only initialise on mount. The browser owns the live value, IME and caret.
-    let initial=use_hook(||(id.clone(),draft.clone()));
+    let initial = use_hook(|| (id.clone(), draft.clone()));
     let attached = files.read().get(&id).cloned().unwrap_or_default();
     let empty = draft.trim().is_empty() && attached.is_empty();
     let remove_id = id.clone();
@@ -228,7 +275,8 @@ pub fn Composer(
     let waiting = pending.is_some();
     let locked = busy() || waiting;
     let controls_locked = locked || disconnected;
-    let input_id = id.clone();let quote_id=id.clone();
+    let input_id = id.clone();
+    let quote_id = id.clone();
     let button = if !empty {
         "send"
     } else if active {
@@ -286,7 +334,7 @@ pub fn Composer(
             return;
         }
         drafts.write().remove(&command_id);
-        replace_draft(&command_id,"");
+        replace_draft(&command_id, "");
         pending_model.set(String::new());
         menu.set(matches!(name, "/model" | "/effort"));
         goal.set(name == "/goal");
@@ -415,7 +463,7 @@ pub fn Composer(
     div{class:"actions",
     button{class:"icon addImage",disabled:locked,title:"Chọn ảnh",aria_label:"Chọn ảnh",onclick:move|_|attach.call(Source::Images),Icon{name:"image"}}
     button{class:"icon addFile",disabled:locked,title:"Đính kèm tệp",aria_label:"Đính kèm tệp",onclick:move|_|attach.call(Source::Files),Icon{name:"file"}}
-    button{class:"goalToggle icon",disabled:controls_locked,title:"Goal",aria_label:"Goal",onclick:move|_|{goal.toggle();menu.set(false);context.set(false)},Icon{name:"goal"}}
+    button{class:if goal_active{"goalToggle icon goalActive"}else{"goalToggle icon"},disabled:controls_locked,title:"Goal",aria_label:"Goal",onclick:move|_|{goal.toggle();menu.set(false);context.set(false)},Icon{name:"goal"}}
     button{class:"contextUse",disabled:busy(),aria_label:"Cửa sổ ngữ cảnh",title:"{summary}",onclick:move|_|{context.toggle();goal.set(false);menu.set(false)}, "data-usage":"{percent}",span{class:"contextRing",style:"--usage:{ratio.unwrap_or(0)}%;"}}
     button{class:"models",disabled:controls_locked,onclick:move|_|{pending_model.set(String::new());menu.toggle();goal.set(false);context.set(false)},"{model_name} · {effort_label}" Icon{name:"chevron"}}
     button{class:"send","data-draft":!empty,title:label,aria_label:label,disabled:controls_locked||(empty&&!active&&!can_resume&&!interrupted)||(hint&&!exact),
@@ -501,13 +549,21 @@ fn GoalEditor(state: Value, locked: bool, on_action: EventHandler<Action>) -> El
     }
 }
 
-fn model_label(code:&str,name:Option<&str>)->String {
-    let raw=name.filter(|s|!s.is_empty()).unwrap_or(code);
-    if !raw.to_ascii_lowercase().starts_with("gpt-"){return raw.to_owned()}
-    raw.split('-').map(|v|match v.to_ascii_lowercase().as_str(){
-        "gpt"=>"GPT".into(),"astra"=>"Astra".into(),"sol"=>"Sol".into(),"terra"=>"Terra".into(),
-        _=>v.to_owned(),
-    }).collect::<Vec<String>>().join(" ")
+fn model_label(code: &str, name: Option<&str>) -> String {
+    let raw = name.filter(|s| !s.is_empty()).unwrap_or(code);
+    if !raw.to_ascii_lowercase().starts_with("gpt-") {
+        return raw.to_owned();
+    }
+    raw.split('-')
+        .map(|v| match v.to_ascii_lowercase().as_str() {
+            "gpt" => "GPT".into(),
+            "astra" => "Astra".into(),
+            "sol" => "Sol".into(),
+            "terra" => "Terra".into(),
+            _ => v.to_owned(),
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 fn effort_name(value: &str) -> &str {
     match value {

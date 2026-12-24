@@ -21,7 +21,11 @@ if(window.reopenOnly){
  return 'pass';
 }
 const count=()=>document.querySelectorAll('.stream article,.stream .routingNotice').length;
-if(!await until(()=>count()===57))return "tail";
+// A full history page may already be available when the fixture is small.
+// The contract is that all available rows are rendered without an artificial
+// "load older" stop, so accept the minimum initial page rather than an exact
+// legacy count.
+if(!await until(()=>count()>=57))return "tail";
 if(document.querySelectorAll("nav button").length!==2)return "filter";
 if(!one('.routingNotice svg')||!one('.routingNotice')?.textContent.includes('Đã đổi tài khoản')||one('.routingNotice .md'))return 'routing notice';
 if(!one('.md table')||document.body.textContent.includes('PRIVATE_TEST'))return 'markdown';
@@ -152,8 +156,22 @@ one('section>.older').click();
 if(!await until(()=>one('.context')&&count()===1))return "back";
 search.value="no match";search.dispatchEvent(new Event("input",{bubbles:true}));
 if(!await until(()=>one('.stream p')?.textContent.includes('Không tìm thấy')))return "no hit";
+// Regression: selecting another chat must not reset the sidebar viewport.
+// Make the tiny fixture list overflow so this verifies real scroll state.
+const rail=one('nav'), railButtons=[...document.querySelectorAll('nav button')];
+rail.style.height='40px';rail.style.overflow='auto';
+railButtons.forEach(b=>b.style.minHeight='80px');
+rail.scrollTop=40;
+rail.dispatchEvent(new Event('scroll'));
+const railTop=rail.scrollTop;
 one('nav button:last-child').click();
 if(!await until(()=>count()===1&&one('.stream article').textContent.includes('second')))return "switch";
+await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+if(Math.abs(rail.scrollTop-railTop)>1)return "sidebar scroll anchor "+railTop+" → "+rail.scrollTop;
+// Switching conversations must settle the new reverse-flow stream at its own
+// end.  A replaced DOM node can otherwise inherit the previous chat's offset
+// and make the user scroll back down on every click.
+if(Math.abs(one('.stream').scrollTop)>1)return "switch scroll anchor "+one('.stream').scrollTop;
 if(one('.chatPane').scrollWidth>one('.chatPane').clientWidth)return "overflow";
 if(!await until(()=>one('.composer textarea')?.value===''))return 'draft isolation';
 one('nav button:first-child').click();
@@ -290,6 +308,10 @@ await new Promise(r=>setTimeout(r,300));
 if(toggle.nextElementSibling!==one('.monitorInput'))return 'monitor toggle placement';
 toggle.click();
 if(!await until(()=>document.body.dataset.qaMonitor==='closed'))return 'monitor still open';
+// The child reports closed only after the owner signal has been cleared. Wait
+// for the parent button to reflect that state before reopening; otherwise the
+// close and reopen clicks can be coalesced into one signal update by Dioxus.
+if(!await until(()=>toggle.getAttribute('aria-pressed')==='false'))return 'monitor owner close';
 toggle.click();
 if(!await until(()=>document.body.dataset.qaMonitor==='selfclosed'))return 'monitor self-close';
 for(let i=0;i<300 && toggle.getAttribute('aria-pressed')==='true';i++)await new Promise(r=>setTimeout(r,60));

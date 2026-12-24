@@ -1,0 +1,49 @@
+# Phiên Claude trong Claudex
+
+Claudex đọc và điều khiển phiên Claude Desktop và Claude CLI như phiên Codex. Phiên vẫn là của Claude: phiên Desktop ở Desktop, phiên CLI ở CLI, không chuyển đổi.
+
+## Các phần
+
+| Phần | Tệp | Việc |
+|---|---|---|
+| Đọc | `src/claude.rs` | Danh sách, lịch sử (`~/.claude/projects/**/<id>.jsonl`), trạng thái (`~/.claude/sessions/<pid>.json`) |
+| Relay | `src/claude_host.rs` | Máy chủ HTTP ở 127.0.0.1, địa chỉ và mã trong `~/.claudex/claude-relay/active.json` (chỉ chủ máy đọc được) |
+| Plugin | `claude-plugin/claudex` | Chạy trong từng phiên Claude, hỏi relay có việc gì rồi làm |
+| Tài khoản | `src/claude_accounts.rs` | Danh sách và đổi tài khoản qua Cockpit CLI; Claudex không giữ thông tin đăng nhập |
+| Cài thêm | `src/addons.rs` | Cài đặt → Kết nối: plugin Claudex, plugin bridge, Cockpit |
+
+## Điều cần nhớ khi sửa
+
+- Phiên Desktop nghỉ một lúc thì Desktop tắt tiến trình của nó ("ngủ"). Nhắn tới phiên ngủ: relay nhờ một phiên Desktop khác đang mở gọi `ccd_session_mgmt send_message`; plugin của phiên vừa dậy giành lại tin đó (`/claude/mine`) và gửi thành tin của người dùng. Không có phiên Desktop nào mở thì không đánh thức được.
+- Yêu cầu HTTP còn treo của tiến trình đã chết vẫn mở tới 20 giây. "Đang nối" nghĩa là có yêu cầu **và** tiến trình còn sống.
+- Desktop chỉ nhận tên model đầy đủ. Danh sách lấy từ câu trả lời của nó cho một tên không tồn tại. CLI dùng tên tắt (`sonnet`).
+- AskUserQuestion và ExitPlanMode chỉ nhận lời đồng ý có kèm `updatedInput`.
+- Plugin không đính kèm được ảnh: ảnh ghi ra `claude-relay/images`, tin nhắn mang đường dẫn.
+- Thông báo xong lượt và câu hỏi lấy từ tệp trạng thái, vì lịch sử không ghi lúc lượt bắt đầu và không ghi quyền đang chờ. Trạng thái phải giữ 0,7 giây mới báo; lượt bị ngắt hoặc lỗi thì không báo.
+- `statusUpdatedAt` đổi cả khi trả lời xong câu hỏi, nên giờ bắt đầu lượt được nhớ riêng (`BEGUN`).
+- Claude ghi mọi thứ dưới vai "user": tin của phiên khác, báo cáo của agent phụ, tin từ Codex qua bridge, ghi chú `<system-reminder>` quanh lời người dùng. `peers()` và `own_words()` trong `claude.rs` tách từng loại; loại mới thì thêm ở đó.
+- Claude ghi lỗi (hết hạn mức, quá tải, đăng nhập…) như một câu trả lời tiếng Anh có `isApiErrorMessage`. `failure()` đổi thành trạng thái lỗi; `reason()` dịch câu.
+- Nén cũng làm phiên "busy". Sự kiện `session.compact` có `trigger: precompute` là làm trước ngầm, bỏ qua.
+- Yêu cầu mở trong lượt làm phiên hiện "đang bận", nên hết lượt thì thả ra rồi chờ lại khi nghỉ.
+
+## Đã thử thật trên phiên nháp (23/12/2026, Windows, Claude Desktop 2.1.354)
+
+Gửi, gửi ảnh, dừng, nén, đổi model và mức suy luận; cho phép một lần, cho phép trong phiên, từ chối; câu hỏi nhiều lựa chọn; duyệt kế hoạch; mở lại Claudex lúc câu hỏi còn chờ; lượt bị dừng thì thẻ hỏi mất sau 1 giây; nhắn và đổi model cho phiên đang ngủ (1,1 giây). Plugin lúc nghỉ tốn 0,3–0,5% một nhân.
+
+Từ điện thoại (Redmi, bản 407): xem danh sách và tài khoản Claude, nhắn tin, duyệt ghi tệp, trả lời câu hỏi, dừng lượt. Dừng một lệnh Bash dài thì Claude tự chuyển lệnh đó sang chạy nền, nên dòng thao tác vẫn báo xong.
+
+Bản 408: tin gửi hiện ngay thành bong bóng, "Đang phản hồi" sau khoảng 1 giây (trước 10–20 giây), thông báo xong lượt tới cả Windows và Redmi, tên mô hình rút gọn (Haiku 5.5).
+
+Bản 409: câu hỏi của phiên Claude báo tới Windows và Redmi, chạm vào thông báo mở đúng phiên, trả lời xong thì đồng hồ lượt đi tiếp chứ không về 0.
+
+Bản 410: nén hiện "Đang rút gọn ngữ cảnh" và không báo "hoàn tất lượt" (cần plugin 1.0.5); phiên hết hạn mức có dấu (!) và hộp "Hết hạn mức 5 giờ · dùng lại được lúc 1:30"; tên thao tác bằng tiếng Việt.
+
+Bản 412: hết lượt thì hết "Đang phản hồi" ngay khi có plugin (Claude còn ghi "busy" thêm 5–8 giây sau câu trả lời); thông báo không còn dấu Markdown; điện thoại hỏi máy tính trước khi tự báo "hoàn thành" (nén, dừng, lỗi thì không báo) và không báo hai lần khi tin đẩy tới muộn.
+
+Chưa thử: đánh thức phiên không cùng nhóm với phiên đang mở, Mac, đổi tài khoản thật, duyệt tin cậy thư mục.
+
+Bản 413: lượt bị dừng giữa câu không còn báo hoàn thành (dòng trả lời cuối có `stop_reason` rỗng nghĩa là bị cắt; lượt xong luôn có `end_turn` hoặc `stop_sequence`). Tin gửi trong vài giây Claude còn dọn dẹp sau câu trả lời giữ phiên ở trạng thái đang chạy, thay vì trông như chưa ai nhận.
+
+Bản 414: mã phiên trong Claudex là mã của Claude Desktop (`hostSessionId` trong tệp trạng thái, `sessionId` trong hồ sơ), không phải mã lịch sử. `/clear` cấp mã lịch sử mới (`priorCliSessionIds` giữ các mã cũ) nên trước đây phiên bị coi là phiên khác, mất ảnh đại diện, nháp và dấu đã đọc. Plugin chỉ biết mã lịch sử; relay đổi sang mã phiên ở cửa vào (`claude::owner`). Lịch sử đang mở tự chuyển sang tệp mới (`Rollout::moved`).
+
+Plugin 1.0.7: dòng `/tên` khớp lệnh có thật thì chạy lệnh đó. Claude từ chối mọi tin của plugin bắt đầu bằng `/`, kể cả khi có dấu cách phía trước, nên đường dẫn đứng đầu tin được đặt trong dấu `` ` ``.

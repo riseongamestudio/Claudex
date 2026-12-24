@@ -1,0 +1,93 @@
+import { Theme } from "theme.slint";
+
+// Expanded lists reserve a hit strip; compact rails overlay the thumb so
+// avatars remain centered. The thumb follows a growing viewport during drag.
+component ScrollThumb inherits Rectangle {
+    in property <bool> horizontal;
+    in property <length> page;
+    in property <length> extent;
+    in-out property <length> offset;
+    callback moved-by-user();
+    property <length> span: max(0px, (horizontal ? self.width : self.height) - 6px);
+    property <length> maximum: max(0px, extent - page);
+    property <length> thumb: min(span, max(24px, span * page / max(1px, extent)));
+    property <length> travel: max(0px, span - thumb);
+    property <length> start: 3px + travel * clamp(-offset / max(1px, maximum), 0, 1);
+    property <length> thickness: hit.pressed ? 5px : hit.has-hover ? 4px : 3px;
+    animate thickness {duration:Theme.motion-hover;easing:Theme.ease;}
+    visible: maximum>0.5px && span>0px;
+    Rectangle {
+        width:root.horizontal ? root.thumb : root.thickness;
+        height:root.horizontal ? root.thickness : root.thumb;
+        x:root.horizontal ? root.start : (parent.width - self.width)/2;
+        y:root.horizontal ? (parent.height - self.height)/2 : root.start;
+        border-radius:root.thickness/2;
+        background:hit.pressed ? Theme.text : hit.has-hover ? Theme.text-secondary : Theme.text-muted.transparentize(0.5);
+        animate background {duration:Theme.motion-hover;}
+    }
+    hit:=TouchArea {
+        property <length> pointer:root.horizontal ? self.mouse-x : self.mouse-y;
+        property <length> previous;
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {
+                self.previous=self.pointer;
+                if self.pointer<root.start || self.pointer>root.start + root.thumb {
+                    root.offset=clamp(root.offset + (self.pointer<root.start ? root.page*0.9 : -root.page*0.9), -root.maximum,0px);
+                    root.moved-by-user();
+                }
+            }
+        }
+        moved=>{
+            if self.pressed && root.travel>0px && self.pointer!=self.previous {
+                root.offset=clamp(root.offset - (self.pointer - self.previous) * (root.maximum / root.travel),-root.maximum,0px);
+                self.previous=self.pointer;
+                root.moved-by-user();
+            }
+        }
+        scroll-event(e)=>{
+            root.offset=clamp(root.offset + (root.horizontal && e.delta-x!=0px ? e.delta-x : e.delta-y), -root.maximum,0px);
+            root.moved-by-user();
+            return accept;
+        }
+    }
+}
+
+export component ScrollView inherits Rectangle {
+    in property <bool> enabled:true;
+    in property <bool> reserve-scrollbar-space:true;
+    // Put the thumb in the padding to the right of this view, so the content
+    // keeps equal margins. The parent needs 11px there and must not clip it.
+    in property <bool> bleed;
+    in property <ScrollBarPolicy> horizontal-scrollbar-policy:always-off;
+    in property <ScrollBarPolicy> vertical-scrollbar-policy:as-needed;
+    in property <bool> mouse-drag-pan-enabled <=> area.mouse-drag-pan-enabled;
+    in-out property <length> content-width <=> area.content-width;
+    in-out property <length> content-height <=> area.content-height;
+    in-out property <length> content-y <=> area.content-y;
+    in-out property <length> content-x <=> area.content-x;
+    out property <length> visible-width <=> area.width;
+    out property <length> visible-height <=> area.height;
+    callback scrolled <=> area.flicked;
+    property <length> right-gap: vertical-scrollbar-policy==always-off || !root.reserve-scrollbar-space || root.bleed ? 0px : 10px;
+    property <length> bottom-gap: horizontal-scrollbar-policy==always-off ? 0px : 8px;
+    vertical-stretch:1;horizontal-stretch:1;min-width:0px;min-height:0px;clip:!root.bleed;
+    area:=Flickable {x:0px;y:0px;width:max(0px,parent.width - root.right-gap);height:max(0px,parent.height - root.bottom-gap);
+        mouse-drag-pan-enabled:false;
+        @children
+    }
+    if root.vertical-scrollbar-policy!=always-off : ScrollThumb {
+        x:root.bleed ? root.width + 1px : root.width - 10px;y:0px;width:10px;height:area.height;
+        page:area.height;extent:area.content-height;offset<=>root.content-y;moved-by-user=>{root.scrolled();}
+    }
+    if root.bottom-gap>0px : ScrollThumb {
+        x:0px;y:area.height;width:area.width;height:root.bottom-gap;horizontal:true;
+        page:area.width;extent:area.content-width;offset<=>root.content-x;moved-by-user=>{root.scrolled();}
+    }
+}
+
+// Keep Slint's native virtualized repeater contract for large lists.
+export component ListView inherits ScrollView {
+    accessible-role:list;
+    accessible-orientation:vertical;
+    @children
+}

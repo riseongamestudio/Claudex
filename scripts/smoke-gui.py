@@ -14,7 +14,7 @@ args = parser.parse_args()
 exe = args.executable.resolve(strict=True)
 report = args.report.resolve()
 report.parent.mkdir(parents=True, exist_ok=True)
-with tempfile.TemporaryDirectory(prefix="codex-cockpit-gui-env-") as profile:
+with tempfile.TemporaryDirectory(prefix="cockdex-gui-env-") as profile:
     env = os.environ.copy()
     for key in ("USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "CODEX_HOME"):
         env[key] = str(Path(profile) / key.lower())

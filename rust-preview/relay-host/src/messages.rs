@@ -13,6 +13,19 @@ fn rejected(reason: &str, changed: bool) -> Value {
         "may_have_sent":changed,"reason":reason})
 }
 
+/// These idle-only outcomes precede every native write. They may release the
+/// operation reservation for a later queue attempt with the same UUID.
+pub(super) fn retryable_idle_preflight(body: &Value, reply: &Value) -> bool {
+    body["idle_only"] == true
+        && reply["state"] == "rejected"
+        && reply["accepted"] == false
+        && reply["may_have_sent"] == false
+        && matches!(
+            reply["reason"].as_str(),
+            Some("queued_thread_active" | "queued_thread_not_idle" | "native_preflight_unavailable")
+        )
+}
+
 fn valid_id(value: &Value) -> bool {
     value
         .as_str()
@@ -122,6 +135,7 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
             "failed_turn_id",
             "expected_goal",
             "quota_goal_after_delivery",
+            "idle_only",
         ]
     } else {
         &["epoch", "thread_id", "operation_id"]
@@ -133,6 +147,13 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
     let operation = body["operation_id"]
         .as_str()
         .ok_or("invalid_operation_id")?;
+    let idle_only = match body.get("idle_only") {
+        None => false,
+        Some(value) => match value.as_bool() {
+            Some(value) => value,
+            None => return Ok(rejected("invalid_idle_only", false)),
+        },
+    };
 
     if path == "/v1/interrupt" {
         let metadata = match thread(call, id, false) {
@@ -189,6 +210,14 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
             None => return Ok(rejected("invalid_resume_goal", false)),
         },
     };
+    if idle_only
+        && (resume_goal
+            || body.get("failed_turn_id").is_some()
+            || body.get("expected_goal").is_some()
+            || body.get("quota_goal_after_delivery").is_some())
+    {
+        return Ok(rejected("invalid_idle_only_guard", false));
+    }
     // Reject oversized input before any goal mutation or thread rehydration.
     let mut params = json!({"threadId":id,"input":parts,"clientUserMessageId":operation});
     let mut largest = params.clone();
@@ -214,11 +243,23 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
             return Ok(rejected("invalid_quota_guard", false));
         }
     }
-    let metadata = match thread(call, id, true) {
+    // A queued delivery must not rehydrate a thread or change a goal merely to
+    // make it eligible. This is a read-only preflight, not an atomic start guard.
+    let metadata = match thread(call, id, !idle_only) {
         Ok(v) => v,
         Err(_) => return Ok(rejected("native_preflight_unavailable", false)),
     };
     let status = metadata["status"]["type"].as_str().unwrap_or("");
+    if idle_only && status != "idle" {
+        return Ok(rejected(
+            if status == "active" {
+                "queued_thread_active"
+            } else {
+                "queued_thread_not_idle"
+            },
+            false,
+        ));
+    }
     // A loaded app-server thread stays in systemError after a failed turn,
     // even across thread/resume. It accepts turn/start directly in that state.
     if !matches!(status, "idle" | "active" | "systemError") {
@@ -347,6 +388,20 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
             return Ok(rejected("failed_turn_changed", false));
         }
     }
+    if idle_only {
+        // Recheck next to dispatch; never convert a queued send into turn/steer.
+        // The native turn/start API itself may start-or-steer after this read,
+        // so clients must not interpret this capability as race-free admission.
+        let current = match thread(call, id, false) {
+            Ok(value) => value,
+            Err(_) => return Ok(rejected("native_preflight_unavailable", false)),
+        };
+        match current["status"]["type"].as_str() {
+            Some("idle") => (),
+            Some("active") => return Ok(rejected("queued_thread_active", false)),
+            _ => return Ok(rejected("queued_thread_not_idle", false)),
+        }
+    }
     Ok(match call(method, params) {
         Ok(native) => {
             let turn = native
@@ -396,6 +451,107 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
             changed || e != "native_rejected",
         ),
     })
+}
+
+#[test]
+fn idle_only_rejects_non_idle_without_native_writes_or_rehydration() {
+    for status in ["active", "notLoaded", "systemError", "error", "failed", "unknown"] {
+        let body = json!({"thread_id":"t","operation_id":"op","text":"queued","idle_only":true});
+        let result = handle("/v1/message", &body, &|method, params| {
+            assert_eq!(method, "thread/read");
+            assert_eq!(params, json!({"threadId":"t","includeTurns":false}));
+            Ok(json!({"thread":{"id":"t","status":{"type":status}}}))
+        })
+        .unwrap();
+        assert_eq!(result["state"], "rejected");
+        assert_eq!(result["may_have_sent"], false);
+        assert_eq!(result["reason"], if status == "active" { "queued_thread_active" } else { "queued_thread_not_idle" });
+        assert!(retryable_idle_preflight(&body, &result));
+    }
+}
+
+#[test]
+fn idle_only_rechecks_before_dispatch_and_rejects_a_new_active_turn() {
+    let reads = std::cell::Cell::new(0);
+    let body = json!({"thread_id":"t","operation_id":"op","text":"queued","idle_only":true});
+    let result = handle("/v1/message", &body, &|method, _| {
+        assert_eq!(method, "thread/read");
+        let count = reads.get();
+        reads.set(count + 1);
+        Ok(json!({"thread":{"id":"t","status":{"type":if count == 0 {"idle"} else {"active"}}}}))
+    })
+    .unwrap();
+    assert_eq!(reads.get(), 2);
+    assert_eq!(result["reason"], "queued_thread_active");
+    assert!(retryable_idle_preflight(&body, &result));
+}
+
+#[test]
+fn idle_only_starts_once_without_forwarding_the_private_flag_or_retrying() {
+    for outcome in ["ok", "native_rejected", "uncertain"] {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let body = json!({"thread_id":"t","operation_id":"op","text":"queued","idle_only":true});
+        let result = handle("/v1/message", &body, &|method, params| {
+            calls.borrow_mut().push(method.to_owned());
+            match method {
+                "thread/read" => Ok(json!({"thread":{"id":"t","status":{"type":"idle"}}})),
+                "turn/start" => {
+                    assert_eq!(params, json!({"threadId":"t","clientUserMessageId":"op","input":[{"type":"text","text":"queued","text_elements":[]}]}));
+                    if outcome != "ok" { return Err(outcome.into()); }
+                    Ok(json!({"turn":{"id":"new-turn"}}))
+                }
+                _ => panic!("queued delivery selected a mutation other than turn/start"),
+            }
+        })
+        .unwrap();
+        assert_eq!(*calls.borrow(), ["thread/read", "thread/read", "turn/start"]);
+        assert_eq!(result["accepted"], outcome == "ok");
+        assert!(!retryable_idle_preflight(&body, &result));
+        if outcome == "uncertain" { assert_eq!(result["may_have_sent"], true); }
+    }
+}
+
+#[test]
+fn idle_only_unavailable_preflight_fails_closed_without_resume() {
+    for fail_at in [0, 1] {
+        let calls = std::cell::Cell::new(0);
+        let body = json!({"thread_id":"t","operation_id":"op","text":"queued","idle_only":true});
+        let result = handle("/v1/message", &body, &|method, _| {
+            assert_eq!(method, "thread/read");
+            let count = calls.get();
+            calls.set(count + 1);
+            if count == fail_at { return Err("uncertain".into()); }
+            Ok(json!({"thread":{"id":"t","status":{"type":"idle"}}}))
+        })
+        .unwrap();
+        assert_eq!(result["reason"], "native_preflight_unavailable");
+        assert!(retryable_idle_preflight(&body, &result));
+    }
+}
+
+#[test]
+fn idle_only_rejects_invalid_boolean_and_recovery_guards_before_native_calls() {
+    for invalid in [Value::Null, json!("true"), json!(1)] {
+        let result = handle("/v1/message", &json!({"thread_id":"t","operation_id":"op","text":"queued","idle_only":invalid}), &|_, _| panic!("invalid request reached native transport")).unwrap();
+        assert_eq!(result["reason"], "invalid_idle_only");
+    }
+    for (key, value) in [("resume_goal", json!(true)), ("failed_turn_id", json!("failed")), ("expected_goal", Value::Null), ("quota_goal_after_delivery", json!([1,"blocked",2]))] {
+        let mut body = json!({"thread_id":"t","operation_id":"op","text":"queued","idle_only":true});
+        body[key] = value;
+        let result = handle("/v1/message", &body, &|_, _| panic!("recovery guard reached native transport")).unwrap();
+        assert_eq!(result["reason"], "invalid_idle_only_guard");
+    }
+}
+
+#[test]
+fn idle_only_reservation_release_never_applies_to_unguarded_or_uncertain_delivery() {
+    let body = json!({"idle_only":true});
+    let mut reply = rejected("queued_thread_active", false);
+    assert!(retryable_idle_preflight(&body, &reply));
+    assert!(!retryable_idle_preflight(&json!({}), &reply));
+    reply["may_have_sent"] = json!(true);
+    assert!(!retryable_idle_preflight(&body, &reply));
+    assert!(!retryable_idle_preflight(&body, &rejected("native_rejected", false)));
 }
 
 #[test]

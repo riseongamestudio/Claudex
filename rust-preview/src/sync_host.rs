@@ -60,19 +60,30 @@ pub fn start(addr: SocketAddr, key: Credential) -> Res<Host> {
             let stop = stop.clone();
             thread::spawn(move || {
                 let _slot = slot;
-                let fixture=std::env::args().any(|a|a=="--sync-fixture");
+                let fixture = std::env::args().any(|a| a == "--sync-fixture");
                 let outcome = serve(
                     stream,
-                    |id| {if fixture{eprintln!("fixture_id_match={}", id==key.id);} if id == key.id { Some(key) } else { None }},
+                    |id| {
+                        if fixture {
+                            eprintln!("fixture_id_match={}", id == key.id);
+                        }
+                        if id == key.id { Some(key) } else { None }
+                    },
                     |v| {
                         if stop.load(Ordering::Acquire) {
                             return json!({"error":"Đã ngắt kết nối"});
                         }
-                        if fixture {eprintln!("fixture_authenticated=true");}
+                        if fixture {
+                            eprintln!("fixture_authenticated=true");
+                        }
                         answer(&v)
                     },
                 );
-                if fixture {if let Err(reason)=outcome{eprintln!("fixture_transport={reason}")}}
+                if fixture {
+                    if let Err(reason) = outcome {
+                        eprintln!("fixture_transport={reason}")
+                    }
+                }
             });
         }
     });
@@ -109,14 +120,27 @@ pub fn dispatch(v: &Value) -> Res<Value> {
         return Ok(json!({"entries":entries,"enabled":enabled,"health":health}));
     }
     if op == "overview" {
-        return crate::accounts::mobile_overview(v["page"].as_str().unwrap_or(""), v["days"].as_i64().unwrap_or(7));
+        return crate::accounts::mobile_overview(
+            v["page"].as_str().unwrap_or(""),
+            v["days"].as_i64().unwrap_or(7),
+        );
     }
-    if op=="accounts" && let (Some(id),Some(t),Some(k))=(v["account"].as_str(),v["before_stamp"].as_i64(),v["before_id"].as_i64()){
-        return crate::accounts::mobile_page(id,t,k)
+    if op == "accounts"
+        && let (Some(id), Some(t), Some(k)) = (
+            v["account"].as_str(),
+            v["before_stamp"].as_i64(),
+            v["before_id"].as_i64(),
+        )
+    {
+        return crate::accounts::mobile_page(id, t, k);
     }
-    if op=="accounts" {return crate::accounts::mobile(v["account"].as_str().map(str::to_owned));}
+    if op == "accounts" {
+        return crate::accounts::mobile(v["account"].as_str().map(str::to_owned));
+    }
     let chats = history::list(&history::home())?;
-    if op=="notices" {return crate::mobile_notices::poll(&chats,v["cursor"].as_str().unwrap_or(""));}
+    if op == "notices" {
+        return crate::mobile_notices::poll(&chats, v["cursor"].as_str().unwrap_or(""));
+    }
     if op == "list" {
         return Ok(
             json!({"chats":chats.iter().map(|c|json!({"id":c.id,"name":c.name,"updated":c.updated})).collect::<Vec<_>>()}),
@@ -125,11 +149,16 @@ pub fn dispatch(v: &Value) -> Res<Value> {
     let id = v["thread"].as_str().ok_or("Thiếu phiên")?;
     // Session cards are read-only and resolve only indexed, unarchived rollout
     // files under the Codex sessions root. Never accept a phone-supplied path.
-    let session_read = v["session"] == true && matches!(op,"history" | "photo" | "detail" | "video");
+    let session_read =
+        v["session"] == true && matches!(op, "history" | "photo" | "detail" | "video");
     let chat = if session_read {
         crate::accounts::local_source(id).ok_or("Phiên không còn khả dụng")?
     } else {
-        chats.iter().cloned().find(|c|c.id==id).ok_or("Phiên không còn khả dụng")?
+        chats
+            .iter()
+            .cloned()
+            .find(|c| c.id == id)
+            .ok_or("Phiên không còn khả dụng")?
     };
     let chat = if let Some(agent) = v["agent"]
         .as_str()
@@ -144,15 +173,22 @@ pub fn dispatch(v: &Value) -> Res<Value> {
             json!({"rows":crate::status::report(id,match op{"agents"=>0,"timers"=>1,"requests"=>2,_=>3})?}),
         ),
         "questions" => crate::questions::mobile_read(id),
-        "answer" => crate::questions::mobile_answer(id,v["signature"].as_str().ok_or("Thiếu mã câu hỏi")?,&v["response"]),
+        "answer" => crate::questions::mobile_answer(
+            id,
+            v["signature"].as_str().ok_or("Thiếu mã câu hỏi")?,
+            &v["response"],
+        ),
         "upload" => crate::incoming::upload(id, v),
         "upload_status" => crate::incoming::upload_status(id, v),
         "video" => {
-            let pos=v["pos"].as_u64().ok_or("Thiếu vị trí")?;
-            let index=v["index"].as_u64().filter(|n|*n<256).ok_or("Thiếu vị trí tệp")? as usize;
+            let pos = v["pos"].as_u64().ok_or("Thiếu vị trí")?;
+            let index = v["index"]
+                .as_u64()
+                .filter(|n| *n < 256)
+                .ok_or("Thiếu vị trí tệp")? as usize;
             // No caller paths. The helper revalidates a genuine user attachment
             // and permits only this thread's received files or ScreenSketch.
-            let data=crate::attachments::read_video_for_phone(chat.path,pos,index,&chat.id)?;
+            let data = crate::attachments::read_video_for_phone(chat.path, pos, index, &chat.id)?;
             Ok(json!({"video":data}))
         }
         "photo" | "detail" => {
@@ -185,7 +221,9 @@ pub fn dispatch(v: &Value) -> Res<Value> {
             let mut progress = None;
             let (rows, more) = if let Some(pos) = after {
                 history::after_page(&chat.path, count, pos)?
-            } else if let Some(pos) = before.filter(|_| v["include_hit"] == true && query.is_empty()) {
+            } else if let Some(pos) =
+                before.filter(|_| v["include_hit"] == true && query.is_empty())
+            {
                 history::read_page(&chat.path, "", count, Some(pos))?
             } else if before.is_none() && v["progressive"] == true && !query.trim().is_empty() {
                 let (rows, more, percent) =
@@ -195,22 +233,40 @@ pub fn dispatch(v: &Value) -> Res<Value> {
             } else {
                 history::before_page(&chat.path, query, count, before)?
             };
-            let needle = if v["excerpts"] == true && after.is_none() { history::fold(query) } else { String::new() };
+            let needle = if v["excerpts"] == true && after.is_none() {
+                history::fold(query)
+            } else {
+                String::new()
+            };
             let mut out = vec![];
             let mut bytes = 0;
-            let timings=if needle.is_empty(){crate::activity::summaries(&chat.path,&rows)}else{Default::default()};
+            let timings = if needle.is_empty() {
+                crate::activity::summaries(&chat.path, &rows)
+            } else {
+                Default::default()
+            };
             let mut truncated = false;
             for i in 0..rows.len() {
-                let m = &rows[if after.is_some() { i } else { rows.len()-1-i }];
-                let mut peer=history::peer_in(m,&chats,(chat.id != id).then_some(id));
-                if let Some(p)=peer.as_mut() && let Some(reference)=p["agent_ref"].as_str(){
-                    p["agent_id"]=json!(crate::status::child_id(&chat.id,reference));
+                let m = &rows[if after.is_some() {
+                    i
+                } else {
+                    rows.len() - 1 - i
+                }];
+                let mut peer = history::peer_in(m, &chats, (chat.id != id).then_some(id));
+                if let Some(p) = peer.as_mut()
+                    && let Some(reference) = p["agent_ref"].as_str()
+                {
+                    p["agent_id"] = json!(crate::status::child_id(&chat.id, reference));
                 }
                 if let Some(parts) = history::excerpt(m, &needle) {
-                    out.push(json!({"pos":m.pos,"who":m.who,"peer":peer,"at":m.at,"excerpt":parts}));
+                    out.push(
+                        json!({"pos":m.pos,"who":m.who,"peer":peer,"at":m.at,"excerpt":parts}),
+                    );
                     continue;
                 }
-                let text = if peer.is_some(){m.text.clone()} else if let Some(tool) = &m.tool {
+                let text = if peer.is_some() {
+                    m.text.clone()
+                } else if let Some(tool) = &m.tool {
                     if tool.kind == "peer" {
                         format!("{}\n{}", tool.title, m.text)
                     } else {
@@ -224,16 +280,30 @@ pub fn dispatch(v: &Value) -> Res<Value> {
                     truncated = true;
                     break;
                 }
-                out.push(json!({"pos":m.pos,"who":m.who,"routing":m.who==history::SWITCH_NOTICE,"peer":peer,"at":m.at,"text":text,"blocks":m.blocks,"files":m.filenames,"images":m.images,"seconds":m.tool.as_ref().and_then(|t|timings.get(&t.call)).and_then(|v|v.seconds),"tool":m.tool.as_ref().map(|t|t.kind)}));
+                let communication = peer.as_ref().map(|p| {
+                    let outbound = p["out"] == true;
+                    let endpoint = p["agent_ref"].as_str().or_else(|| p["thread"].as_str()).unwrap_or_default();
+                    json!({"sender":if outbound {chat.id.as_str()} else {endpoint},
+                        "recipient":if outbound {endpoint} else {chat.id.as_str()},
+                        "direction":if outbound {"outbound"} else {"inbound"},
+                        "status":if m.who == "Gửi lỗi" {"failed"} else if outbound {"unconfirmed"} else {"received"}})
+                });
+                out.push(json!({"pos":m.pos,"who":m.who,"routing":m.who==history::SWITCH_NOTICE,"peer":peer,"communication":communication,"at":m.at,"text":text,"blocks":m.blocks,"files":m.filenames,"images":m.images,"seconds":m.tool.as_ref().and_then(|t|timings.get(&t.call)).and_then(|v|v.seconds),"tool":m.tool.as_ref().map(|t|t.kind)}));
             }
-            if after.is_none(){out.reverse();}
-            Ok(json!({"thread":id,"messages":out,"more":progress.is_none() && (more||truncated),"progress":progress}))
+            if after.is_none() {
+                out.reverse();
+            }
+            Ok(
+                json!({"thread":id,"messages":out,"more":progress.is_none() && (more||truncated),"progress":progress}),
+            )
         }
         "state" => {
             let state = match relay::read(id, false) {
                 Ok(state) => state,
-                Err(error) => return Ok(json!({"thread":id,"error":error,
-                    "context":history::context_meter(&Value::Null, &chat.path)})),
+                Err(error) => {
+                    return Ok(json!({"thread":id,"error":error,
+                    "context":history::context_meter(&Value::Null, &chat.path)}));
+                }
             };
             Ok(
                 json!({"thread":id,"epoch":state["epoch"],"status":state["status"]["type"],"model":state["model"],"effort":state["effort"],"goal":state["goal"],"context":history::context_meter(&state, &chat.path),"resume_turn":if state["resume"]["available"]==true && state["resume"]["epoch"]==state["epoch"] && state["status"]["type"]!="active"{state["resume"]["turn_id"].as_str()}else{None},"pending":relay::pending(id)?}),
@@ -248,14 +318,20 @@ pub fn dispatch(v: &Value) -> Res<Value> {
             Ok(json!({"thread":id,"operation":uuid.to_string(),"receipt":relay::receipt(id,uuid)?}))
         }
         "goal_update" | "goal_clear" => {
-            let uuid=operation(v)?;
-            if let Some(receipt)=relay::receipt(id,uuid)?{return Ok(json!({"thread":id,"operation":uuid.to_string(),"receipt":receipt}));}
-            let expected=json!({"thread_id":id,"epoch":v["epoch"],"goal":v["goal"]});
-            if op=="goal_clear" {relay::goal_clear(id,&expected,v["confirmed"]==true,uuid)?;}
-            else {relay::goal_update(id,&expected,&v["changes"],uuid)?;}
+            let uuid = operation(v)?;
+            if let Some(receipt) = relay::receipt(id, uuid)? {
+                return Ok(json!({"thread":id,"operation":uuid.to_string(),"receipt":receipt}));
+            }
+            let expected = json!({"thread_id":id,"epoch":v["epoch"],"goal":v["goal"]});
+            if op == "goal_clear" {
+                relay::goal_clear(id, &expected, v["confirmed"] == true, uuid)?;
+            } else {
+                relay::goal_update(id, &expected, &v["changes"], uuid)?;
+            }
             Ok(json!({"thread":id,"operation":uuid.to_string(),"receipt":"accepted"}))
         }
-        "send" | "stop" | "resume" | "goal" | "compact" | "configure" | "agent_send" | "agent_stop" => {
+        "send" | "stop" | "resume" | "goal" | "compact" | "configure" | "agent_send"
+        | "agent_stop" => {
             let uuid = operation(v)?;
             if let Some(receipt) = relay::receipt(id, uuid)? {
                 return Ok(json!({"thread":id,"operation":uuid.to_string(),"receipt":receipt}));
@@ -275,7 +351,9 @@ pub fn dispatch(v: &Value) -> Res<Value> {
                     crate::incoming::files(id, &v["files"])?,
                 ),
                 "stop" => relay::Action::Stop,
-                "resume" => relay::Action::Resume(v["turn"].as_str().ok_or("Thiếu lượt cần tiếp tục")?.into()),
+                "resume" => relay::Action::Resume(
+                    v["turn"].as_str().ok_or("Thiếu lượt cần tiếp tục")?.into(),
+                ),
                 "goal" => relay::Action::Goal(v["enabled"].as_bool().ok_or("Thiếu trạng thái")?),
                 "compact" => relay::Action::Compact,
                 "configure" => relay::Action::Configure(

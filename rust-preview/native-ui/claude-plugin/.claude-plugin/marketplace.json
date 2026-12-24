@@ -1,0 +1,7 @@
+{
+  "name": "claudex",
+  "owner": { "name": "Claudex" },
+  "plugins": [
+    { "name": "claudex", "source": "./claudex", "description": "Theo dõi và điều khiển phiên này từ Claudex" }
+  ]
+}

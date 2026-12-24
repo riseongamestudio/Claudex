@@ -515,11 +515,14 @@ class Relay:
             thread_id, operation = identifier(body.get('thread_id')), identifier(body.get('operation_id'))
             images = _input_images(body.get('images'))
             value = body.get('text', '')
+            resume_goal = body.get('resume_goal', False)
+            if type(resume_goal) is not bool:
+                raise ControlError('Cờ khôi phục goal không hợp lệ.')
             if value != '' or not images:
                 value = text(value)
         except ControlError as error:
             raise RelayError(str(error), error.status) from None
-        fingerprint = hashlib.sha256(_json([thread_id, value, images])).hexdigest()
+        fingerprint = hashlib.sha256(_json([thread_id, value, images, resume_goal])).hexdigest()
         with self.lock:
             previous = self.message_operations.get(operation)
             if previous:
@@ -536,11 +539,29 @@ class Relay:
             metadata = self.call_owner('thread/read', {'threadId': thread_id, 'includeTurns': False}).get('thread', {})
             if metadata.get('id') != thread_id:
                 raise RelayError('Original Desktop thread identity mismatch')
-            if metadata.get('status', {}).get('type') == 'notLoaded':
+            # A provider failure leaves an otherwise recoverable thread in
+            # systemError/error/failed. Rehydrate it through the native
+            # thread/resume route before retrying; treating that state as a
+            # permanent rejection strands error-stopped goals forever.
+            if metadata.get('status', {}).get('type') in {'notLoaded', 'systemError', 'error', 'failed'}:
                 metadata = self.call_owner('thread/resume', {'threadId': thread_id, 'excludeTurns': True}).get('thread', {})
             status = metadata.get('status', {}).get('type')
             if metadata.get('id') != thread_id or status not in ('idle', 'active'):
                 raise RelayError('Original Desktop thread is not ready')
+            if resume_goal:
+                goal_result = self.call_owner('thread/goal/get', {'threadId': thread_id})
+                goal = goal_result.get('goal') if isinstance(goal_result, dict) else None
+                if not isinstance(goal, dict) or goal.get('threadId') != thread_id:
+                    raise RelayError('Native goal không còn thuộc chat đang khôi phục', 409)
+                goal_status = goal.get('status')
+                if goal_status == 'paused':
+                    raise RelayError('Goal đã được người dùng tạm dừng; không tự tiếp tục', 409)
+                if goal_status not in ('active', 'complete'):
+                    # Keep the original objective/budget. Only clear an error-
+                    # stopped state back to active; this is the native goal
+                    # mutation, never a synthetic prompt or history rewrite.
+                    self.call_owner('thread/goal/set', {
+                        'threadId': thread_id, 'status': 'active', 'origin': 'automatic'})
             parts = ([{'type': 'text', 'text': value, 'text_elements': []}] if value else [])
             parts.extend({'type': 'image', 'url': image} for image in images)
             params = {'threadId': thread_id, 'input': parts, 'clientUserMessageId': operation}
@@ -1255,12 +1276,13 @@ class RelayAdapter:
             raise RelayError('Relay đang chạy chưa hỗ trợ đầy đủ câu hỏi này; cần nạp bản Relay mới', 409)
         return self._call('/v1/question/respond', {'epoch': features['epoch'], 'request': request, 'response': response})
 
-    def send_message(self, thread_id, value, operation_id, images=None):
+    def send_message(self, thread_id, value, operation_id, images=None, resume_goal=False):
         features = self.features()
         if not features.get('alive') or not features.get('human_messages'):
             raise RelayError('Desktop must reopen to load human message support')
         return self._call('/v1/message', {'epoch': features['epoch'], 'thread_id': thread_id,
-                                       'operation_id': operation_id, 'text': value, 'images': images or []})
+                                       'operation_id': operation_id, 'text': value, 'images': images or [],
+                                       'resume_goal': bool(resume_goal)})
 
     def interrupt(self, thread_id, operation_id, epoch=None):
         features = self.features()
@@ -1866,6 +1888,8 @@ def main(arguments=None):
             engine, mirror, plan = current, False, {}
             worker_events = False
             activation_reason = 'incompatible' if 'compatibility check failed' in str(error) else 'unavailable'
+            if explicit_plan and sys.stderr and activation_reason == 'incompatible':
+                print('Desktop Relay compatibility probe:', str(error)[:300], file=sys.stderr, flush=True)
         if original.count('app-server') != 1:
             raise RelayError('Only the original stdio app-server invocation is supported')
         if sys.stdin is None or sys.stdout is None:

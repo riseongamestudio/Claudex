@@ -34,7 +34,7 @@ def smoke_discovery(arguments):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
-        with tempfile.TemporaryDirectory(prefix="codex-cockpit-mdns-") as folder:
+        with tempfile.TemporaryDirectory(prefix="cockdex-mdns-") as folder:
             advertiser = DiscoveryAdvertiser(folder, port, name="Packaging check", server_id=str(uuid.uuid4()))
             advertiser.start()
             ready = advertiser.ready.wait(8)
@@ -93,7 +93,7 @@ p{color:#aaa;line-height:1.7;margin:0}.ok{margin:24px 0;color:#8dddb4;font-size:
 <p>Native Windows rendering verification</p><div class="ok">Pythonnet / .NET / WebView2 loaded</div>
 <p>Isolated test window. No account or conversation data is loaded.<br>This window closes automatically.</p>
 </main></body></html>"""
-        with tempfile.TemporaryDirectory(prefix="codex-cockpit-gui-") as profile:
+        with tempfile.TemporaryDirectory(prefix="cockdex-gui-") as profile:
             window = webview.create_window("Cockdex - Native smoke test", html=html,
                                            width=840, height=600, background_color="#171719",
                                            zoomable=True, text_select=True)

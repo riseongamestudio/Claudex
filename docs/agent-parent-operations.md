@@ -42,3 +42,9 @@ request reached root, `interrupt_agent` returned previous_status=running, and
 were untouched. The draft survived, ordinary input became usable after parent
 admission, and the receipt still correctly said that admission alone did not
 confirm the child stopped. Evidence: `work/agent-parent-operations-native-023.json`.
+
+## Cross-chat receipt rule
+
+When chat A receives a valid message from chat B, chat A must acknowledge receipt promptly, even when it has no answer or action to send yet. The acknowledgement is a short signal such as `Đã nhận từ chat B, đang xử lý.` and identifies the sending chat when that identity is available. It is a receipt only and does not claim completion, approval, or an answer.
+
+Chat A sends at most one receipt for one incoming message or operation ID. Chat B waits for that receipt before sending another copy. If no receipt arrives, the sender may retry only after checking the delivery receipt or confirming a dispatch failure, reusing the same operation ID. A missing answer is not proof that the message was lost, and repeated unconfirmed sends are prohibited.

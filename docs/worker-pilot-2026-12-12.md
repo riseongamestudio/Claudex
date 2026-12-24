@@ -65,8 +65,8 @@ Các lệnh sau chỉ là chuẩn bị. Supervisor giữ credential riêng tư, 
 descriptor owner/supervisor hay nội dung `credentials.json` vào chat.
 
 ```powershell
-$workerPython = 'C:\Users\NGDtuanh\Documents\Codex\codex-cockpit\.build-env\Scripts\python.exe'
-$workerCLI = 'C:\Users\NGDtuanh\Documents\Codex\codex-cockpit\scripts\cockdex-worker.py'
+$workerPython = 'C:\Users\NGDtuanh\Documents\Codex\Cockdex\.build-env\Scripts\python.exe'
+$workerCLI = 'C:\Users\NGDtuanh\Documents\Codex\Cockdex\scripts\cockdex-worker.py'
 $pilotState = 'C:\Users\NGDtuanh\.cockdex\worker-pilot-20261212\gateway-live-pilot'
 $evidenceHome = 'C:\Users\NGDtuanh\.codex'
 $pilotMain = '01a2687c-d9ac-7ce0-bfd0-59f0cdeb7548'
@@ -127,7 +127,7 @@ tự suy chỉ từ exit code và không gắn `completed` khi result báo thấ
 Preflight chỉ đọc đúng API adapter ngay trước `send`:
 
 ```powershell
-& $workerPython -c "import sys,json;sys.path.insert(0,r'C:\Users\NGDtuanh\Documents\Codex\codex-cockpit\app');from worker_gateway import WorkerRelayTransport;r=WorkerRelayTransport();print(json.dumps(r.target('01a2687c-d9ac-7ce0-bfd0-59f0cdeb7548')))"
+& $workerPython -c "import sys,json;sys.path.insert(0,r'C:\Users\NGDtuanh\Documents\Codex\Cockdex\app');from worker_gateway import WorkerRelayTransport;r=WorkerRelayTransport();print(json.dumps(r.target('01a2687c-d9ac-7ce0-bfd0-59f0cdeb7548')))"
 ```
 
 Active case cần `ready:true/status:active`, lưu timestamp trước gửi và đối
@@ -218,8 +218,8 @@ Không có cờ CLI để hot-attach candidate vào private stdio owner cũ. Tha
 Ví dụ sau dùng source client đã đóng băng, không sửa gói đã duyệt. Đây là lệnh **tương lai**, chưa chạy trong lượt lập kế hoạch này. Đường dẫn credential/result đều riêng tư.
 
 ```powershell
-$workerRoot = 'C:\Users\NGDtuanh\Documents\Codex\codex-cockpit\work\worker-candidate\source-client'
-$workerPython = 'C:\Users\NGDtuanh\Documents\Codex\codex-cockpit\work\worker-candidate\client-validation-venv\Scripts\python.exe'
+$workerRoot = 'C:\Users\NGDtuanh\Documents\Codex\Cockdex\work\worker-candidate\source-client'
+$workerPython = 'C:\Users\NGDtuanh\Documents\Codex\Cockdex\work\worker-candidate\client-validation-venv\Scripts\python.exe'
 $workerCLI = Join-Path $workerRoot 'scripts\cockdex-worker.py'
 $pilotState = 'C:\Users\NGDtuanh\.cockdex\worker-pilot-20261212'
 $evidenceHome = 'C:\Users\NGDtuanh\.codex'

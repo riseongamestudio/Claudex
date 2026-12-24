@@ -1,9 +1,31 @@
 """Read-only search of indexed visible conversation, without searching raw metadata."""
 import re
+import json
+
+
+def annotation_display_text(text):
+    match = re.fullmatch(r'# Response annotations:[ \t]*\r?\n'
+        r'(?:Each item contains text selected from an earlier Codex response[^\r\n]*\r?\n)?'
+        r'\s*<response-annotations>\s*([\s\S]*?)\s*</response-annotations>\s*\r?\n'
+        r'\s*## My request:[ \t]*(?:\r?\n|$)([\s\S]*)', text)
+    if not match:
+        return text
+    try:
+        rows = json.loads(match[1])
+    except (ValueError, TypeError, RecursionError):
+        return text
+    if (not isinstance(rows, list) or not rows
+            or any(not isinstance(row, dict) or not isinstance(row.get('text'), str)
+                   or not isinstance(row.get('annotation'), str) for row in rows)
+            or not any(row['text'].strip() or row['annotation'].strip() for row in rows)):
+        return text
+    return '\n\n'.join([value for row in rows for value in (row['text'], row['annotation'])] + [match[2]])
 
 
 def visible_search_text(entry):
     text = entry.get('text', '')
+    if entry.get('kind') == 'user':
+        return annotation_display_text(text)
     if entry.get('kind') == 'collaborator':
         if entry.get('author_provenance') == 'verified_bridge_projection_v1' and isinstance(entry.get('display_text'), str):
             return entry['display_text']

@@ -299,7 +299,7 @@ Historical018/019 snapshots are not pending restart instructions.
 
 ## Tools and coordination
 
-- Repo C:/Users/NGDtuanh/Documents/Codex/codex-cockpit.
+- Repo C:/Users/NGDtuanh/Documents/Codex/Cockdex.
 - Own app WebView helper work/android-cockdex-eval.cjs; ADB forward18767 must match
   current package PID. Never use that helper on Edge.
 - work/install-020-ui.py replaces ONLY Cockdex UI/backend and verifies loaded019

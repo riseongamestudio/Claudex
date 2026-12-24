@@ -22,9 +22,7 @@ pub(crate) fn retry_health() -> Option<(bool, String)> {
 pub const OLD_RETRY: &str = "Bản cũ vẫn bật thử lại. Cockdex Rust đang chờ chuyển.";
 fn describe(code: &str) -> String {
     match code {
-        "legacy_watchdog_enabled" => {
-            OLD_RETRY.into()
-        }
+        "legacy_watchdog_enabled" => OLD_RETRY.into(),
         "legacy_watchdog_state_unknown" => {
             "Chưa xác nhận được trạng thái tự khôi phục của bản cũ.".into()
         }
@@ -32,8 +30,9 @@ fn describe(code: &str) -> String {
         "owner_changed" | "source_changed" | "failed_turn_changed" => {
             "Trạng thái phiên thay đổi. Đang kiểm tra lại.".into()
         }
-        "Không kết nối được với Codex Desktop" | "Chưa kết nối được với Codex Desktop" =>
-            "Chưa kết nối được với Codex Desktop".into(),
+        "Không kết nối được với Codex Desktop" | "Chưa kết nối được với Codex Desktop" => {
+            "Chưa kết nối được với Codex Desktop".into()
+        }
         "watchdog_ledger_unavailable" => "Không mở được nhật ký khôi phục".into(),
         _ => "Chưa tự khôi phục được. Kiểm tra kết nối với Codex Desktop.".into(),
     }
@@ -68,7 +67,10 @@ pub fn Background(
                 if !notify_issue.peek().is_empty() {
                     notify_issue.set(String::new())
                 }
-            } else if let Ok(list) = { let snapshot = chats.peek().clone(); snapshot } {
+            } else if let Ok(list) = {
+                let snapshot = chats.peek().clone();
+                snapshot
+            } {
                 let old = reader.take();
                 let result = tokio::task::spawn_blocking(move || {
                     let mut watcher = match old {
@@ -126,7 +128,9 @@ pub fn Background(
             } else {
                 ledger = None
             }
-            if prefs.peek().retry != before || prefs.peek().retry_since_ms != since {continue;}
+            if prefs.peek().retry != before || prefs.peek().retry_since_ms != since {
+                continue;
+            }
             if let Ok(mut status) = RETRY_HEALTH.lock() {
                 *status = Some((before, issue.clone()));
             }

@@ -86,15 +86,39 @@ fn render(s: &str, phone: bool) -> String {
         }
         // Never let a transcript embed active HTML or load arbitrary remote/file URLs.
         Event::Html(t) | Event::InlineHtml(t) => Some(Event::Text(t)),
-        Event::Start(Tag::Link { dest_url, .. }) if phone => {
-            link = dest_url.starts_with("https://") || dest_url.starts_with("http://");
-            link.then(|| Event::Html(format!(r#"<a data-url="{}">"#, escape(&dest_url)).into()))
+        Event::Start(Tag::Link { dest_url, .. }) => {
+            let dest = dest_url.as_ref();
+            let path = dest.strip_prefix("file://").unwrap_or(dest);
+            let drive = path.strip_prefix('/').unwrap_or(path).as_bytes();
+            let attr = if (path.starts_with('/') && !path.starts_with("//"))
+                || (drive.len() >= 3
+                    && drive[0].is_ascii_alphabetic()
+                    && drive[1] == b':'
+                    && matches!(drive[2], b'/' | b'\\'))
+            {
+                "file"
+            } else if phone && (dest.starts_with("https://") || dest.starts_with("http://")) {
+                "url"
+            } else {
+                return None;
+            };
+            link = true;
+            if attr == "file" {
+                Some(Event::Html(
+                    format!(
+                        r#"<a data-file="{}" role="link" tabindex="0">"#,
+                        escape(path)
+                    )
+                    .into(),
+                ))
+            } else {
+                Some(Event::Html(
+                    format!(r#"<a data-url="{}">"#, escape(dest)).into(),
+                ))
+            }
         }
-        Event::End(TagEnd::Link) if phone && std::mem::take(&mut link) => {
-            Some(Event::Html("</a>".into()))
-        }
-        Event::Start(Tag::Link { .. } | Tag::Image { .. })
-        | Event::End(TagEnd::Link | TagEnd::Image) => None,
+        Event::End(TagEnd::Link) if std::mem::take(&mut link) => Some(Event::Html("</a>".into())),
+        Event::Start(Tag::Image { .. }) | Event::End(TagEnd::Link | TagEnd::Image) => None,
         other => Some(other),
     });
     let mut out = String::new();
@@ -114,8 +138,14 @@ mod tests {
     #[test]
     fn untrusted() {
         let s = html_text("<script>abc</script>\n\n![x](https://example.com) [y](javascript:evil)");
+        let file = html_text("[Bản APK](D:/Builds/Test/FishSort-6.7-r42.apk)");
+        assert!(
+            file.contains("data-file=\"D:/Builds/Test/FishSort-6.7-r42.apk\"")
+                && !file.contains("href=")
+        );
         assert!(!s.contains("<script") && !s.contains("href=") && !s.contains("src="));
-        let mobile = phone_html(r#"[web](https://example.com/) [bad](javascript:evil) <img src=x>"#);
+        let mobile =
+            phone_html(r#"[web](https://example.com/) [bad](javascript:evil) <img src=x>"#);
         assert!(mobile.contains(r#"<a data-url="https://example.com/">web</a>"#));
         assert!(!mobile.contains("<img") && !mobile.contains("javascript:"));
     }

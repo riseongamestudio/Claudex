@@ -12,16 +12,21 @@ class PrivateEmulator:
             raise ValueError('Private QA state must remain under target/android-qa')
         self.sdk = Path(os.environ.get('ANDROID_HOME') or Path(os.environ['LOCALAPPDATA'])/'Android/Sdk')
         self.adb = self.sdk/'platform-tools/adb.exe'
-        self.name = 'cockdex_rust_qa_' + uuid.uuid4().hex[:12]
-        self.serial = 'emulator-5588'
+        self.name = 'claudex_rust_qa_' + uuid.uuid4().hex[:12]
+        # Use a private, non-default pair so an unrelated emulator cannot
+        # disappear underneath the QA run or occupy the fixed fixture lane.
+        self.adb_port = int(os.environ.get('CLAUDEX_QA_ADB_PORT','5090'))
+        self.emu_port = int(os.environ.get('CLAUDEX_QA_EMU_PORT','5590'))
+        self.serial = f'emulator-{self.emu_port}'
         self.server = self.emulator = None
         self.logs = []
-        self.env = {**os.environ, 'ANDROID_AVD_HOME':str(self.root/'avd'),
+        self.avd_home = Path(os.environ.get('CLAUDEX_QA_AVD_HOME', str(self.root/'avd'))).resolve()
+        self.env = {**os.environ, 'ANDROID_AVD_HOME':str(self.avd_home),
                     'ANDROID_USER_HOME':str(self.root/'user'),
-                    'ANDROID_ADB_SERVER_PORT':'5088', 'ADB_SERVER_SOCKET':'tcp:127.0.0.1:5088'}
+                    'ANDROID_ADB_SERVER_PORT':str(self.adb_port), 'ADB_SERVER_SOCKET':f'tcp:127.0.0.1:{self.adb_port}'}
 
     def adb_run(self, *args, timeout=30, binary=False, check=True):
-        p = subprocess.run([str(self.adb),'-P','5088','-s',self.serial,*map(str,args)],
+        p = subprocess.run([str(self.adb),'-P',str(self.adb_port),'-s',self.serial,*map(str,args)],
                            env=self.env,creationflags=HIDDEN,capture_output=True,timeout=timeout)
         # Some fresh API34 app_process input commands finish with an empty
         # nonzero exit. Treat it as ambiguous and let the following native UI
@@ -34,50 +39,81 @@ class PrivateEmulator:
             raise RuntimeError('Private ADB failed: '+(p.stdout+p.stderr).decode(errors='replace')[-1000:])
         return p.stdout if binary else p.stdout.decode(errors='replace').strip()
 
+    def online(self):
+        """Bounded serial probe that never waits on a missing emulator."""
+        try:
+            p=subprocess.run([str(self.adb),'-P',str(self.adb_port),'devices'],
+                             env=self.env,creationflags=HIDDEN,capture_output=True,timeout=3)
+            needle=(self.serial+'\tdevice')
+            return needle in p.stdout.decode(errors='replace')
+        except (OSError,subprocess.TimeoutExpired):
+            return False
+
     def __enter__(self):
-        for port in (5088,5588,5589):
+        for port in (self.adb_port,self.emu_port,self.emu_port+1):
             with socket.socket() as s:
                 s.settimeout(.3)
                 if s.connect_ex(('127.0.0.1',port))==0:
                     raise RuntimeError(f'Private QA port {port} already occupied; no existing process touched')
         image = self.sdk/'system-images/android-34/google_apis_playstore/x86_64'
         if not (image/'system.img').is_file(): raise RuntimeError('Installed API34 PlayStore x86_64 image required')
-        avd = self.root/'avd'/f'{self.name}.avd'
+        avd = self.avd_home/f'{self.name}.avd'
+        avd.parent.mkdir(parents=True, exist_ok=True)
         avd.mkdir(parents=True)
         (self.root/'user').mkdir()
-        (self.root/'avd'/f'{self.name}.ini').write_text(f'avd.ini.encoding=UTF-8\npath={avd}\ntarget=android-34\n')
+        (self.avd_home/f'{self.name}.ini').write_text(f'avd.ini.encoding=UTF-8\npath={avd}\ntarget=android-34\n')
         (avd/'config.ini').write_text('\n'.join([
             'avd.ini.encoding=UTF-8',f'avd.name={self.name}',f'avd.id={self.name}',
             'abi.type=x86_64','hw.cpu.arch=x86_64','tag.id=google_apis_playstore',
             'target=android-34',f'image.sysdir.1={image}{os.sep}',
             'hw.lcd.width=720','hw.lcd.height=1280','hw.lcd.density=320',
-            'hw.ramSize=3072','hw.cpu.ncore=4','disk.dataPartition.size=4G',
+            # Keep disposable QA images below the available workspace budget.
+            # The fixture uses less than 1 GiB and a 3G userdata image still
+            # covers the full pairing/history/upload smoke.
+            'hw.ramSize=3072','hw.cpu.ncore=4','disk.dataPartition.size=3072M',
             'hw.keyboard=yes','hw.gpu.enabled=yes','hw.gpu.mode=swiftshader_indirect',
             'hw.audioInput=no','hw.audioOutput=no','hw.camera.back=none','hw.camera.front=none',
             'hw.mainKeys=no','fastboot.forceColdBoot=yes','PlayStore.enabled=yes'])+'\n')
         try:
             log = open(self.root/'adb-server.log','wb'); self.logs.append(log)
-            self.server = subprocess.Popen([str(self.adb),'-P','5088','nodaemon','server'],env=self.env,
+            self.server = subprocess.Popen([str(self.adb),'-P',str(self.adb_port),'nodaemon','server'],env=self.env,
                                             stdout=log,stderr=subprocess.STDOUT,creationflags=HIDDEN)
             time.sleep(1)
             if self.server.poll() is not None: raise RuntimeError('Private ADB server did not start')
             log = open(self.root/'emulator.log','wb'); self.logs.append(log)
             self.emulator = subprocess.Popen([str(self.sdk/'emulator/emulator.exe'),'-avd',self.name,
-                '-port','5588','-no-window','-no-audio','-no-boot-anim','-no-snapshot',
+                '-port',str(self.emu_port),'-no-window','-no-audio','-no-boot-anim','-no-snapshot',
                 '-gpu','swiftshader_indirect','-no-metrics'],env=self.env,
                 stdout=log,stderr=subprocess.STDOUT,creationflags=HIDDEN)
-            deadline=time.monotonic()+300
+            deadline=time.monotonic()+180
             while time.monotonic()<deadline:
                 if self.emulator.poll() is not None: raise RuntimeError('Private emulator exited; inspect emulator.log')
-                if (self.adb_run('shell','getprop','sys.boot_completed',check=False,timeout=8)=='1'
-                    and 'package:' in self.adb_run('shell','cmd','package','path','android',check=False,timeout=8)):
+                if not self.online():
+                    time.sleep(2); continue
+                if (self.adb_run('shell','getprop','sys.boot_completed',check=False,timeout=5)=='1'
+                    and 'package:' in self.adb_run('shell','cmd','package','path','android',check=False,timeout=5)):
                     actual=self.adb_run('emu','avd','name').splitlines()[0]
                     if actual!=self.name: raise RuntimeError('Private emulator identity mismatch')
                     self.adb_run('shell','input','keyevent','82',check=False)
                     for key in ('window_animation_scale','transition_animation_scale','animator_duration_scale'):
                         self.adb_run('shell','settings','put','global',key,'0',check=False)
                     time.sleep(15)
-                    (self.root/'data-space.txt').write_text(self.adb_run('shell','df','-k','/data'),encoding='utf8')
+                    # A freshly booted emulator can briefly disappear from
+                    # the private ADB server after boot_completed=1. Treat
+                    # that as a readiness race and re-probe this owned
+                    # serial instead of failing the entire QA run.
+                    data_space=None
+                    for _ in range(10):
+                        try:
+                            data_space=self.adb_run('shell','df','-k','/data',timeout=5)
+                            break
+                        except RuntimeError as exc:
+                            if 'not found' not in str(exc):
+                                raise
+                            time.sleep(1)
+                    if data_space is None:
+                        raise RuntimeError('Private ADB serial disappeared after boot readiness')
+                    (self.root/'data-space.txt').write_text(data_space,encoding='utf8')
                     return self
                 time.sleep(2)
             raise TimeoutError('Private emulator boot deadline')
@@ -107,13 +143,16 @@ class PrivateEmulator:
             self.server.terminate(); self.server.wait(timeout=10)
         for log in self.logs: log.close()
         # Keep logs/screenshots/receipt, but do not retain disposable multi-GB disks.
-        avd = self.root/'avd'/f'{self.name}.avd'
+        avd = self.avd_home/f'{self.name}.avd'
         if avd.is_dir() and not avd.is_symlink():
             config = avd/'config.ini'
             values=dict(line.split('=',1) for line in config.read_text().splitlines() if '=' in line) if config.is_file() else {}
             if {k.strip():v.strip() for k,v in values.items()}.get('avd.name')==self.name:
-                if avd.resolve().is_relative_to(self.root/'avd'):
+                if avd.resolve().is_relative_to(self.avd_home):
                     shutil.rmtree(avd)
+        ini = self.avd_home/f'{self.name}.ini'
+        if ini.is_file() and ini.resolve().is_relative_to(self.avd_home):
+            ini.unlink()
 
 if __name__=='__main__':
     # Keep retained Popen ownership while QA code is corrected. A small local

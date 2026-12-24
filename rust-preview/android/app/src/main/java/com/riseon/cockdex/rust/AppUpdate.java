@@ -130,7 +130,7 @@ final class AppUpdate {
   if(!ready||busy.get()||installerOpen||activity.isFinishing()||activity.isDestroyed())return;
   if(!context.getPackageManager().canRequestPackageInstalls()){
    prefs.edit().putBoolean("permissionPending",true).commit();
-   try{activity.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.getPackageName())),SOURCE_PERMISSION);status("permission","Cho phép cài từ Cockdex, rồi quay lại xác nhận cài đặt.");}
+   try{activity.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.getPackageName())),SOURCE_PERMISSION);status("permission","Cho phép cài từ Claudex, rồi quay lại xác nhận cài đặt.");}
    catch(Exception failure){prefs.edit().remove("permissionPending").commit();status("ready","Không mở được quyền cài ứng dụng. Bản đã xác minh vẫn được giữ.");}
    return;
   }
@@ -146,7 +146,7 @@ final class AppUpdate {
      Uri uri=Uri.parse("content://"+context.getPackageName()+".updates/update.apk");
      Intent intent=new Intent(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(uri,"application/vnd.android.package-archive")
       .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(Intent.EXTRA_RETURN_RESULT,true);
-     intent.setClipData(ClipData.newRawUri("Cockdex update",uri));
+     intent.setClipData(ClipData.newRawUri("Claudex update",uri));
      installerOpen=true;current.startActivityForResult(intent,INSTALL);status("installer","Đang chờ bạn xác nhận trong trình cài đặt Android.");
     }catch(Exception failure){installerOpen=false;status("ready","Không mở được trình cài đặt Android. Nhấn để thử lại.");}
    });
@@ -154,7 +154,7 @@ final class AppUpdate {
  }
  boolean activityResult(int request,int result){
   if(request==SOURCE_PERMISSION){prefs.edit().remove("permissionPending").commit();status("ready",context.getPackageManager().canRequestPackageInstalls()?"Đã cho phép cài đặt. Nhấn để xác nhận cài bản "+version()+".":"Chưa cho phép cài đặt. APK vẫn được giữ, bạn có thể thử lại.");return true;}
-  if(request==INSTALL){installerOpen=false;status("ready",result==Activity.RESULT_OK?"Android đã nhận bản cập nhật. Mở lại Cockdex để dùng bản mới.":"Chưa cài đặt bản cập nhật. APK vẫn được giữ để thử lại.");return true;}
+  if(request==INSTALL){installerOpen=false;status("ready",result==Activity.RESULT_OK?"Android đã nhận bản cập nhật. Mở lại Claudex để dùng bản mới.":"Chưa cài đặt bản cập nhật. APK vẫn được giữ để thử lại.");return true;}
   return false;
  }
  private void persist()throws Exception{if(!prefs.edit().putString("candidate",candidate.json().toString()).commit())throw new IOException("Cannot save update receipt");}

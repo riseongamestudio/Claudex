@@ -51,7 +51,8 @@ impl CheckState {
         !self.busy && self.next_check().is_none_or(|at| now >= at)
     }
     fn next_check(&self) -> Option<Instant> {
-        self.retry_at.or_else(|| self.last_attempt.map(|at| at + POLL_INTERVAL))
+        self.retry_at
+            .or_else(|| self.last_attempt.map(|at| at + POLL_INTERVAL))
     }
 }
 /// Root-owned state survives closing Settings. Sandbox/SSR never performs network I/O.
@@ -89,13 +90,16 @@ pub async fn refresh(mut state: Signal<CheckState>) {
         let mut retry_at = None;
         let status = check_with_deadline(env!("CARGO_PKG_VERSION"), &mut retry_at);
         (status, retry_at)
-    }).await;
+    })
+    .await;
     let mut next = state.write();
     next.retry_at = None;
     match result {
         Ok((Ok(status), _)) => {
             // A release can be republished under the same tag with different bytes.
-            if next.available.as_ref().map(|u| &u.proof) != status.available.as_ref().map(|u| &u.proof) {
+            if next.available.as_ref().map(|u| &u.proof)
+                != status.available.as_ref().map(|u| &u.proof)
+            {
                 next.verified = None;
             }
             next.available = status.available;
@@ -210,8 +214,10 @@ fn check_with_deadline(current: &str, retry_at: &mut Option<Instant>) -> Result<
             .map_err(|_| "Phản hồi GitHub không hợp lệ")?;
     // The shipped APK, PE and plist have numeric versions even for GitHub
     // prereleases. Unknown builds stay on the stable channel.
-    let preview = !version.pre.is_empty() || releases.iter().any(|r|
-        !r.draft && r.prerelease && r.tag_name.strip_prefix('v') == Some(current));
+    let preview = !version.pre.is_empty()
+        || releases
+            .iter()
+            .any(|r| !r.draft && r.prerelease && r.tag_name.strip_prefix('v') == Some(current));
     releases.sort_by(|a, b| {
         b.tag_name
             .strip_prefix('v')
@@ -230,7 +236,11 @@ fn check_with_deadline(current: &str, retry_at: &mut Option<Instant>) -> Result<
         if next <= version || (!preview && !next.pre.is_empty()) {
             continue;
         }
-        if !release.assets.iter().any(|a| Some(a.name.as_str()) == asset_name(target)) {
+        if !release
+            .assets
+            .iter()
+            .any(|a| Some(a.name.as_str()) == asset_name(target))
+        {
             continue;
         }
         let Some(manifest) = release.assets.iter().find(|a| a.name == MANIFEST) else {
@@ -241,7 +251,12 @@ fn check_with_deadline(current: &str, retry_at: &mut Option<Instant>) -> Result<
         }
         manifests += 1;
         validate_asset(&release.tag_name, manifest, 128 * 1024)?;
-        let bytes = fetch(&manifest.browser_download_url, 128 * 1024, deadline, &mut None)?;
+        let bytes = fetch(
+            &manifest.browser_download_url,
+            128 * 1024,
+            deadline,
+            &mut None,
+        )?;
         verify_bytes(&bytes, manifest.size, &asset_digest(manifest)?)?;
         if let Some(candidate) = select(&release, &bytes, target)? {
             if available
@@ -254,7 +269,11 @@ fn check_with_deadline(current: &str, retry_at: &mut Option<Instant>) -> Result<
             break;
         }
     }
-    let channel = if preview { "thử nghiệm" } else { "ổn định" };
+    let channel = if preview {
+        "thử nghiệm"
+    } else {
+        "ổn định"
+    };
     let message = if available.is_some() {
         format!("Có bản Cockdex mới · Kênh {channel}")
     } else {
@@ -568,7 +587,12 @@ fn quota_delay(response: &[u8], now: i64) -> Option<Duration> {
     }
     Some(Duration::from_secs(seconds.max(0) as u64 + 5))
 }
-fn fetch(url: &str, max: usize, check_deadline: Instant, retry_at: &mut Option<Instant>) -> Result<Vec<u8>> {
+fn fetch(
+    url: &str,
+    max: usize,
+    check_deadline: Instant,
+    retry_at: &mut Option<Instant>,
+) -> Result<Vec<u8>> {
     let remaining = check_deadline.saturating_duration_since(Instant::now());
     if remaining < Duration::from_secs(1) {
         return Err("Kiểm tra cập nhật quá hạn".into());
@@ -577,7 +601,10 @@ fn fetch(url: &str, max: usize, check_deadline: Instant, retry_at: &mut Option<I
     let mut c = curl(url, max as u64, seconds);
     if url == API {
         // --fail suppresses the error body. Successful JSON remains byte-exact.
-        c.args(["--write-out", "%{onerror}%{http_code}|%header{x-ratelimit-remaining}|%header{x-ratelimit-reset}"]);
+        c.args([
+            "--write-out",
+            "%{onerror}%{http_code}|%header{x-ratelimit-remaining}|%header{x-ratelimit-reset}",
+        ]);
     }
     c.stdout(Stdio::piped());
     let mut child = c
@@ -598,13 +625,17 @@ fn fetch(url: &str, max: usize, check_deadline: Instant, retry_at: &mut Option<I
         match child.try_wait() {
             Ok(Some(s)) => {
                 if !s.success() {
-                    if url == API && s.code() == Some(22)
+                    if url == API
+                        && s.code() == Some(22)
                         && let Ok(Ok(bytes)) = rx.recv_timeout(Duration::from_secs(1))
                         && let Some(delay) = quota_delay(&bytes, chrono::Utc::now().timestamp())
                     {
                         *retry_at = Some(Instant::now() + delay);
                         let local = chrono::Local::now() + delay;
-                        return Err(format!("GitHub đã hết hạn mức kiểm tra cập nhật. Tự thử lại lúc {}.", local.format("%H:%M:%S")));
+                        return Err(format!(
+                            "GitHub đã hết hạn mức kiểm tra cập nhật. Tự thử lại lúc {}.",
+                            local.format("%H:%M:%S")
+                        ));
                     }
                     return Err("Không đọc được thông tin cập nhật từ GitHub".into());
                 }
@@ -725,8 +756,11 @@ mod tests {
         assert!(!state.due(now + Duration::from_secs(15)));
         assert!(!state.due(now + POLL_INTERVAL - Duration::from_secs(1)));
         assert!(state.due(now + POLL_INTERVAL));
-        assert_eq!(quota_delay(b"403|0|1200",1000), Some(Duration::from_secs(205)));
-        assert_eq!(quota_delay(b"403|1|1200",1000), None);
+        assert_eq!(
+            quota_delay(b"403|0|1200", 1000),
+            Some(Duration::from_secs(205))
+        );
+        assert_eq!(quota_delay(b"403|1|1200", 1000), None);
         state.retry_at = Some(now + Duration::from_secs(205));
         assert!(!state.due(now + Duration::from_secs(204)));
         assert!(state.due(now + Duration::from_secs(205)));

@@ -1,0 +1,711 @@
+//! Shared native composer. UI edits are kept per thread, never under the
+//! currently visible row index (which may move during a status refresh).
+use crate::App;
+use sha2::{Digest, Sha256};
+use slint::{ComponentHandle, Model};
+use std::{
+    cell::RefCell, collections::HashMap, io::Write, path::PathBuf, rc::Rc, sync::mpsc, thread,
+};
+
+#[derive(Clone, Default)]
+struct Entry {
+    draft: String,
+    replies: Vec<(String, String)>,
+    pending_body: Option<String>,
+    files: Vec<PathBuf>,
+    files_only: bool,
+    pending: String,
+    sent_at_row: usize,
+    error: String,
+    // A scoped empty entry is a tombstone over a legacy draft. Deleting it
+    // would make the old draft reappear on the next app launch.
+    scoped: bool,
+}
+struct Store {
+    root: PathBuf,
+    legacy_root: Option<PathBuf>,
+    scoped: bool,
+    entries: HashMap<String, Entry>,
+    writer: mpsc::Sender<(PathBuf, Entry)>,
+}
+fn save(path: &PathBuf, entry: &Entry) -> std::io::Result<()> {
+    if entry.draft.is_empty()
+        && entry.replies.is_empty()
+        && entry.pending.is_empty()
+        && entry.files.is_empty()
+        && !entry.scoped
+    {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        };
+    }
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut opt = std::fs::OpenOptions::new();
+    opt.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opt.mode(0o600);
+    }
+    let mut f = opt.open(&temp)?;
+    f.write_all(
+        serde_json::json!({"draft":entry.draft,"replies":entry.replies,"pending_body":entry.pending_body,"unconfirmed":entry.pending,"files":entry.files,"files_only":entry.files_only})
+            .to_string()
+            .as_bytes(),
+    )?;
+    drop(f);
+    std::fs::rename(temp, path)
+}
+impl Store {
+    fn path(&self, id: &str) -> PathBuf {
+        self.root.join(
+            Sha256::digest(id.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                + ".json",
+        )
+    }
+    fn get(&mut self, id: &str) -> &mut Entry {
+        let path = self.path(id);
+        // Only the initially paired host may read pre-namespace drafts. A host
+        // switch clears this fallback, even if both hosts reuse a thread id.
+        let legacy = self
+            .legacy_root
+            .as_ref()
+            .and_then(|root| path.file_name().map(|name| root.join(name)));
+        let scoped = self.scoped;
+        self.entries.entry(id.to_owned()).or_insert_with(|| {
+            let Some(v) = std::fs::read(path)
+                .or_else(|error| match legacy {
+                    Some(path) if error.kind() == std::io::ErrorKind::NotFound => {
+                        std::fs::read(path)
+                    }
+                    _ => Err(error),
+                })
+                .ok()
+                .and_then(|v| serde_json::from_slice::<serde_json::Value>(&v).ok())
+            else {
+                return Entry {
+                    scoped,
+                    ..Default::default()
+                };
+            };
+            Entry {
+                sent_at_row: 0,
+                replies: serde_json::from_value(v["replies"].clone()).unwrap_or_default(),
+                pending_body: v["pending_body"].as_str().map(str::to_owned),
+                files: serde_json::from_value(v["files"].clone()).unwrap_or_default(),
+                files_only: v["files_only"] == true,
+                draft: v["draft"].as_str().unwrap_or_default().to_owned(),
+                pending: v["unconfirmed"].as_str().unwrap_or_default().to_owned(),
+                error: "Chưa rõ tin đã gửi chưa. Kiểm tra lịch sử trước khi gửi lại.".into(),
+                scoped,
+            }
+        })
+    }
+    fn persist(&self, id: &str) {
+        if let Some(e) = self.entries.get(id) {
+            let _ = self.writer.send((self.path(id), e.clone()));
+        }
+    }
+}
+pub fn wire_text(ui: &App, body: &str) -> String {
+    let pairs = ui
+        .get_draft_replies()
+        .iter()
+        .map(|r| (r.quote.to_string(), r.answer.to_string()))
+        .collect::<Vec<_>>();
+    crate::display::encode_replies(&pairs, body.trim())
+}
+fn render_replies(ui: &App, e: &Entry) {
+    let rows = if e.pending.is_empty() {
+        e.replies
+            .iter()
+            .map(|(q, a)| crate::ReplyPair {
+                quote: q.as_str().into(),
+                answer: a.as_str().into(),
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    ui.set_draft_replies(slint::ModelRc::new(slint::VecModel::from(rows)));
+}
+fn render(ui: &App, e: &Entry) {
+    render_replies(ui, e);
+    let items = e
+        .files
+        .iter()
+        .map(|path| crate::DraftFile {
+            tile: crate::MediaTile {
+                kind: match path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "jpg" | "jpeg" | "png" | "bmp" | "webp" | "gif" => "image",
+                    "mp4" | "m4v" | "webm" | "mov" | "ogv" => "video",
+                    _ => "",
+                }
+                .into(),
+                ..Default::default()
+            },
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+                .into(),
+            path: path.to_string_lossy().into_owned().into(),
+        })
+        .collect::<Vec<_>>();
+    ui.set_draft_files(slint::ModelRc::new(slint::VecModel::from(items)));
+    for i in 0..ui.get_draft_files().row_count() {
+        ui.invoke_preview_draft(i as i32);
+    }
+    ui.set_outgoing(crate::display::preview_text(&e.pending).into());
+    ui.set_send_error(
+        if e.pending.is_empty() {
+            String::new()
+        } else {
+            e.error.clone()
+        }
+        .into(),
+    );
+}
+pub struct Writer(
+    Option<thread::JoinHandle<()>>,
+    mpsc::Sender<(PathBuf, Entry)>,
+    Rc<RefCell<Store>>,
+);
+impl Writer {
+    // Clear only after durable enqueue. Leave other threads and unconfirmed sends alone.
+    pub fn after_enqueue(&self) -> impl Fn(&App) + 'static {
+        let shared = self.2.clone();
+        move |ui| {
+            let id = ui.get_selected_id();
+            let mut store = shared.borrow_mut();
+            let entry = store.get(&id);
+            entry.draft.clear();
+            entry.replies.clear();
+            entry.files.clear();
+            ui.set_reply_index(-1);
+            ui.set_draft("".into());
+            ui.set_attachment_notice("".into());
+            render(ui, entry);
+            store.persist(&id);
+        }
+    }
+}
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.1.send((PathBuf::new(), Entry::default()));
+        if let Some(h) = self.0.take() {
+            let _ = h.join();
+        }
+    }
+}
+pub fn bind(ui: &App, root: PathBuf) -> Writer {
+    #[cfg(not(target_os = "android"))]
+    {
+        let weak = ui.as_weak();
+        ui.on_open_draft_media(move |i| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(item) = ui.get_draft_files().row_data(i as usize) {
+                ui.invoke_open_media(item.tile.kind, item.path);
+            }
+        });
+    }
+    bind_inner(ui, root, None)
+}
+
+/// Android isolates drafts and unconfirmed sends by authenticated host.
+pub fn bind_scoped(ui: &App, root: PathBuf, owner: String) -> Writer {
+    bind_inner(ui, root, Some(owner))
+}
+
+fn pin_legacy_owner(base: &std::path::Path, owner: Option<&str>) -> Option<String> {
+    // Pin legacy drafts once; a later app restart paired to another host must
+    // never reinterpret the same legacy files as belonging to that host.
+    owner.and_then(|owner| {
+        use std::io::Write;
+        let marker = base.join("legacy-owner");
+        let _ = std::fs::create_dir_all(&base);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&marker)
+        {
+            let _ = file.write_all(if owner.is_empty() {
+                b"unpaired"
+            } else {
+                owner.as_bytes()
+            });
+            let _ = file.sync_all();
+        }
+        std::fs::read_to_string(marker).ok()
+    })
+}
+
+fn bind_inner(ui: &App, base: PathBuf, owner: Option<String>) -> Writer {
+    let legacy_owner = pin_legacy_owner(&base, owner.as_deref());
+    let (writer, rx) = mpsc::channel::<(PathBuf, Entry)>();
+    let weak = ui.as_weak();
+    let h = thread::spawn(move || {
+        while let Ok((path, entry)) = rx.recv() {
+            if path.as_os_str().is_empty() {
+                break;
+            }
+            if save(&path, &entry).is_err() {
+                let w = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = w.upgrade() {
+                        ui.set_connection_status("Không lưu được bản nháp".into());
+                    }
+                });
+            }
+        }
+    });
+    ui.on_has_message(|text| !text.trim().is_empty());
+    let shared = Rc::new(RefCell::new(Store {
+        root: owner
+            .as_ref()
+            .map_or_else(|| base.clone(), |owner| base.join(owner)),
+        legacy_root: owner
+            .as_ref()
+            .filter(|owner| Some(*owner) == legacy_owner.as_ref())
+            .map(|_| base.clone()),
+        scoped: owner.is_some(),
+        entries: HashMap::new(),
+        writer,
+    }));
+    let guard = Writer(Some(h), shared.borrow().writer.clone(), shared.clone());
+    let store = shared.clone();
+    let weak = ui.as_weak();
+    let initial_owner = owner.clone();
+    ui.on_set_draft_owner(move |owner| {
+        // This callback is used by Android's verified pairing commit only.
+        if initial_owner.is_none() || owner.is_empty() {
+            return;
+        }
+        let mut state = store.borrow_mut();
+        let root = base.join(owner.as_str());
+        if state.root == root {
+            return;
+        }
+        state.root = root;
+        state.legacy_root = (Some(owner.as_str()) == legacy_owner.as_deref()).then(|| base.clone());
+        state.entries.clear();
+        if let Some(ui) = weak.upgrade() {
+            ui.set_draft("".into());
+            ui.set_reply_index(-1);
+            ui.set_draft_replies(Default::default());
+            ui.set_draft_files(Default::default());
+            ui.set_outgoing("".into());
+            ui.set_send_error("".into());
+        }
+    });
+    let store = shared.clone();
+    let weak = ui.as_weak();
+    ui.on_open_draft(move |id| {
+        let Some(ui) = weak.upgrade() else { return };
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        ui.set_attachment_notice("".into());
+        ui.set_reply_index(-1);
+        ui.set_draft(e.draft.clone().into());
+        render(&ui, e);
+    });
+    let store = shared.clone();
+    ui.on_edit_draft(move |id, text| {
+        if id.is_empty() {
+            return;
+        }
+        let mut s = store.borrow_mut();
+        s.get(&id).draft = text.to_string();
+        s.persist(&id);
+    });
+    let store = shared.clone();
+    let weak = ui.as_weak();
+    ui.on_add_reply(move |text, start, end| {
+        let Some(ui) = weak.upgrade() else { return };
+        let id = ui.get_selected_id();
+        if id.is_empty() || ui.get_session_readonly() || start < 0 || end < 0 {
+            return;
+        }
+        // Slint 1.19 exposes byte positions. Never reinterpret them as scalar or UTF-16 indices.
+        let Some(quote) = text
+            .as_str()
+            .get(start.min(end) as usize..start.max(end) as usize)
+        else {
+            return;
+        };
+        if quote.trim().is_empty() {
+            return;
+        }
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        if !e.pending.is_empty() {
+            return;
+        }
+        e.replies.push((quote.to_owned(), String::new()));
+        render_replies(&ui, e);
+        ui.set_reply_index(e.replies.len() as i32 - 1);
+        s.persist(&id);
+    });
+    let store = shared.clone();
+    let weak = ui.as_weak();
+    ui.on_edit_reply(move |i, value| {
+        let Some(ui) = weak.upgrade() else { return };
+        let id = ui.get_selected_id();
+        if id.is_empty() || i < 0 || ui.get_reply_index() != i {
+            return;
+        }
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        if !e.pending.is_empty() {
+            return;
+        }
+        let Some((_, answer)) = e.replies.get_mut(i as usize) else {
+            return;
+        };
+        *answer = value.to_string();
+        let rows = ui.get_draft_replies();
+        if let Some(mut row) = rows.row_data(i as usize) {
+            row.answer = value;
+            rows.set_row_data(i as usize, row);
+        }
+        s.persist(&id);
+    });
+    let store = shared.clone();
+    let weak = ui.as_weak();
+    ui.on_remove_reply(move |i| {
+        let Some(ui) = weak.upgrade() else { return };
+        let id = ui.get_selected_id();
+        if id.is_empty() || i < 0 {
+            return;
+        }
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        if !e.pending.is_empty() || i as usize >= e.replies.len() {
+            return;
+        }
+        let current = ui.get_reply_index();
+        e.replies.remove(i as usize);
+        render_replies(&ui, e);
+        if current >= i {
+            ui.set_reply_index(if current == i { -1 } else { current - 1 });
+        }
+        s.persist(&id);
+    });
+    let store = shared.clone();
+    let weak = ui.as_weak();
+    ui.on_attach_path(move |id, path| {
+        let Some(ui) = weak.upgrade() else { return };
+        if id.is_empty() || ui.get_selected_id() != id || path.is_empty() {
+            return;
+        }
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        let path = PathBuf::from(path.as_str());
+        if !e.pending.is_empty() || e.files.contains(&path) {
+            return;
+        }
+        if e.files.len() >= 6 {
+            ui.set_attachment_notice("Tối đa 6 tệp mỗi tin".into());
+            return;
+        }
+        e.files.push(path);
+        ui.set_attachment_notice("".into());
+        render(&ui, e);
+        s.persist(&id);
+    });
+    let store = shared.clone();
+    let weak = ui.as_weak();
+    ui.on_remove_file(move |index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let id = ui.get_selected_id();
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        if !e.pending.is_empty() || index < 0 || index as usize >= e.files.len() {
+            return;
+        }
+        e.files.remove(index as usize);
+        ui.set_attachment_notice("".into());
+        render(&ui, e);
+        s.persist(&id);
+    });
+    let store = shared.clone();
+    let weak = ui.as_weak();
+    ui.on_begin_send(move |id, text| {
+        let Some(ui) = weak.upgrade() else {
+            return false;
+        };
+        if id.is_empty()
+            || ui.get_selected_id() != id
+            || (text.trim().is_empty() && ui.get_draft_files().row_count() == 0)
+            || !ui.get_history_ready()
+        {
+            return false;
+        }
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        if !e.pending.is_empty() {
+            return false;
+        }
+        e.sent_at_row = ui.get_messages().row_count();
+        e.files_only = text.trim().is_empty();
+        e.pending = if e.files_only {
+            e.files
+                .iter()
+                .map(|p| p.file_name().unwrap_or_default().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            text.to_string()
+        };
+        e.error.clear();
+        e.pending_body = (!e.replies.is_empty()).then(|| ui.get_draft().to_string());
+        ui.set_reply_index(-1);
+        e.draft.clear();
+        ui.set_draft("".into());
+        ui.set_follow_end(true);
+        render(&ui, e);
+        s.persist(&id);
+        true
+    });
+    let weak = ui.as_weak();
+    let store = shared.clone();
+    ui.on_finish_send(move |id, error| {
+        let Some(ui) = weak.upgrade() else { return };
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        if e.pending.is_empty() {
+            return;
+        }
+        let current = ui.get_selected_id() == id;
+        if error.is_empty() {
+            let body = std::mem::take(&mut e.pending);
+            e.replies.clear();
+            e.pending_body = None;
+            let tiles: Vec<_> = if current {
+                ui.get_draft_files()
+                    .iter()
+                    .filter(|f| !f.tile.kind.is_empty())
+                    .map(|mut f| {
+                        f.tile.ref_id = f.path;
+                        f.tile.label = f.name;
+                        f.tile
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
+            e.files.clear();
+            e.files_only = false;
+            let model = ui.get_messages();
+            let already_visible = (e.sent_at_row..model.row_count()).rev().any(|i| {
+                model.row_data(i).is_some_and(|m| {
+                    !m.local_echo && m.author == "Bạn" && (m.wire_body == body || m.body == body)
+                })
+            });
+            if current && ui.get_history_ready() && !already_visible {
+                let mut msg = crate::display::formatted_message((
+                    "Bạn".into(),
+                    body,
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                ));
+                #[cfg(not(target_os = "android"))]
+                {
+                    msg.media = slint::ModelRc::new(slint::VecModel::from(tiles));
+                }
+                #[cfg(target_os = "android")]
+                let _ = tiles;
+                msg.local_echo = true;
+                let _ = model.push_row(msg);
+                #[cfg(not(target_os = "android"))]
+                ui.invoke_refresh_tiles(true);
+            }
+        } else {
+            e.error = error.to_string();
+        }
+        if current {
+            render(&ui, e);
+        }
+        s.persist(&id);
+    });
+    let weak = ui.as_weak();
+    ui.on_recover_text(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let id = ui.get_selected_id();
+        let mut s = shared.borrow_mut();
+        let e = s.get(&id);
+        if e.pending.is_empty() || e.error.is_empty() {
+            return;
+        }
+        let original = e.pending_body.take().unwrap_or_else(|| e.pending.clone());
+        if !e.files_only && !e.draft.is_empty() && !original.is_empty() {
+            e.draft.push('\n');
+        }
+        if !e.files_only {
+            e.draft.push_str(&original);
+        }
+        e.pending.clear();
+        e.files_only = false;
+        e.error.clear();
+        ui.set_reply_index(-1);
+        ui.set_draft(e.draft.clone().into());
+        render(&ui, e);
+        s.persist(&id);
+    });
+    guard
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_drafts_remain_pinned_across_host_restart() {
+        let root = std::env::temp_dir().join(format!("claudex-draft-{}", uuid::Uuid::new_v4()));
+        assert_eq!(
+            pin_legacy_owner(&root, Some("host-a")).as_deref(),
+            Some("host-a")
+        );
+        assert_eq!(
+            pin_legacy_owner(&root, Some("host-b")).as_deref(),
+            Some("host-a")
+        );
+        std::fs::remove_file(root.join("legacy-owner")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn hosts_reusing_thread_ids_do_not_share_drafts_or_pending_sends() {
+        let root = std::env::temp_dir().join(format!("claudex-draft-{}", uuid::Uuid::new_v4()));
+        let (tx, _rx) = mpsc::channel();
+        let mut state = Store {
+            root: root.join("host-a"),
+            legacy_root: Some(root.clone()),
+            scoped: true,
+            entries: HashMap::new(),
+            writer: tx,
+        };
+        let file = state.path("same-thread");
+        std::fs::create_dir_all(&root).unwrap();
+        let legacy = root.join(file.file_name().unwrap());
+        std::fs::write(
+            &legacy,
+            br#"{"draft":"keep me","unconfirmed":"do not resend"}"#,
+        )
+        .unwrap();
+        assert_eq!(state.get("same-thread").draft, "keep me");
+        assert_eq!(state.get("same-thread").pending, "do not resend");
+        state.root = root.join("host-b");
+        state.legacy_root = None;
+        state.entries.clear();
+        assert!(state.get("same-thread").draft.is_empty());
+        assert!(state.get("same-thread").pending.is_empty());
+        std::fs::remove_file(legacy).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn clearing_scoped_draft_does_not_resurrect_legacy_text() {
+        let root = std::env::temp_dir().join(format!("claudex-draft-{}", uuid::Uuid::new_v4()));
+        let (tx, _rx) = mpsc::channel();
+        let mut state = Store {
+            root: root.join("host-a"),
+            legacy_root: Some(root.clone()),
+            scoped: true,
+            entries: HashMap::new(),
+            writer: tx,
+        };
+        let file = state.path("same-thread");
+        std::fs::create_dir_all(&root).unwrap();
+        let legacy = root.join(file.file_name().unwrap());
+        std::fs::write(&legacy, br#"{"draft":"old text"}"#).unwrap();
+        assert_eq!(state.get("same-thread").draft, "old text");
+        state.get("same-thread").draft.clear();
+        save(&file, state.get("same-thread")).unwrap();
+        state.entries.clear();
+        assert!(state.get("same-thread").draft.is_empty());
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_file(legacy).unwrap();
+        std::fs::remove_dir(root.join("host-a")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn bind_previews(ui: &App, app: &slint::android::AndroidApp) {
+    let thumb_app = app.clone();
+    let weak = ui.as_weak();
+    ui.on_preview_draft(move |index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(item) = ui.get_draft_files().row_data(index as usize) else {
+            return;
+        };
+        if item.tile.kind.is_empty() {
+            return;
+        }
+        let video = item.tile.kind == "video";
+        let path = PathBuf::from(item.path.as_str());
+        let edge = crate::android_media::tile_pixel_edge(66.0, ui.window().scale_factor());
+        let weak = ui.as_weak();
+        let app = thumb_app.clone();
+        thread::spawn(move || {
+            let Ok(data) = crate::android_media::call_java_tile_thumbnail(&app, &path, video, edge)
+            else {
+                return;
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let model = ui.get_draft_files();
+                let Some(mut f) = model.row_data(index as usize) else {
+                    return;
+                };
+                if std::path::Path::new(f.path.as_str()) != path {
+                    return;
+                }
+                if crate::android_media::tile_pixel_edge(66.0, ui.window().scale_factor()) != edge {
+                    ui.invoke_preview_draft(index);
+                    return;
+                }
+                if let Ok(image) = slint::Image::load_from_data(&data, Some("png")) {
+                    f.tile.preview = image;
+                    model.set_row_data(index as usize, f);
+                }
+            });
+        });
+    });
+    let weak = ui.as_weak();
+    let app = app.clone();
+    ui.on_open_draft_media(move |index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let Some(item) = ui.get_draft_files().row_data(index as usize) else {
+            return;
+        };
+        let path = std::path::Path::new(item.path.as_str());
+        if item.tile.kind == "video" {
+            if let Err(e) = crate::android_media::call_java_play(&app, path) {
+                ui.set_attachment_notice(e.into());
+            }
+        } else if item.tile.kind == "image" {
+            ui.set_media_viewer_kind("image".into());
+            ui.set_media_viewer_label(item.name);
+            ui.set_media_viewer_zoom(1.);
+            ui.set_media_viewer_image(
+                slint::Image::load_from_path(path).unwrap_or(item.tile.preview),
+            );
+            ui.set_media_viewer_visible(true);
+        }
+    });
+}

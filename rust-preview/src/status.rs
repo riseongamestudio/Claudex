@@ -32,43 +32,78 @@ pub fn agents(home: &Path, id: &str) -> Res<Vec<history::Chat>> {
         .canonicalize()
         .map_err(|e| e.to_string())?;
     let c = db(home.join("state_5.sqlite"))?;
-    let mut q=c.prepare("SELECT t.id,coalesce(nullif(t.agent_nickname,''),nullif(t.name,''),'Agent'),t.rollout_path,t.updated_at FROM threads t JOIN thread_spawn_edges e ON e.child_thread_id=t.id WHERE e.parent_thread_id=? AND t.thread_source='subagent' AND t.archived=0 ORDER BY t.updated_at DESC").map_err(|e|e.to_string())?;
-    let rows = q
-        .query_map([id], |r| {
-            Ok(history::Chat {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                path: PathBuf::from(r.get::<_, String>(2)?),
-                updated: r.get(3)?,
+    let load = |sql: &str| -> Res<Vec<history::Chat>> {
+        let mut q = c.prepare(sql).map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map([id], |r| {
+                Ok(history::Chat {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    path: PathBuf::from(r.get::<_, String>(2)?),
+                    updated: r.get(3)?,
+                })
             })
-        })
-        .map_err(|e| e.to_string())?;
-    Ok(rows
-        .flatten()
-        .filter_map(|mut t| {
-            t.path = t.path.canonicalize().ok()?;
-            (t.path.starts_with(&root)
-                && uuid::Uuid::parse_str(&t.id).is_ok()
-                && t.path
-                    .file_name()?
-                    .to_str()?
-                    .ends_with(&format!("-{}.jsonl", t.id)))
-            .then_some(t)
-        })
-        .collect())
+            .map_err(|e| e.to_string())?;
+        Ok(rows.flatten().collect())
+    };
+    let sanitize = |rows: Vec<history::Chat>, strict_name: bool| {
+        rows.into_iter()
+            .filter_map(|mut t| {
+                t.path = t.path.canonicalize().ok()?;
+                if !t.path.starts_with(&root) || uuid::Uuid::parse_str(&t.id).is_err() {
+                    return None;
+                }
+                if strict_name
+                    && !t
+                        .path
+                        .file_name()?
+                        .to_str()?
+                        .ends_with(&format!("-{}.jsonl", t.id))
+                {
+                    return None;
+                }
+                Some(t)
+            })
+            .collect::<Vec<_>>()
+    };
+    let strict = sanitize(
+        load(
+            "SELECT t.id,coalesce(nullif(t.agent_nickname,''),nullif(t.name,''),'Agent'),t.rollout_path,t.updated_at FROM threads t JOIN thread_spawn_edges e ON e.child_thread_id=t.id WHERE e.parent_thread_id=? AND t.thread_source='subagent' AND t.archived=0 ORDER BY t.updated_at DESC",
+        )?,
+        true,
+    );
+    if !strict.is_empty() {
+        return Ok(strict);
+    }
+    // Some Desktop schema revisions omit thread_source or use a generated
+    // rollout filename. Only relax those two fields after the strict result
+    // has produced no usable rows; the parent edge, UUID and sessions-root
+    // path checks above still prevent unrelated/global rows from leaking in.
+    let relaxed = sanitize(
+        load(
+            "SELECT t.id,coalesce(nullif(t.agent_nickname,''),nullif(t.name,''),'Agent'),t.rollout_path,t.updated_at FROM threads t JOIN thread_spawn_edges e ON e.child_thread_id=t.id WHERE e.parent_thread_id=? AND t.archived=0 ORDER BY t.updated_at DESC",
+        )?,
+        false,
+    );
+    Ok(relaxed)
 }
 // Resolve task paths under the verified parent, never by a global nickname.
-pub fn child_id(parent:&str,reference:&str)->Option<String>{
-    let c=db(history::home().join("state_5.sqlite")).ok()?;
+pub fn child_id(parent: &str, reference: &str) -> Option<String> {
+    let c = db(history::home().join("state_5.sqlite")).ok()?;
     let mut q=c.prepare("SELECT t.id FROM threads t JOIN thread_spawn_edges e ON e.child_thread_id=t.id WHERE e.parent_thread_id=?1 AND t.thread_source='subagent' AND t.archived=0 AND (t.id=?2 OR t.agent_path=?2) LIMIT 2").ok()?;
-    let ids=q.query_map([parent,reference],|r|r.get::<_,String>(0)).ok()?.collect::<Result<Vec<_>,_>>().ok()?;
-    (ids.len()==1).then(||ids[0].clone())
+    let ids = q
+        .query_map([parent, reference], |r| r.get::<_, String>(0))
+        .ok()?
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    (ids.len() == 1).then(|| ids[0].clone())
 }
 pub fn report(id: &str, tab: usize) -> Res<Vec<Value>> {
     let home = history::home();
     if tab == 0 {
         let now = chrono::Utc::now().timestamp();
-        return Ok(agents(&home,id)?.iter().map(|c|json!({"id":c.id,"name":c.name,"since":crate::monitor::active_time(&c.path),"updated":c.updated,"note":date(c.updated.saturating_mul(1000)),"running":crate::monitor::running(&c.path,now)})).collect());
+        let rows = agents(&home,id)?.iter().map(|c|json!({"id":c.id,"name":c.name,"since":crate::monitor::active_time(&c.path),"updated":c.updated,"note":date(c.updated.saturating_mul(1000)),"running":crate::monitor::running(&c.path,now)})).collect::<Vec<_>>();
+        return Ok(rows);
     }
     let (path, sql) = match tab {
         1 => (
@@ -83,13 +118,18 @@ pub fn report(id: &str, tab: usize) -> Res<Vec<Value>> {
                     .ok_or("Thiếu thư mục")?
                     .join(".cockpit_tools/codex_local_access_logs.sqlite")
             },
-            "SELECT json_extract(data_json,'$.model'),json_extract(data_json,'$.httpStatus'),timestamp,json_extract(data_json,'$.success'),json_extract(data_json,'$.errorCategory'),json_extract(data_json,'$.latencyMs') FROM request_display_summaries WHERE client_thread_id=? AND json_valid(data_json) ORDER BY timestamp DESC LIMIT 60",
+            "SELECT json_extract(data_json,'$.model'),json_extract(data_json,'$.httpStatus'),timestamp,json_extract(data_json,'$.success'),json_extract(data_json,'$.errorCategory'),json_extract(data_json,'$.latencyMs'),coalesce(nullif(json_extract(data_json,'$.accountEmail'),''),nullif(json_extract(data_json,'$.accountDisplayName'),''),json_extract(data_json,'$.accountId')) FROM request_display_summaries WHERE client_thread_id=? AND json_valid(data_json) ORDER BY timestamp DESC LIMIT 60",
         ),
         3 => (
             home.join("goals_1.sqlite"),
             "SELECT objective,status,updated_at_ms,tokens_used,token_budget FROM thread_goals WHERE thread_id=?",
         ),
         _ => return Err("Mục không hợp lệ".into()),
+    };
+    let source = if tab == 2 {
+        crate::accounts::source_label(db(home.join("state_5.sqlite")).ok().as_ref(), id)
+    } else {
+        String::new()
     };
     let c = db(path)?;
     let mut q = c.prepare(sql).map_err(|e| e.to_string())?;
@@ -103,7 +143,8 @@ pub fn report(id: &str, tab: usize) -> Res<Vec<Value>> {
  1=>json!({"name":name,"note":format!("{state} · {time}")}),
  2=>{let code=r.get::<_,i64>(1).unwrap_or_default();let ok=r.get::<_,bool>(3).unwrap_or(false)&&(200..300).contains(&code);
  let error=r.get::<_,String>(4).unwrap_or_default();let latency=r.get::<_,i64>(5).map(|ms|format!(" · {ms} ms")).unwrap_or_default();
- json!({"name":format!("{code} · {name} {error}"),"note":format!("{time}{latency}"),"failed":!ok})},
+ let account=r.get::<_,String>(6).unwrap_or_else(|_|"Chưa rõ tài khoản".to_string());
+ json!({"name":format!("{code} · {name} {error}"),"note":format!("{source} · {account} · {time}{latency}"),"failed":!ok})},
  _=>{let used=r.get::<_,i64>(3).unwrap_or_default();let budget=r.get::<_,i64>(4).map(|n|format!("/{n}")).unwrap_or_default();
  json!({"name":name,"note":format!("{state} · {used}{budget} token · {time}")})}
  });
@@ -139,7 +180,12 @@ struct ChildPage {
     stamp: (u64, Option<std::time::SystemTime>),
 }
 
-fn read_child_page(parent: &str, key: &str, before: Option<u64>, previous: Option<(u64, Option<std::time::SystemTime>)>) -> Res<Option<ChildPage>> {
+fn read_child_page(
+    parent: &str,
+    key: &str,
+    before: Option<u64>,
+    previous: Option<(u64, Option<std::time::SystemTime>)>,
+) -> Res<Option<ChildPage>> {
     let chat = child(parent, key)?;
     let meta = chat.path.metadata().map_err(|e| e.to_string())?;
     let stamp = (meta.len(), meta.modified().ok());
@@ -147,33 +193,51 @@ fn read_child_page(parent: &str, key: &str, before: Option<u64>, previous: Optio
         return Ok(None);
     }
     let (messages, more) = history::before_page(&chat.path, "", 60, before)?;
-    Ok(Some(ChildPage { chat, messages, more, stamp }))
+    Ok(Some(ChildPage {
+        chat,
+        messages,
+        more,
+        stamp,
+    }))
 }
 
 #[component]
-fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, onopen: EventHandler<String>) -> Element {
+fn AgentHistory(
+    parent: String,
+    agent_id: String,
+    chats: Vec<history::Chat>,
+    onopen: EventHandler<String>,
+) -> Element {
     let origin = parent.clone();
     let mut page = use_signal(|| None::<ChildPage>);
     let mut error = use_signal(String::new);
     let mut loading = use_signal(|| false);
     let mut away = use_signal(|| false);
     let fetch = use_callback(move |older: bool| {
-        if loading() { return }
+        if loading() {
+            return;
+        }
         let Some((before, stamp)) = (match page.peek().as_ref() {
             Some(p) if older && p.more => p.messages.first().map(|m| (Some(m.pos), None)),
             Some(_) if older => None,
             Some(p) => Some((None, Some(p.stamp))),
             None => Some((None, None)),
-        }) else { return };
+        }) else {
+            return;
+        };
         let parent = parent.clone();
         let key = agent_id.clone();
         loading.set(true);
         spawn(async move {
-            let response = tokio::task::spawn_blocking(move || read_child_page(&parent, &key, before, stamp))
-                .await.unwrap_or_else(|_| Err("Không đọc được hội thoại agent".into()));
+            let response =
+                tokio::task::spawn_blocking(move || read_child_page(&parent, &key, before, stamp))
+                    .await
+                    .unwrap_or_else(|_| Err("Không đọc được hội thoại agent".into()));
             match response {
                 Ok(result) => {
-                    if !error.peek().is_empty() { error.set(String::new()); }
+                    if !error.peek().is_empty() {
+                        error.set(String::new());
+                    }
                     if let Some(mut next) = result.filter(|_| before.is_some() || !*away.peek()) {
                         if let Some(old) = page.peek().as_ref() {
                             if next.chat.path == old.chat.path && next.stamp.0 >= old.stamp.0 {
@@ -184,12 +248,21 @@ fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, ono
                                     next.stamp = old.stamp;
                                 } else if next.stamp.0 > old.stamp.0 {
                                     if let Some(first) = next.messages.first() {
-                                        if let Ok(i) = old.messages.binary_search_by_key(&first.pos, |m| m.pos) {
+                                        if let Ok(i) =
+                                            old.messages.binary_search_by_key(&first.pos, |m| m.pos)
+                                        {
                                             // Preserve manually loaded pages without retaining every
                                             // future message in a long-running, unattended session.
-                                            let keep = old.messages.len().max(60).saturating_sub(next.messages.len());
+                                            let keep = old
+                                                .messages
+                                                .len()
+                                                .max(60)
+                                                .saturating_sub(next.messages.len());
                                             let start = i.saturating_sub(keep);
-                                            next.messages.splice(..0, old.messages[start..i].iter().cloned());
+                                            next.messages.splice(
+                                                ..0,
+                                                old.messages[start..i].iter().cloned(),
+                                            );
                                             next.more = old.more || start > 0;
                                         }
                                     }
@@ -206,7 +279,9 @@ fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, ono
     });
     use_future(move || async move {
         loop {
-            if !*away.peek() { fetch.call(false); }
+            if !*away.peek() {
+                fetch.call(false);
+            }
             tokio::time::sleep(Duration::from_secs(6)).await;
         }
     });
@@ -244,17 +319,33 @@ fn AgentHistory(parent: String, agent_id: String, chats: Vec<history::Chat>, ono
 }
 
 #[component]
-pub fn Inspector(initial_agent:Option<(String,String)>,id: String, mut visible: Signal<bool>, chats: Vec<history::Chat>, onopen: EventHandler<String>) -> Element {
+pub fn Inspector(
+    initial_agent: Option<(String, String)>,
+    id: String,
+    mut visible: Signal<bool>,
+    chats: Vec<history::Chat>,
+    onopen: EventHandler<String>,
+) -> Element {
     let mut tab = use_signal(|| 0usize);
-    let mut order = use_signal(|| crate::viewprefs::get("agent-order",0).min(2));
-    let mut layout = use_signal(|| crate::viewprefs::get("agent-view",0).min(2));
-    let mut state = use_signal(|| crate::viewprefs::get("agent-state",0).min(2));
-    let mut density = use_signal(|| crate::viewprefs::get("agent-density",1).min(2));
-    let mut reverse = use_signal(|| crate::viewprefs::get("agent-reverse",0).min(1));
-    let mut options=use_signal(||false);
-    let mut filter=use_signal(String::new);
-    let mut agent_paths=use_signal(Vec::<history::Chat>::new);
-    use_effect(move||{for (k,v) in [("agent-order",order()),("agent-view",layout()),("agent-state",state()),("agent-density",density()),("agent-reverse",reverse())]{crate::viewprefs::set(k,v)}});
+    let mut order = use_signal(|| crate::viewprefs::get("agent-order", 0).min(2));
+    let mut layout = use_signal(|| crate::viewprefs::get("agent-view", 0).min(2));
+    let mut state = use_signal(|| crate::viewprefs::get("agent-state", 0).min(2));
+    let mut density = use_signal(|| crate::viewprefs::get("agent-density", 1).min(2));
+    let mut reverse = use_signal(|| crate::viewprefs::get("agent-reverse", 0).min(1));
+    let mut options = use_signal(|| false);
+    let mut filter = use_signal(String::new);
+    let mut agent_paths = use_signal(Vec::<history::Chat>::new);
+    use_effect(move || {
+        for (k, v) in [
+            ("agent-order", order()),
+            ("agent-view", layout()),
+            ("agent-state", state()),
+            ("agent-density", density()),
+            ("agent-reverse", reverse()),
+        ] {
+            crate::viewprefs::set(k, v)
+        }
+    });
 
     let mut confirm_stop = use_signal(|| false);
     let mut agent = use_signal(|| initial_agent);
@@ -266,12 +357,17 @@ pub fn Inspector(initial_agent:Option<(String,String)>,id: String, mut visible: 
         let parent = target.clone();
         let selected = tab();
         async move {
-            if selected==0{
-                let key=parent.clone();
-                if let Ok(Ok(v))=tokio::task::spawn_blocking(move||agents(&history::home(),&key)).await{agent_paths.set(v)}
+            if selected == 0 {
+                let key = parent.clone();
+                if let Ok(Ok(v)) =
+                    tokio::task::spawn_blocking(move || agents(&history::home(), &key)).await
+                {
+                    agent_paths.set(v)
+                }
             }
             tokio::task::spawn_blocking(move || report(&parent, selected))
-                .await.unwrap_or_else(|_| Err("Không đọc được dữ liệu".into()))
+                .await
+                .unwrap_or_else(|_| Err("Không đọc được dữ liệu".into()))
         }
     });
     let dispatch_parent = id.clone();
@@ -345,7 +441,7 @@ pub fn Inspector(initial_agent:Option<(String,String)>,id: String, mut visible: 
     }
     rsx!{if list.is_empty(){small{"Chưa có dữ liệu"}}for v in list{
     if let (Some(key),Some(name))=(v["id"].as_str(),v["name"].as_str()){
-    button{class:"sheetRow",key:"{key}",onclick:{let dest=(key.to_owned(),name.to_owned());move|_|agent.set(Some(dest.clone()))},strong{"{name}"} small{if v["running"]==true{i{class:"liveDot"} crate::ui::Elapsed{since:v["since"].as_i64().unwrap_or_default()} " · "}{v["note"].as_str().unwrap_or_default()}}}
+    button{class:"sheetRow",key:"{key}",onclick:{let dest=(key.to_owned(),name.to_owned());move|_|agent.set(Some(dest.clone()))},strong{"{name}"} AgentStatus{running:v["running"]==true,since:v["since"].as_i64().unwrap_or_default(),updated:v["updated"].as_i64().unwrap_or_default()}}
     if layout()==1{
         if let Some(c)=agent_paths.read().iter().find(|c|c.id==key).cloned(){crate::accounts::SessionCardBody{key:"preview-{key}",since:v["since"].as_i64().unwrap_or_default(),revision:c.updated,chat:c,running:v["running"]==true,onopen}}
     }
@@ -366,4 +462,18 @@ pub fn Inspector(initial_agent:Option<(String,String)>,id: String, mut visible: 
         }
     }}
     }}}
+}
+
+#[component]
+fn AgentStatus(running: bool, since: i64, updated: i64) -> Element {
+    let now = chrono::Utc::now().timestamp();
+    rsx! {small{class:"agentStatusLine",
+        if running {
+            i{class:"liveDot",title:"Đang hoạt động",aria_label:"Đang hoạt động"}
+            span{class:"agentRunningLabel","Đang hoạt động"}
+            " · " crate::ui::Elapsed{since}
+        } else {
+            span{class:"agentOfflineLabel","Hoạt động {crate::ui::since(now,updated)} trước"}
+        }
+    }}
 }

@@ -6,6 +6,7 @@ def launch(root, target, android=False):
     token = secrets.token_hex(32)
     epoch = str(uuid.uuid4())
     seen = []
+    uploads = {}
     class Handler(BaseHTTPRequestHandler):
         goal = 'blocked'
         status = 'idle'
@@ -24,6 +25,25 @@ def launch(root, target, android=False):
             assert self.headers['X-Relay-CSRF'] == token
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             assert body['epoch'] == epoch
+            if self.path == '/v1/upload':
+                upload = body['upload']
+                diagnostic=json.dumps(dict(event='upload_request', action=body.get('action','chunk'), upload=upload, offset=body.get('offset'), final=body.get('final')), ensure_ascii=True)
+                print(diagnostic, flush=True)
+                # Keep fixture upload diagnostics out of the parent stdout
+                # pipe as well.  A long upload must never block the relay
+                # because the harness only consumes its pairing line.
+                with (root/'relay-upload.log').open('a',encoding='utf8') as diag:
+                    diag.write(diagnostic+'\n')
+                if body.get('action') == 'upload_status':
+                    out = dict(upload=upload, offset=uploads.get(upload, 0), final=False)
+                    if upload not in uploads: out['missing'] = True
+                else:
+                    import base64
+                    end = int(body['offset']) + len(base64.b64decode(body['data']))
+                    uploads[upload] = end
+                    out = dict(upload=upload, offset=end, final=bool(body['final']))
+                payload=json.dumps(out).encode()
+                self.send_response(200);self.send_header('Content-Length',str(len(payload)));self.end_headers();self.wfile.write(payload);return
             if self.path=='/v1/question/respond':
                 req=body['request']
                 assert req['thread_id']==target and req['turn_id']=='qa-turn'
@@ -43,7 +63,15 @@ def launch(root, target, android=False):
                 return
             tid = body['thread_id']
             out = dict(thread_id=tid, epoch=epoch)
-            if self.path == '/v1/chat-controls/read':
+            if self.path == '/v1/receipt' or body.get('action') == 'receipt':
+                # Receipt reconciliation is a read-only operation.  A fixture
+                # that returns only the generic accepted envelope leaves the
+                # phone's durable ledger marked uncertain and correctly blocks
+                # the next send.  Return the explicit receipt contract.
+                op = body['operation_id']
+                assert str(uuid.UUID(op)) == op and tid == target
+                out.update(operation_id=op, receipt='accepted', state='accepted')
+            elif self.path == '/v1/chat-controls/read':
                 if not android and tid != target:
                     self.send_error(503)
                     return

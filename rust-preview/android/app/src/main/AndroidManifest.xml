@@ -12,12 +12,17 @@
  <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
  <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
  <uses-feature android:name="android.hardware.camera.any" android:required="false"/>
- <application android:icon="@mipmap/ic_cockdex" android:roundIcon="@mipmap/ic_cockdex" android:allowBackup="false" android:label="Cockdex" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
+ <application android:icon="@mipmap/ic_claudex" android:roundIcon="@mipmap/ic_claudex" android:allowBackup="false" android:label="Claudex" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
  <provider android:name=".Gallery$CaptureProvider" android:authorities="com.riseon.cockdex.rust.gallery" android:exported="false" android:grantUriPermissions="true"/>
  <provider android:name=".UpdateApkProvider" android:authorities="com.riseon.cockdex.rust.updates" android:exported="false" android:grantUriPermissions="true"/>
  <provider android:name=".NoticeSounds" android:authorities="com.riseon.cockdex.rust.sounds" android:exported="true" android:grantUriPermissions="true"/>
  <activity android:name=".QrScannerActivity" android:exported="false" android:screenOrientation="portrait"/>
+ <activity android:name=".NativeShellActivity" android:exported="false" android:label="Claudex native shell"/>
  <service android:name=".BackgroundNotifications" android:exported="false" android:foregroundServiceType="remoteMessaging"/>
+ <receiver android:name=".StatsWidget" android:exported="false">
+  <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE"/><action android:name="com.riseon.cockdex.rust.UPDATE_STATS"/></intent-filter>
+  <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_stats_info"/>
+ </receiver>
  <activity android:name=".MainActivity" android:enableOnBackInvokedCallback="true" android:exported="true" android:supportsPictureInPicture="true" android:resizeableActivity="true" android:windowSoftInputMode="adjustResize" android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout">
  <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
  </activity>

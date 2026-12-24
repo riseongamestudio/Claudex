@@ -410,6 +410,8 @@ button:disabled{cursor:default}
 .overview-more{display:block;margin:24px auto 0;padding:10px 18px;border:1px solid #444;border-radius:9px;font-size:12px;color:var(--text-secondary)}
 .overview-more[hidden],.overview-workspace[hidden]{display:none!important}
 .chat-images{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.user-clamped{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.chat-message.user.user-collapsed .chat-images{max-height:128px;overflow:hidden}.chat-message.user.user-collapsed .chat-images .chat-image img{max-height:120px}
+.chat-annotation{margin:0 0 9px;min-width:0}.chat-annotation:last-child{margin-bottom:0}.chat-annotation-quote{margin:0 0 7px;padding-left:10px;border-left:2px solid var(--border-strong);color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}.chat-annotation>.chat-markdown{margin:0}
 .chat-message:has(.chat-images):not(:has(.chat-markdown)) .chat-images{margin-bottom:0}
 .chat-image{display:block;min-width:0;max-width:100%;padding:0;border:0;border-radius:9px;overflow:hidden;background:none;cursor:zoom-in}
 .chat-image img{display:block;max-width:100%;max-height:260px;min-height:36px;object-fit:contain}

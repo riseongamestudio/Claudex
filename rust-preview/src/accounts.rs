@@ -23,8 +23,8 @@ struct Account {
 }
 #[derive(Clone, PartialEq, serde::Serialize)]
 struct Log {
-    stamp:i64,
-    rowid:i64,
+    stamp: i64,
+    rowid: i64,
     time: String,
     chat: String,
     detail: String,
@@ -39,8 +39,8 @@ fn dashboard_home() -> Res<std::path::PathBuf> {
     }
     // The loopback Android QA host serves only its generated fixture database.
     let home = history::home();
-    if std::env::args().any(|s|s=="--sync-fixture"||s=="--smoke")
-        && std::env::var_os("COCKDEX_TEST_HOME").as_deref()==Some(home.as_os_str())
+    if std::env::args().any(|s| s == "--sync-fixture" || s == "--smoke")
+        && std::env::var_os("COCKDEX_TEST_HOME").as_deref() == Some(home.as_os_str())
         && home.join("fixture-only").is_file()
     {
         return Ok(home.join("dashboard"));
@@ -82,7 +82,10 @@ fn read_accounts(
                 .as_i64()
                 .and_then(|t| t.checked_add(1201));
             let last_until = recent.get(&id).map(|v| v.last_until);
-            let quota = [short.filter(|_|a["hourly_window_present"]!=false),weekly];
+            let quota = [
+                short.filter(|_| a["hourly_window_present"] != false),
+                weekly,
+            ];
             let reset = ["hourly_reset_time", "weekly_reset_time"]
                 .map(|k| a[k].as_i64().filter(|t| *t > 0));
             let last = recent.get(&id).map(|v| v.last);
@@ -101,8 +104,18 @@ fn read_accounts(
                 preview: Vec::new(),
                 id,
                 name: r.get(1).unwrap_or_else(|_| "Tài khoản".into()),
-                workspace:a["workspace"].as_str().unwrap_or("").trim().chars().take(250).collect(),
-                plan: a["plan"].as_str().filter(|v|!v.trim().is_empty()).map(str::to_owned).unwrap_or_else(||r.get(2).unwrap_or_default()),
+                workspace: a["workspace"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(250)
+                    .collect(),
+                plan: a["plan"]
+                    .as_str()
+                    .filter(|v| !v.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| r.get(2).unwrap_or_default()),
                 quota,
                 reset,
                 auth,
@@ -120,7 +133,8 @@ fn read_accounts(
         let state = ro(&history::home().join("state_5.sqlite"));
         let mut names = HashMap::new();
         for row in &mut rows {
-            row.preview = activity_data(logs,state.as_ref(),&mut names,Some(&row.id),16,None).unwrap_or_default();
+            row.preview = activity_data(logs, state.as_ref(), &mut names, Some(&row.id), 16, None)
+                .unwrap_or_default();
         }
     }
     Ok((rows, vec![]))
@@ -145,10 +159,16 @@ pub fn change_token() -> Option<String> {
         return None;
     }
     let mut hash = DefaultHasher::new();
-    let home=std::env::home_dir()?;
+    let home = std::env::home_dir()?;
     source_stamps(&home).hash(&mut hash);
-    static REVISIONS:std::sync::OnceLock<std::sync::Mutex<monitor::QuotaRevision>>=std::sync::OnceLock::new();
-    REVISIONS.get_or_init(Default::default).lock().ok()?.read(&home).hash(&mut hash);
+    static REVISIONS: std::sync::OnceLock<std::sync::Mutex<monitor::QuotaRevision>> =
+        std::sync::OnceLock::new();
+    REVISIONS
+        .get_or_init(Default::default)
+        .lock()
+        .ok()?
+        .read(&home)
+        .hash(&mut hash);
     Some(format!("{:016x}", hash.finish()))
 }
 
@@ -189,11 +209,39 @@ pub(crate) struct Session {
     kind: String,
     model: String,
     running: bool,
-    messages: Vec<(String,String)>,
+    messages: Vec<(String, String)>,
     /// Local path stays out of the mobile JSON contract.
     #[serde(skip)]
     path: Option<PathBuf>,
     updated: i64,
+}
+
+fn sort_sessions(
+    sessions: &mut [Session],
+    active_since: &HashMap<String, i64>,
+    by_name: bool,
+    reverse: bool,
+) {
+    if by_name {
+        sessions.sort_by_key(|s| history::fold(&s.name));
+    } else {
+        sessions.sort_by(|a, b| {
+            b.running
+                .cmp(&a.running)
+                .then_with(|| {
+                    active_since
+                        .get(&b.id)
+                        .copied()
+                        .unwrap_or(b.updated)
+                        .cmp(&active_since.get(&a.id).copied().unwrap_or(a.updated))
+                })
+                .then_with(|| b.updated.cmp(&a.updated))
+                .then_with(|| history::fold(&a.name).cmp(&history::fold(&b.name)))
+        });
+    }
+    if reverse {
+        sessions.reverse();
+    }
 }
 #[derive(Clone, Default, serde::Serialize)]
 struct Daily {
@@ -216,7 +264,7 @@ fn short_id(id: &str) -> &str {
     id.get(id.len().saturating_sub(8)..).unwrap_or(id)
 }
 
-fn source_label(db: Option<&rusqlite::Connection>, thread: &str) -> String {
+pub(crate) fn source_label(db: Option<&rusqlite::Connection>, thread: &str) -> String {
     if thread.is_empty() {
         return "Chưa xác định phiên".into();
     }
@@ -238,146 +286,267 @@ fn activity(home: &std::path::Path, account: Option<&str>, limit: i64) -> Res<Ve
         .ok_or("Chưa có nhật ký yêu cầu")?;
     let state = ro(&history::home().join("state_5.sqlite"));
     let mut names = HashMap::<String, String>::new();
-    activity_data(&db,state.as_ref(),&mut names,account,limit,None)
+    activity_data(&db, state.as_ref(), &mut names, account, limit, None)
 }
-fn older_requests(id:&str, stamp:i64, rowid:i64)->Res<Vec<Log>>{
-    let home=dashboard_home()?;
-    let db=ro(&home.join(".cockpit_tools/codex_local_access_logs.sqlite")).ok_or("Chưa có nhật ký")?;
-    let state=ro(&history::home().join("state_5.sqlite"));
-    activity_data(&db,state.as_ref(),&mut HashMap::new(),Some(id),100,Some((stamp,rowid)))
+fn older_requests(id: &str, stamp: i64, rowid: i64) -> Res<Vec<Log>> {
+    let home = dashboard_home()?;
+    let db =
+        ro(&home.join(".cockpit_tools/codex_local_access_logs.sqlite")).ok_or("Chưa có nhật ký")?;
+    let state = ro(&history::home().join("state_5.sqlite"));
+    activity_data(
+        &db,
+        state.as_ref(),
+        &mut HashMap::new(),
+        Some(id),
+        100,
+        Some((stamp, rowid)),
+    )
 }
 
-fn use_log_pages(head:&[Log], initial:usize)->(Vec<Log>,EventHandler<ScrollEvent>){
-    let mut tail=use_signal(Vec::<Log>::new);
-    let mut loading=use_signal(||false);
-    let mut end=use_signal(||false);
-    let mut frozen=use_signal(||None::<Vec<Log>>);
-    let mut rows=frozen.read().clone().unwrap_or_else(||head.to_vec());
+fn use_log_pages(head: &[Log], initial: usize) -> (Vec<Log>, EventHandler<ScrollEvent>) {
+    let mut tail = use_signal(Vec::<Log>::new);
+    let mut loading = use_signal(|| false);
+    let mut end = use_signal(|| false);
+    let mut frozen = use_signal(|| None::<Vec<Log>>);
+    let mut rows = frozen.read().clone().unwrap_or_else(|| head.to_vec());
     rows.extend(tail.read().iter().cloned());
-    let snapshot=rows.iter().take(initial).cloned().collect::<Vec<_>>();
-    let cursor=rows.last().map(|r|(r.account.clone(),r.stamp,r.rowid));
-    let more=rows.len()>=initial;
-    let scroll=EventHandler::new(move|e:ScrollEvent|{
-        if e.scroll_top()<=0. {
-            if frozen.peek().is_some() { frozen.set(None);tail.write().clear();end.set(false); }
-            return
+    let snapshot = rows.iter().take(initial).cloned().collect::<Vec<_>>();
+    let cursor = rows.last().map(|r| (r.account.clone(), r.stamp, r.rowid));
+    let more = rows.len() >= initial;
+    let scroll = EventHandler::new(move |e: ScrollEvent| {
+        if e.scroll_top() <= 0. {
+            if frozen.peek().is_some() {
+                frozen.set(None);
+                tail.write().clear();
+                end.set(false);
+            }
+            return;
         }
-        if frozen.peek().is_none(){frozen.set(Some(snapshot.clone()));}
-        if !more || *loading.peek() || *end.peek() || (e.scroll_height()-e.client_height()) as f64-e.scroll_top()>160. {return}
-        let Some((id,t,k))=cursor.clone() else{return};
+        if frozen.peek().is_none() {
+            frozen.set(Some(snapshot.clone()));
+        }
+        if !more
+            || *loading.peek()
+            || *end.peek()
+            || (e.scroll_height() - e.client_height()) as f64 - e.scroll_top() > 160.
+        {
+            return;
+        }
+        let Some((id, t, k)) = cursor.clone() else {
+            return;
+        };
         loading.set(true);
-        let snapshot_copy=snapshot.clone();
-        spawn(async move{
-            if let Ok(Ok(page))=tokio::task::spawn_blocking(move||older_requests(&id,t,k)).await{
-                if frozen.peek().as_ref()==Some(&snapshot_copy){
-                end.set(page.len()<100);
-                tail.write().extend(page);
+        let snapshot_copy = snapshot.clone();
+        spawn(async move {
+            if let Ok(Ok(page)) =
+                tokio::task::spawn_blocking(move || older_requests(&id, t, k)).await
+            {
+                if frozen.peek().as_ref() == Some(&snapshot_copy) {
+                    end.set(page.len() < 100);
+                    tail.write().extend(page);
                 }
             }
             loading.set(false);
         });
     });
-    (rows,scroll)
+    (rows, scroll)
 }
-fn activity_data(db:&rusqlite::Connection,state:Option<&rusqlite::Connection>,names:&mut HashMap<String,String>,account:Option<&str>,limit:i64,before:Option<(i64,i64)>)->Res<Vec<Log>> {
-    let filter = if account.is_some() { "r.account_id=?1" } else { "?1 IS NULL" };
-    let mut q=db.prepare_cached(&format!("SELECT r.timestamp,coalesce(d.client_thread_id,''),r.model_id,r.http_status,r.success,r.error_category,r.latency_ms,r.account_id,r.id FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE {filter} AND (r.timestamp,r.id)<(?3,?4) ORDER BY r.timestamp DESC,r.id DESC LIMIT ?2")).map_err(|e|e.to_string())?;
+fn activity_data(
+    db: &rusqlite::Connection,
+    state: Option<&rusqlite::Connection>,
+    names: &mut HashMap<String, String>,
+    account: Option<&str>,
+    limit: i64,
+    before: Option<(i64, i64)>,
+) -> Res<Vec<Log>> {
+    let filter = if account.is_some() {
+        "r.account_id=?1"
+    } else {
+        "?1 IS NULL"
+    };
+    let identity = if account.is_none()
+        && db
+            .prepare_cached("SELECT data_json FROM request_display_summaries LIMIT 0")
+            .is_ok()
+    {
+        "CASE WHEN json_valid(d.data_json) THEN coalesce(nullif(json_extract(d.data_json,'$.accountEmail'),''),nullif(json_extract(d.data_json,'$.accountDisplayName'),''),r.account_id) ELSE r.account_id END"
+    } else {
+        "NULL"
+    };
+    let mut q=db.prepare_cached(&format!("SELECT r.timestamp,coalesce(d.client_thread_id,''),r.model_id,r.http_status,r.success,r.error_category,r.latency_ms,r.account_id,r.id,{identity} FROM request_logs r LEFT JOIN request_display_summaries d ON d.log_id=r.id WHERE {filter} AND (r.timestamp,r.id)<(?3,?4) ORDER BY r.timestamp DESC,r.id DESC LIMIT ?2")).map_err(|e|e.to_string())?;
     let rows = q
-        .query_map(rusqlite::params![account, limit,before.unwrap_or((i64::MAX,0)).0,before.unwrap_or((0,i64::MAX)).1], |r| {
-            let stamp = r.get::<_, i64>(0)?;
-            let thread_id = r.get::<_, String>(1).unwrap_or_default();
-            let chat = names
-                .entry(thread_id.clone())
-                .or_insert_with(|| source_label(state, &thread_id))
-                .clone();
-            let code = r.get::<_, i64>(3).unwrap_or_default();
-            let err = r.get::<_, String>(5).unwrap_or_default();
-            let ok = r.get::<_, bool>(4).unwrap_or(false)
-                && (200..300).contains(&code)
-                && err.is_empty();
-            let mut detail = r.get::<_, String>(2).unwrap_or_default();
-            if let Ok(ms) = r.get::<_, i64>(6) {
-                detail.push_str(&format!(" · {ms} ms"));
-            }
-            if !err.is_empty() {
-                detail.push_str(&format!(" · {err}"));
-            }
-            Ok(Log {
-                stamp,rowid:r.get(8)?,
-                time: chrono::DateTime::from_timestamp_millis(stamp)
-                    .map(|t| {
-                        t.with_timezone(&chrono::Local)
-                            .format("%d/%m · %H:%M:%S")
-                            .to_string()
-                    })
-                    .unwrap_or_default(),
-                chat,
-                detail,
-                code: if code == 0 {
-                    "—".into()
-                } else {
-                    code.to_string()
-                },
-                ok,
-                thread_id,
-                account: r.get::<_, String>(7).unwrap_or_default(),
-            })
-        })
+        .query_map(
+            rusqlite::params![
+                account,
+                limit,
+                before.unwrap_or((i64::MAX, 0)).0,
+                before.unwrap_or((0, i64::MAX)).1
+            ],
+            |r| {
+                let stamp = r.get::<_, i64>(0)?;
+                let thread_id = r.get::<_, String>(1).unwrap_or_default();
+                let chat = names
+                    .entry(thread_id.clone())
+                    .or_insert_with(|| source_label(state, &thread_id))
+                    .clone();
+                let code = r.get::<_, i64>(3).unwrap_or_default();
+                let err = r.get::<_, String>(5).unwrap_or_default();
+                let ok = r.get::<_, bool>(4).unwrap_or(false)
+                    && (200..300).contains(&code)
+                    && err.is_empty();
+                let mut detail = r.get::<_, String>(2).unwrap_or_default();
+                if let Ok(label) = r.get::<_, String>(9) {
+                    if !label.is_empty() {
+                        detail = format!("{label} · {detail}");
+                    }
+                }
+                if let Ok(ms) = r.get::<_, i64>(6) {
+                    detail.push_str(&format!(" · {ms} ms"));
+                }
+                if !err.is_empty() {
+                    detail.push_str(&format!(" · {err}"));
+                }
+                Ok(Log {
+                    stamp,
+                    rowid: r.get(8)?,
+                    time: chrono::DateTime::from_timestamp_millis(stamp)
+                        .map(|t| {
+                            t.with_timezone(&chrono::Local)
+                                .format("%d/%m · %H:%M:%S")
+                                .to_string()
+                        })
+                        .unwrap_or_default(),
+                    chat,
+                    detail,
+                    code: if code == 0 {
+                        "—".into()
+                    } else {
+                        code.to_string()
+                    },
+                    ok,
+                    thread_id,
+                    account: r.get::<_, String>(7).unwrap_or_default(),
+                })
+            },
+        )
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     Ok(rows)
 }
 // Read only recent displayable messages. Avoid building 1,000 full search indexes.
-fn snippets(path:&std::path::Path) -> Vec<(String,String)> {
-    use std::{io::{Read,Seek,SeekFrom},sync::{Mutex,OnceLock}};
-    type Entry=(u64,std::time::SystemTime,Vec<(String,String)>);
-    static CACHE:OnceLock<Mutex<HashMap<std::path::PathBuf,Entry>>>=OnceLock::new();
-    let cache=CACHE.get_or_init(Default::default);
-    let Ok(meta)=path.metadata() else{return vec![]};
-    let Ok(stamp)=meta.modified() else{return vec![]};
-    if let Ok(map)=cache.lock() {
-        if let Some((len,t,rows))=map.get(path) {
-            if *len==meta.len() && *t==stamp {return rows.clone()}
+fn snippets(path: &std::path::Path) -> Vec<(String, String)> {
+    use std::{
+        io::{Read, Seek, SeekFrom},
+        sync::{Mutex, OnceLock},
+    };
+    type Entry = (u64, std::time::SystemTime, Vec<(String, String)>);
+    static CACHE: OnceLock<Mutex<HashMap<std::path::PathBuf, Entry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let Ok(meta) = path.metadata() else {
+        return vec![];
+    };
+    let Ok(stamp) = meta.modified() else {
+        return vec![];
+    };
+    if let Ok(map) = cache.lock() {
+        if let Some((len, t, rows)) = map.get(path) {
+            if *len == meta.len() && *t == stamp {
+                return rows.clone();
+            }
         }
     }
-    let Ok(mut file)=std::fs::File::open(path) else{return vec![]};
-    let mut rows=vec![];
-    let mut end=meta.len();
-    let mut buf=Vec::new();
-    for size in [32768,131072,524288] {
-        let from=end.saturating_sub(size);
-        if file.seek(SeekFrom::Start(from)).is_err(){break}
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return vec![];
+    };
+    let mut rows = vec![];
+    let mut end = meta.len();
+    let mut buf = Vec::new();
+    for size in [32768, 131072, 524288] {
+        let from = end.saturating_sub(size);
+        if file.seek(SeekFrom::Start(from)).is_err() {
+            break;
+        }
         buf.clear();
-        if (&mut file).take(end-from).read_to_end(&mut buf).is_err(){break}
-        let first=if from==0{0}else{memchr::memchr(b'\n',&buf).map_or(buf.len(),|p|p+1)};
-        for line in buf[first..].rsplit(|b|*b==b'\n') {
-            if ![b"\"message\"".as_slice(),b"agent_message",b"send_message_to_thread"].iter().any(|k|memchr::memmem::find(line,k).is_some()){continue}
-            let Some(m)=history::extract(line,0) else{continue};
-            let next=from+(line.as_ptr() as usize-buf.as_ptr() as usize+line.len()+1) as u64;
-            if m.tool.is_some()||m.who==history::SWITCH_NOTICE||history::compaction_follows(path,next,line,&m){continue}
-            let text=crate::markup::visible_text(&m.text.chars().take(700).collect::<String>());
-            let mut body=text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if body.is_empty() {if m.images>0 {body="Ảnh đính kèm".into()}else{continue}}
-            if let Some((i,_))=body.char_indices().nth(150){body.truncate(i);body.push('…')}
-            rows.push((m.who,body));
-            if rows.len()>=5{break}
+        if (&mut file).take(end - from).read_to_end(&mut buf).is_err() {
+            break;
         }
-        if from==0||rows.len()>=2{break}
-        if first==buf.len(){continue}
-        end=from+first as u64;
+        let first = if from == 0 {
+            0
+        } else {
+            memchr::memchr(b'\n', &buf).map_or(buf.len(), |p| p + 1)
+        };
+        for line in buf[first..].rsplit(|b| *b == b'\n') {
+            if ![
+                b"\"message\"".as_slice(),
+                b"agent_message",
+                b"send_message_to_thread",
+            ]
+            .iter()
+            .any(|k| memchr::memmem::find(line, k).is_some())
+            {
+                continue;
+            }
+            let Some(m) = history::extract(line, 0) else {
+                continue;
+            };
+            let next =
+                from + (line.as_ptr() as usize - buf.as_ptr() as usize + line.len() + 1) as u64;
+            if m.tool.is_some()
+                || m.who == history::SWITCH_NOTICE
+                || history::compaction_follows(path, next, line, &m)
+            {
+                continue;
+            }
+            let text = crate::markup::visible_text(&m.text.chars().take(700).collect::<String>());
+            let mut body = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if body.is_empty() {
+                if m.images > 0 {
+                    body = "Ảnh đính kèm".into()
+                } else {
+                    continue;
+                }
+            }
+            if let Some((i, _)) = body.char_indices().nth(150) {
+                body.truncate(i);
+                body.push('…')
+            }
+            rows.push((m.who, body));
+            if rows.len() >= 5 {
+                break;
+            }
+        }
+        if from == 0 || rows.len() >= 2 {
+            break;
+        }
+        if first == buf.len() {
+            continue;
+        }
+        end = from + first as u64;
     }
-    if let Ok(mut map)=cache.lock(){if map.len()>=2048{map.clear()}map.insert(path.into(),(meta.len(),stamp,rows.clone()));}
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= 2048 {
+            map.clear()
+        }
+        map.insert(path.into(), (meta.len(), stamp, rows.clone()));
+    }
     rows
 }
-fn overview(days: i64, page: AccountView, snippets_needed:bool) -> Res<Overview> {
+fn overview(days: i64, page: AccountView, snippets_needed: bool) -> Res<Overview> {
     let home = dashboard_home()?;
     let mut out = Overview::default();
     if page == AccountView::Sessions {
         if let Some(db) = ro(&history::home().join("state_5.sqlite")) {
             let sessions = (|| -> Res<Vec<Session>> {
-                let root=history::home().join("sessions").canonicalize().ok();
-                let fields = if db.prepare("SELECT model,reasoning_effort FROM threads LIMIT 0").is_ok() {"model,reasoning_effort"} else {"NULL,NULL"};
+                let root = history::home().join("sessions").canonicalize().ok();
+                let fields = if db
+                    .prepare("SELECT model,reasoning_effort FROM threads LIMIT 0")
+                    .is_ok()
+                {
+                    "model,reasoning_effort"
+                } else {
+                    "NULL,NULL"
+                };
                 let mut q=db.prepare(&format!("SELECT id,coalesce(thread_source,''),coalesce(source,''),updated_at,CASE WHEN thread_source='subagent' THEN coalesce(nullif(agent_nickname,''),name) WHEN source='vscode' THEN coalesce(nullif(name,''),substr(title,1,90)) ELSE name END,{fields},rollout_path FROM threads WHERE rowid IN (SELECT rowid FROM threads WHERE archived=0 ORDER BY updated_at DESC,id DESC LIMIT 1000) ORDER BY updated_at DESC,id DESC")).map_err(|e|e.to_string())?;
                 let mut rows = q
                     .query_map([], |r| {
@@ -391,19 +560,33 @@ fn overview(days: i64, page: AccountView, snippets_needed:bool) -> Res<Overview>
                             "Desktop"
                         }
                         .to_string();
-                        let model = [5,6].into_iter().filter_map(|i|r.get::<_,String>(i).ok())
-                            .filter(|v|!v.is_empty()).collect::<Vec<_>>().join(" · ");
-                        let path=r.get::<_,String>(7).ok().map(std::path::PathBuf::from);
-                        Ok((path,Session {
-                            model, running:false, messages:vec![], path:None,
-                            name: r.get::<_, String>(4).ok()
-                                .map(|s| s.trim().to_owned())
-                                .filter(|s| !s.is_empty() && s!="/root" && !s.starts_with("/root/"))
-                                .unwrap_or_else(|| format!("{kind} {}",short_id(&id))),
-                            id,
-                            kind,
-                            updated: r.get(3)?,
-                        }))
+                        let model = [5, 6]
+                            .into_iter()
+                            .filter_map(|i| r.get::<_, String>(i).ok())
+                            .filter(|v| !v.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        let path = r.get::<_, String>(7).ok().map(std::path::PathBuf::from);
+                        Ok((
+                            path,
+                            Session {
+                                model,
+                                running: false,
+                                messages: vec![],
+                                path: None,
+                                name: r
+                                    .get::<_, String>(4)
+                                    .ok()
+                                    .map(|s| s.trim().to_owned())
+                                    .filter(|s| {
+                                        !s.is_empty() && s != "/root" && !s.starts_with("/root/")
+                                    })
+                                    .unwrap_or_else(|| format!("{kind} {}", short_id(&id))),
+                                id,
+                                kind,
+                                updated: r.get(3)?,
+                            },
+                        ))
                     })
                     .map_err(|e| e.to_string())?
                     .collect::<Result<Vec<_>, _>>()
@@ -411,23 +594,38 @@ fn overview(days: i64, page: AccountView, snippets_needed:bool) -> Res<Overview>
                 drop(q);
                 // Release SQLite before touching individual logs. Bound concurrent disk reads.
                 std::thread::scope(|scope| {
-                    let root=root.as_deref();
-                    let chunk=rows.len().div_ceil(4).max(1);
+                    let root = root.as_deref();
+                    let chunk = rows.len().div_ceil(4).max(1);
                     for batch in rows.chunks_mut(chunk) {
-                        scope.spawn(move||for (path,session) in batch {
-                            let Some(root)=root else{continue};
-                            let Some(path)=path.as_ref().filter(|p|p.to_string_lossy().ends_with(&format!("-{}.jsonl",session.id)))
-                                .and_then(|p|p.canonicalize().ok()).filter(|p|p.starts_with(root)) else{continue};
-                            if snippets_needed {session.messages=snippets(&path);}
-                            // Do not scan every one of the 1,000 sessions while
-                            // building the overview.  The card fetches its
-                            // first real page only when its body is opened.
-                            session.path=Some(path.clone());
-                            session.running=monitor::running(&path,chrono::Utc::now().timestamp()).unwrap_or(false);
+                        scope.spawn(move || {
+                            for (path, session) in batch {
+                                let Some(root) = root else { continue };
+                                let Some(path) = path
+                                    .as_ref()
+                                    .filter(|p| {
+                                        p.to_string_lossy()
+                                            .ends_with(&format!("-{}.jsonl", session.id))
+                                    })
+                                    .and_then(|p| p.canonicalize().ok())
+                                    .filter(|p| p.starts_with(root))
+                                else {
+                                    continue;
+                                };
+                                if snippets_needed {
+                                    session.messages = snippets(&path);
+                                }
+                                // Do not scan every one of the 1,000 sessions while
+                                // building the overview.  The card fetches its
+                                // first real page only when its body is opened.
+                                session.path = Some(path.clone());
+                                session.running =
+                                    monitor::running(&path, chrono::Utc::now().timestamp())
+                                        .unwrap_or(false);
+                            }
                         });
                     }
                 });
-                Ok(rows.into_iter().map(|(_,session)|session).collect())
+                Ok(rows.into_iter().map(|(_, session)| session).collect())
             })();
             match sessions {
                 Ok(v) => out.sessions = v,
@@ -448,46 +646,60 @@ fn overview(days: i64, page: AccountView, snippets_needed:bool) -> Res<Overview>
         let since = until - days * 86_400_000;
         // Read both breakdowns in the same SQLite snapshot. Group once, then
         // merge small day/model buckets rather than re-reading all requests.
-        let tx = db.unchecked_transaction().map_err(|e|e.to_string())?;
+        let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
         // Use Cockpit's minute rollups only for whole minutes. Check coverage
         // against its indexed log inside this read transaction. Older providers,
         // maintenance and partial backfills all use the raw query instead.
         let start = ((since + 59_999) / 60_000) * 60_000;
         let end = until / 60_000 * 60_000;
-        let complete = tx.query_row(
-            "SELECT coalesce((SELECT complete FROM request_usage_v1_state WHERE id=1),0)=1
+        let complete = tx
+            .query_row(
+                "SELECT coalesce((SELECT complete FROM request_usage_v1_state WHERE id=1),0)=1
              AND (SELECT count(*) FROM request_logs WHERE timestamp>=?1 AND timestamp<?2)
                  = (SELECT sum(request_count) FROM request_usage_v1_buckets
                     WHERE timestamp>=?1 AND timestamp<?2)",
-            [start,end], |row| row.get::<_,bool>(0)
-        ).unwrap_or(false);
+                [start, end],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
         let raw = "SELECT timestamp, model_id, 1 AS n,
                    CASE WHEN success=1 AND http_status BETWEEN 200 AND 299
                    AND coalesce(error_category,'')='' THEN 0 ELSE 1 END AS failed,
                    output_tokens AS tokens FROM request_logs";
         let source = if complete {
-            format!("{raw} WHERE timestamp>=?1 AND timestamp<?3
+            format!(
+                "{raw} WHERE timestamp>=?1 AND timestamp<?3
                       UNION ALL SELECT timestamp,model_id,request_count,failure_count,output_tokens
                       FROM request_usage_v1_buckets WHERE timestamp>=?3 AND timestamp<?4
-                      UNION ALL {raw} WHERE timestamp BETWEEN ?4 AND ?2")
+                      UNION ALL {raw} WHERE timestamp BETWEEN ?4 AND ?2"
+            )
         } else {
             format!("{raw} WHERE timestamp BETWEEN ?1 AND ?2")
         };
-        let sql = format!("SELECT strftime('%Y-%m-%d',timestamp/1000,'unixepoch','localtime'),
+        let sql = format!(
+            "SELECT strftime('%Y-%m-%d',timestamp/1000,'unixepoch','localtime'),
                         coalesce(nullif(model_id,''),'Không rõ'),sum(n),sum(failed),
-                        coalesce(sum(tokens),0) FROM ({source}) GROUP BY 1,2");
-        let mut stmt = tx.prepare(&sql).map_err(|e|e.to_string())?;
+                        coalesce(sum(tokens),0) FROM ({source}) GROUP BY 1,2"
+        );
+        let mut stmt = tx.prepare(&sql).map_err(|e| e.to_string())?;
         let mut dates = std::collections::BTreeMap::new();
         let mut models = std::collections::BTreeMap::new();
-        let params = [since,until,start,end];
-        let mut rows = stmt.query(rusqlite::params_from_iter(&params[..if complete {4} else {2}])).map_err(|e|e.to_string())?;
-        while let Some(row) = rows.next().map_err(|e|e.to_string())? {
-            let count = row.get::<_,i64>(2).map_err(|e|e.to_string())?;
-            let failed = row.get::<_,i64>(3).map_err(|e|e.to_string())?;
-            let tokens = row.get::<_,i64>(4).map_err(|e|e.to_string())?;
+        let params = [since, until, start, end];
+        let mut rows = stmt
+            .query(rusqlite::params_from_iter(
+                &params[..if complete { 4 } else { 2 }],
+            ))
+            .map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let count = row.get::<_, i64>(2).map_err(|e| e.to_string())?;
+            let failed = row.get::<_, i64>(3).map_err(|e| e.to_string())?;
+            let tokens = row.get::<_, i64>(4).map_err(|e| e.to_string())?;
             for (index, totals) in [&mut dates, &mut models].into_iter().enumerate() {
-                let label = row.get::<_,String>(index).map_err(|e|e.to_string())?;
-                let bucket = totals.entry(label.clone()).or_insert_with(|| Daily { label, ..Daily::default() });
+                let label = row.get::<_, String>(index).map_err(|e| e.to_string())?;
+                let bucket = totals.entry(label.clone()).or_insert_with(|| Daily {
+                    label,
+                    ..Daily::default()
+                });
                 bucket.count += count;
                 bucket.failed += failed;
                 bucket.tokens += tokens;
@@ -518,70 +730,125 @@ fn date(stamp: i64) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
-pub fn local_source(id:&str)->Option<history::Chat>{
-    if uuid::Uuid::parse_str(id).is_err(){return None}
-    let home=history::home();
-    let db=ro(&home.join("state_5.sqlite"))?;
-    let (file,updated):(String,i64)=db.query_row("SELECT rollout_path,updated_at FROM threads WHERE id=? AND archived=0",[id],|r|Ok((r.get(0)?,r.get(1)?))).ok()?;
-    let path=std::path::PathBuf::from(file).canonicalize().ok()?;
-    if !path.starts_with(home.join("sessions").canonicalize().ok()?) || !path.file_name()?.to_str()?.ends_with(&format!("-{id}.jsonl")) {return None}
-    Some(history::Chat{id:id.into(),name:source_label(Some(&db),id),path,updated})
+pub fn local_source(id: &str) -> Option<history::Chat> {
+    if uuid::Uuid::parse_str(id).is_err() {
+        return None;
+    }
+    let home = history::home();
+    let db = ro(&home.join("state_5.sqlite"))?;
+    let (file, updated): (String, i64) = db
+        .query_row(
+            "SELECT rollout_path,updated_at FROM threads WHERE id=? AND archived=0",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let path = std::path::PathBuf::from(file).canonicalize().ok()?;
+    if !path.starts_with(home.join("sessions").canonicalize().ok()?)
+        || !path
+            .file_name()?
+            .to_str()?
+            .ends_with(&format!("-{id}.jsonl"))
+    {
+        return None;
+    }
+    Some(history::Chat {
+        id: id.into(),
+        name: source_label(Some(&db), id),
+        path,
+        updated,
+    })
 }
 
 // Own the snapshots at app scope. Navigation never starts a fresh cold query.
-#[derive(Clone,Copy)]
+#[derive(Clone, Copy)]
 struct Dashboard {
-    accounts:Signal<Option<Res<(Vec<Account>,Vec<Log>)>>>,
-    sessions:Signal<Option<Res<Overview>>>,
-    statistics:Signal<Option<Res<Overview>>>,
-    days:Signal<i64>,
+    accounts: Signal<Option<Res<(Vec<Account>, Vec<Log>)>>>,
+    sessions: Signal<Option<Res<Overview>>>,
+    statistics: Signal<Option<Res<Overview>>>,
+    days: Signal<i64>,
 }
-pub fn use_dashboard(){
-    let mut accounts=use_signal(||None);
-    let mut sessions=use_signal(||None);
-    let mut statistics=use_signal(||None);
-    let days=use_signal(||match crate::viewprefs::get("statistics-days",7){1=>1i64,30=>30,_=>7});
-    use_context_provider(move||Dashboard{accounts,sessions,statistics,days});
-    use_future(move||async move{
-        let mut last=None;
-        let mut due=0;
-        let mut revisions=monitor::QuotaRevision::default();
-        loop{
-            let stamp=dashboard_home().ok().map(|h|(source_stamps(&h),revisions.read(&h)));
-            let now=chrono::Utc::now().timestamp();
-            if stamp!=last || now>=due {
-                last=stamp;
-                let next=tokio::task::spawn_blocking(||query(None)).await.unwrap_or_else(|_|Err("Không tải được tài khoản".into()));
-                due=next.as_ref().ok().and_then(|(a,_)|a.iter().filter_map(|r|r.refresh_at).min()).unwrap_or(now+30);
-                if next.is_ok()||!accounts.peek().as_ref().is_some_and(Result::is_ok){accounts.set(Some(next))}
-                else{due=now+2;}
+pub fn use_dashboard() {
+    let mut accounts = use_signal(|| None);
+    let mut sessions = use_signal(|| None);
+    let mut statistics = use_signal(|| None);
+    let days = use_signal(|| match crate::viewprefs::get("statistics-days", 7) {
+        1 => 1i64,
+        30 => 30,
+        _ => 7,
+    });
+    use_context_provider(move || Dashboard {
+        accounts,
+        sessions,
+        statistics,
+        days,
+    });
+    use_future(move || async move {
+        let mut last = None;
+        let mut due = 0;
+        let mut revisions = monitor::QuotaRevision::default();
+        loop {
+            let stamp = dashboard_home()
+                .ok()
+                .map(|h| (source_stamps(&h), revisions.read(&h)));
+            let now = chrono::Utc::now().timestamp();
+            if stamp != last || now >= due {
+                last = stamp;
+                let next = tokio::task::spawn_blocking(|| query(None))
+                    .await
+                    .unwrap_or_else(|_| Err("Không tải được tài khoản".into()));
+                due = next
+                    .as_ref()
+                    .ok()
+                    .and_then(|(a, _)| a.iter().filter_map(|r| r.refresh_at).min())
+                    .unwrap_or(now + 30);
+                if next.is_ok() || !accounts.peek().as_ref().is_some_and(Result::is_ok) {
+                    accounts.set(Some(next))
+                } else {
+                    due = now + 2;
+                }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
-    use_future(move||async move{
-        let root=history::home();
-        let mut last=None;
-        let mut check=0;
-        loop{
-            let now=chrono::Utc::now().timestamp();
-            let stamp=["state_5.sqlite","state_5.sqlite-wal"].map(|n|root.join(n).metadata().and_then(|v|v.modified()).ok());
-            if last!=Some(stamp)||now>=check{
-                last=Some(stamp);check=now+30;
-                let next=tokio::task::spawn_blocking(||overview(7,AccountView::Sessions,false)).await.unwrap_or_else(|_|Err("Không đọc được phiên".into()));
-                if next.is_ok()||!sessions.peek().as_ref().is_some_and(Result::is_ok){sessions.set(Some(next))}
+    use_future(move || async move {
+        let root = history::home();
+        let mut last = None;
+        let mut check = 0;
+        loop {
+            let now = chrono::Utc::now().timestamp();
+            let stamp = ["state_5.sqlite", "state_5.sqlite-wal"]
+                .map(|n| root.join(n).metadata().and_then(|v| v.modified()).ok());
+            if last != Some(stamp) || now >= check {
+                last = Some(stamp);
+                check = now + 30;
+                let next =
+                    tokio::task::spawn_blocking(|| overview(7, AccountView::Sessions, false))
+                        .await
+                        .unwrap_or_else(|_| Err("Không đọc được phiên".into()));
+                if next.is_ok() || !sessions.peek().as_ref().is_some_and(Result::is_ok) {
+                    sessions.set(Some(next))
+                }
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
-    use_resource(move||{
-        let span=days();
-        crate::viewprefs::set("statistics-days",span as usize);
-        async move{loop{
-            let next=tokio::task::spawn_blocking(move||overview(span,AccountView::Statistics,false)).await.unwrap_or_else(|_|Err("Không đọc được thống kê".into()));
-            if next.is_ok()||!statistics.peek().as_ref().is_some_and(Result::is_ok){statistics.set(Some(next))}
-            tokio::time::sleep(Duration::from_secs(30)).await;
-        }}
+    use_resource(move || {
+        let span = days();
+        crate::viewprefs::set("statistics-days", span as usize);
+        async move {
+            loop {
+                let next = tokio::task::spawn_blocking(move || {
+                    overview(span, AccountView::Statistics, false)
+                })
+                .await
+                .unwrap_or_else(|_| Err("Không đọc được thống kê".into()));
+                if next.is_ok() || !statistics.peek().as_ref().is_some_and(Result::is_ok) {
+                    statistics.set(Some(next))
+                }
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+        }
     });
 }
 
@@ -589,7 +856,7 @@ pub fn use_dashboard(){
 pub fn AccountsPage(
     mut open: Signal<bool>,
     mut destination: Signal<AccountView>,
-    missing_source:bool,
+    missing_source: bool,
     stats: Signal<monitor::Stats>,
     mut sessions_view: Signal<usize>,
     #[props(default)] initial: AccountView,
@@ -598,24 +865,67 @@ pub fn AccountsPage(
     let page = use_signal(move || initial);
     let mut selected = use_signal(|| None::<(String, String)>);
     let mut filter = use_signal(String::new);
-    let mut status = use_signal(move || crate::viewprefs::get(if initial==AccountView::Sessions{"sessions-status"}else{"accounts-status"},0));
-    let mut layout = use_signal(|| crate::viewprefs::get("accounts-layout",0).min(2));
-    let mut filters=use_signal(||false);
-    let mut facets=use_signal(||std::array::from_fn::<_,5,_>(|i|crate::viewprefs::get(&format!("filter-{i}"),0)));
-    let mut shown=use_signal(||18usize);
-    let mut sort = use_signal(move || crate::viewprefs::get(if initial==AccountView::Sessions{"sessions-sort"}else{"accounts-sort"},0));
-    let mut reverse = use_signal(move || crate::viewprefs::get(if initial==AccountView::Sessions{"sessions-reverse"}else{"accounts-reverse"},0)==1);
-    let Dashboard{accounts,sessions,statistics,mut days}=use_context::<Dashboard>();
+    let mut status = use_signal(move || {
+        crate::viewprefs::get(
+            if initial == AccountView::Sessions {
+                "sessions-status"
+            } else {
+                "accounts-status"
+            },
+            0,
+        )
+    });
+    let mut layout = use_signal(|| crate::viewprefs::get("accounts-layout", 0).min(2));
+    let mut filters = use_signal(|| false);
+    let mut facets = use_signal(|| {
+        std::array::from_fn::<_, 5, _>(|i| crate::viewprefs::get(&format!("filter-{i}"), 0))
+    });
+    let mut shown = use_signal(|| 18usize);
+    let mut sort = use_signal(move || {
+        crate::viewprefs::get(
+            if initial == AccountView::Sessions {
+                "sessions-sort"
+            } else {
+                "accounts-sort"
+            },
+            0,
+        )
+    });
+    let mut reverse = use_signal(move || {
+        crate::viewprefs::get(
+            if initial == AccountView::Sessions {
+                "sessions-reverse"
+            } else {
+                "accounts-reverse"
+            },
+            0,
+        ) == 1
+    });
+    let Dashboard {
+        accounts,
+        sessions,
+        statistics,
+        mut days,
+    } = use_context::<Dashboard>();
     use_effect(move || {
-        if initial==AccountView::Statistics{return}
-        let prefix=if page()==AccountView::Sessions{"sessions"}else{"accounts"};
-        crate::viewprefs::set(&format!("{prefix}-status"),status());
-        crate::viewprefs::set(&format!("{prefix}-sort"),sort());
-        crate::viewprefs::set(&format!("{prefix}-reverse"),reverse() as usize);
-        crate::viewprefs::set("accounts-layout",layout());
-        if initial==AccountView::Accounts{for(i,v)in facets().into_iter().enumerate(){crate::viewprefs::set(&format!("filter-{i}"),v)}}
-        crate::viewprefs::set("sessions_view",sessions_view());
-
+        if initial == AccountView::Statistics {
+            return;
+        }
+        let prefix = if page() == AccountView::Sessions {
+            "sessions"
+        } else {
+            "accounts"
+        };
+        crate::viewprefs::set(&format!("{prefix}-status"), status());
+        crate::viewprefs::set(&format!("{prefix}-sort"), sort());
+        crate::viewprefs::set(&format!("{prefix}-reverse"), reverse() as usize);
+        crate::viewprefs::set("accounts-layout", layout());
+        if initial == AccountView::Accounts {
+            for (i, v) in facets().into_iter().enumerate() {
+                crate::viewprefs::set(&format!("filter-{i}"), v)
+            }
+        }
+        crate::viewprefs::set("sessions_view", sessions_view());
     });
     let mut now = use_signal(|| chrono::Utc::now().timestamp());
     let mut revision = use_signal(|| 0u64);
@@ -625,7 +935,9 @@ pub fn AccountsPage(
         let mut next_overview = chrono::Utc::now().timestamp() + 30;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            if initial!=AccountView::Accounts || !*open.peek() || *destination.peek()!=initial {continue;}
+            if initial != AccountView::Accounts || !*open.peek() || *destination.peek() != initial {
+                continue;
+            }
             now.set(chrono::Utc::now().timestamp());
             if crate::preferences::sandbox() {
                 continue;
@@ -635,8 +947,12 @@ pub fn AccountsPage(
             };
             let stamps = source_stamps(&home);
             if *page.peek() != AccountView::Accounts {
-                let period = if *page.peek()==AccountView::Sessions { 5 } else { 30 };
-                if now() >= next_overview || next_overview > now()+period {
+                let period = if *page.peek() == AccountView::Sessions {
+                    5
+                } else {
+                    30
+                };
+                if now() >= next_overview || next_overview > now() + period {
                     next_overview = now() + period;
                     revision += 1;
                 }
@@ -655,7 +971,9 @@ pub fn AccountsPage(
         let id = selected().map(|v| v.0);
         let tab = page();
         async move {
-            if tab != AccountView::Accounts || id.is_none() { return Ok((None, (vec![], vec![]))) }
+            if tab != AccountView::Accounts || id.is_none() {
+                return Ok((None, (vec![], vec![])));
+            }
             let result = tokio::task::spawn_blocking(move || query(id.clone()).map(|v| (id, v)))
                 .await
                 .unwrap_or_else(|_| Err("Không tải được dữ liệu".into()));
@@ -667,13 +985,17 @@ pub fn AccountsPage(
         }
     });
     let needle = history::fold(&filter());
-    let view = if page()!=AccountView::Accounts{None}else if selected().is_none(){
-        accounts.read().clone().map(|r|r.map(|v|(None,v)))
-    }else{result.read().clone()};
-    let overview = match page(){
-        AccountView::Sessions=>sessions.read().clone(),
-        AccountView::Statistics=>statistics.read().clone(),
-        _=>None
+    let view = if page() != AccountView::Accounts {
+        None
+    } else if selected().is_none() {
+        accounts.read().clone().map(|r| r.map(|v| (None, v)))
+    } else {
+        result.read().clone()
+    };
+    let overview = match page() {
+        AccountView::Sessions => sessions.read().clone(),
+        AccountView::Statistics => statistics.read().clone(),
+        _ => None,
     };
     let title = selected()
         .map(|v| v.1)
@@ -683,7 +1005,7 @@ pub fn AccountsPage(
         section { class:"accountPage", "data-route":format!("{}-{}",page().title(),selected().is_some()), aria_label:page().title(),
             header { class:"accountPageHeader",
                 button { class:"icon", aria_label:if selected().is_some(){"Quay lại tài khoản"}else{"Quay lại phiên"}, onclick:move|_|{if selected().is_some(){selected.set(None)}else{open.set(false)}}, Icon{name:"back"} }
-                div { h1 {"{title}"} p {"Quản lý mức sử dụng và hoạt động trên máy này"} }
+                h1 {"{title}"}
 
             }
             div { class:"accountTabs", role:"tablist", aria_label:"Quản lý Cockdex",
@@ -729,7 +1051,16 @@ pub fn AccountsPage(
                                     div{class:"disclosure","data-open":filters(),aria_hidden:!filters(),inert:if !filters(){Some("inert")}else{None},
                                         div{class:"disclosureClip",div{class:"facetPanel",
                                           for(i,(label,options)) in filter_options.into_iter().enumerate(){
-                                            label{span{"{label}"}select{aria_label:label,value:chosen[i].to_string(),onchange:move|e|facets.write()[i]=e.value().parse().unwrap_or(0),
+                                            label{span{"{label}"}select{aria_label:label,value:chosen[i].to_string(),onchange:move|e|{
+                                              // Replace the complete value instead of mutating a
+                                              // signal write guard inside the native select event.
+                                              // The latter could leave the dashboard render queued
+                                              // while rebuilding all account cards after a
+                                              // workspace change.
+                                              let mut next=*facets.peek();
+                                              next[i]=e.value().parse().unwrap_or(0);
+                                              facets.set(next);
+                                            },
                                               option{value:"0","Tất cả"}
                                               for(k,text) in options{option{value:"{k}","{text}"}}
                                             }}
@@ -757,13 +1088,21 @@ pub fn AccountsPage(
                             let max=data.days.iter().map(|v|v.count).max().unwrap_or(1).max(1);
                             if page()==AccountView::Sessions {
                                 let monitor=stats.read();
+                                // Activity is a property of the thread, not of its
+                                // transport label. CLI and Agent sessions can be
+                                // running just like Desktop sessions, so use the
+                                // same monitor set for every kind. This also keeps
+                                // the ordering and status column consistent.
                                 for s in &mut data.sessions {
-                                    if s.kind=="Desktop" && let Some(ids)=monitor.active_ids.as_ref() { s.running=ids.contains(&s.id); }
+                                    if let Some(ids)=monitor.active_ids.as_ref() { s.running |= ids.contains(&s.id); }
                                 }
                                 data.sessions.retain(|s|(needle.is_empty()||history::fold(&format!("{} {} {} {}",s.kind,s.name,s.id,s.model)).contains(&needle)) && match status(){1=>s.kind=="Desktop",2=>s.kind=="CLI",3=>s.kind=="Agent",_=>true});
-                                if sort()==1{data.sessions.sort_by_key(|s|history::fold(&s.name));}
-                                else{data.sessions.sort_by_cached_key(|s|std::cmp::Reverse(monitor.active_since.get(&s.id).copied().unwrap_or(s.updated)));}
-                                if reverse(){data.sessions.reverse();}
+                                sort_sessions(
+                                    &mut data.sessions,
+                                    &monitor.active_since,
+                                    sort() == 1,
+                                    reverse(),
+                                );
                             }
                             rsx!{
                                 for warning in &data.warnings{p{class:"accountNotice","{warning}"}}
@@ -823,9 +1162,9 @@ fn Metric(label: String, value: String, detail: String) -> Element {
 #[component]
 pub(crate) fn SessionCardBody(
     chat: history::Chat,
-    #[props(default)] running:bool,
-    #[props(default)] since:i64,
-    #[props(default)] pending:bool,
+    #[props(default)] running: bool,
+    #[props(default)] since: i64,
+    #[props(default)] pending: bool,
     #[props(default)] chats: Vec<history::Chat>,
     #[props(default)] revision: i64,
     #[props(default)] onopen: EventHandler<String>,
@@ -834,57 +1173,77 @@ pub(crate) fn SessionCardBody(
     let mut rows = use_signal(Vec::<Arc<history::Msg>>::new);
     let mut older = use_signal(|| true);
     let mut loading = use_signal(|| true);
-    let mut away=use_signal(||false);
+    let mut away = use_signal(|| false);
     let mut load_error = use_signal(|| None::<String>);
-    let identity=use_signal(||uuid::Uuid::new_v4().to_string());
-    let id = format!("session-chat-{}-{}", chat.id,identity());
+    let identity = use_signal(|| uuid::Uuid::new_v4().to_string());
+    let id = format!("session-chat-{}-{}", chat.id, identity());
     let element_id = id.clone();
     let observe = move |_| {
         let target = serde_json::to_string(&element_id).unwrap_or_default();
         spawn(async move {
-            let eval = document::eval(&format!(r#"return await new Promise(resolve => {{
+            let eval = document::eval(&format!(
+                r#"return await new Promise(resolve => {{
                 const element=document.getElementById({target});
                 if(!element) {{ resolve(false); return; }}
                 const observer=new IntersectionObserver(entries=>{{
                     if(entries.some(entry=>entry.isIntersecting)) {{ observer.disconnect(); resolve(true); }}
                 }},{{rootMargin:'100px'}});
                 observer.observe(element);
-            }})"#));
-            if matches!(eval.await,Ok(v) if v==true) { visible.set(true); }
+            }})"#
+            ));
+            if matches!(eval.await,Ok(v) if v==true) {
+                visible.set(true);
+            }
         });
     };
     let refresh_path = chat.path.clone();
     use_resource(use_reactive!(|refresh_path, revision| {
-        let _=revision;
+        let _ = revision;
         let shown = visible();
         let path = refresh_path.clone();
-        let last = rows.peek().last().map(|r|r.pos);
+        let last = rows.peek().last().map(|r| r.pos);
         async move {
-            if !shown { return; }
-            let result = tokio::task::spawn_blocking(move || -> Res<(Vec<Arc<history::Msg>>,bool)> {
-                if let Some(mut cursor)=last {
-                    let mut all=Vec::new();
-                    loop {
-                        let (page,more)=history::after_page(&path,60,cursor)?;
-                        let Some(next)=page.last().map(|row|row.pos) else {break};
-                        all.extend(page);
-                        if !more||next<=cursor {break;}
-                        cursor=next;
+            if !shown {
+                return;
+            }
+            let result =
+                tokio::task::spawn_blocking(move || -> Res<(Vec<Arc<history::Msg>>, bool)> {
+                    if let Some(mut cursor) = last {
+                        let mut all = Vec::new();
+                        loop {
+                            let (page, more) = history::after_page(&path, 60, cursor)?;
+                            let Some(next) = page.last().map(|row| row.pos) else {
+                                break;
+                            };
+                            all.extend(page);
+                            if !more || next <= cursor {
+                                break;
+                            }
+                            cursor = next;
+                        }
+                        Ok((all, false))
+                    } else {
+                        history::messages(&path, "", 60)
                     }
-                    Ok((all,false))
-                } else { history::messages(&path,"",60) }
-            })
-                .await.map_err(|e|e.to_string()).and_then(|r|r);
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
             match result {
-                Ok((head,has_more)) => {
-                    let mut current=rows.write();
-                    if current.is_empty() { *current=head; older.set(has_more); }
-                    else {
+                Ok((head, has_more)) => {
+                    let mut current = rows.write();
+                    if current.is_empty() {
+                        *current = head;
+                        older.set(has_more);
+                    } else {
                         // Keep every loaded older record while appending fresh
                         // complete messages. Stable rollout byte positions are
                         // the identity; snapshots never reset the scrollback.
-                        let last=current.last().map(|r|r.pos);
-                        current.extend(head.into_iter().filter(|row|last.is_none_or(|p|row.pos>p)));
+                        let last = current.last().map(|r| r.pos);
+                        current.extend(
+                            head.into_iter()
+                                .filter(|row| last.is_none_or(|p| row.pos > p)),
+                        );
                     }
                     load_error.set(None);
                 }
@@ -893,47 +1252,66 @@ pub(crate) fn SessionCardBody(
             loading.set(false);
         }
     }));
-    let page_path=chat.path.clone();
-    let load_older=EventHandler::new(move |_:()| {
-        if !*older.peek() || *loading.peek() { return; }
-        let Some(first)=rows.peek().first().cloned() else {return};
-        let path=page_path.clone();
+    let page_path = chat.path.clone();
+    let load_older = EventHandler::new(move |_: ()| {
+        if !*older.peek() || *loading.peek() {
+            return;
+        }
+        let Some(first) = rows.peek().first().cloned() else {
+            return;
+        };
+        let path = page_path.clone();
         loading.set(true);
         spawn(async move {
-            let result=tokio::task::spawn_blocking(move||history::before_page(&path,"",60,Some(first.pos)))
-                .await.map_err(|e|e.to_string()).and_then(|r|r);
+            let result = tokio::task::spawn_blocking(move || {
+                history::before_page(&path, "", 60, Some(first.pos))
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
             match result {
-                Ok((page,more))=>{ older.set(more&&!page.is_empty()); rows.write().splice(0..0,page); }
-                Err(error)=>load_error.set(Some(error)),
+                Ok((page, more)) => {
+                    older.set(more && !page.is_empty());
+                    rows.write().splice(0..0, page);
+                }
+                Err(error) => load_error.set(Some(error)),
             }
             loading.set(false);
         });
     });
-    let scroll=move |event:ScrollEvent| {
-        let offset=event.scroll_top().abs();
-        if (offset>70.)!=*away.peek(){away.set(offset>70.);}
-        let remaining=(event.scroll_height()-event.client_height()) as f64-offset;
-        if remaining<240.&&offset>0. {load_older.call(())}
+    let scroll = move |event: ScrollEvent| {
+        let offset = event.scroll_top().abs();
+        if (offset > 70.) != *away.peek() {
+            away.set(offset > 70.);
+        }
+        let remaining = (event.scroll_height() - event.client_height()) as f64 - offset;
+        if remaining < 240. && offset > 0. {
+            load_older.call(())
+        }
     };
-    let first=rows.read().first().map(|r|r.pos).unwrap_or(0);
-    let edge_id=format!("session-older-{}-{}-{first}",chat.id,identity());
-    let edge_target=edge_id.clone();
-    let observe_edge=move |_| {
-        let target=serde_json::to_string(&edge_target).unwrap_or_default();
+    let first = rows.read().first().map(|r| r.pos).unwrap_or(0);
+    let edge_id = format!("session-older-{}-{}-{first}", chat.id, identity());
+    let edge_target = edge_id.clone();
+    let observe_edge = move |_| {
+        let target = serde_json::to_string(&edge_target).unwrap_or_default();
         spawn(async move {
-            let eval=document::eval(&format!(r#"return await new Promise(resolve => {{
+            let eval = document::eval(&format!(
+                r#"return await new Promise(resolve => {{
                 const element=document.getElementById({target});
                 if(!element){{resolve(false);return;}}
                 const observer=new IntersectionObserver(entries=>{{
                     if(entries.some(entry=>entry.isIntersecting)){{observer.disconnect();resolve(true);}}
                 }},{{root:element.parentElement,rootMargin:'150px'}});
                 observer.observe(element);
-            }})"#));
-            if matches!(eval.await,Ok(v) if v==true){load_older.call(())}
+            }})"#
+            ));
+            if matches!(eval.await,Ok(v) if v==true) {
+                load_older.call(())
+            }
         });
     };
-    let jump_id=id.clone();
-    let empty=rows.read().is_empty();
+    let jump_id = id.clone();
+    let empty = rows.read().is_empty();
     rsx! {
         div{class:"cardViewport",
         div{class:"sessionChat",id:id.clone(),onmounted:observe,onscroll:scroll,
@@ -955,10 +1333,27 @@ pub(crate) fn SessionCardBody(
 }
 
 #[component]
-fn DesktopSessionCard(session:Session,since:i64,pending:bool,compact:bool,onopen:EventHandler<String>) -> Element {
-    let status=if pending{"Cần phản hồi"}else if session.running{"Đang chạy"}else{"Đã dừng"};
-    let chat=session.path.clone().map(|path|history::Chat{id:session.id.clone(),name:session.name.clone(),path,updated:session.updated});
-    let open_id=session.id.clone();
+fn DesktopSessionCard(
+    session: Session,
+    since: i64,
+    pending: bool,
+    compact: bool,
+    onopen: EventHandler<String>,
+) -> Element {
+    let status = if pending {
+        "Cần phản hồi"
+    } else if session.running {
+        "Đang chạy"
+    } else {
+        "Đã dừng"
+    };
+    let chat = session.path.clone().map(|path| history::Chat {
+        id: session.id.clone(),
+        name: session.name.clone(),
+        path,
+        updated: session.updated,
+    });
+    let open_id = session.id.clone();
     rsx! {
         article{class:"accountSession desktopSessionCard",
             div{class:"desktopSessionHead",
@@ -978,7 +1373,7 @@ fn DesktopSessionCard(session:Session,since:i64,pending:bool,compact:bool,onopen
 #[component]
 fn AccountCard(account: Account, now: i64, onselect: EventHandler<(String, String)>) -> Element {
     let a = account;
-    let (preview,scroll)=use_log_pages(&a.preview,16);
+    let (preview, scroll) = use_log_pages(&a.preview, 16);
     let auth = a.auth.filter(|_| a.auth_until.is_some_and(|t| t > now));
     let recent_error = a.last == Some(false) && a.last_until.is_some_and(|t| t > now);
     let label = if auth == Some(true) {
@@ -1010,9 +1405,9 @@ fn AccountCard(account: Account, now: i64, onselect: EventHandler<(String, Strin
     }}
 }
 #[component]
-fn PagedRequests(logs:Vec<Log>,filter:String,onchat:EventHandler<String>)->Element{
-    let (logs,scroll)=use_log_pages(&logs,100);
-    rsx!{p {class:"accountHint","Lịch sử yêu cầu"} div{class:"logViewport",onscroll:move|e|scroll.call(e),RequestList{logs,filter,onchat}}}
+fn PagedRequests(logs: Vec<Log>, filter: String, onchat: EventHandler<String>) -> Element {
+    let (logs, scroll) = use_log_pages(&logs, 100);
+    rsx! {p {class:"accountHint","Lịch sử yêu cầu"} div{class:"logViewport",onscroll:move|e|scroll.call(e),RequestList{logs,filter,onchat}}}
 }
 #[component]
 fn RequestList(logs: Vec<Log>, filter: String, onchat: EventHandler<String>) -> Element {
@@ -1033,8 +1428,10 @@ fn RequestList(logs: Vec<Log>, filter: String, onchat: EventHandler<String>) -> 
     }
 }
 
-pub fn mobile_page(id:&str,t:i64,k:i64)->Res<serde_json::Value>{
-    if id.is_empty() || id.len()>256{return Err("Mã tài khoản không hợp lệ".into())}
+pub fn mobile_page(id: &str, t: i64, k: i64) -> Res<serde_json::Value> {
+    if id.is_empty() || id.len() > 256 {
+        return Err("Mã tài khoản không hợp lệ".into());
+    }
     Ok(serde_json::json!({"requests":older_requests(id,t,k)?}))
 }
 pub fn mobile(selected: Option<String>) -> Res<serde_json::Value> {
@@ -1058,7 +1455,7 @@ pub fn mobile_overview(page: &str, days: i64) -> Res<serde_json::Value> {
         _ => return Err("Trang hoặc khoảng thời gian không hợp lệ".into()),
     };
     let revision = change_token();
-    let info = overview(days, tab,true)?;
+    let info = overview(days, tab, true)?;
     Ok(serde_json::json!({
         "now": chrono::Utc::now().timestamp(), "revision": revision,
         "sessions":info.sessions, "days":info.days, "models":info.models,
@@ -1067,24 +1464,105 @@ pub fn mobile_overview(page: &str, days: i64) -> Res<serde_json::Value> {
 }
 
 // Persist filter identity across reordering without storing account names.
-fn facet_id(s:&str)->usize{
-    (s.bytes().fold(2166136261u32,|h,b|(h^b as u32).wrapping_mul(16777619)) as usize).max(1)
+fn facet_id(s: &str) -> usize {
+    (s.bytes()
+        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619)) as usize)
+        .max(1)
 }
-fn accepts(a:&Account,f:[usize;5],now:i64)->bool{
-    let stale=a.reset.iter().flatten().any(|t|*t<=now);
-    let auth=a.auth.filter(|_|a.auth_until.is_some_and(|t|t>now));
-    (f[0]==0||f[0]==facet_id(&a.id)) && (f[1]==0||f[1]==facet_id(&a.workspace)) && (f[2]==0||f[2]==facet_id(&a.plan))
-    && (match f[3]{1=>auth==Some(false),2=>auth==Some(true),3=>auth.is_none(),_=>true})
-    && match f[4]{1=>!stale&&a.quota.iter().all(|v|v.is_some_and(|n|n>0.)),2|3=>!stale&&a.quota[f[4]-2].is_some_and(|n|n<=0.),4=>!stale&&a.quota.contains(&None),5=>stale,6=>!stale&&matches!(a.quota,[Some(h),Some(w)] if h>7.*w),_=>true}
+fn accepts(a: &Account, f: [usize; 5], now: i64) -> bool {
+    let stale = a.reset.iter().flatten().any(|t| *t <= now);
+    let auth = a.auth.filter(|_| a.auth_until.is_some_and(|t| t > now));
+    (f[0] == 0 || f[0] == facet_id(&a.id))
+        && (f[1] == 0 || f[1] == facet_id(&a.workspace))
+        && (f[2] == 0 || f[2] == facet_id(&a.plan))
+        && (match f[3] {
+            1 => auth == Some(false),
+            2 => auth == Some(true),
+            3 => auth.is_none(),
+            _ => true,
+        })
+        && match f[4] {
+            1 => !stale && a.quota.iter().all(|v| v.is_some_and(|n| n > 0.)),
+            2 | 3 => !stale && a.quota[f[4] - 2].is_some_and(|n| n <= 0.),
+            4 => !stale && a.quota.contains(&None),
+            5 => stale,
+            6 => !stale && matches!(a.quota,[Some(h),Some(w)] if h>7.*w),
+            _ => true,
+        }
 }
-fn facet_options(rows:&[Account])->Vec<(&'static str,Vec<(usize,String)>)>{
-    let values=|i|{let mut v:Vec<_>=rows.iter().map(|a|match i{
-        0=>(facet_id(&a.id),format!("{} · {}",a.name,a.workspace)),
-        1=>(facet_id(&a.workspace),a.workspace.clone()),
-        _=>(facet_id(&a.plan),a.plan.clone()),
-    }).collect();v.sort_by(|a,b|a.1.cmp(&b.1));v.dedup();for (_,s)in &mut v{if s.is_empty(){*s="Chưa rõ".into()}}v};
-    let list=|v:&[&str]|v.iter().enumerate().map(|(i,s)|(i+1,s.to_string())).collect();
-    vec![("Tài khoản",values(0)),("Workspace",values(1)),("Gói",values(2)),
-      ("Xác thực",list(&["Đã đăng nhập","Lỗi xác thực","Chưa rõ"])),
-      ("Hạn mức",list(&["Còn cả 5h và tuần","Hết 5h","Hết tuần","Chưa rõ hạn mức","Dữ liệu cũ","Bị giới hạn bởi tuần"]))]
+fn facet_options(rows: &[Account]) -> Vec<(&'static str, Vec<(usize, String)>)> {
+    let values = |i| {
+        let mut v: Vec<_> = rows
+            .iter()
+            .map(|a| match i {
+                0 => (facet_id(&a.id), format!("{} · {}", a.name, a.workspace)),
+                1 => (facet_id(&a.workspace), a.workspace.clone()),
+                _ => (facet_id(&a.plan), a.plan.clone()),
+            })
+            .collect();
+        v.sort_by(|a, b| a.1.cmp(&b.1));
+        v.dedup();
+        for (_, s) in &mut v {
+            if s.is_empty() {
+                *s = "Chưa rõ".into()
+            }
+        }
+        v
+    };
+    let list = |v: &[&str]| {
+        v.iter()
+            .enumerate()
+            .map(|(i, s)| (i + 1, s.to_string()))
+            .collect()
+    };
+    vec![
+        ("Tài khoản", values(0)),
+        ("Workspace", values(1)),
+        ("Gói", values(2)),
+        (
+            "Xác thực",
+            list(&["Đã đăng nhập", "Lỗi xác thực", "Chưa rõ"]),
+        ),
+        (
+            "Hạn mức",
+            list(&[
+                "Còn cả 5h và tuần",
+                "Hết 5h",
+                "Hết tuần",
+                "Chưa rõ hạn mức",
+                "Dữ liệu cũ",
+                "Bị giới hạn bởi tuần",
+            ]),
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod session_sort_tests {
+    use super::{Session, sort_sessions};
+    use std::{collections::HashMap, path::PathBuf};
+
+    fn session(id: &str, name: &str, running: bool, updated: i64) -> Session {
+        Session {
+            id: id.into(),
+            name: name.into(),
+            kind: "CLI".into(),
+            model: String::new(),
+            running,
+            messages: vec![],
+            path: Some(PathBuf::new()),
+            updated,
+        }
+    }
+
+    #[test]
+    fn running_cli_precedes_newer_idle_session() {
+        let mut rows = vec![
+            session("idle", "Idle", false, 200),
+            session("cli", "CLI", true, 100),
+        ];
+        let active = HashMap::from([("cli".into(), 90)]);
+        sort_sessions(&mut rows, &active, false, false);
+        assert_eq!(rows[0].id, "cli");
+    }
 }

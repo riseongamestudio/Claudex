@@ -6,7 +6,7 @@ use std::{collections::HashMap, io::Cursor, path::PathBuf, sync::Arc};
 use uuid::Uuid;
 
 pub type DraftFiles = HashMap<String, Vec<Arc<Attached>>>;
-#[derive(Clone, PartialEq,serde::Serialize,serde::Deserialize)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Attached {
     pub key: Uuid,
     pub name: String,
@@ -67,7 +67,7 @@ fn prepare_image(
         path,
     }))
 }
-fn decode<R:std::io::BufRead+std::io::Seek>(mut reader: ImageReader<R>) -> Res<DynamicImage> {
+fn decode<R: std::io::BufRead + std::io::Seek>(mut reader: ImageReader<R>) -> Res<DynamicImage> {
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256 * 1024 * 1024);
     reader.limits(limits);
@@ -137,87 +137,160 @@ fn video_mime(path: &std::path::Path) -> Option<&'static str> {
 }
 fn video_data(path: &std::path::Path, name: &str) -> Res<String> {
     use std::io::Read;
-    if !path.is_absolute() || path.components().any(|c|matches!(c,std::path::Component::ParentDir)) || path.file_name().and_then(|n|n.to_str()) != Some(name)
-        || path.to_string_lossy().contains(['\r','\n','\0']) {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        || path.file_name().and_then(|n| n.to_str()) != Some(name)
+        || path.to_string_lossy().contains(['\r', '\n', '\0'])
+    {
         return Err("Đường dẫn video đính kèm không hợp lệ".into());
     }
     let mime = video_mime(path).ok_or("Chưa hỗ trợ định dạng video này")?;
     let meta = std::fs::symlink_metadata(path).map_err(|_| "Video không còn ở vị trí đính kèm")?;
-    if !meta.is_file() || meta.file_type().is_symlink() { return Err("Video không phải tệp thường".into()); }
-    if meta.len() == 0 || meta.len() > MAX_VIDEO_BYTES { return Err("Chỉ xem trước video tối đa 32 MiB; tệp vẫn được gửi nguyên dạng".into()); }
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Err("Video không phải tệp thường".into());
+    }
+    if meta.len() == 0 || meta.len() > MAX_VIDEO_BYTES {
+        return Err("Chỉ xem trước video tối đa 32 MiB; tệp vẫn được gửi nguyên dạng".into());
+    }
     let file = std::fs::File::open(path).map_err(|_| "Không đọc được video đính kèm")?;
-    let mut bytes=Vec::with_capacity(meta.len() as usize);
-    file.take(MAX_VIDEO_BYTES+1).read_to_end(&mut bytes).map_err(|_| "Không đọc được video đính kèm")?;
-    if bytes.len() as u64 > MAX_VIDEO_BYTES { return Err("Video vượt giới hạn xem trước 32 MiB".into()); }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_VIDEO_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Không đọc được video đính kèm")?;
+    if bytes.len() as u64 > MAX_VIDEO_BYTES {
+        return Err("Video vượt giới hạn xem trước 32 MiB".into());
+    }
     let valid = match mime {
-        "video/mp4" => bytes.get(4..8)==Some(b"ftyp".as_slice()),
-        "video/webm" => bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]),
+        "video/mp4" => bytes.get(4..8) == Some(b"ftyp".as_slice()),
+        "video/webm" => bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
         "video/ogg" => bytes.starts_with(b"OggS"),
         _ => false,
     };
-    if !valid { return Err("Nội dung không khớp định dạng video".into()); }
-    Ok(format!("data:{mime};base64,{}",STANDARD.encode(bytes)))
+    if !valid {
+        return Err("Nội dung không khớp định dạng video".into());
+    }
+    Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 /// Index is the position in the genuine user message's file header, not a path
 /// supplied by an RPC caller. Never accept assistant/tool text as attachments.
-fn history_video_path(path: PathBuf, pos: u64, index: usize) -> Res<(String,PathBuf)> {
-    let mut reader=crate::rollout_media::reader(&path,pos)?;
-    let mut line=Vec::new();
-    crate::rollout_media::record(&mut reader,&mut line,None).map_err(|e|e.to_string())?;
-    let v:Value=serde_json::from_slice(&line).map_err(|_|"Không đọc được tin đính kèm")?;
-    let p=&v["payload"];
-    if v["type"]!="response_item" || p["type"]!="message" || p["role"]!="user" || p["channel"]=="analysis" {
+fn history_video_path(path: PathBuf, pos: u64, index: usize) -> Res<(String, PathBuf)> {
+    let mut reader = crate::rollout_media::reader(&path, pos)?;
+    let mut line = Vec::new();
+    crate::rollout_media::record(&mut reader, &mut line, None).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_slice(&line).map_err(|_| "Không đọc được tin đính kèm")?;
+    let p = &v["payload"];
+    if v["type"] != "response_item"
+        || p["type"] != "message"
+        || p["role"] != "user"
+        || p["channel"] == "analysis"
+    {
         return Err("Chỉ xem video do người dùng đính kèm".into());
     }
-    let text=p["content"].as_array().ok_or("Không có nội dung đính kèm")?.iter()
-        .filter(|part|part["type"]=="input_text").filter_map(|part|part["text"].as_str()).collect::<Vec<_>>().join("\n");
-    let header=text.trim_start().strip_prefix("# Files mentioned by the user:")
-        .and_then(|body|body.split_once("## My request:").map(|(head,_)|head)).ok_or("Không có tệp đính kèm trong tin gốc")?;
-    let images=p["content"].as_array().into_iter().flatten().any(|part|inline_url(part).is_some());
-    let (name,file)=header.lines().filter_map(|line|line.strip_prefix("## ")?.split_once(": "))
-        .filter(|(name,_)|!images || !name.strip_prefix("codex-clipboard-")
-            .and_then(|v|v.strip_suffix(".png")).is_some_and(|v|Uuid::parse_str(v).is_ok()))
-        .nth(index).ok_or("Không tìm thấy video đính kèm")?;
-    Ok((name.to_owned(),PathBuf::from(file)))
+    let text = p["content"]
+        .as_array()
+        .ok_or("Không có nội dung đính kèm")?
+        .iter()
+        .filter(|part| part["type"] == "input_text")
+        .filter_map(|part| part["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let header = text
+        .trim_start()
+        .strip_prefix("# Files mentioned by the user:")
+        .and_then(|body| body.split_once("## My request:").map(|(head, _)| head))
+        .ok_or("Không có tệp đính kèm trong tin gốc")?;
+    let images = p["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|part| inline_url(part).is_some());
+    let (name, file) = header
+        .lines()
+        .filter_map(|line| line.strip_prefix("## ")?.split_once(": "))
+        .filter(|(name, _)| {
+            !images
+                || !name
+                    .strip_prefix("codex-clipboard-")
+                    .and_then(|v| v.strip_suffix(".png"))
+                    .is_some_and(|v| Uuid::parse_str(v).is_ok())
+        })
+        .nth(index)
+        .ok_or("Không tìm thấy video đính kèm")?;
+    Ok((name.to_owned(), PathBuf::from(file)))
 }
 pub fn read_video(path: PathBuf, pos: u64, index: usize) -> Res<String> {
-    let (name,file)=history_video_path(path,pos,index)?;
-    video_data(&file,&name)
+    let (name, file) = history_video_path(path, pos, index)?;
+    video_data(&file, &name)
 }
 /// Phone callers never supply paths. The selected thread binds both the rollout
 /// and its received-file root; OS recordings are the only other accepted root.
 pub fn read_video_for_phone(path: PathBuf, pos: u64, index: usize, thread: &str) -> Res<String> {
-    let id=Uuid::parse_str(thread).map_err(|_|"Phiên không hợp lệ")?;
-    let (name,file)=history_video_path(path,pos,index)?;
-    if file.components().any(|c|matches!(c,std::path::Component::ParentDir)) { return Err("Đường dẫn video không hợp lệ".into()); }
-    let canonical=file.canonicalize().map_err(|_|"Video không còn ở vị trí đính kèm")?;
-    let mut roots=vec![crate::relay::base()?.join("rust-preview/received").join(id.to_string())];
-    if let Some(local)=std::env::var_os("LOCALAPPDATA") {
-        roots.push(PathBuf::from(local).join("Packages/Microsoft.ScreenSketch_8wekyb3d8bbwe/TempState/Recordings"));
+    let id = Uuid::parse_str(thread).map_err(|_| "Phiên không hợp lệ")?;
+    let (name, file) = history_video_path(path, pos, index)?;
+    if file
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Đường dẫn video không hợp lệ".into());
     }
-    if !roots.into_iter().filter_map(|root|root.canonicalize().ok()).any(|root|canonical.starts_with(root)) {
+    let canonical = file
+        .canonicalize()
+        .map_err(|_| "Video không còn ở vị trí đính kèm")?;
+    let mut roots = vec![
+        crate::relay::base()?
+            .join("rust-preview/received")
+            .join(id.to_string()),
+    ];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(
+            PathBuf::from(local)
+                .join("Packages/Microsoft.ScreenSketch_8wekyb3d8bbwe/TempState/Recordings"),
+        );
+    }
+    if !roots
+        .into_iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .any(|root| canonical.starts_with(root))
+    {
         return Err("Video ngoài thư mục đính kèm được phép xem trên điện thoại".into());
     }
-    video_data(&file,&name)
+    video_data(&file, &name)
 }
 #[derive(Clone, PartialEq)]
 pub enum VideoSource {
     Draft(Arc<Attached>),
-    History { path: PathBuf, pos: u64, index: usize },
+    History {
+        path: PathBuf,
+        pos: u64,
+        index: usize,
+    },
 }
 #[component]
 pub fn VideoAttachment(name: String, source: VideoSource) -> Element {
-    let key=use_hook(||format!("clip-{}",Uuid::new_v4()));
-    let mount=key.clone();
-    let mut shown=use_signal(||matches!(source,VideoSource::Draft(_)));
-    let media=use_resource(move||{
-        let source=source.clone();let visible=shown();
+    let key = use_hook(|| format!("clip-{}", Uuid::new_v4()));
+    let mount = key.clone();
+    let mut shown = use_signal(|| matches!(source, VideoSource::Draft(_)));
+    let media = use_resource(move || {
+        let source = source.clone();
+        let visible = shown();
         async move {
-            if !visible {return None}
-            Some(tokio::task::spawn_blocking(move||match source {
-                VideoSource::Draft(file)=>file.path.as_ref().ok_or_else(||"Không có tệp video".to_string()).and_then(|path|video_data(path,&file.name)),
-                VideoSource::History{path,pos,index}=>read_video(path,pos,index),
-            }).await.unwrap_or_else(|_|Err("Không đọc được video".into())))
+            if !visible {
+                return None;
+            }
+            Some(
+                tokio::task::spawn_blocking(move || match source {
+                    VideoSource::Draft(file) => file
+                        .path
+                        .as_ref()
+                        .ok_or_else(|| "Không có tệp video".to_string())
+                        .and_then(|path| video_data(path, &file.name)),
+                    VideoSource::History { path, pos, index } => read_video(path, pos, index),
+                })
+                .await
+                .unwrap_or_else(|_| Err("Không đọc được video".into())),
+            )
         }
     });
     rsx! {
@@ -245,7 +318,10 @@ pub fn VideoAttachment(name: String, source: VideoSource) -> Element {
     }
 }
 pub fn pick(source: Source) -> Res<Vec<Arc<Attached>>> {
-    let paths = if std::env::args().any(|a| a == "--smoke") && !(matches!(source, Source::Paste) && std::env::var_os("COCKDEX_QA_LOCAL_CLIPBOARD").is_some()) {
+    let paths = if std::env::args().any(|a| a == "--smoke")
+        && !(matches!(source, Source::Paste)
+            && std::env::var_os("COCKDEX_QA_LOCAL_CLIPBOARD").is_some())
+    {
         let home = PathBuf::from(std::env::var_os("COCKDEX_TEST_HOME").ok_or("Thiếu thư mục thử")?);
         match source {
             Source::Images => vec![home.join("demo.png")],
@@ -263,15 +339,23 @@ pub fn pick(source: Source) -> Res<Vec<Arc<Attached>>> {
                 #[cfg(windows)]
                 {
                     use clipboard_win::{formats, get_clipboard};
-                    if let Some(format)=clipboard_win::raw::register_format("PNG")
-                        && let Ok(bytes)=get_clipboard::<Vec<u8>,_>(formats::RawData(format.get()))
-                        && bytes.starts_with(b"\x89PNG\r\n\x1a\n"){
-                        return pasted_image(data("png",&bytes)).map(|v|vec![v]);
+                    if let Some(format) = clipboard_win::raw::register_format("PNG")
+                        && let Ok(bytes) =
+                            get_clipboard::<Vec<u8>, _>(formats::RawData(format.get()))
+                        && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                    {
+                        return pasted_image(data("png", &bytes)).map(|v| vec![v]);
                     }
-                    if let Ok(paths) = get_clipboard::<Vec<String>, _>(formats::FileList) && !paths.is_empty() {
+                    if let Ok(paths) = get_clipboard::<Vec<String>, _>(formats::FileList)
+                        && !paths.is_empty()
+                    {
                         paths.into_iter().map(PathBuf::from).collect()
                     } else {
-                        if clipboard_win::raw::is_format_avail(formats::CF_UNICODETEXT) && !clipboard_win::raw::is_format_avail(formats::CF_BITMAP){return Ok(vec![])}
+                        if clipboard_win::raw::is_format_avail(formats::CF_UNICODETEXT)
+                            && !clipboard_win::raw::is_format_avail(formats::CF_BITMAP)
+                        {
+                            return Ok(vec![]);
+                        }
                         let bmp: Vec<u8> = get_clipboard(formats::Bitmap)
                             .map_err(|_| "Không đọc được ảnh đã sao chép.")?;
                         let img = image::load_from_memory_with_format(&bmp, ImageFormat::Bmp)
@@ -337,10 +421,10 @@ pub fn pick(source: Source) -> Res<Vec<Arc<Attached>>> {
             }
         }
     };
-    prepare_paths(paths,source)
+    prepare_paths(paths, source)
 }
 
-pub fn prepare_paths(paths:Vec<PathBuf>,source:Source)->Res<Vec<Arc<Attached>>> {
+pub fn prepare_paths(paths: Vec<PathBuf>, source: Source) -> Res<Vec<Arc<Attached>>> {
     paths
         .into_iter()
         .map(|p| {
@@ -359,13 +443,26 @@ pub fn prepare_paths(paths:Vec<PathBuf>,source:Source)->Res<Vec<Arc<Attached>>> 
         .collect()
 }
 pub fn pasted_image(data: String) -> Res<Arc<Attached>> {
-    let (_,raw)=data.split_once(";base64,").ok_or("Thiếu ảnh")?;
-    if raw.len()>48*1024*1024 {return Err("Ảnh quá lớn".into())}
-    let bytes=STANDARD.decode(raw).map_err(|e|e.to_string())?;
-    let reader=ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e|e.to_string())?;
-    let img=decode(reader)?;
-    let original=if data.starts_with("data:image/png;base64,") && raw.starts_with("iVBORw0KGgo"){data}else{png(&img)?};
-    prepare_image(img,(original.len()<=2796200).then_some(original),"Ảnh đã dán".into(),None)
+    let (_, raw) = data.split_once(";base64,").ok_or("Thiếu ảnh")?;
+    if raw.len() > 48 * 1024 * 1024 {
+        return Err("Ảnh quá lớn".into());
+    }
+    let bytes = STANDARD.decode(raw).map_err(|e| e.to_string())?;
+    let reader = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    let img = decode(reader)?;
+    let original = if data.starts_with("data:image/png;base64,") && raw.starts_with("iVBORw0KGgo") {
+        data
+    } else {
+        png(&img)?
+    };
+    prepare_image(
+        img,
+        (original.len() <= 2796200).then_some(original),
+        "Ảnh đã dán".into(),
+        None,
+    )
 }
 
 pub fn body(text: String, files: &[Arc<Attached>]) -> Res<Value> {
@@ -429,9 +526,13 @@ pub fn inline_url(v: &Value) -> Option<&str> {
     }
     Some(url)
 }
-pub(crate) fn read_images(path: PathBuf, offset: u64, first: usize) -> Res<(Vec<String>, Option<usize>)> {
-    use std::io::{Read, Seek, SeekFrom};
+pub(crate) fn read_images(
+    path: PathBuf,
+    offset: u64,
+    first: usize,
+) -> Res<(Vec<String>, Option<usize>)> {
     use crate::rollout_media;
+    use std::io::{Read, Seek, SeekFrom};
     let mut reader = rollout_media::reader(&path, offset)?;
     let mut spans = rollout_media::Spans::default();
     let mut line = Vec::new();
@@ -451,7 +552,11 @@ pub(crate) fn read_images(path: PathBuf, offset: u64, first: usize) -> Res<(Vec<
     const PAGE: usize = 8 * 1024 * 1024;
     let mut batch = Vec::new();
     let mut used = 0;
-    let images = p["content"].as_array().into_iter().flatten().filter_map(inline_url);
+    let images = p["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(inline_url);
     for (index, url) in images.enumerate().skip(first) {
         let span = spans.range(url);
         let prefix = url.split_once(',').unwrap().0;
@@ -460,29 +565,45 @@ pub(crate) fn read_images(path: PathBuf, offset: u64, first: usize) -> Res<(Vec<
             return Ok((batch, Some(index)));
         }
         let image = if let Some((start, len)) = span {
-            if len > 64 * 1024 * 1024 { return Err("Ảnh quá lớn để giải mã an toàn.".into()); }
-            reader.seek(SeekFrom::Start(offset + start)).map_err(|e| e.to_string())?;
+            if len > 64 * 1024 * 1024 {
+                return Err("Ảnh quá lớn để giải mã an toàn.".into());
+            }
+            reader
+                .seek(SeekFrom::Start(offset + start))
+                .map_err(|e| e.to_string())?;
             let mut bytes = vec![0; len];
-            reader.read_exact(&mut bytes).map_err(|_| "Tin đã thay đổi")?;
+            reader
+                .read_exact(&mut bytes)
+                .map_err(|_| "Tin đã thay đổi")?;
             if size > PAGE {
                 // Only the preview is reduced. The original rollout is read-only.
-                let decoded = STANDARD.decode(bytes).map_err(|_| "Dữ liệu ảnh không hợp lệ")?;
-                let mut input = ImageReader::new(Cursor::new(decoded)).with_guessed_format()
+                let decoded = STANDARD
+                    .decode(bytes)
+                    .map_err(|_| "Dữ liệu ảnh không hợp lệ")?;
+                let mut input = ImageReader::new(Cursor::new(decoded))
+                    .with_guessed_format()
                     .map_err(|_| "Không đọc được định dạng ảnh")?;
                 let mut limits = image::Limits::default();
                 limits.max_alloc = Some(256 * 1024 * 1024);
                 input.limits(limits);
                 let image = input.decode().map_err(|_| "Không giải mã được ảnh lớn")?;
-                prepare_image(image, None, String::new(), None)?.inline.clone().ok_or("Không thu nhỏ được ảnh")?
+                prepare_image(image, None, String::new(), None)?
+                    .inline
+                    .clone()
+                    .ok_or("Không thu nhỏ được ảnh")?
             } else {
                 let raw = std::str::from_utf8(&bytes).map_err(|_| "Dữ liệu ảnh không hợp lệ")?;
                 format!("{prefix},{raw}")
             }
-        } else { url.to_owned() };
+        } else {
+            url.to_owned()
+        };
         used += image.len();
         batch.push(image);
     }
-    if batch.is_empty() { return Err("Không tìm thấy ảnh".into()); }
+    if batch.is_empty() {
+        return Err("Không tìm thấy ảnh".into());
+    }
     Ok((batch, None))
 }
 use dioxus::prelude::*;
@@ -545,25 +666,36 @@ mod tests {
     use super::*;
     #[test]
     fn video_preview_requires_user_attachment_and_bounded_video() {
-        let dir=std::env::temp_dir().join(format!("video-preview-{}",Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("video-preview-{}", Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        let file=dir.join("clip.mp4");
-        std::fs::write(&file,b"\0\0\0\x18ftypisom").unwrap();
-        assert!(video_data(&file,"other.mp4").is_err());
-        assert!(video_data(&file,"clip.mp4").unwrap().starts_with("data:video/mp4;base64,"));
-        let text=format!("# Files mentioned by the user:\n\n## clip.mp4: {}\n\n## My request:\nWatch",file.display());
-        let log=dir.join("rollout.jsonl");
-        let row=|role|json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"type":"input_text","text":text}]}}).to_string()+"\n";
-        std::fs::write(&log,row("assistant")).unwrap();
-        assert!(read_video(log.clone(),0,0).is_err());
-        std::fs::write(&log,row("user")).unwrap();
-        assert!(read_video(log.clone(),0,0).is_ok());
-        assert!(read_video(log.clone(),0,1).is_err());
-        assert!(read_video_for_phone(log,0,0,&Uuid::new_v4().to_string()).is_err());
-        std::fs::write(&file,b"This is not a video").unwrap();
-        assert!(video_data(&file,"clip.mp4").is_err());
-        let f=std::fs::File::create(&file).unwrap();f.set_len(MAX_VIDEO_BYTES+1).unwrap();drop(f);
-        assert!(video_data(&file,"clip.mp4").is_err());
+        let file = dir.join("clip.mp4");
+        std::fs::write(&file, b"\0\0\0\x18ftypisom").unwrap();
+        assert!(video_data(&file, "other.mp4").is_err());
+        assert!(
+            video_data(&file, "clip.mp4")
+                .unwrap()
+                .starts_with("data:video/mp4;base64,")
+        );
+        let text = format!(
+            "# Files mentioned by the user:\n\n## clip.mp4: {}\n\n## My request:\nWatch",
+            file.display()
+        );
+        let log = dir.join("rollout.jsonl");
+        let row = |role| {
+            json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"type":"input_text","text":text}]}}).to_string()+"\n"
+        };
+        std::fs::write(&log, row("assistant")).unwrap();
+        assert!(read_video(log.clone(), 0, 0).is_err());
+        std::fs::write(&log, row("user")).unwrap();
+        assert!(read_video(log.clone(), 0, 0).is_ok());
+        assert!(read_video(log.clone(), 0, 1).is_err());
+        assert!(read_video_for_phone(log, 0, 0, &Uuid::new_v4().to_string()).is_err());
+        std::fs::write(&file, b"This is not a video").unwrap();
+        assert!(video_data(&file, "clip.mp4").is_err());
+        let f = std::fs::File::create(&file).unwrap();
+        f.set_len(MAX_VIDEO_BYTES + 1).unwrap();
+        drop(f);
+        assert!(video_data(&file, "clip.mp4").is_err());
         std::fs::remove_file(&file).unwrap();
         std::fs::remove_file(dir.join("rollout.jsonl")).unwrap();
         std::fs::remove_dir(&dir).unwrap();

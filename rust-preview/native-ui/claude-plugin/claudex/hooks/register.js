@@ -1,0 +1,272 @@
+// Lets the Claudex app on this computer act on this session, for the person
+// who runs both. Claudex says where it listens in a file only they can read.
+const state = { run: null, turn: null, place: null, sent: new Map(), asked: 0, born: null };
+
+async function place($, again) {
+  if (state.place && !again) return state.place;
+  const home = (await $.env.get("USERPROFILE")) ?? (await $.env.get("HOME"));
+  const { url, token } = JSON.parse(await $.fs.read(`${home}/.claudex/claude-relay/active.json`));
+  if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new Error("Claudex is not on this computer");
+  return (state.place = { url, token });
+}
+
+async function post($, path, body) {
+  for (const again of [false, true]) {
+    try {
+      const { url, token } = await place($, again);
+      const reply = await $.http.fetch(url + path, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+        timeoutMs: 40000,
+      });
+      if (reply.ok) return JSON.parse(reply.text);
+    } catch (error) {
+      if (again) throw error;
+    }
+  }
+  throw new Error("Claudex refused");
+}
+
+async function usage($) {
+  try {
+    const { context } = await $.session.usage();
+    return { context, model: await $.session.model() };
+  } catch {
+    return null;
+  }
+}
+
+// What Claudex sends is what the person typed there. It counts as sent once
+// the session has it, which is long before its turn ends. In the middle of a
+// turn it may lie in the queue for minutes; not being refused is the answer.
+function send($, { text, now }) {
+  return new Promise((done, failed) => {
+    const words = plain(text);
+    state.sent.set(words, done);
+    say($, text, now)
+      .then(done, failed)
+      .finally(() => state.sent.delete(words));
+    if (now || text.startsWith("/")) $.clock.after(1500, done);
+  });
+}
+
+// A line that names a command runs it, as when typed in Claude.
+async function say($, text, now) {
+  const [, command, args = ""] = /^\/(\S+)(?:\s+([^]*))?$/.exec(text) ?? [];
+  if (command && (await $.command.list()).some((known) => known.name === command)) {
+    return $.command.run({ command, args });
+  }
+  return $.prompt.submit({ text: plain(text), asUser: true, ...(now ? { wait: false } : {}) });
+}
+// Claude takes no words from a plugin that begin with a slash: a path that
+// opens a message is written as code.
+function plain(text) {
+  return text.replace(/^\/\S*/, "`$&`");
+}
+
+async function desktop($, tool, args) {
+  const reply = await $.mcp.call("ccd_session_mgmt", tool, { session_id: "self", ...args });
+  if (reply?.isError) throw new Error(reply.content?.[0]?.text ?? tool);
+}
+
+async function inDesktop($) {
+  return (await $.tool.list()).some((t) => t.name.startsWith("mcp__ccd_session_mgmt__"));
+}
+
+// Claude Desktop starts a sleeping session when another one writes to it.
+// Its answer waits for that start; a refusal comes at once.
+function wake($, { session, text }) {
+  return new Promise((done, failed) => {
+    desktop($, "send_message", { session_id: session, message: text }).then(done, failed);
+    $.clock.after(1500, done);
+  });
+}
+// The message that woke this session, if Claudex sent it for the person.
+async function claimed($, text) {
+  if (state.born === null || (await $.clock.now()) - state.born > 60000) return;
+  try { return (await post($, "/claude/mine", { id: await $.session.id(), text })).text; } catch {}
+}
+
+async function configure($, { model, effort, session }) {
+  if (session) {
+    if (model) await desktop($, "set_session_model", { session_id: session, model });
+    if (effort) await desktop($, "set_session_effort", { session_id: session, effort });
+    return;
+  }
+  if (await inDesktop($)) {
+    if (model !== (await $.session.model())) await desktop($, "set_session_model", { model });
+    if (effort) await desktop($, "set_session_effort", { effort });
+    return;
+  }
+  if (model !== (await $.session.model())) await $.config.set({ key: "model", value: model });
+  if (effort) await $.command.run({ command: "effort", args: effort });
+}
+
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"].map((value) => ({ value }));
+function named(id) {
+  const [, family, version] = /^claude-([a-z]+)-([\d-]+?)(?:-\d{8})?(?:\[|$)/.exec(id) ?? [];
+  const title = (word) => word[0].toUpperCase() + word.slice(1);
+  const wide = /\[1m\]$/i.test(id) ? " 1M" : "";
+  return family ? `${title(family)} ${version.replaceAll("-", ".")}${wide}` : title(id);
+}
+// Claude Desktop takes whole names only, and lists them when it is given
+// one that it does not know.
+async function offered($) {
+  if (!(await inDesktop($))) return [];
+  const known = await desktop($, "set_session_model", { model: "?" }).then(() => "", (error) => error.message);
+  return [...(known.split("Available:")[1] ?? "").matchAll(/"([^"]+)"/g)].map(([, id]) => id);
+}
+async function models($) {
+  const current = await $.session.model();
+  const listed = await offered($);
+  if (listed.length) {
+    const ids = listed.includes(current) ? listed : [current, ...listed];
+    return { models: ids.map((model) => ({ model, name: named(model), efforts: EFFORTS })) };
+  }
+  const row = (await $.config.list()).find((c) => c.key === "model");
+  const plain = (row?.options ?? []).filter((o) => /^(opus|sonnet|haiku|fable)$/.test(o));
+  const ids = plain.map((alias) => (current.includes(alias) ? current : alias));
+  if (!ids.includes(current)) ids.unshift(current);
+  return { models: ids.map((model) => ({ model, name: named(model), efforts: EFFORTS })) };
+}
+
+async function run($, command) {
+  switch (command.do) {
+    case "send": await send($, command); return {};
+    case "wake": await wake($, command); return {};
+    case "stop": await $.turn.abort({ turnId: state.turn }); return {};
+    case "compact": void $.command.run({ command: "compact" }).catch(() => {}); return {};
+    case "configure": await configure($, command); return {};
+    case "models": return models($);
+    default: throw new Error("Bản Claudex trong Claude cần cập nhật");
+  }
+}
+async function answer($, command) {
+  let reply;
+  try { reply = { result: await run($, command), usage: await usage($) }; }
+  catch (error) { reply = { error: String(error?.message ?? error) }; }
+  try { await post($, "/claude/result", { n: command.n, ...reply }); } catch {}
+}
+
+// A session counts as busy while a request made during its turn is open. So
+// the end of a turn also ends the wait, and the next one begins once idle.
+function listen($, run, delay) {
+  run.timer = $.clock.after(delay, async () => {
+    run.timer = null;
+    if (state.run !== run) return;
+    let wait = 0;
+    try {
+      const command = await post($, "/claude/next", { id: run.id, usage: await usage($) });
+      if (command?.n) $.clock.after(0, () => answer($, command));
+    } catch {
+      // Claudex is closed. Look again now and then; its address changes.
+      state.place = null;
+      wait = 5000;
+    }
+    if (state.ended) {
+      state.ended = false;
+      run.resting = true;
+      wait = 3000;
+    }
+    listen($, run, wait);
+  });
+}
+
+// /clear and /resume put another session in the same process.
+async function follow($) {
+  const id = await $.session.id();
+  if (state.run?.id !== id) listen($, (state.run = { id }), 0);
+}
+
+async function turn($, id) {
+  state.turn = id;
+  try { await post($, "/claude/turn", { id: await $.session.id(), turn: id, usage: await usage($) }); } catch {}
+}
+
+// The question stays open in Claude too; whoever answers first settles it.
+async function ask($, e, signal) {
+  const id = await $.session.id();
+  const key = `${id}:${await $.clock.now()}:${++state.asked}`;
+  const request = { key, id, turn: state.turn, tool: e.tool_name, input: e.tool_input, suggestions: e.permission_suggestions ?? null };
+  const settle = () => { void post($, "/claude/settled", { key }).catch(() => {}); };
+  signal?.addEventListener?.("abort", settle);
+  while (!signal?.aborted) {
+    try {
+      const reply = await post($, "/claude/ask", request);
+      if (reply?.settled) return;
+      if (reply?.behavior) {
+        const { epoch, ...decision } = reply;
+        return decision;
+      }
+    } catch {
+      // Claudex is closed, and shows the question when it is back.
+      state.place = null;
+      await new Promise((done) => $.clock.after(5000, done));
+    }
+  }
+}
+
+export function register(on) {
+  on("session.start", async ($, e, next) => {
+    state.born = await $.clock.now();
+    const result = await next(e);
+    await follow($);
+    return result;
+  });
+  on("session.load", async ($, e, next) => {
+    const result = await next(e);
+    await follow($);
+    return result;
+  });
+  on("prompt.submit", async ($, e, next) => {
+    if (e.origin?.name !== $.plugin.name) {
+      const text = await claimed($, e.text);
+      if (text) {
+        $.clock.after(0, () => say($, text));
+        return { drop: "Claudex sends this again as the person's own message." };
+      }
+    }
+    const result = await next(e);
+    if (e.origin?.kind !== "plugin" || e.origin.name !== $.plugin.name) return result;
+    state.sent.get(e.text)?.({});
+    const { origin, ...mine } = result;
+    return mine;
+  });
+  on("turn.start", ($, e, next) => {
+    if (e.agentId === undefined) void turn($, e.turnId);
+    return next(e);
+  });
+  on("turn.complete", async ($, e, next) => {
+    const result = await next(e);
+    if (e.agentId === undefined) {
+      state.ended = true;
+      void turn($, null);
+    }
+    return result;
+  });
+  // Claude shows this work as any other; ahead of time it does it unseen.
+  on("session.compact", async ($, e, next) => {
+    if (e.agentId !== undefined || e.trigger === "precompute") return next(e);
+    const id = await $.session.id();
+    const tell = (now) => post($, "/claude/compacting", { id, on: now }).catch(() => {});
+    void tell(true);
+    try { return await next(e); }
+    finally { await tell(false); }
+  });
+  on("session.state", ($, e, next) => {
+    const { run } = state;
+    if (e.status === "idle" && run?.resting && run.timer) {
+      run.timer.cancel();
+      run.resting = false;
+      listen($, run, 0);
+    }
+    return next(e);
+  });
+  on("classic.PermissionRequest", async ($, e, next) => {
+    const decided = await next(e);
+    if (decided?.decision) return decided;
+    const decision = await ask($, e, next.signal);
+    return decision ? { ...decided, decision } : decided;
+  });
+}

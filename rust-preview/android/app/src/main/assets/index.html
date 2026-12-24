@@ -1,6 +1,6 @@
 <!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: data:">
-<title>Cockdex</title>
+<title>Claudex</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui;background:var(--paper);color:var(--text);--paper:#fffcf8;--text:#29241f;--muted:#70655c;--edge:#e5dcd2;--accent:#984722;--tint:#f9e7d8;--soft:#f6f2ed}
 @media(prefers-color-scheme:dark){body{--paper:#201d1a;--text:#f6efe6;--muted:#bfb0a2;--edge:#413a33;--accent:#f2ae79;--tint:#493122;--soft:#342d27;color-scheme:dark}}
@@ -19,7 +19,7 @@
 #settings.hasUpdate{position:relative}
 #settings.hasUpdate::after{content:'';position:absolute;top:6px;right:5px;width:9px;height:9px;background:var(--accent);border:2px solid var(--paper);border-radius:50%}
 @media(max-height:560px){#setup{padding:10px 16px}#setup h1{font-size:24px}#setup h1+p{margin-bottom:6px}#setupUpdates{margin-top:8px}}h1{letter-spacing:-1px}label,small,#hint{font-size:13px;color:var(--muted)}.primary{background:var(--accent);color:var(--paper);font-weight:600;padding:0 18px}.primary:active{opacity:.8}#setup button{width:100%;margin-top:12px}#notice{font-size:14px;padding:6px 14px;background:var(--tint);overflow-wrap:anywhere}
-#list,#stream{overflow-y:auto;flex:1;min-height:0;overscroll-behavior:contain;padding:10px 16px;overflow-wrap:anywhere}#list button{width:100%;display:block;text-align:left;border-radius:0;padding:14px 4px;border-bottom:1px solid var(--edge);font-weight:500}#list small{display:block;margin-top:3px;font-weight:400}article{margin:16px 0}article small{display:block;margin-bottom:5px}article div{white-space:pre-wrap}.mine{width:fit-content;max-width:91%;margin-left:auto}.mine small{text-align:right}.mine div{padding:10px 14px;border-radius:18px 18px 5px;background:var(--tint)}.tool{font-size:14px;color:var(--muted);border-left:2px solid var(--edge);padding-left:12px;margin:9px 0}#compose{margin:6px 10px 12px;border:1px solid var(--edge);border-radius:21px;box-shadow:0 5px 18px #0001}textarea{max-height:24vh;min-height:46px}#send{border-radius:50%;padding:0;font-size:20px}#model{flex:1;font-size:13px;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bar{padding:4px 7px}#panel{max-height:35vh;overflow:auto;padding:14px;border-bottom:1px solid var(--edge);font-size:14px;white-space:pre-wrap}#panel button{background:var(--soft);margin:4px;padding:7px 12px}#query{width:calc(100% - 28px);margin:12px 14px 0}#jump{background:var(--paper);border:1px solid var(--edge);border-radius:50%;align-self:center;box-shadow:0 2px 12px #0001;margin-top:-52px;z-index:2}#back,#find{font-size:24px}svg{vertical-align:middle;width:22px;height:22px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+#list,#stream{overflow-y:auto;flex:1;min-height:0;overscroll-behavior:contain;padding:10px 16px;overflow-wrap:anywhere}#list button{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:12px;text-align:left;border-radius:0;padding:14px 4px;border-bottom:1px solid var(--edge);font-weight:500}#list button small{display:block;min-width:0;margin:0;text-align:right;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}article{margin:16px 0}article small{display:block;margin-bottom:5px}article div{white-space:pre-wrap}.mine{width:fit-content;max-width:91%;margin-left:auto}.mine small{text-align:right}.mine div{padding:10px 14px;border-radius:18px 18px 5px;background:var(--tint)}.tool{font-size:14px;color:var(--muted);border-left:2px solid var(--edge);padding-left:12px;margin:9px 0}#compose{margin:6px 10px 12px;border:1px solid var(--edge);border-radius:21px;box-shadow:0 5px 18px #0001}textarea{max-height:24vh;min-height:46px}#send{border-radius:50%;padding:0;font-size:20px}#model{flex:1;font-size:13px;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bar{padding:4px 7px}#panel{max-height:35vh;overflow:auto;padding:14px;border-bottom:1px solid var(--edge);font-size:14px;white-space:pre-wrap}#panel button{background:var(--soft);margin:4px;padding:7px 12px}#query{width:calc(100% - 28px);margin:12px 14px 0}#jump{background:var(--paper);border:1px solid var(--edge);border-radius:50%;align-self:center;box-shadow:0 2px 12px #0001;margin-top:-52px;z-index:2}#back,#find{font-size:24px}svg{vertical-align:middle;width:22px;height:22px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
 
 main{height:var(--viewport,100dvh)}#compose{flex-shrink:0;margin-bottom:max(8px,env(safe-area-inset-bottom))}textarea{max-height:min(24vh,160px);overflow-y:auto}button:focus-visible,summary:focus-visible{outline:2px solid var(--accent)}.plain{white-space:pre-wrap}.mine .plain{padding:10px 14px;border-radius:18px 18px 5px;background:var(--tint)}article .md{white-space:normal;padding:0;background:none}article .md div{white-space:normal}.tool{font-size:14px;border:1px solid var(--edge);border-radius:12px;padding:0;margin:9px 0;overflow:hidden;color:var(--text)}.tool summary{cursor:pointer;display:flex;align-items:center;gap:9px;min-height:44px;padding:10px 12px;color:var(--muted)}.tool summary::before,.peerTriangle{content:'';display:inline-block;flex:none;width:12px;height:12px;background:currentColor;clip-path:polygon(24% 8%,90% 50%,24% 92%);transition:transform .18s}.tool[open] summary::before,.peerHead button[aria-expanded=true] .peerTriangle{transform:rotate(90deg)}.in .peerHead button[aria-expanded=false] .peerTriangle{transform:rotate(180deg)}.tool summary span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}.tool pre{margin:0;padding:12px;background:var(--soft);max-height:55vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}.tool img,.message-image{display:block;max-width:100%;max-height:60vh;object-fit:contain;border-radius:10px}
 #attachments{display:flex;gap:7px;overflow-x:auto;padding:8px 9px 0}#attachments:empty{display:none}.attachment{display:flex;align-items:center;gap:5px;background:var(--soft);border-radius:12px;flex-shrink:0;padding:0 7px;font-size:13px;max-width:85%}.attachment span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.attachment button{font-size:18px;min-width:36px}.md p{margin:8px 0}.md h1,.md h2,.md h3{line-height:1.3;margin:18px 0 8px;letter-spacing:-.3px}.md h1{font-size:24px}.md h2{font-size:21px}.md h3{font-size:18px}.md ul,.md ol{padding-left:24px}.md code{font:14px/1.5 monospace;background:var(--soft);border-radius:4px;padding:2px 4px;white-space:pre-wrap}.md pre{background:var(--soft);padding:12px;border-radius:10px;overflow-x:auto;white-space:pre}.md pre code{padding:0;white-space:pre}.md blockquote{border-left:3px solid var(--edge);margin:10px 0;padding-left:12px;color:var(--muted)}.table-scroll{max-width:100%;overflow:auto}.md table{border-collapse:collapse;font-size:14px;white-space:normal;min-width:100%}.md td,.md th{border:1px solid var(--edge);padding:7px 10px;text-align:left;min-width:90px}.md th{background:var(--soft)}.md a{color:var(--accent);text-decoration:underline}.file-label{font-size:13px;color:var(--muted);padding:6px 0}#notice button{margin-left:6px;text-decoration:underline;font-size:13px}
@@ -244,13 +244,78 @@ dialog.clipDialog>video{display:block;min-height:0;width:100%;height:calc(100% -
 #attachments .attachment button.videoPreview{position:relative;inset:auto;width:64px;height:64px;padding:0}
 .agentChoices{display:flex;gap:6px;flex-wrap:wrap}.agentChoices select{flex:1;min-width:95px;background:var(--soft);border:1px solid var(--edge);border-radius:10px;padding:7px;color:var(--text)}
 .agentCompact .agentOpen{padding-block:2px}.agentCards .agentRow{border:1px solid var(--edge);background:var(--soft);padding:12px;border-radius:16px;margin-block:8px}
+/* Shared Claudex visual language. Keep mobile compact and structurally identical to desktop. */
+:root{--radius-sm:10px;--radius-md:14px;--radius-lg:18px;--space-1:4px;--space-2:8px;--space-3:12px;--space-4:16px;--motion-fast:150ms;--motion-panel:220ms}
+body{font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;letter-spacing:-.01em;-webkit-tap-highlight-color:transparent}
+main{background:var(--paper);overflow:hidden}
+header{min-height:52px;padding:4px max(12px,env(safe-area-inset-right)) 4px max(12px,env(safe-area-inset-left));gap:4px;box-shadow:0 1px 0 color-mix(in srgb,var(--edge) 55%,transparent)}
+header strong{font-size:19px;font-weight:650;letter-spacing:-.5px}
+header button{min-width:40px;min-height:40px;border-radius:12px;color:var(--muted);transition:background var(--motion-fast) ease,color var(--motion-fast) ease,transform var(--motion-fast) ease}
+header button:hover,header button:focus-visible{background:var(--tint);color:var(--accent)}
+header button:active{transform:scale(.94)}
+header svg{width:21px;height:21px}
+#dashboard{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:8px 12px;border-bottom:1px solid var(--edge);background:var(--soft);font-size:12px;line-height:1.35}
+#dashboard>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}
+#list,#stream{padding:6px 12px 12px}
+#list button{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;gap:2px 10px;padding:11px 8px;margin:2px 0;border:1px solid transparent;border-radius:var(--radius-md);transition:background var(--motion-fast) ease,border-color var(--motion-fast) ease,transform var(--motion-fast) ease}
+#list button:hover,#list button:focus-visible{background:var(--soft);border-color:var(--edge)}
+#list button:active{transform:translateY(1px)}
+#list button small{grid-column:auto;margin:0;color:var(--muted)}
+#list button .active,.active{color:var(--plus,#17653f)}
+article{margin:12px 2px}
+article small{font-size:12px}
+.tool{border-radius:var(--radius-md);margin:8px 0}
+.tool summary{min-height:42px;padding:9px 11px}
+#compose{margin:6px 10px max(10px,env(safe-area-inset-bottom));border-radius:var(--radius-lg);background:color-mix(in srgb,var(--paper) 88%,var(--soft));box-shadow:0 5px 18px color-mix(in srgb,var(--text) 10%,transparent)}
+#compose textarea{min-height:44px;padding:10px 12px}
+#compose .bar{padding:3px 6px 5px}
+#compose .bar button{min-width:40px;min-height:40px}
+#model{max-width:42%;font-size:12px}
+#sheet{border-radius:var(--radius-lg) var(--radius-lg) 0 0;box-shadow:0 -10px 40px color-mix(in srgb,var(--text) 18%,transparent);transition:transform var(--motion-panel) cubic-bezier(.2,.8,.2,1),opacity var(--motion-panel) ease}
+#query{margin:8px 12px 0;width:calc(100% - 24px);border-radius:var(--radius-md)}
+#notice,#connection{border-radius:var(--radius-sm);margin:4px 10px}
+/* Avoid the visual jump when a scroll bar appears after first paint. */
+#list,#stream,#sheet,#panel,.agentHistory{scrollbar-gutter:stable}
+@media(max-width:420px){
+ header strong{font-size:18px}
+ #dashboard{grid-template-columns:repeat(2,minmax(0,1fr));font-size:11px}
+ #list,#stream{padding-inline:8px}
+ #list button{padding-inline:9px}
+}
+/* Android polish: one warm visual language, stable rows, and a quiet monitor. */
+:root{--wash:color-mix(in srgb,var(--tint) 72%,transparent);--rail:color-mix(in srgb,var(--soft) 92%,var(--paper));--plus:#247451;--minus:#b34b3d;--monitor-alpha:20%;--monitor-blur:100px}
+@media(prefers-color-scheme:dark){:root{--plus:#8fd5ad;--minus:#ffaaa0}}
+body{background:var(--paper);color:var(--text)}
+#list{scroll-padding-block:8px}
+#list button{grid-template-columns:minmax(0,1fr) minmax(0,42%);grid-template-rows:auto;align-items:center;min-height:62px}
+#list button .chatTitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+#list button small{grid-column:2;justify-self:end;max-width:100%;text-align:right;line-height:1.3}
+#list button small.pendingStatus{color:var(--accent);font-weight:650}
+#list button small.liveNow{color:var(--plus);font-weight:600}
+#list button small.liveNow:after{flex:none}
+#list button:has(small.pendingStatus){border-color:color-mix(in srgb,var(--accent) 30%,var(--edge));background:color-mix(in srgb,var(--tint) 36%,transparent)}
+#list button:has(small.liveNow){border-color:color-mix(in srgb,var(--plus) 28%,var(--edge))}
+#stream article{max-width:100%;min-width:0}
+#stream .md{overflow-wrap:anywhere;word-break:break-word}
+#stream .md :is(p,li,blockquote){max-width:100%}
+#stream .md pre{max-width:100%;overflow:auto;overscroll-behavior:contain}
+#panel,#sheet{background:var(--paper);color:var(--text)}
+#panel:not([hidden]),#sheet:not([hidden]){animation:panelEnter var(--motion-panel) cubic-bezier(.2,.8,.2,1)}
+@keyframes panelEnter{from{opacity:.35;transform:translateY(8px)}to{opacity:1;transform:none}}
+.compact #pipStats{background:color-mix(in srgb,var(--paper) var(--monitor-alpha),transparent);backdrop-filter:blur(var(--monitor-blur));-webkit-backdrop-filter:blur(var(--monitor-blur));transition:background var(--motion-panel) ease}
+.compact #pipStats:hover,.compact #pipStats:focus-within{background:color-mix(in srgb,var(--paper) 94%,transparent)}
+/* Keep every sheet header and agent card aligned with the chat header rhythm. */
+#sheet>nav{min-height:52px;padding:4px 12px 8px;gap:6px}
+#sheet>nav h2{margin:0;line-height:1.25}
+.agentCards .agentRow{padding:12px 14px;box-sizing:border-box}
+@media(prefers-reduced-motion:reduce){#panel:not([hidden]),#sheet:not([hidden]),.compact #pipStats{animation:none;transition:none}}
 </style>
 <main><div id="shade" hidden></div><div id="viewer" hidden></div>
-<div id="setup"><h1>Cockdex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48192" autocapitalize="off" spellcheck="false"></label>
+<div id="setup"><h1>Claudex</h1><p>Ghép nối với máy tính</p><label>Địa chỉ PC<input id="addr" placeholder="192.168.1.10:48192" autocapitalize="off" spellcheck="false"></label>
 <label>Mã ghép nối<input id="key" type="password" autocomplete="off" placeholder="Nhập mã trên máy tính"></label><div class="pairOptions"><button id="autoaddr" aria-label="Tự tìm máy tính đã ghép nối"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>Tự tìm PC</button></div>
 <div id="hint">Đã ghép nối? Khi PC đổi địa chỉ, bạn có thể để trống ô mã.</div>
 <button class="primary" id="connect">Kết nối</button><button id="cancel" hidden>Quay lại</button><button id="forget" hidden>Quên máy tính</button><div id="setupUpdates"></div></div>
-<header hidden><button id="back" aria-label="Quay lại"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><strong>Cockdex</strong>
+<header hidden><button id="back" aria-label="Quay lại"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button><strong>Claudex</strong>
 <button id="find" aria-label="Tìm kiếm"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button>
 <button id="moremenu" aria-label="Theo dõi phiên"><svg viewBox="0 0 24 24"><path d="M5 12h.1M12 12h.1M19 12h.1" style="stroke-width:3.5"/></svg></button><button id="mini" aria-label="Bảng theo dõi thu nhỏ"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="3"/><rect x="12" y="11" width="7" height="7" rx="1"/></svg></button>
 <button id="settings" aria-label="Máy tính"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M8 21h8"/></svg></button></header>
@@ -297,12 +362,12 @@ let pairingGeneration=0;
 const pending=new Map(),drafts=new Map(),uncertain=new Map(),flight=new Map();
 function loadReceipts(thread){
  if(thread===undefined)uncertain.clear();
- try{for(const [operation,row] of Object.entries(JSON.parse(Cockdex.pendingOperations()))){
+ try{for(const [operation,row] of Object.entries(JSON.parse(Claudex.pendingOperations()))){
   if((thread===undefined||row.thread===thread)&&!uncertain.has(row.thread))uncertain.set(row.thread,{...row,operation})
  }}catch(e){}
 }
 function finishReceipt(thread,operation,clear){
- Cockdex.resolveOperation(operation,clear);
+ Claudex.resolveOperation(operation,clear);
  uncertain.delete(thread);
  loadReceipts(thread);
 }
@@ -330,10 +395,10 @@ function rpc(body){
  const epoch=routeEpoch;
  return new Promise(resolve=>{
   const id=++seq,timeout=setTimeout(()=>{
-   if((body.action==='pair'||body.action==='forget')&&typeof Cockdex.expirePair==='function'&&!Cockdex.expirePair(id))return;
+   if((body.action==='pair'||body.action==='forget')&&typeof Claudex.expirePair==='function'&&!Claudex.expirePair(id))return;
    pending.delete(id);resolve({error:body.action==='history'?'Đọc lịch sử quá hạn. Đang kết nối lại…':'Kết nối quá hạn. Đang kiểm tra biên nhận.',timeout:true})},30000);
   pending.set(id,r=>{clearTimeout(timeout);if(r&&typeof r==='object')recordRoute(r,id,epoch);resolve(r)});
-  try{Cockdex.request(id,JSON.stringify(body))}
+  try{Claudex.request(id,JSON.stringify(body))}
   catch(e){clearTimeout(timeout);pending.delete(id);resolve({error:'Không gọi được kết nối trên điện thoại.',notDispatched:true})}
  })
 }
@@ -345,14 +410,14 @@ function connectionState(lane,error){
  connection.hidden=!message;connection.textContent=message;
 }
 function clearConnection(){faults.clear();connection.hidden=true;connection.textContent=''}
-function pair(){draft.blur();clearConnection();closeSheet();setup.hidden=false;$('header').hidden=list.hidden=stream.hidden=query.hidden=compose.hidden=jump.hidden=true;dashboard.hidden=true;addr.value=Cockdex.address();key.value='';cancel.hidden=forget.hidden=!addr.value;version++;show()}
+function pair(){draft.blur();clearConnection();closeSheet();setup.hidden=false;$('header').hidden=list.hidden=stream.hidden=query.hidden=compose.hidden=jump.hidden=true;dashboard.hidden=true;addr.value=Claudex.address();key.value='';cancel.hidden=forget.hidden=!addr.value;version++;show()}
 let pairingBusy=false;
 function pairingLock(on){
  pairingBusy=on;
  for(const control of setup.querySelectorAll('input,button:not(#setupUpdates button)'))control.disabled=on
 }
 function clearPeer(){
- resetFileDrafts();outgoing.clear();drafts.clear();uncertain.clear();pendingChats.clear();pendingNotice='';draft.value='';CockdexQuotes.restore(quoteTray,'');all=[];
+ resetFileDrafts();outgoing.clear();drafts.clear();uncertain.clear();pendingChats.clear();pendingNotice='';draft.value='';ClaudexQuotes.restore(quoteTray,'');all=[];
  list.replaceChildren();stream.replaceChildren();dashboard.replaceChildren();$('#pipStats').replaceChildren();
 }
 connect.onclick=async()=>{
@@ -378,12 +443,12 @@ function drawUpdates(){
  settings.classList.toggle('hasUpdate',hasUpdate);
  settings.setAttribute('aria-label',hasUpdate?'Máy tính · Có bản cập nhật':'Máy tính');
  for(const box of document.querySelectorAll('#setupUpdates,#settingsUpdates')){
-  box.replaceChildren();if(typeof Cockdex.checkUpdate!=='function')continue;
+  box.replaceChildren();if(typeof Claudex.checkUpdate!=='function')continue;
   const check=el('button',checkingUpdate?'Đang kiểm tra…':'Kiểm tra cập nhật');
   check.disabled=checkingUpdate||['checking','downloading','verifying','installer'].includes(updatePhase);
-  check.onclick=()=>{checkingUpdate=true;updateHint='';hasUpdate=false;drawUpdates();Cockdex.checkUpdate()};
+  check.onclick=()=>{checkingUpdate=true;updateHint='';hasUpdate=false;drawUpdates();Claudex.checkUpdate()};
   box.append(check);if(updateHint)box.append(el('small',updateHint));
-  if(hasUpdate){const b=el('button',['ready','permission'].includes(updatePhase)?'Cài đặt':'Tải bản cập nhật','primary');b.onclick=()=>{b.disabled=true;Cockdex.downloadUpdate()};box.append(b)}
+  if(hasUpdate){const b=el('button',['ready','permission'].includes(updatePhase)?'Cài đặt':'Tải bản cập nhật','primary');b.onclick=()=>{b.disabled=true;Claudex.downloadUpdate()};box.append(b)}
  }
 }
 window.updateDownloadState=phase=>{if(phase!==updatePhase){updatePhase=phase;drawUpdates()}};
@@ -403,7 +468,7 @@ function recoveryLog(gen){
    const r=await rpc({action:'recovery_log'});
    if(!visible())return;
    if(!Array.isArray(r.entries)){
-    status.textContent=(stamp?'Dữ liệu trước đó · ':'')+(r.timeout?'Máy tính chưa phản hồi.':r.error||'Cần cập nhật Cockdex trên máy tính.');
+    status.textContent=(stamp?'Dữ liệu trước đó · ':'')+(r.timeout?'Máy tính chưa phản hồi.':r.error||'Cần cập nhật Claudex trên máy tính.');
     return
    }
    const health=r.enabled===false?'Đã tắt thử lại trên máy tính':r.health==null?'Đang chờ lần kiểm tra đầu tiên':r.health||'Đã bật thử lại trên máy tính';
@@ -426,13 +491,13 @@ function recoveryLog(gen){
  return details
 }
 document.addEventListener('visibilitychange',()=>document.querySelector('.recoveryLog')?.resume());
-function phoneSettings(){if(typeof Cockdex.notificationSettings!=='function')return pair();sheetVersion++;nodes.shade.hidden=false;sheet.hidden=false;sheet.replaceChildren();const nav=el('nav'),pc=el('button','Ghép nối'),close=el('button','Đóng');pc.onclick=pair;close.onclick=closeSheet;nav.append(pc,close);const route=el('p');route.id='phoneRoute';sheet.append(nav,route,recoveryLog(sheetVersion),el('h2','Thông báo'));displayRoute();const wrap=el('div');wrap.id='noticeSettings';sheet.append(wrap);const values=JSON.parse(Cockdex.notificationSettings());
- for(const [key,label] of [['enabled','Bật thông báo'],['background','Nhận thông báo khi ứng dụng ở nền'],['questions','Có câu hỏi'],['completions','Đã hoàn thành'],['muted','Tắt âm thanh']]){const l=el('label'),box=el('input');box.type='checkbox';box.dataset.notification=key;box.checked=!!values[key];box.onchange=()=>{const next=JSON.parse(Cockdex.configureNotifications(JSON.stringify({[key]:box.checked})));if(next.error){box.checked=!box.checked;show(next.error)}else{if(['enabled','background'].includes(key)&&box.checked&&next.enabled&&!next.permission)Cockdex.requestNotificationPermission();window.refreshPhoneNotificationSettings();setTimeout(window.refreshPhoneNotificationSettings,300);setTimeout(window.refreshPhoneNotificationSettings,1500)}};l.append(box,el('span',label));wrap.append(l)}
- wrap.append(el('p','Chế độ nền hiện một thông báo thường trực có nút tắt. Android có thể trì hoãn khi tiết kiệm pin; sau khi buộc dừng hoặc khởi động lại điện thoại, mở Cockdex để kết nối lại.'));const status=el('p');status.id='phoneNotificationStatus';status.setAttribute('role','status');wrap.prepend(status);
- const system=el('button','Cài đặt thông báo Android');system.onclick=()=>Cockdex.openNotificationSettings();wrap.append(system);const updates=el('div');updates.id='settingsUpdates';if(hasUpdate)nav.after(updates);else sheet.append(updates);sheet.scrollTop=0;drawUpdates();window.refreshPhoneNotificationSettings()}
-window.refreshPhoneNotificationSettings=()=>{const status=$('#phoneNotificationStatus');if(!status||sheet.hidden)return;try{const values=JSON.parse(Cockdex.notificationSettings());for(const box of document.querySelectorAll('[data-notification]'))box.checked=!!values[box.dataset.notification];status.textContent=!values.enabled?'Thông báo đang tắt.':!values.permission?'Android chưa cho phép thông báo.':values.backgroundError||(!values.background?'Chỉ nhận khi ứng dụng mở hoặc thu nhỏ PiP.':values.backgroundRunning?'Đang nhận thông báo cả khi ở nền.':'Chưa chạy nền. Hãy kiểm tra ghép nối và mở lại ứng dụng.')}catch{status.textContent='Không đọc được trạng thái thông báo.'}};
-settings.onclick=phoneSettings;cancel.onclick=()=>{home();refresh()};mini.onclick=()=>Cockdex.compact();autoaddr.onclick=()=>{addr.value='auto';show('Đã chọn tự tìm. Giữ nguyên mã của máy đã ghép nối, rồi nhấn Kết nối.')};
-function home(){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;closeSheet();moremenu.hidden=true;version++;selected=null;state=null;savedChat=null;more=false;files=[];releasePreviews();show();setup.hidden=true;$('header').hidden=dashboard.hidden=false;settings.hidden=list.hidden=false;back.hidden=query.hidden=compose.hidden=jump.hidden=stream.hidden=true;query.value='';$('strong').textContent='Cockdex';drawList();metrics()}
+function phoneSettings(){if(typeof Claudex.notificationSettings!=='function')return pair();sheetVersion++;nodes.shade.hidden=false;sheet.hidden=false;sheet.replaceChildren();const nav=el('nav'),pc=el('button','Ghép nối'),close=el('button','Đóng');pc.onclick=pair;close.onclick=closeSheet;nav.append(pc,close);const route=el('p');route.id='phoneRoute';sheet.append(nav,route,recoveryLog(sheetVersion),el('h2','Thông báo'));displayRoute();const wrap=el('div');wrap.id='noticeSettings';sheet.append(wrap);const values=JSON.parse(Claudex.notificationSettings());
+ for(const [key,label] of [['enabled','Bật thông báo'],['background','Nhận thông báo khi ứng dụng ở nền'],['questions','Có câu hỏi'],['completions','Đã hoàn thành'],['muted','Tắt âm thanh']]){const l=el('label'),box=el('input');box.type='checkbox';box.dataset.notification=key;box.checked=!!values[key];box.onchange=()=>{const next=JSON.parse(Claudex.configureNotifications(JSON.stringify({[key]:box.checked})));if(next.error){box.checked=!box.checked;show(next.error)}else{if(['enabled','background'].includes(key)&&box.checked&&next.enabled&&!next.permission)Claudex.requestNotificationPermission();window.refreshPhoneNotificationSettings();setTimeout(window.refreshPhoneNotificationSettings,300);setTimeout(window.refreshPhoneNotificationSettings,1500)}};l.append(box,el('span',label));wrap.append(l)}
+ wrap.append(el('p','Chế độ nền hiện một thông báo thường trực có nút tắt. Android có thể trì hoãn khi tiết kiệm pin; sau khi buộc dừng hoặc khởi động lại điện thoại, mở Claudex để kết nối lại.'));const status=el('p');status.id='phoneNotificationStatus';status.setAttribute('role','status');wrap.prepend(status);
+ const system=el('button','Cài đặt thông báo Android');system.onclick=()=>Claudex.openNotificationSettings();wrap.append(system);const updates=el('div');updates.id='settingsUpdates';if(hasUpdate)nav.after(updates);else sheet.append(updates);sheet.scrollTop=0;drawUpdates();window.refreshPhoneNotificationSettings()}
+window.refreshPhoneNotificationSettings=()=>{const status=$('#phoneNotificationStatus');if(!status||sheet.hidden)return;try{const values=JSON.parse(Claudex.notificationSettings());for(const box of document.querySelectorAll('[data-notification]'))box.checked=!!values[box.dataset.notification];status.textContent=!values.enabled?'Thông báo đang tắt.':!values.permission?'Android chưa cho phép thông báo.':values.backgroundError||(!values.background?'Chỉ nhận khi ứng dụng mở hoặc thu nhỏ PiP.':values.backgroundRunning?'Đang nhận thông báo cả khi ở nền.':'Chưa chạy nền. Hãy kiểm tra ghép nối và mở lại ứng dụng.')}catch{status.textContent='Không đọc được trạng thái thông báo.'}};
+settings.onclick=phoneSettings;cancel.onclick=()=>{home();refresh()};mini.onclick=()=>Claudex.compact();autoaddr.onclick=()=>{addr.value='auto';show('Đã chọn tự tìm. Giữ nguyên mã của máy đã ghép nối, rồi nhấn Kết nối.')};
+function home(){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;closeSheet();moremenu.hidden=true;version++;selected=null;state=null;savedChat=null;more=false;files=[];releasePreviews();show();setup.hidden=true;$('header').hidden=dashboard.hidden=false;settings.hidden=list.hidden=false;back.hidden=query.hidden=compose.hidden=jump.hidden=stream.hidden=true;query.value='';$('strong').textContent='Claudex';drawList();metrics()}
 document.addEventListener('click',e=>{
  const tile=e.target.closest?.('button.videoPreview');if(!tile)return;
  const src=tile.querySelector('video')?.src;
@@ -489,16 +554,21 @@ setInterval(updateClocks,1000);
 function since(t){const d=Date.now()/1000-t;return !t?'':d<60?'Vừa xong':d<3600?Math.floor(d/60)+' phút trước':d<86400?Math.floor(d/3600)+' giờ trước':Math.floor(d/86400)+' ngày trước'}
 function updateAges(){for(const tag of list.querySelectorAll('[data-last]')){const needsReply=pendingChats.has(tag.dataset.chat),active=runningChats.has(tag.dataset.chat);tag.classList.toggle('pendingStatus',needsReply);tag.classList.toggle('liveNow',active&&!needsReply);tag.textContent=needsReply?'Cần phản hồi':active?elapsed(tag.dataset.chat):since(+tag.dataset.last);if(active&&!needsReply)tag.dataset.clock=tag.dataset.chat;else delete tag.dataset.clock;tag.setAttribute('aria-label',needsReply?'Cần phản hồi':active?'Đang chạy':tag.textContent)}}
 setInterval(updateAges,30000);
-function drawList(){const pos=list.scrollTop;list.replaceChildren();for(const c of all.filter(c=>c.name.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))){const b=el('button',c.name);const tag=el('small');tag.dataset.last=c.updated;tag.dataset.chat=c.id;b.append(tag);b.onclick=()=>openChat(c);list.append(b)}list.scrollTop=pos;updateAges()}
-async function openChat(c){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;moremenu.hidden=false;version++;selected=c;state=null;savedContext=null;more=false;savedChat=null;stamp='';files=fileDrafts.get(c.id)||[];renderFiles();show();stream.replaceChildren();query.value='';dashboard.hidden=query.hidden=panel.hidden=list.hidden=settings.hidden=true;back.hidden=stream.hidden=compose.hidden=false;$('strong').textContent=c.name;draft.value=CockdexQuotes.restore(quoteTray,drafts.get(c.id)??Cockdex.draft(c.id));resizeDraft();buttons();draft.focus({preventScroll:true});updateClocks();metrics();restoreFiles(c.id);await reconcile(c.id);await refresh()}
+function drawList(){const pos=list.scrollTop;list.replaceChildren();for(const c of all.filter(c=>c.name.toLocaleLowerCase().includes(query.value.toLocaleLowerCase()))){const b=el('button');const title=el('span',c.name,'chatTitle'),tag=el('small');tag.dataset.last=c.updated;tag.dataset.chat=c.id;b.append(title,tag);b.onclick=()=>openChat(c);list.append(b)}list.scrollTop=pos;updateAges()}
+async function openChat(c){draft.blur();clearConnection();clearTimeout(timer);timer=null;delete jump.dataset.gap;results=null;newer=false;query.readOnly=false;moremenu.hidden=false;version++;selected=c;state=null;savedContext=null;more=false;savedChat=null;stamp='';files=fileDrafts.get(c.id)||[];renderFiles();show();stream.replaceChildren();query.value='';dashboard.hidden=query.hidden=panel.hidden=list.hidden=settings.hidden=true;back.hidden=stream.hidden=compose.hidden=false;$('strong').textContent=c.name;draft.value=ClaudexQuotes.restore(quoteTray,drafts.get(c.id)??Claudex.draft(c.id));resizeDraft();buttons();draft.focus({preventScroll:true});updateClocks();metrics();restoreFiles(c.id);await reconcile(c.id);await refresh()}
 function markdown(text){
  const box=el('div','','md');
- const html=Cockdex.markdown(String(text));
+ const html=Claudex.markdown(String(text));
  if(html==null){box.textContent=text;return box}
  // Only native, escaped output can reach this sink. Never use an RPC HTML field.
  const template=document.createElement('template');template.innerHTML=html;
  for(const table of template.content.querySelectorAll('table')){
   const wrap=el('div','','table-scroll');table.replaceWith(wrap);wrap.append(table);
+ }
+ for(const link of template.content.querySelectorAll('a[data-file]')){
+  link.setAttribute('role','link');link.tabIndex=0;
+  link.onclick=()=>{let path=link.dataset.file;try{path=decodeURIComponent(path)}catch{}show(path)};
+  link.onkeydown=e=>{if(e.key==='Enter')link.click()};
  }
  for(const link of template.content.querySelectorAll('a[data-url]')){
   link.setAttribute('role','link');link.tabIndex=0;
@@ -509,7 +579,7 @@ function markdown(text){
 }
 const expanded=new Set();
 // Shared pointer/wheel image viewer: natural-pixel scale, fit, pinch and pan.
-window.cockdexImageViewer = function(v) {
+window.claudexImageViewer = function(v) {
  if(v.__imageViewer)return;
  const img=v.querySelector('img'), meter=v.querySelector('[data-viewer-scale]');
  if(!img)return;
@@ -600,7 +670,7 @@ function viewImage(src){
  v.replaceChildren(img,tools);v.hidden=false;
  v.onclick=e=>{if(e.target===v||e.target.closest('[data-viewer-action="close"]'))closeViewer()};
  v.onkeydown=e=>{if(e.key==='Escape')closeViewer()};
- window.cockdexImageViewer(v);v.focus();
+ window.claudexImageViewer(v);v.focus();
 }
 
 function foldMotion(box,head,change){
@@ -742,7 +812,12 @@ function savePage(){return {scanning:!!stream.dataset.scanning,thread:selected.i
 function restoreResults(){
  if(!results)return;
  version++;stream.replaceChildren(...results.nodes);stamp=results.stamp;more=results.more;
- stream.scrollTop=results.top;query.readOnly=false;const resume=results.scanning;results=null;newer=false;show();jumpState();if(resume)refresh()
+ stream.scrollTop=results.top;query.readOnly=false;const resume=results.scanning;results=null;newer=false;show();
+ // Restore the composer synchronously before handing focus back to the page.
+ // This prevents Android UiAutomation from observing the intermediate search
+ // layout with no draft node after the back action.
+ compose.hidden=false;compose.style.display='';draft.hidden=false;
+ requestAnimationFrame(()=>{buttons();jumpState();draft.focus({preventScroll:true});if(resume)refresh()})
 }
 async function contextPage(m,thread){
  if(results||thread!==selected?.id||!query.value)return;
@@ -824,7 +899,7 @@ function paintOutgoing(thread,rows=[]){
  const seen=new Set(),near=stream.scrollHeight-stream.scrollTop-stream.clientHeight<90;
  for(const [op,item] of outgoing){
   if(item.thread!==thread)continue;
-  const echo=rows.find(m=>m.who==='Bạn'&&!m.peer&&m.pos>item.after&&!seen.has(m.pos)&&((m.text||'').trim()===item.text.trim()||m.blocks?.length&&JSON.stringify(m.blocks)===JSON.stringify(CockdexQuotes.blocks(item.text)))&&(!item.names.length||m.images||m.files?.length));
+  const echo=rows.find(m=>m.who==='Bạn'&&!m.peer&&m.pos>item.after&&!seen.has(m.pos)&&((m.text||'').trim()===item.text.trim()||m.blocks?.length&&JSON.stringify(m.blocks)===JSON.stringify(ClaudexQuotes.blocks(item.text)))&&(!item.names.length||m.images||m.files?.length));
   if(echo){
    seen.add(echo.pos);outgoing.delete(op);
    for(const next of outgoing.values())if(next.thread===thread&&next.text===item.text)next.after=Math.max(next.after,echo.pos);
@@ -835,7 +910,7 @@ function paintOutgoing(thread,rows=[]){
   const row=el('article','','mine optimistic');row.setAttribute('role','status');
   row.append(el('small','Đang gửi'));
   for(const name of item.names)row.append(el('span',name,'historyFile'));
-  if(item.text){const b=el('div','','replyBody');for(const [quoted,text] of CockdexQuotes.blocks(item.text))b.append(el(quoted?'blockquote':'span',text));row.append(b)}
+  if(item.text){const b=el('div','','replyBody');for(const [quoted,text] of ClaudexQuotes.blocks(item.text))b.append(el(quoted?'blockquote':'span',text));row.append(b)}
   stream.append(row);
  }
  if(near)stream.scrollTop=stream.scrollHeight;
@@ -874,9 +949,9 @@ async function refresh(){const gen=version,thread=selected?.id;if(!setup.hidden|
  }else if(q&&notice.textContent.startsWith('Đang tìm…'))show();
  }finally{if(flight.get(lane)===gen)flight.delete(lane)}}
 async function reconcile(thread,known){const row=uncertain.get(thread);if(!row||row.checking)return;row.checking=true;
- try{const r=known||await rpc({action:'receipt',thread,operation:row.operation});if(uncertain.get(thread)!==row)return;if(r.receipt==='rejected'){finishReceipt(thread,row.operation,false);if(selected?.id===thread)show(r.error||'Codex đã từ chối thao tác.')}else if(r.receipt==='accepted'||r.receipt==='inspected'){const same=(row.action==='send'||row.action==='compact')&&!!row.text&&Cockdex.draft(thread)===row.text;if(r.receipt==='accepted'){
+ try{const r=known||await rpc({action:'receipt',thread,operation:row.operation});if(uncertain.get(thread)!==row)return;if(r.receipt==='rejected'){finishReceipt(thread,row.operation,false);if(selected?.id===thread)show(r.error||'Codex đã từ chối thao tác.')}else if(r.receipt==='accepted'||r.receipt==='inspected'){const same=(row.action==='send'||row.action==='compact')&&!!row.text&&Claudex.draft(thread)===row.text;if(r.receipt==='accepted'){
   if(row.sentFiles&&fileDrafts.get(thread)===row.sentFiles)storeFiles(thread,[]);
-  if(same){drafts.delete(thread);if(selected?.id===thread){draft.value='';CockdexQuotes.restore(quoteTray,'');resizeDraft()}}
+  if(same){drafts.delete(thread);if(selected?.id===thread){draft.value='';ClaudexQuotes.restore(quoteTray,'');resizeDraft()}}
  }finishReceipt(thread,row.operation,r.receipt==='accepted'&&same);if(selected?.id===thread)show(r.receipt==='accepted'?'Đã nhận biên nhận gửi thành công.':'Đã kiểm tra trên PC. Hãy xem hội thoại trước khi gửi tiếp.')}else if(selected?.id===thread)show('Chưa xác nhận kết quả. Không tự gửi lại; kiểm tra trên PC.',true);
  }finally{row.checking=false;if(selected?.id===thread)buttons()}}
 const commands=[['/compact','Thu gọn ngữ cảnh'],['/goal','Mục tiêu'],['/model','Chọn model'],['/effort','Mức suy luận'],['/context','Cửa sổ ngữ cảnh'],['/agents','Agent'],['/search','Tìm trong chat'],['/stop','Dừng tác vụ'],['/resume','Tiếp tục']];
@@ -889,7 +964,10 @@ function resumeChat(){if(canGoal())return act('goal',{enabled:true});if(state?.r
 function contextView(){panel.hidden=false;const {used,window:w}=state?.context||savedContext||{};const label=el('span','','contextSnapshot');label.textContent=Number.isFinite(used)&&w>0?used.toLocaleString('vi-VN')+' / '+w.toLocaleString('vi-VN')+' token · '+contextMeter.dataset.usage+(savedContext?.saved?' · Lần ghi gần nhất trong lịch sử':''):'Codex chưa báo lượng ngữ cảnh của phiên này.';panel.replaceChildren(label)}
 contextMeter.onclick=()=>panel.hidden?contextView():panel.hidden=true;
 function buttons(){commandMenu();const {used,window:w}=state?.context||savedContext||{};contextMeter.dataset.usage=w>0&&Number.isFinite(used)?Math.min(100,Math.round(used*100/w))+'%':'—';contextMeter.replaceChildren();contextMeter.title='Cửa sổ ngữ cảnh · '+contextMeter.dataset.usage;contextMeter.setAttribute('aria-label',contextMeter.title);contextMeter.style.setProperty('--usage',contextMeter.dataset.usage==='—'?'0%':contextMeter.dataset.usage);contextMeter.disabled=(!state&&!savedContext)||working;if(!panel.hidden&&panel.querySelector('.contextSnapshot'))contextView();const active=state?.status==='active',can=canGoal()||!!state?.resume_turn,typed=!!draft.value.trim()||quoteTray.childElementCount||files.length>0;
- send.disabled=!!incomingImage||(slash()&&!commands.some(([cmd])=>cmd===draft.value.trim().toLowerCase()&&commandAllowed(cmd)))||working||!state||composing||uncertain.has(selected?.id)||(!typed&&!can&&!active);send.textContent=typed?'↑':active?'■':can?'▶':'↑';send.setAttribute('aria-label',typed?'Gửi tin nhắn':active?'Dừng tác vụ':can?'Tiếp tục mục tiêu':'Gửi tin nhắn');const modelName=displayModel(state?.model)||(!state?'Đang kết nối…':'Model'),level=effortName(state?.effort);
+ // Android can hide the IME without dispatching compositionend or blur. Keep
+ // the button physically usable so its click handler can clear that stale
+ // guard before dispatching the already-composed draft.
+ send.disabled=!!incomingImage||(slash()&&!commands.some(([cmd])=>cmd===draft.value.trim().toLowerCase()&&commandAllowed(cmd)))||working||!state||uncertain.has(selected?.id)||(!typed&&!can&&!active);send.textContent=typed?'↑':active?'■':can?'▶':'↑';send.setAttribute('aria-label',typed?'Gửi tin nhắn':active?'Dừng tác vụ':can?'Tiếp tục mục tiêu':'Gửi tin nhắn');const modelName=displayModel(state?.model)||(!state?'Đang kết nối…':'Model'),level=effortName(state?.effort);
  const label=[modelName,level].filter(Boolean).join(' · ');
  if(model.getAttribute('aria-label')!==label){
   model.setAttribute('aria-label',label);
@@ -897,7 +975,7 @@ function buttons(){commandMenu();const {used,window:w}=state?.context||savedCont
   if(level)model.append(el('span',level,'effort'))
  }
  model.disabled=goal.disabled=working||!state;attach.disabled=working||uncertain.has(selected?.id);back.disabled=find.disabled=settings.disabled=moremenu.disabled=working;draft.readOnly=working;if(uncertain.has(selected?.id))show('Chưa xác nhận kết quả. Kiểm tra biên nhận trước khi gửi tiếp.',true)}
-function blobBase64(blob){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('Không đọc được tệp đã chọn.'));reader.readAsDataURL(blob)})}
+async function blobBase64(blob){try{const bytes=new Uint8Array(await blob.arrayBuffer());let raw='';for(let i=0;i<bytes.length;i+=0x8000)raw+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(raw)}catch(e){return await new Promise((resolve,reject)=>{const reader=new FileReader();const timer=setTimeout(()=>{reader.abort();reject(Error('Không đọc được tệp đã chọn.'))},15000);reader.onload=()=>{clearTimeout(timer);resolve(String(reader.result).split(',')[1])};reader.onerror=()=>{clearTimeout(timer);reject(Error('Không đọc được tệp đã chọn.'))};reader.readAsDataURL(blob)})}}
 // A File is an immutable picker snapshot. Never key by name, size or timestamp.
 const transfers=new WeakMap();
 async function uploadFiles(thread){
@@ -905,13 +983,13 @@ async function uploadFiles(thread){
  for(const file of files){
   let t=transfers.get(file);
   if(!t||t.thread!==thread||t.generation!==pairingGeneration){
-   t={thread,generation:pairingGeneration,upload:Cockdex.operation(),offset:0,final:false,probe:false};
+   t={thread,generation:pairingGeneration,upload:Claudex.operation(),offset:0,final:false,probe:false};
    transfers.set(file,t)
   }
   let retries=0;
   while(!t.final||t.probe){
    const {upload,offset}=t;
-   const end=Math.min(offset+768*1024,file.size);
+   const end=Math.min(offset+128*1024,file.size);
    if(t.probe){
     show('Đang kiểm tra phần đã nhận · '+file.name);
     const p=await rpc({action:'upload_status',thread,upload});
@@ -925,7 +1003,7 @@ async function uploadFiles(thread){
     }
     t.offset=p.offset;t.final=p.final;t.probe=false;
     // A failed first write may have created an empty .part at offset zero.
-    if(!p.final&&p.offset===0&&!p.missing)t.upload=Cockdex.operation();
+    if(!p.final&&p.offset===0&&!p.missing)t.upload=Claudex.operation();
     continue
    }
    show('Đang chuyển '+file.name+' · '+Math.round((file.size?offset/file.size:1)*100)+'%');
@@ -940,6 +1018,10 @@ async function uploadFiles(thread){
    if(r.upload!==upload||r.offset!==end||r.final!==final)throw Error('Biên nhận tệp không khớp. Chưa gửi tin nhắn.');
    t.offset=end;t.final=final;t.probe=false;retries=0
   }
+  // Upload operations are transport bookkeeping, not user messages. Once the
+  // relay confirms the complete file, retire this operation so reopening the
+  // chat cannot mistake it for an uncertain message and block the composer.
+  Claudex.resolveOperation(t.upload,true);
   out.push({name:file.name,image:file.type.startsWith('image/'),upload:t.upload});
   // On a later explicit send (e.g. after another file failed), verify this
   // file still exists before referencing it. Never repeat the send RPC.
@@ -947,15 +1029,23 @@ async function uploadFiles(thread){
  }
  return out
 }
-async function act(action,extra={},baseline=state){if(incomingImage||working||composing||!selected||!state||uncertain.has(selected.id))return;working=true;version++;buttons();show();const thread=selected.id,snapshot=baseline,operation=Cockdex.operation();
+async function act(action,extra={},baseline=state){
+ // A real send/stop click is an explicit user action. Some Android IMEs leave
+ // the composition flag stale after hiding the keyboard, so do not let that
+ // stale flag discard the action. The input event itself already committed
+ // the text and `buttons()` keeps the control disabled while an operation is
+ // actually in flight.
+ if(incomingImage||working||!selected||!state||uncertain.has(selected.id))return;
+ composing=false;
+ working=true;version++;buttons();show();const thread=selected.id,snapshot=baseline,operation=Claudex.operation();
  if(action==='send'){
   outgoing.set(operation,{thread,text:extra.text||'',after:Number(edge(false)?.dataset.pos??-1),names:files.map(f=>f.name)});
   paintOutgoing(thread);stream.scrollTop=stream.scrollHeight;
  }
  try{const refs=action==='send'?await uploadFiles(thread):[];uncertain.set(thread,{operation,thread,action,text:extra.text||'',sentFiles:action==='send'?files:null});const r=await rpc({action,thread,epoch:snapshot.epoch,operation,goal:snapshot.goal,...extra,...(action==='send'?{files:refs}:{})});
- if(r.receipt==='accepted'){Cockdex.resolveOperation(operation,action==='send'||action==='compact');uncertain.delete(thread);if(action==='send'||action==='compact'){draft.value='';CockdexQuotes.restore(quoteTray,'');drafts.delete(thread);if(action==='send')storeFiles(thread,[]);resizeDraft()}panel.hidden=true;show()}
- else if(r.notDispatched){Cockdex.resolveOperation(operation,false);uncertain.delete(thread);show(r.error)}
- else{const result=await rpc({action:'receipt',thread,operation});if(result.receipt==='rejected'||result.receipt==='accepted'||result.receipt==='inspected')await reconcile(thread,{...result,error:r.error});else if(r.rejected===true&&!result.error&&result.receipt===null){Cockdex.resolveOperation(operation,false);uncertain.delete(thread);show(r.error||'Thao tác chưa thực hiện.')}else show(r.error||'Chưa xác nhận kết quả.',true)}
+ if(r.receipt==='accepted'){Claudex.resolveOperation(operation,action==='send'||action==='compact');uncertain.delete(thread);if(action==='send'||action==='compact'){draft.value='';ClaudexQuotes.restore(quoteTray,'');drafts.delete(thread);if(action==='send')storeFiles(thread,[]);resizeDraft()}panel.hidden=true;show()}
+ else if(r.notDispatched){Claudex.resolveOperation(operation,false);uncertain.delete(thread);show(r.error)}
+ else{const result=await rpc({action:'receipt',thread,operation});if(result.receipt==='rejected'||result.receipt==='accepted'||result.receipt==='inspected')await reconcile(thread,{...result,error:r.error});else if(r.rejected===true&&!result.error&&result.receipt===null){Claudex.resolveOperation(operation,false);uncertain.delete(thread);show(r.error||'Thao tác chưa thực hiện.')}else show(r.error||'Chưa xác nhận kết quả.',true)}
  }catch(e){show(e.message||'Chưa gửi được tệp.')}finally{
  if(outgoing.has(operation)){
   if(uncertain.has(thread)||draft.value||files.length)outgoing.delete(operation);
@@ -1001,7 +1091,7 @@ function sheetHeader(title,active){
   nav.append(sheetIcon('Quay lại danh sách agent','M15 5l-7 7 7 7',()=>sessionSheet('agents')),el('h2',title))
  }
  nav.append(sheetIcon('Đóng','M6 6l12 12M18 6L6 18',closeSheet));sheet.append(nav);
- if(active)sheet.append(el('h2',title,'sheetTitle'))
+ if(active){const heading=el('h2',title,'sheetTitle');heading.id='sheetTitle';sheet.append(heading)}
 }
 function agentSort(body){
  const controls=el('div','','agentChoices'),search=el('input');search.placeholder='Tìm agent';
@@ -1033,6 +1123,7 @@ function agentSort(body){
 }
 function agentRow(row,thread,gen){
  const item=el('section','','agentRow'),name=row.name||'Agent';
+ item.setAttribute('role','listitem');item.setAttribute('aria-label',name);
  item.dataset.running=row.running?'1':'0';item.dataset.name=name;item.dataset.at=(row.running&&row.since)||row.updated||0;
  const open=el('button','','agentOpen');open.setAttribute('aria-label','Xem hội thoại '+name);
  open.append(el('strong',name),el('small',[row.running?'Đang chạy':'',row.note].filter(Boolean).join(' · ')));
@@ -1058,7 +1149,9 @@ async function sessionSheet(action='agents'){
  if(!selected)return show('Mở một hội thoại để xem trạng thái phiên.');
  const thread=selected.id,gen=++sheetVersion;
  sheetHeader({agents:'Agent',timers:'Hẹn giờ',questions:'Câu hỏi của Codex',requests:'Yêu cầu của phiên',goal_info:'Mục tiêu'}[action],action);
- const body=el('div','Đang tải…','tabPage');sheet.append(body);
+ const body=el('div','Đang tải…','tabPage');
+ if(action==='agents'){body.setAttribute('role','list');body.setAttribute('aria-live','polite');}
+ sheet.append(body);
  const r=await rpc({action,thread});
  if(gen!==sheetVersion||thread!==selected?.id)return;
  body.replaceChildren();
@@ -1071,6 +1164,15 @@ async function sessionSheet(action='agents'){
   if(row.running)section.append(el('small','Đang chạy'));
   if(row.failed)section.append(el('small','Cần kiểm tra'));
   body.append(section)
+ }
+ if(action==='agents'){
+  // Keep the worker names in the dialog accessibility node as well as in the
+  // visual rows. Android WebView may omit dynamically clipped descendants from
+  // UiAutomation's tree while the sheet is animating, but the dialog label is
+  // stable and still exposes the exact row names to users and QA.
+  const names=[title,...r.rows.map(row=>row.name||'Agent')].join(' · ');
+  sheet.setAttribute('aria-label',names);
+  sheet.querySelector('#sheetTitle')?.setAttribute('aria-label',names);
  }
  if(action==='agents'&&r.rows.length>1)agentSort(body)
 }
@@ -1134,12 +1236,12 @@ function questionCards(body,r,thread,gen){
  feedback.textContent=out.state==='accepted'?'Đã gửi câu trả lời.':out.error||'Chưa xác nhận được. Kiểm tra trên máy tính trước khi gửi lại.'};
  }}
 // Only local presentation choices are stored; connection credentials stay native.
-const dashboardPrefs=(()=>{try{const p=JSON.parse(localStorage.getItem('cockdex.dashboard.v1')||'{}');return p&&typeof p==='object'?p:{}}catch(_){return {}}})();
+const dashboardPrefs=(()=>{try{const p=JSON.parse(localStorage.getItem('claudex.dashboard.v1')||'{}');return p&&typeof p==='object'?p:{}}catch(_){return {}}})();
 const prefIndex=(key,count,fallback=0)=>Number.isInteger(dashboardPrefs[key])&&dashboardPrefs[key]>=0&&dashboardPrefs[key]<count?dashboardPrefs[key]:fallback;
 let accountView=null,accountOrder=prefIndex('accountOrder',6),accountReverse=dashboardPrefs.accountReverse===true;
 let sessionKind=prefIndex('sessionKind',4),sessionSort=prefIndex('sessionSort',2),sessionView=prefIndex('sessionView',3);
 let dashPage=['accounts','sessions','statistics'].includes(dashboardPrefs.page)?dashboardPrefs.page:'accounts';
-function saveDashboardPrefs(){try{localStorage.setItem('cockdex.dashboard.v1',JSON.stringify({accountOrder,accountReverse,dashLayout,dashFilter,dashDays,sessionKind,sessionSort,sessionView,facets:dashFacets,page:dashPage}))}catch(_){}}
+function saveDashboardPrefs(){try{localStorage.setItem('claudex.dashboard.v1',JSON.stringify({accountOrder,accountReverse,dashLayout,dashFilter,dashDays,sessionKind,sessionSort,sessionView,facets:dashFacets,page:dashPage}))}catch(_){}}
 
 function stopAccounts(){accountView?.dispose?.();
  sheet.onscroll=null;
@@ -1446,7 +1548,7 @@ function accountSheet(id,name,restore=0,page=dashPage){
   try{
    const r=await (id?rpc({action:'accounts',account:id}):dashboardRead(page,dashDays));
    if(!current())return;
-   if(overview&&!r.error&&!Array.isArray(r.sessions))r.error='Cần cập nhật Cockdex trên máy tính để xem trang này.';
+   if(overview&&!r.error&&!Array.isArray(r.sessions))r.error='Cần cập nhật Claudex trên máy tính để xem trang này.';
    if(r.error){status.hidden=false;status.textContent=snapshot?'Dữ liệu chưa cập nhật · '+r.error:r.error;next=performance.now()+15000;return}
    status.hidden=true;received=performance.now();snapshot=r;view.revision=r.revision;
    const deadlines=!listing?[]:r.accounts.flatMap(a=>[...a.reset,a.refresh_at]).filter(t=>t>r.now);
@@ -1516,16 +1618,36 @@ model.onclick=async()=>{
  buttons()
 };
 function resizeDraft(){draft.style.height='auto';draft.style.height=Math.min(draft.scrollHeight,160)+'px'}
-draft.oninput=()=>{if(!selected)return;const raw=CockdexQuotes.prefix(quoteTray)+draft.value;drafts.set(selected.id,raw);Cockdex.saveDraft(selected.id,raw);resizeDraft();buttons()};
+draft.oninput=()=>{if(!selected)return;const raw=ClaudexQuotes.prefix(quoteTray)+draft.value;drafts.set(selected.id,raw);Claudex.saveDraft(selected.id,raw);resizeDraft();buttons()};
 draft.addEventListener('compositionstart',()=>{composing=true;buttons()});draft.addEventListener('compositionend',()=>{composing=false;buttons()});
+// Some Android IMEs hide without dispatching compositionend. Once the
+// composer loses focus, the pending composition cannot continue, so clear the
+// guard and keep the send control usable instead of silently ignoring a tap.
+draft.addEventListener('blur',()=>{if(composing){composing=false;buttons()}});
 // Keep the phone's soft keyboard multiline. A hardware keyboard matches desktop.
 draft.addEventListener('keydown',e=>{
  if(e.key!=='Enter'||e.shiftKey||e.isComposing||composing||e.keyCode===229||!e.code||e.code==='Unidentified')return;
  e.preventDefault();
  if(!e.repeat&&(draft.value.trim()||quoteTray.childElementCount||files.length)&&!send.disabled)send.click();
 });
-compose.addEventListener('pointerdown',e=>{if(e.target.closest('button,.thumb'))e.preventDefault()});
-send.onclick=()=>{if(composing)return;const t=draft.value.trim();if(slash())return runCommand(t.toLowerCase());if(t||quoteTray.childElementCount||files.length)return act('send',{text:CockdexQuotes.prefix(quoteTray)+draft.value});if(state?.status==='active')act('stop');else resumeChat()};
+// Do not cancel pointerdown on action buttons. Android WebView may then omit
+// the synthetic click entirely, leaving the visible send button inert. Only
+// thumbnails need the focus-preserving default cancellation.
+compose.addEventListener('pointerdown',e=>{if(e.target.closest('.thumb'))e.preventDefault()});
+const dispatchSend=()=>{if(composing){composing=false;buttons()}const t=draft.value.trim();if(slash())return runCommand(t.toLowerCase());if(t||quoteTray.childElementCount||files.length)return act('send',{text:ClaudexQuotes.prefix(quoteTray)+draft.value});if(state?.status==='active')act('stop');else resumeChat()};
+send.onclick=dispatchSend;
+// Some Android WebView/input combinations deliver touchend without the
+// synthetic click after the IME closes. Route that native touch directly to
+// the same action, with a short duplicate guard for platforms that emit both.
+let lastSendTouch=0;
+const triggerSend=()=>{const now=Date.now();if(now-lastSendTouch<350)return;lastSendTouch=now;dispatchSend()};
+// Some Android WebView builds consume pointerup/touchend while the IME is
+// closing. Trigger on the first touch phase as well. The short guard keeps
+// pointerdown, pointerup, touchend and click from duplicating one send.
+send.addEventListener('pointerdown',e=>{if(!e.pointerType||e.pointerType==='touch')triggerSend()},{passive:true});
+send.addEventListener('pointerup',e=>{if(!e.pointerType||e.pointerType==='touch')triggerSend()},{passive:true});
+send.addEventListener('touchstart',triggerSend,{passive:true});
+send.addEventListener('touchend',triggerSend,{passive:true});
 let previews=[];
 function releasePreviews(){
  if(!nodes.viewer.hidden)nodes.viewer.click();
@@ -1535,29 +1657,29 @@ function resetFileDrafts(){
  pairingGeneration++;dashboardCache.clear();dashboardLoads.clear();fileDrafts.clear();files=[];releasePreviews()
 }
 const mediaDB=new Promise((resolve,reject)=>{
- const req=indexedDB.open('cockdex-drafts',1);
+ const req=indexedDB.open('claudex-drafts',1);
  req.onupgradeneeded=()=>req.result.createObjectStore('media');
  req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)
 });
 const fileVersions=new Map();
 async function restoreFiles(thread){
  if(fileDrafts.has(thread))return;
- const peer=Cockdex.draftScope(),version=fileVersions.get(thread);
+ const peer=Claudex.draftScope(),version=fileVersions.get(thread);
  if(!peer)return;
  try{
   const db=await mediaDB,r=db.transaction('media').objectStore('media').get(peer+thread);
-  r.onsuccess=()=>{if(peer!==Cockdex.draftScope()||version!==fileVersions.get(thread)||!r.result?.length)return;
+  r.onsuccess=()=>{if(peer!==Claudex.draftScope()||version!==fileVersions.get(thread)||!r.result?.length)return;
     const saved=r.result.map(o=>new File([o.bytes],o.name,{type:o.type,lastModified:o.lastModified}));
     fileDrafts.set(thread,saved);if(selected?.id===thread){files=saved;renderFiles()}
   }
  }catch{show('Không đọc được tệp nháp.',true)}
 }
 async function persistFiles(thread,next,version){
- const peer=Cockdex.draftScope();if(!peer)return;
+ const peer=Claudex.draftScope();if(!peer)return;
  try{
   const db=await mediaDB;
   const data=await Promise.all(next.map(async f=>({name:f.name,type:f.type,lastModified:f.lastModified,bytes:await f.arrayBuffer()})));
-  if(peer!==Cockdex.draftScope()||version!==fileVersions.get(thread))return;
+  if(peer!==Claudex.draftScope()||version!==fileVersions.get(thread))return;
   const tx=db.transaction('media','readwrite'),store=tx.objectStore('media');
   tx.onabort=()=>show('Không lưu được tệp nháp.',true);
   if(data.length)store.put(data,peer+thread);else store.delete(peer+thread)
@@ -1598,7 +1720,7 @@ function imageTimeout(){
 function editorFocus(){
  editorToken=selected&&!compose.hidden&&document.activeElement===draft?String(++editorSequence):'';
  editorThread=editorToken?selected.id:'';
- if(typeof Cockdex.editorFocus==='function')Cockdex.editorFocus(editorToken);
+ if(typeof Claudex.editorFocus==='function')Claudex.editorFocus(editorToken);
  if(incomingImage){clearIncomingImage();buttons()}
 }
 draft.addEventListener('focus',editorFocus);
@@ -1648,7 +1770,7 @@ new ResizeObserver(()=>{
  jumpState()
 }).observe(stream);
 stream.onscroll=()=>{jumpState();if(stream.scrollTop<90)older();else if(stream.scrollHeight-stream.scrollTop-stream.clientHeight<100)loadNewer()};
-window.goBack=()=>{const movie=document.querySelector('.clipDialog[open]');if(movie){movie.querySelector('button:last-child').click();return true}if(window.CockdexGallery?.back())return true;if(!nodes.viewer.hidden){nodes.viewer.click();return true}if(working||pairingBusy)return true;if(!sheet.hidden){if(accountView)accountView.back();else closeSheet();return true}if(!setup.hidden&&Cockdex.address()){home();refresh();return true}if(!query.hidden){find.click();return true}if(selected){if(!panel.hidden)panel.hidden=true;else home();return true}return false};back.onclick=window.goBack;
+window.goBack=()=>{const movie=document.querySelector('.clipDialog[open]');if(movie){movie.querySelector('button:last-child').click();return true}if(window.ClaudexGallery?.back())return true;if(!nodes.viewer.hidden){nodes.viewer.click();return true}if(working||pairingBusy)return true;if(!sheet.hidden){if(accountView)accountView.back();else closeSheet();return true}if(!setup.hidden&&Claudex.address()){home();refresh();return true}if(!query.hidden){find.click();return true}if(selected){if(!panel.hidden)panel.hidden=true;else home();return true}return false};back.onclick=window.goBack;
 let metricTimer;
 function statsVisible(){return !document.hidden&&setup.hidden&&(!!selected||!dashboard.hidden||document.body.classList.contains('compact'))}
 async function metrics(){
@@ -1686,7 +1808,7 @@ async function metrics(){
 function viewport(){if(window.visualViewport)document.documentElement.style.setProperty('--viewport',window.visualViewport.height+'px')}
 window.visualViewport?.addEventListener('resize',viewport);viewport();
 let pendingNotice='';window.openNoticeThread=id=>{if(!id||working||!setup.hidden||pairingBusy)return;const target=all.find(c=>c.id===id);if(target){pendingNotice='';closeSheet();openChat(target)}else pendingNotice=id};
-if(Cockdex.address()){home();refresh();if(typeof Cockdex.notificationTarget==='function')window.openNoticeThread(Cockdex.notificationTarget())}else pair();
+if(Claudex.address()){home();refresh();if(typeof Claudex.notificationTarget==='function')window.openNoticeThread(Claudex.notificationTarget())}else pair();
 let readAgain=false;
 async function syncVisible(wake=false){
  if(document.hidden||!setup.hidden||working)return;

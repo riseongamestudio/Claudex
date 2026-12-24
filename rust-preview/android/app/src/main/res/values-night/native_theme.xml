@@ -1,0 +1,4 @@
+<resources>
+    <color name="claudex_window">#181716</color>
+    <bool name="claudex_light">false</bool>
+</resources>
