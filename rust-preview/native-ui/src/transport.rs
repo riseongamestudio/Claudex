@@ -666,6 +666,56 @@ fn configure(thread: &str, request: &Value) -> Result<Value, String> {
     )
 }
 
+/// What a session may do without asking, and what the person may change it to.
+/// Null when whoever runs the session cannot change it.
+fn access(thread: &str, state: &Value) -> Value {
+    if state["access"].is_object() {
+        return state["access"].clone();
+    }
+    if state["access_control"] != true {
+        return Value::Null;
+    }
+    let now = match state["observed"].get("access") {
+        Some(now) => now.clone(),
+        // Only full access can be told from what Codex wrote down.
+        None => crate::data::thread_access(thread)
+            .filter(|(policy, sandbox)| {
+                policy == "never"
+                    && matches!(
+                        sandbox["type"].as_str(),
+                        Some("disabled" | "danger-full-access")
+                    )
+            })
+            .map_or(Value::Null, |_| json!("full")),
+    };
+    json!({"now":now,"choices":[
+        {"id":"ask","name":"Hỏi khi cần"},
+        {"id":"review","name":"Tự xét duyệt"},
+        {"id":"full","name":"Toàn quyền","full":true}]})
+}
+
+fn set_access(thread: &str, request: &Value) -> Result<Value, String> {
+    let operation = operation(request)?;
+    let epoch = request["epoch"]
+        .as_str()
+        .filter(|epoch| !epoch.is_empty())
+        .ok_or("Cần tải lại phiên")?;
+    let mode = request["mode"]
+        .as_str()
+        .filter(|mode| !mode.is_empty() && mode.len() <= 32)
+        .ok_or("Thiếu chế độ quyền")?;
+    let body = json!({"action":"access","mode":mode,"user_action":true});
+    let payload = body.to_string();
+    perform(
+        thread,
+        &operation,
+        epoch,
+        "/v1/chat-controls/action",
+        body,
+        &payload,
+    )
+}
+
 fn turn_action(thread: &str, request: &Value) -> Result<Value, String> {
     valid_thread(thread)?;
     let operation = operation(request)?;
@@ -977,8 +1027,8 @@ pub fn answer(request: &Value) -> Value {
         Some("notices") => crate::mobile_notices::poll(request["cursor"].as_str().unwrap_or(""))
             .unwrap_or_else(|error| json!({"error":error})),
         Some(
-            "state" | "models" | "send" | "stop" | "resume" | "compact" | "configure" | "goal"
-            | "receipt" | "upload" | "upload_status",
+            "state" | "models" | "send" | "stop" | "resume" | "compact" | "configure" | "access"
+            | "goal" | "receipt" | "upload" | "upload_status",
         ) => {
             let result = (|| -> Result<Value, String> {
                 let id = request["thread"].as_str().ok_or("Thiếu phiên")?;
@@ -990,7 +1040,7 @@ pub fn answer(request: &Value) -> Value {
                         let context = crate::context_host::read(id, &state);
                         Ok(
                             json!({"thread":id,"epoch":state["epoch"],"status":state["status"]["type"],
-                            "model":state["model"],"effort":state["effort"],"goal":state["goal"],"resume_turn":resume_turn(&state),"pending":pending,"context":context}),
+                            "model":state["model"],"effort":state["effort"],"goal":state["goal"],"resume_turn":resume_turn(&state),"pending":pending,"context":context,"access":access(id, &state)}),
                         )
                     }
                     "send" => send(id, request),
@@ -1002,6 +1052,7 @@ pub fn answer(request: &Value) -> Value {
                         Ok(json!({"thread":id,"epoch":models["epoch"],"models":models["models"]}))
                     }
                     "configure" => configure(id, request),
+                    "access" => set_access(id, request),
                     "goal" => goal(id, request),
                     "receipt" => {
                         let operation = operation(request)?;
@@ -1135,6 +1186,8 @@ pub fn answer(request: &Value) -> Value {
         }
         Some("accounts") => crate::data::account_reply(),
         Some("claude_accounts") => crate::claude_accounts::reply(),
+        Some("addons") => crate::addons::reply(),
+        Some("addon_use") => crate::addons::press(request),
         Some("claude_switch") => {
             crate::claude_accounts::switch(request["account"].as_str().unwrap_or_default())
         }

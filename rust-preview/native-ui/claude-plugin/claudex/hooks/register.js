@@ -31,7 +31,8 @@ async function post($, path, body) {
 async function usage($) {
   try {
     const { context } = await $.session.usage();
-    return { context, model: await $.session.model() };
+    const mode = await $.state.get({ plugin: "engine", key: "mode" }).catch(() => undefined);
+    return { context, model: await $.session.model(), mode: mode?.value ?? null };
   } catch {
     return null;
   }
@@ -138,6 +139,9 @@ async function run($, command) {
     case "stop": await $.turn.abort({ turnId: state.turn }); return {};
     case "compact": void $.command.run({ command: "compact" }).catch(() => {}); return {};
     case "configure": await configure($, command); return {};
+    // Claude Desktop lets a session have less of its own accord, and asks the
+    // person before it has more; that question goes the ordinary way.
+    case "access": await desktop($, "set_session_permission_mode", { mode: command.mode }); return {};
     case "models": return models($);
     default: throw new Error("Bản Claudex trong Claude cần cập nhật");
   }
@@ -185,21 +189,27 @@ async function turn($, id) {
 }
 
 // The question stays open in Claude too; whoever answers first settles it.
-async function ask($, e, signal) {
+function ask($, e, signal) {
+  const what = { tool: e.tool_name, input: e.tool_input, suggestions: e.permission_suggestions ?? null };
+  return put($, "/claude/ask", what, signal, true);
+}
+async function put($, path, what, signal, patient) {
   const id = await $.session.id();
   const key = `${id}:${await $.clock.now()}:${++state.asked}`;
-  const request = { key, id, turn: state.turn, tool: e.tool_name, input: e.tool_input, suggestions: e.permission_suggestions ?? null };
+  const request = { key, id, turn: state.turn, ...what };
   const settle = () => { void post($, "/claude/settled", { key }).catch(() => {}); };
   signal?.addEventListener?.("abort", settle);
   while (!signal?.aborted) {
     try {
-      const reply = await post($, "/claude/ask", request);
+      const reply = await post($, path, request);
+      if (reply?.error) return;
       if (reply?.settled) return;
       if (reply?.behavior) {
         const { epoch, ...decision } = reply;
         return decision;
       }
     } catch {
+      if (!patient) return;
       // Claudex is closed, and shows the question when it is back.
       state.place = null;
       await new Promise((done) => $.clock.after(5000, done));
@@ -207,7 +217,25 @@ async function ask($, e, signal) {
   }
 }
 
+// The tools that take work to another folder, and how each names it.
+const PLACES = {
+  mcp__ccd_session__start_session: "cwd",
+  mcp__ccd_directory__change_directory: "path",
+  mcp__ccd_directory__request_directory: "path",
+};
+
 export function register(on) {
+  // Claude Desktop asks whether a new folder is trusted on this computer's
+  // screen only. Asked in Claudex first, it can be answered from anywhere;
+  // with Claudex closed, or a folder it will not answer for, Claude asks.
+  for (const [tool, place] of Object.entries(PLACES)) {
+    on("tool.call", { tool }, async ($, e, next) => {
+      const elsewhere = e.host || (e.target && e.target !== "local");
+      if (typeof e[place] !== "string" || !e[place] || elsewhere) return next(e);
+      const said = await put($, "/claude/trust", { folder: e[place] }, next.signal, false);
+      return said?.behavior === "deny" ? { deny: said.message } : next(e);
+    });
+  }
   on("session.start", async ($, e, next) => {
     state.born = await $.clock.now();
     const result = await next(e);

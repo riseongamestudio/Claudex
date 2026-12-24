@@ -1,14 +1,14 @@
 //! What Claudex works with on this computer, and one button to put each in
 //! place: its own plugin for Claude, the bridge between Claude and Codex, and
 //! Cockpit Tools. Nothing is installed without that button.
-use crate::{Addon, App};
-use serde_json::Value;
-use slint::{ComponentHandle, ModelRc, VecModel};
+use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    rc::Rc,
-    sync::atomic::{AtomicI32, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicI32, Ordering},
+    },
 };
 
 const OURS: &str = "claudex@claudex";
@@ -38,6 +38,9 @@ fn plugin(home: &Path, wanted: impl Fn(&str) -> bool) -> Option<String> {
         .flat_map(|(_, copies)| copies.as_array().into_iter().flatten())
         .find(|copy| copy["scope"] == "user")
         .map(|copy| copy["version"].as_str().unwrap_or_default().to_owned())
+}
+fn ours(home: &Path) -> Option<String> {
+    plugin(home, |name| name == OURS)
 }
 fn bridged(home: &Path) -> bool {
     plugin(home, |name| {
@@ -100,8 +103,59 @@ fn run(program: &Path, arguments: &[&std::ffi::OsStr], folder: &Path) -> Result<
     Err(last.chars().take(300).collect())
 }
 
+/// Claude Desktop brings a Claude Code of its own, and most people have no
+/// other: `claude-code/<version>/<build>/` in Desktop's folder. The newest.
+fn bundled(folders: &[PathBuf]) -> Option<PathBuf> {
+    let inside = |folder: PathBuf| {
+        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        entries
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+    };
+    let version = |path: &Path| -> Option<Vec<u32>> {
+        let name = path.file_name()?.to_str()?;
+        name.split('.').map(|part| part.parse().ok()).collect()
+    };
+    let mut versions: Vec<_> = folders
+        .iter()
+        .flat_map(|folder| inside(folder.join("claude-code")))
+        .filter_map(|path| Some((version(&path)?, path)))
+        .collect();
+    versions.sort();
+    let file = if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude.app/Contents/MacOS/claude"
+    };
+    versions.into_iter().rev().find_map(|(_, path)| {
+        std::iter::once(path.clone())
+            .chain(inside(path))
+            .map(|folder| folder.join(file))
+            .find(|program| program.is_file())
+    })
+}
+fn desktop_folders() -> Vec<PathBuf> {
+    let from = |name| std::env::var_os(name).map(PathBuf::from);
+    if cfg!(windows) {
+        let local = from("LOCALAPPDATA").map(|folder| folder.join("Claude-Data"));
+        let entries = local.and_then(|folder| std::fs::read_dir(folder).ok());
+        let mut folders: Vec<_> = entries
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        folders.extend(from("APPDATA").map(|folder| folder.join("Claude")));
+        folders
+    } else {
+        let home = std::env::home_dir().unwrap_or_default();
+        vec![home.join("Library/Application Support/Claude")]
+    }
+}
+
 fn claude(arguments: &[&std::ffi::OsStr]) -> Result<(), String> {
     let program = find("claude", &usual())
+        .or_else(|| bundled(&desktop_folders()))
         .ok_or("Không thấy Claude Code trên máy này. Cài Claude Code trước.")?;
     run(
         &program,
@@ -159,102 +213,77 @@ fn install_bridge() -> Result<String, String> {
     Ok("Đã xong. Thoát hẳn rồi mở lại Claude và Codex để dùng cầu nối.".into())
 }
 
-fn rows() -> Vec<Addon> {
+/// What the last press came to, until the next one.
+static OUTCOME: Mutex<Option<Result<String, String>>> = Mutex::new(None);
+
+pub fn reply() -> Value {
     let home = claude_home();
     let busy = BUSY.load(Ordering::Acquire);
-    let row = |at: i32, title: &str, detail: &str, there: bool, action: &str| Addon {
-        title: title.into(),
-        detail: detail.into(),
-        installed: there,
-        action: if busy == at { "Đang làm…" } else { action }.into(),
-        enabled: busy < 0,
+    let row = |at: i32, title: &str, detail: &str, there: bool, action: &str| {
+        json!({"title":title,"detail":detail,"installed":there,"enabled":busy < 0,
+            "action":if busy == at { "Đang làm…" } else { action }})
     };
-    let ours = plugin(&home, |name| name == OURS).is_some();
+    let ours = ours(&home).is_some();
     let bridge = bridged(&home);
     let cockpit = crate::claude_accounts::program().is_some();
-    vec![
-        row(
-            0,
-            "Điều khiển phiên Claude",
-            "Nhắn tin, trả lời câu hỏi, dừng phiên Claude từ đây",
-            ours,
-            if ours { "Gỡ" } else { "Cài" },
-        ),
-        row(
-            1,
-            "Cầu nối Claude và Codex",
-            "Cho phiên Claude và phiên Codex nhắn cho nhau",
-            bridge,
-            if bridge { "" } else { "Cài" },
-        ),
-        row(
-            2,
-            "Cockpit Tools",
-            "Giữ tài khoản Codex và Claude, xem hạn mức, đổi tài khoản",
-            cockpit,
-            if cockpit { "" } else { "Tải về" },
-        ),
-    ]
+    let outcome = OUTCOME.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    json!({"busy":busy >= 0,
+    "failed":matches!(outcome, Some(Err(_))),
+    "notice":outcome.map(|done| done.unwrap_or_else(|error| error)),
+    "addons":[
+        row(0, "Điều khiển phiên Claude", "Nhắn tin, trả lời câu hỏi, dừng phiên Claude từ đây",
+            ours, if ours { "Gỡ" } else { "Cài" }),
+        row(1, "Cầu nối Claude và Codex", "Cho phiên Claude và phiên Codex nhắn cho nhau",
+            bridge, if bridge { "" } else { "Cài" }),
+        row(2, "Cockpit Tools", "Giữ tài khoản Codex và Claude, xem hạn mức, đổi tài khoản",
+            cockpit, if cockpit { "" } else { "Tải về" }),
+    ]})
 }
 
-fn show(ui: &App) {
-    ui.set_addons(ModelRc::from(Rc::new(VecModel::from(rows()))));
-}
-
-pub fn bind(ui: &App) {
-    let weak = ui.as_weak();
-    ui.on_read_addons(move || {
-        if let Some(ui) = weak.upgrade() {
-            show(&ui);
+/// Does what the button said when it was pressed. `installed` is what the
+/// person saw: a late press never undoes what was done meanwhile.
+pub fn press(request: &Value) -> Value {
+    let done = |outcome| {
+        *OUTCOME.lock().unwrap_or_else(|e| e.into_inner()) = outcome;
+    };
+    let home = claude_home();
+    let there = request["installed"] == true;
+    let work: fn() -> Result<String, String> = match request["addon"].as_i64() {
+        Some(0) if ours(&home).is_some() != there => return reply(),
+        Some(0) if there => remove_ours,
+        Some(0) => install_ours,
+        Some(1) if bridged(&home) => return reply(),
+        Some(1) => install_bridge,
+        Some(2) => {
+            done(Some(if crate::apk_client::open_app(COCKPIT) {
+                Ok("Tải bản cho máy này trên trang vừa mở rồi cài đặt.".into())
+            } else {
+                Err("Không mở được trình duyệt.".into())
+            }));
+            return reply();
         }
-    });
-    let weak = ui.as_weak();
-    ui.on_use_addon(move |at| {
-        let Some(ui) = weak.upgrade() else { return };
-        ui.set_addon_failed(false);
-        if at == 2 {
-            ui.set_addon_notice(
-                if crate::apk_client::open_app(COCKPIT) {
-                    "Tải bản cho máy này trên trang vừa mở rồi cài đặt."
-                } else {
-                    "Không mở được trình duyệt."
-                }
-                .into(),
-            );
-            return;
-        }
-        if BUSY
-            .compare_exchange(-1, at, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return;
-        }
-        ui.set_addon_notice("".into());
-        show(&ui);
-        let weak = weak.clone();
+        _ => return json!({"error":"Bản Claudex trên máy tính cần cập nhật"}),
+    };
+    let at = request["addon"].as_i64().unwrap_or(0) as i32;
+    if BUSY
+        .compare_exchange(-1, at, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        done(None);
         std::thread::spawn(move || {
-            let there = plugin(&claude_home(), |name| name == OURS).is_some();
-            let result = match at {
-                0 if there => remove_ours(),
-                0 => install_ours(),
-                _ => install_bridge(),
-            };
+            let outcome = work();
+            *OUTCOME.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
             BUSY.store(-1, Ordering::Release);
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(ui) = weak.upgrade() else { return };
-                ui.set_addon_failed(result.is_err());
-                ui.set_addon_notice(result.unwrap_or_else(|error| error).into());
-                show(&ui);
-            });
         });
-    });
+    }
+    reply()
 }
 
 /// Claude runs its own copy of the plugin. After Claudex is updated, so is that.
 pub fn refresh_ours() {
     std::thread::spawn(|| {
         let ours = crate::claude_host::plugin_version();
-        if plugin(&claude_home(), |name| name == OURS).is_some_and(|there| there != ours) {
+        if self::ours(&claude_home()).is_some_and(|there| there != ours) {
             let name = |text| std::ffi::OsStr::new(text);
             let _ = claude(&["plugin", "marketplace", "update", "claudex"].map(name));
             let _ = claude(&["plugin", "update", OURS, "--scope", "user"].map(name));
@@ -284,6 +313,34 @@ mod tests {
         assert_eq!(ours().as_deref(), Some("2"));
         assert!(bridged(&home));
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn the_newest_claude_that_desktop_brought_is_used() {
+        let root = std::env::temp_dir().join(format!("claudex-bundled-{}", uuid::Uuid::new_v4()));
+        let file = if cfg!(windows) {
+            "claude.exe"
+        } else {
+            "claude.app/Contents/MacOS/claude"
+        };
+        assert_eq!(bundled(std::slice::from_ref(&root)), None);
+        let program = |version: &str| {
+            root.join("claude-code")
+                .join(version)
+                .join("abc")
+                .join(file)
+        };
+        for version in ["2.1.99", "2.1.355"] {
+            std::fs::create_dir_all(program(version).parent().unwrap()).unwrap();
+            std::fs::write(program(version), "").unwrap();
+        }
+        std::fs::create_dir_all(root.join("claude-code/2.2.0")).unwrap(); // still downloading
+        std::fs::create_dir_all(root.join("claude-code/predownload-version")).unwrap();
+        assert_eq!(
+            bundled(std::slice::from_ref(&root)),
+            Some(program("2.1.355"))
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Installs, updates and removes the plugin in a Claude folder of its own:

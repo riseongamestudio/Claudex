@@ -27,6 +27,22 @@ mod imported;
 pub mod inspector_host;
 use data_quota::quota_rate;
 
+/// What Codex last wrote down of how a chat runs: the policy and the sandbox.
+pub(crate) fn thread_access(id: &str) -> Option<(String, Value)> {
+    let db = Connection::open_with_flags(
+        home().join("state_5.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    let row = db.query_row(
+        "SELECT approval_mode, sandbox_policy FROM threads WHERE id=?1",
+        [id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    );
+    let (policy, sandbox) = row.ok()?;
+    Some((policy, serde_json::from_str(&sandbox).ok()?))
+}
+
 fn home() -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)

@@ -243,6 +243,7 @@ fn retryable_read(action: Option<&str>) -> bool {
                 | "metrics"
                 | "accounts"
                 | "claude_accounts"
+                | "addons"
                 | "session_inspector"
                 | "action_detail"
                 | "models"

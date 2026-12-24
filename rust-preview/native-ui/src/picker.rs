@@ -76,6 +76,7 @@ fn set_state(ui: &App, v: &Value) {
         ui.set_goal_snapshot("".into());
         ui.set_goal_visible(false);
     }
+    show_access(ui, &v["access"]);
     let model = v["model"].as_str().unwrap_or_default();
     let effort = v["effort"].as_str().unwrap_or_default();
     ui.set_actual_model(model.into());
@@ -90,6 +91,45 @@ fn set_state(ui: &App, v: &Value) {
     } else {
         title(effort).into()
     });
+}
+fn show_access(ui: &App, access: &Value) {
+    let text = if access.is_null() {
+        String::new()
+    } else {
+        access.to_string()
+    };
+    if ui.get_access_snapshot() == text.as_str() {
+        return;
+    }
+    ui.set_access_snapshot(text.into());
+    let choices = access["choices"].as_array().cloned().unwrap_or_default();
+    let place =
+        |test: &dyn Fn(&Value) -> bool| choices.iter().position(test).map_or(-1, |at| at as i32);
+    ui.set_access_index(place(&|row| row["id"] == access["now"]));
+    ui.set_access_full(place(&|row| row["full"] == true));
+    ui.set_access_note(access["note"].as_str().unwrap_or_default().into());
+    ui.set_access_choices(strings(
+        choices
+            .iter()
+            .map(|row| row["name"].as_str().unwrap_or_default().into())
+            .collect(),
+    ));
+}
+/// Changes it once and reads it back.
+fn change_access(rpc: &Rpc, id: &str, mode: &str) -> Result<Value, String> {
+    let state = inspect(rpc, id, "state")?;
+    let operation = uuid::Uuid::new_v4().to_string();
+    let reply = rpc(&json!({"action":"access","thread":id,"operation":operation,
+        "epoch":state["epoch"],"goal":state["goal"],"mode":mode}))?;
+    if reply["thread"] != id || reply["operation"] != operation || reply["receipt"] != "accepted" {
+        let error = reply["error"].as_str().unwrap_or("Chưa xác nhận thay đổi");
+        return Err(error.to_owned());
+    }
+    let after = inspect(rpc, id, "state")?;
+    if after["access"]["now"] != mode {
+        return Err("Chưa xác nhận được chế độ quyền mới".into());
+    }
+    Ok(after)
 }
 fn select(ui: &App, rows: &[Value], index: usize) {
     let Some(row) = rows.get(index) else { return };
@@ -238,6 +278,52 @@ pub fn bind(ui: &App, call: impl Fn(&Value) -> Result<Value, String> + Send + Sy
         {
             select(&ui, &loaded.borrow(), idx as usize);
         }
+    });
+    let weak = ui.as_weak();
+    let request = rpc.clone();
+    ui.on_pick_access(move |index| {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.get_picker_busy()
+            || ui.get_turn_busy()
+            || ui.get_goal_busy()
+            || ui.get_session_readonly()
+            || !ui.get_picker_visible()
+        {
+            return;
+        }
+        let snapshot = ui.get_access_snapshot();
+        let access: Value = serde_json::from_str(&snapshot).unwrap_or_default();
+        let Some(mode) = access["choices"][index as usize]["id"].as_str() else {
+            return;
+        };
+        if access["now"] == mode {
+            ui.set_picker_visible(false);
+            return;
+        }
+        let mode = mode.to_owned();
+        let id = ui.get_selected_id().to_string();
+        let seq = ui.get_picker_generation();
+        ui.set_picker_busy(true);
+        ui.set_picker_error("".into());
+        let w = weak.clone();
+        let r = request.clone();
+        thread::spawn(move || {
+            let result = change_access(&r, &id, &mode);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = w.upgrade() else { return };
+                if ui.get_picker_generation() != seq || ui.get_selected_id() != id {
+                    return;
+                }
+                ui.set_picker_busy(false);
+                match result {
+                    Ok(state) => {
+                        set_state(&ui, &state);
+                        ui.set_picker_visible(false);
+                    }
+                    Err(error) => ui.set_picker_error(error.into()),
+                }
+            });
+        });
     });
     let weak = ui.as_weak();
     ui.on_pick_effort(move|idx|{
@@ -556,6 +642,28 @@ mod turn_tests {
         assert_eq!(calls[1]["action"], "receipt");
         assert_eq!(calls[0]["operation"], calls[1]["operation"]);
         assert_eq!(calls[2]["action"], "state");
+    }
+
+    #[test]
+    fn access_is_sent_once_and_read_back() {
+        for (now, changed) in [("full", true), ("ask", false)] {
+            let sent = Arc::new(Mutex::new(0));
+            let count = sent.clone();
+            let rpc: Rpc = Arc::new(move |request| {
+                Ok(match request["action"].as_str().unwrap() {
+                    "state" => json!({"thread":"t","epoch":"e","access":{"now":now}}),
+                    "access" => {
+                        *count.lock().unwrap() += 1;
+                        assert_eq!(request["mode"], "full");
+                        json!({"thread":"t","operation":request["operation"],"receipt":"accepted"})
+                    }
+                    other => panic!("unexpected {other}"),
+                })
+            });
+            let result = change_access(&rpc, "t", "full");
+            assert_eq!(result.is_ok(), changed);
+            assert_eq!(*sent.lock().unwrap(), 1);
+        }
     }
 
     #[test]

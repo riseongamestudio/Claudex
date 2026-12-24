@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 slint::include_modules!();
 mod account_list;
+mod addon_list;
 mod addons;
 mod apk_client;
 #[path = "avatar.rs"]
@@ -10,6 +11,7 @@ mod cards;
 #[cfg(not(target_os = "android"))]
 mod claude_accounts;
 mod claude_host;
+mod claude_trust;
 mod composer;
 #[cfg(not(target_os = "android"))]
 mod composition;
@@ -478,6 +480,7 @@ fn actual_sessions_uncached() -> Vec<Session> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
+    let reachable = claude_host::reachable();
     let mut rows = rows;
     rows.sort_by(|a, b| b.2.cmp(&a.2));
     let mut rows: Vec<_> = rows
@@ -519,7 +522,7 @@ fn actual_sessions_uncached() -> Vec<Session> {
                 } else {
                     format!("{} ngày trước", age / 86400)
                 };
-                let control = kind == "Desktop" || claude_host::linked(&id);
+                let control = kind == "Desktop" || reachable(&id);
                 Session {
                     unread,
                     id: id.into(),
@@ -647,6 +650,26 @@ mod tests {
         );
     }
 }
+/// Slint asks Windows for one paint and waits for it before asking again. When
+/// that one is lost the window stays white, so once it is open ask from outside.
+#[cfg(windows)]
+fn paint_again(ui: &App) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(std::time::Duration::from_secs(1), move || {
+        let Some(ui) = weak.upgrade().filter(|ui| ui.window().is_visible()) else {
+            return;
+        };
+        let window = ui.window().window_handle();
+        if let Ok(handle) = window.window_handle()
+            && let RawWindowHandle::Win32(raw) = handle.as_raw()
+        {
+            // A live window of this thread; nothing is erased.
+            unsafe { InvalidateRect(raw.hwnd.get() as _, std::ptr::null(), 0) };
+        }
+    });
+}
 // Only for explicit user activation (tray and notification clicks). Never
 // raise the main window for a new notification or a background refresh.
 #[cfg(not(target_os = "android"))]
@@ -655,6 +678,8 @@ fn present_window(ui: &App) {
         return;
     }
     ui.window().set_minimized(false);
+    #[cfg(windows)]
+    paint_again(ui);
     #[cfg(target_os = "macos")]
     {
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -936,9 +961,13 @@ fn main() -> Result<(), slint::PlatformError> {
     );
     app.invoke_refresh_usage(false);
     account_list::bind_requests(&app, data::request_page);
-    if !is_fixture() {
-        addons::bind(&app);
-    }
+    let _addons = addon_list::bind(&app, |body| {
+        Ok(if is_fixture() {
+            serde_json::Value::Null
+        } else {
+            transport::answer(body)
+        })
+    });
     let _claude_accounts = account_list::bind_claude(&app, |body| {
         Ok(if is_fixture() {
             serde_json::Value::Null
@@ -2122,6 +2151,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let background = std::env::args().any(|arg| arg == "--background");
     if !background || (!is_fixture() && (_tray.is_none() || show)) {
         app.show()?;
+        #[cfg(windows)]
+        paint_again(&app);
     }
     #[cfg(windows)]
     let _activation_probe = notice_activation_probe(&app);

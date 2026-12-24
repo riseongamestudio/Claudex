@@ -1,6 +1,7 @@
 #![cfg(target_os = "android")]
 slint::include_modules!();
 mod account_list;
+mod addon_list;
 mod android_bubble;
 mod android_files;
 mod android_gallery;
@@ -1235,6 +1236,15 @@ pub fn android_main(app: slint::android::AndroidApp) {
         }
         Ok(result)
     });
+    let addon_key = pairing_key.clone();
+    let _addons = addon_list::bind(&ui, move |body| {
+        let key = addon_key.lock().unwrap().clone();
+        let result = peer_request(&key, body)?;
+        if *addon_key.lock().unwrap() != key {
+            return Err("Máy tính đã thay đổi".into());
+        }
+        Ok(result)
+    });
     let log_key = pairing_key.clone();
     account_list::bind_requests(&ui, move |body| {
         let key = log_key.lock().unwrap().clone();
@@ -1294,6 +1304,9 @@ pub fn android_main(app: slint::android::AndroidApp) {
             if view == "accounts" {
                 ui.invoke_refresh_accounts();
                 ui.invoke_refresh_claude();
+            }
+            if view == "settings" {
+                ui.invoke_read_addons();
             }
             ui.set_sidebar_collapsed(view != "sessions");
             ui.set_current_view(view);

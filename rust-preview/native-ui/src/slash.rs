@@ -5,7 +5,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 const COMMANDS: [(&str, &str); 10] = [
     ("/compact", "Nén ngữ cảnh"),
     ("/goal", "Mục tiêu của phiên"),
-    ("/model", "Chọn mô hình"),
+    ("/model", "Chọn model"),
     ("/effort", "Chọn mức suy luận"),
     ("/context", "Cửa sổ ngữ cảnh"),
     ("/agents", "Worker của phiên"),

@@ -16,6 +16,32 @@ const PRESERVED: &[&str] = &[
     "activePermissionProfile",
 ];
 
+/// What a chat may do without asking, as Codex's own picker sets it: who is
+/// asked, and the built-in profile that bounds it.
+const ACCESS: &[(&str, &str, &str, &str)] = &[
+    ("ask", "on-request", "user", ":workspace"),
+    ("review", "on-request", "auto_review", ":workspace"),
+    ("full", "never", "user", ":danger-full-access"),
+];
+/// The choice these settings amount to; none when they are of another kind.
+pub(super) fn access(settings: &Value) -> Option<&'static str> {
+    let sandbox = ["sandboxPolicy", "sandbox"]
+        .iter()
+        .find_map(|key| settings[*key]["type"].as_str())?;
+    let policy = settings["approvalPolicy"].as_str()?;
+    if sandbox == "dangerFullAccess" {
+        return (policy == "never").then_some("full");
+    }
+    if sandbox != "workspaceWrite" || policy != "on-request" {
+        return None;
+    }
+    match settings["approvalsReviewer"].as_str() {
+        Some("user") => Some("ask"),
+        Some("auto_review" | "guardian_subagent") => Some("review"),
+        _ => None,
+    }
+}
+
 fn text(value: &Value, max: usize) -> bool {
     value
         .as_str()
@@ -269,6 +295,7 @@ fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
     let action = body["action"].as_str().ok_or("Missing control action")?;
     let extra: &[&str] = match action {
         "configure" => &["model", "effort"],
+        "access" => &["mode"],
         "goal_set" => &["objective", "status", "token_budget"],
         "goal_clear" | "compact" => &[],
         "resume_interrupted" => &["expected_turn_id"],
@@ -283,6 +310,13 @@ fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
             }
             params["model"] = body["model"].clone();
             params["effort"] = body["effort"].clone();
+        }
+        "access" => {
+            let row = ACCESS.iter().find(|row| body["mode"] == row.0);
+            let (_, policy, reviewer, profile) = row.ok_or("Unsupported access mode")?;
+            params["approvalPolicy"] = json!(policy);
+            params["approvalsReviewer"] = json!(reviewer);
+            params["permissions"] = json!(profile);
         }
         "goal_set" => {
             if let Some(objective) = body.get("objective") {
@@ -330,7 +364,7 @@ fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
     if action == "compact" && active {
         return Err("Wait for the active turn to finish".into());
     }
-    if action == "configure"
+    if matches!(action, "configure" | "access")
         && !matches!(
             current["status"]["type"].as_str(),
             Some("active" | "idle" | "systemError" | "notLoaded")
@@ -380,8 +414,18 @@ fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
             }
         }
     }
+    if action == "access" && !active {
+        // Settings belong to a loaded thread.
+        let loaded = call(
+            "thread/resume",
+            json!({"threadId":target,"excludeTurns":true}),
+        )?;
+        if loaded["thread"]["id"] != target {
+            return Err("Unable to verify original thread configuration".into());
+        }
+    }
     let method = match action {
-        "configure" => "thread/settings/update",
+        "configure" | "access" => "thread/settings/update",
         "compact" => "thread/compact/start",
         "goal_set" => "thread/goal/set",
         "goal_clear" => "thread/goal/clear",
@@ -418,6 +462,19 @@ fn action(target: &str, body: &Value, call: Call<'_>) -> Res<Value> {
         if PRESERVED.iter().any(|k| native.get(*k) != baseline.get(*k)) {
             return Err("uncertain".into());
         }
+    }
+    // Resuming an active thread would put its old settings back; there the
+    // notification of the change is what tells.
+    if action == "access" && !active {
+        native = call(
+            "thread/resume",
+            json!({"threadId":target,"excludeTurns":true}),
+        )
+        .map_err(|_| "uncertain".to_string())?;
+        if native["thread"]["id"] != target || access(&native) != body["mode"].as_str() {
+            return Err("uncertain".into());
+        }
+        native = json!({});
     }
     if action == "goal_set"
         && (!native["goal"].is_object()
@@ -503,6 +560,50 @@ mod tests {
         json!({"data":[{"model":"selected","supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}]})
     }
 
+    #[test]
+    fn access_is_set_as_chosen_and_read_back() {
+        for (mode, policy, reviewer, profile) in ACCESS {
+            let sent = RefCell::new(Value::Null);
+            let call = |method: &str, params: Value| {
+                Ok(match method {
+                    "thread/read" => json!({"thread":row("idle")}),
+                    "thread/settings/update" => {
+                        *sent.borrow_mut() = params;
+                        json!({})
+                    }
+                    "thread/resume" => {
+                        let kind = if *mode == "full" {
+                            "dangerFullAccess"
+                        } else {
+                            "workspaceWrite"
+                        };
+                        json!({"thread":{"id":ID},"approvalPolicy":policy,
+                            "approvalsReviewer":reviewer,"sandbox":{"type":kind}})
+                    }
+                    _ => panic!("Unexpected method {method}"),
+                })
+            };
+            let mut body = request("access");
+            body["mode"] = json!(mode);
+            let reply = handle("/v1/chat-controls/action", &body, &call).unwrap();
+            assert_eq!(reply["state"], "accepted");
+            assert_eq!(
+                *sent.borrow(),
+                json!({"threadId":ID,"approvalPolicy":policy,
+                "approvalsReviewer":reviewer,"permissions":profile})
+            );
+        }
+        let never = |method: &str, _: Value| -> Res<Value> { panic!("Unexpected {method}") };
+        for mode in [json!("everything"), Value::Null] {
+            let mut body = request("access");
+            body["mode"] = mode;
+            assert!(handle("/v1/chat-controls/action", &body, &never).is_err());
+        }
+        assert_eq!(
+            access(&json!({"approvalPolicy":"never","sandboxPolicy":{"type":"readOnly"}})),
+            None
+        );
+    }
     #[test]
     fn active_configuration_never_resumes_or_inserts_defaults() {
         let calls = RefCell::new(Vec::new());

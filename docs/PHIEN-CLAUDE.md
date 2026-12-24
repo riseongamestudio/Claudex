@@ -10,6 +10,7 @@ Claudex đọc và điều khiển phiên Claude Desktop và Claude CLI như phi
 | Relay | `src/claude_host.rs` | Máy chủ HTTP ở 127.0.0.1, địa chỉ và mã trong `~/.claudex/claude-relay/active.json` (chỉ chủ máy đọc được) |
 | Plugin | `claude-plugin/claudex` | Chạy trong từng phiên Claude, hỏi relay có việc gì rồi làm |
 | Tài khoản | `src/claude_accounts.rs` | Danh sách và đổi tài khoản qua Cockpit CLI; Claudex không giữ thông tin đăng nhập |
+| Tin cậy thư mục | `src/claude_trust.rs` | Ghi câu trả lời của người dùng vào `~/.claude.json`, đúng chỗ Claude tự ghi |
 | Cài thêm | `src/addons.rs` | Cài đặt → Kết nối: plugin Claudex, plugin bridge, Cockpit |
 
 ## Điều cần nhớ khi sửa
@@ -18,6 +19,12 @@ Claudex đọc và điều khiển phiên Claude Desktop và Claude CLI như phi
 - Yêu cầu HTTP còn treo của tiến trình đã chết vẫn mở tới 20 giây. "Đang nối" nghĩa là có yêu cầu **và** tiến trình còn sống.
 - Desktop chỉ nhận tên model đầy đủ. Danh sách lấy từ câu trả lời của nó cho một tên không tồn tại. CLI dùng tên tắt (`sonnet`).
 - AskUserQuestion và ExitPlanMode chỉ nhận lời đồng ý có kèm `updatedInput`.
+- Claude Desktop chỉ hỏi tin cậy thư mục trên màn hình máy tính. Plugin chặn `start_session`, `change_directory`, `request_directory` trước đó và hỏi qua `/claude/trust`, nên trả lời được từ điện thoại. Chỉ `respond` với đúng lựa chọn "Tin cậy thư mục này" mới ghi. Thư mục nhà, ổ đĩa, đường mạng, liên kết trỏ đi nơi khác: để Claude tự hỏi. Claudex đóng hoặc là bản cũ: Claude hỏi như trước.
+- Ghi `~/.claude.json` phải giữ khoá `~/.claude.json.lock` (thư mục) như mọi tiến trình Claude, rồi thay tệp bằng đổi tên.
+- Nhiều máy chỉ có Claude Desktop, không có lệnh `claude`. Cài plugin thì dùng Claude Code đi kèm Desktop (`addons::bundled`).
+- Phiên CLI đổi mức suy nghĩ bằng `/effort`, và Claude Code lưu mức đó làm mặc định của model cho phiên mới, y như khi gõ tay. Không có cách chỉ đổi cho một phiên.
+- Phiên CLI mới có thể mở ở auto mode: Claude tự xét lệnh, nên không có thẻ quyền nào để hiện.
+- Chế độ quyền nằm trong hộp "Model và mức suy luận". Phiên Desktop chỉ hạ được từ Claudex, đổi ngay. Nâng mức phải làm trong Claude Desktop: thử ngày 24/12, nhắn phiên tự xin nâng thì Claude từ chối, không gọi công cụ nên không có thẻ để bấm. Không gọi thẳng công cụ để vượt câu hỏi của Claude Desktop. Phiên CLI chỉ hiện chế độ, đổi bằng Shift+Tab trong cửa sổ của nó.
 - Plugin không đính kèm được ảnh: ảnh ghi ra `claude-relay/images`, tin nhắn mang đường dẫn.
 - Thông báo xong lượt và câu hỏi lấy từ tệp trạng thái, vì lịch sử không ghi lúc lượt bắt đầu và không ghi quyền đang chờ. Trạng thái phải giữ 0,7 giây mới báo; lượt bị ngắt hoặc lỗi thì không báo.
 - `statusUpdatedAt` đổi cả khi trả lời xong câu hỏi, nên giờ bắt đầu lượt được nhớ riêng (`BEGUN`).
@@ -40,10 +47,12 @@ Bản 410: nén hiện "Đang rút gọn ngữ cảnh" và không báo "hoàn t�
 
 Bản 412: hết lượt thì hết "Đang phản hồi" ngay khi có plugin (Claude còn ghi "busy" thêm 5–8 giây sau câu trả lời); thông báo không còn dấu Markdown; điện thoại hỏi máy tính trước khi tự báo "hoàn thành" (nén, dừng, lỗi thì không báo) và không báo hai lần khi tin đẩy tới muộn.
 
-Chưa thử: đánh thức phiên không cùng nhóm với phiên đang mở, Mac, đổi tài khoản thật, duyệt tin cậy thư mục.
+Chưa thử: đánh thức phiên không cùng nhóm với phiên đang mở, đổi tài khoản thật.
 
 Bản 413: lượt bị dừng giữa câu không còn báo hoàn thành (dòng trả lời cuối có `stop_reason` rỗng nghĩa là bị cắt; lượt xong luôn có `end_turn` hoặc `stop_sequence`). Tin gửi trong vài giây Claude còn dọn dẹp sau câu trả lời giữ phiên ở trạng thái đang chạy, thay vì trông như chưa ai nhận.
 
 Bản 414: mã phiên trong Claudex là mã của Claude Desktop (`hostSessionId` trong tệp trạng thái, `sessionId` trong hồ sơ), không phải mã lịch sử. `/clear` cấp mã lịch sử mới (`priorCliSessionIds` giữ các mã cũ) nên trước đây phiên bị coi là phiên khác, mất ảnh đại diện, nháp và dấu đã đọc. Plugin chỉ biết mã lịch sử; relay đổi sang mã phiên ở cửa vào (`claude::owner`). Lịch sử đang mở tự chuyển sang tệp mới (`Rollout::moved`).
 
 Plugin 1.0.7: dòng `/tên` khớp lệnh có thật thì chạy lệnh đó. Claude từ chối mọi tin của plugin bắt đầu bằng `/`, kể cả khi có dấu cách phía trước, nên đường dẫn đứng đầu tin được đặt trong dấu `` ` ``.
+
+Bản 420, plugin 1.0.8: duyệt tin cậy thư mục và cài plugin từ điện thoại. Test của plugin: `claude plugin test claude-plugin/claudex`.

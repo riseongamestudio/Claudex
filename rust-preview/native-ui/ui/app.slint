@@ -1369,6 +1369,7 @@ export component App inherits Window {
  in-out property <[Addon]> addons;
  in-out property <string> addon-notice;
  in-out property <bool> addon-failed;
+ in-out property <bool> addon-busy;
  callback read-addons;
  callback use-addon(int);
  in-out property <bool> claude-known;
@@ -1869,7 +1870,7 @@ export component App inherits Window {
  private property <string> text-owner:root.selected-id;
  // The bubble that held the focus is gone with its chat.
  changed text-owner=>{if TextFocus.held {TextFocus.held=false;focus-sink.focus();}}
- changed picker-visible=>{if root.picker-visible && root.mobile-layout {focus-sink.focus();}}
+ changed picker-visible=>{root.access-confirm=false;if root.picker-visible && root.mobile-layout {focus-sink.focus();}}
  changed goal-visible=>{if root.goal-visible && root.mobile-layout {focus-sink.focus();}}
  callback goal-read-finished;
  private property <float> goal-progress:root.goal-visible ? 1 : 0;
@@ -1885,6 +1886,16 @@ export component App inherits Window {
  in-out property <[string]> effort-choices;
  in-out property <int> model-index;
  in-out property <int> effort-index;
+ in-out property <[string]> access-choices;
+ in-out property <int> access-index:-1;
+ in-out property <int> access-full:-1;
+ in-out property <string> access-note;
+ in-out property <string> access-snapshot;
+ callback pick-access(int);
+ // Full access takes a second press.
+ private property <bool> access-confirm:false;
+ private property <int> access-rows:ceil(root.access-choices.length/3);
+ private property <length> access-room:root.access-choices.length>0 ? 34px + root.access-rows*44px + (root.access-confirm || root.access-note!="" ? 44px : 0px) : root.access-note!="" ? 60px : 0px;
  callback read-settings; callback open-picker; callback pick-model(int); callback pick-effort(int); callback set-catalog(string);
  private property <float> picker-progress:root.picker-visible ? 1 : 0;
  animate picker-progress {duration:Theme.motion-layout;easing:Theme.ease;}
@@ -2424,7 +2435,7 @@ export component App inherits Window {
       if !root.mobile-layout && root.storage-diagnostic!="" : Text {text:root.storage-diagnostic;wrap:word-wrap;color:Theme.text-secondary;font-size:12px;}
       if !root.mobile-layout && (root.retry-error!="" || root.retry-health!="") : Text {text:root.retry-error!="" ? root.retry-error : root.retry-health; wrap:word-wrap; color:Theme.text-secondary;font-size:12px;}
       if !root.mobile-layout : Rectangle {height:1px;background:Theme.hover;}
-      if root.addons.length>0 : Text {text:"Kết nối";font-size:14px;font-weight:600;color:Theme.text-secondary;}
+      if root.addons.length>0 : Text {text:root.mobile-layout ? "Trên máy tính" : "Kết nối";font-size:14px;font-weight:600;color:Theme.text-secondary;}
       for addon[i] in root.addons : HorizontalLayout {height:46px;spacing:8px;padding-left:8px;
         VerticalLayout {alignment:center;spacing:2px;horizontal-stretch:1;min-width:0px;
           Text {text:addon.title;color:Theme.text;font-size:14px;overflow:elide;}
@@ -2434,7 +2445,7 @@ export component App inherits Window {
         if addon.action!="" : PillButton {y:(parent.height - self.height)/2;height:34px;width:92px;label-size:12px;enabled:addon.enabled;label:addon.action;clicked=>{root.use-addon(i);}}
       }
       if root.addons.length>0 && root.addon-notice!="" : Text {text:root.addon-notice;color:root.addon-failed ? Theme.danger : Theme.text-secondary;font-size:12px;wrap:word-wrap;}
-      if root.addons.length>0 : Rectangle {height:1px;background:Theme.hover;}
+      if !root.mobile-layout && root.addons.length>0 : Rectangle {height:1px;background:Theme.hover;}
       if !root.mobile-layout : Text {text:"Cập nhật";font-size:14px;font-weight:600;color:Theme.text-secondary;}
       if !root.mobile-layout : HorizontalLayout {height:42px;spacing:8px;padding-left:8px;
         VerticalLayout {alignment:center;spacing:2px;horizontal-stretch:1;min-width:0px;
@@ -2685,12 +2696,12 @@ export component App inherits Window {
          model-pick:=Rectangle {
            x:parent.width - 5px - parent.slot - self.width;
            y:parent.toolbar-y;width:parent.model-width;height:parent.slot;border-radius:12px;
-           private property <string> caption:root.model-name=="Model" && root.effort-name=="Effort" ? (root.history-ready || root.history-error ? "Chọn mô hình" : "") : root.model-name+(root.effort-name=="Effort" ? "" : " · "+root.effort-name);
+           private property <string> caption:root.model-name=="Model" && root.effort-name=="Effort" ? (root.history-ready || root.history-error ? "Chọn model" : "") : root.model-name+(root.effort-name=="Effort" ? "" : " · "+root.effort-name);
            background:model-tap.pressed ? Theme.pressed : model-tap.has-hover ? Theme.hover-overlay : transparent;
            animate background {duration:Theme.motion-hover;}
            Text {x:8px;width:max(1px,parent.width - 16px);height:parent.height;text:parent.caption;font-size:model-size.font-size;color:Theme.text;vertical-alignment:center;overflow:elide;}
            model-size:=Text {visible:false;text:parent.caption;font-size:compose.model-available<150px ? 12px : 13px;}
-           model-tap:=ControlHit {label:"Mô hình và mức suy luận · "+parent.caption;activated=>{root.open-picker();}}
+           model-tap:=ControlHit {label:"Model và mức suy luận · "+parent.caption;activated=>{root.open-picker();}}
          }
          context-button:=Rectangle {
            x:model-pick.x - self.width;y:parent.toolbar-y;width:parent.slot;height:self.width;border-radius:self.width/2;
@@ -2936,7 +2947,7 @@ export component App inherits Window {
      width:root.width; height:root.height; background:Theme.scrim; opacity:root.picker-progress;
      TouchArea { clicked => {root.picker-visible=false;} }
      Rectangle {
-       width:min(470px,root.width - 24px); height:min(root.height - 90px,max(1,root.model-choices.length,root.effort-choices.length)*46px + 98px + (root.picker-busy ? 40px : 0px) + (root.picker-error!="" ? 44px : 0px));
+       width:min(470px,root.width - 24px); height:min(root.height - 90px,max(1,root.model-choices.length,root.effort-choices.length)*46px + 98px + root.access-room + (root.picker-busy ? 40px : 0px) + (root.picker-error!="" ? 44px : 0px));
        animate height {duration:Theme.motion-screen;easing:Theme.ease;}
        x:(root.width - self.width)/2; y:root.mobile-layout ? root.height - (self.height + root.safe-bottom + 8px) * root.picker-progress : (root.height - self.height)/2 + (1 - root.picker-progress)*14px;
        background:Theme.elevated; border-color:Theme.border; border-radius:16px; border-width:1px; clip:true;ClipSize {}
@@ -2977,7 +2988,28 @@ export component App inherits Window {
              }
            }
          }
-         Text {text:"Chọn mức suy luận để áp dụng cho phiên này.";font-size:11px;color:Theme.text-secondary;wrap:word-wrap;}
+         if root.effort-choices.length>0 : Text {text:"Chọn mức suy luận để áp dụng cho phiên này.";font-size:11px;color:Theme.text-secondary;wrap:word-wrap;}
+         if root.access-room>0px : VerticalLayout {spacing:6px;vertical-stretch:0;
+           Text {text:"Chế độ quyền";height:18px;font-size:13px;font-weight:600;color:Theme.text;vertical-alignment:center;}
+           if root.access-note!="" && !root.access-confirm : Text {text:root.access-note;font-size:12px;color:Theme.text-secondary;wrap:word-wrap;}
+           if root.access-choices.length>0 : access-grid:=Rectangle {height:root.access-rows*44px - 4px;
+             property <length> cell:(self.width - 8px)/3;
+             for name[i] in root.access-choices : Rectangle {
+               x:mod(i,3)*(access-grid.cell + 4px);y:floor(i/3)*44px;width:access-grid.cell;height:40px;border-radius:9px;
+               property <bool> asking:root.access-confirm && i==root.access-full;
+               background:root.access-index==i ? Theme.pressed : ah.has-hover ? Theme.hover : Theme.input;
+               border-width:self.asking ? 1px : 0px;border-color:Theme.danger;
+               animate background {duration:Theme.motion-hover;}
+               Text {x:4px;width:parent.width - 8px;height:parent.height;vertical-alignment:center;horizontal-alignment:center;font-size:12px;overflow:elide;
+                 text:name;color:parent.asking ? Theme.danger : Theme.text;font-weight:root.access-index==i ? 600 : 400;}
+               ah:=TouchArea {clicked=>{
+                 if i==root.access-full && i!=root.access-index && !root.access-confirm {root.access-confirm=true;}
+                 else {root.access-confirm=false;root.pick-access(i);}
+               }}
+             }
+           }
+           if root.access-confirm : Text {text:"Phiên sẽ chạy lệnh và sửa tệp mà không hỏi bạn. Bấm Toàn quyền lần nữa để đổi.";font-size:12px;color:Theme.danger;wrap:word-wrap;}
+         }
        }
      }
    }

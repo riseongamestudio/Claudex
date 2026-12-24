@@ -1,9 +1,9 @@
 #[cfg(windows)]
 mod compat;
-#[cfg(target_os = "macos")]
-mod mac;
 mod controls;
 mod http;
+#[cfg(target_os = "macos")]
+mod mac;
 mod messages;
 mod questions;
 mod registry;
@@ -30,6 +30,7 @@ struct Host {
     prefix: String,
     input: Mutex<Option<ChildStdin>>,
     usage: Mutex<HashMap<String, Value>>,
+    access: Mutex<HashMap<String, Option<&'static str>>>,
     pending: Mutex<HashMap<String, mpsc::SyncSender<Reply>>>,
     questions: Mutex<questions::Questions>,
     initialize_id: Mutex<Option<Value>>,
@@ -45,6 +46,7 @@ fn idle_preflight_capability_never_claims_atomic_admission() {
         prefix: "fixture-".into(),
         input: Mutex::new(None),
         usage: Mutex::default(),
+        access: Mutex::default(),
         pending: Mutex::default(),
         questions: Mutex::default(),
         initialize_id: Mutex::new(None),
@@ -115,8 +117,12 @@ impl Host {
                         self.ready.store(true, Ordering::Release);
                     }
                 }
-            } else if matches!(v["method"].as_str(), Some("turn/started" | "thread/started" | "thread/tokenUsage/updated"))
-                && v["params"]["threadId"].as_str().is_some_and(|id| Uuid::parse_str(id).is_ok())
+            } else if matches!(
+                v["method"].as_str(),
+                Some("turn/started" | "thread/started" | "thread/tokenUsage/updated")
+            ) && v["params"]["threadId"]
+                .as_str()
+                .is_some_and(|id| Uuid::parse_str(id).is_ok())
             {
                 // Native post-handshake traffic is also proof of an initialized engine.
                 self.ready.store(true, Ordering::Release);
@@ -133,6 +139,20 @@ impl Host {
                 }
                 cache.insert(id.to_owned(),json!({"last":usage["last"],"total":usage["total"],"model_context_window":usage["modelContextWindow"],"turn_id":v["params"]["turnId"],"source":"native_notification"}));
             }
+        }
+        if v["method"] == "thread/settings/updated"
+            && let Some(id) = v["params"]["threadId"]
+                .as_str()
+                .filter(|id| id.len() <= 128)
+        {
+            let mut cache = self.access.lock().unwrap();
+            if cache.len() >= 4096 && !cache.contains_key(id) {
+                cache.clear()
+            }
+            cache.insert(
+                id.to_owned(),
+                controls::access(&v["params"]["threadSettings"]),
+            );
         }
         self.questions.lock().unwrap().observe(v);
         true
@@ -251,9 +271,11 @@ impl Host {
             let db = rusqlite::Connection::open(&self.operations).map_err(|_| "ledger")?;
             db.execute(
                 "DELETE FROM submitted WHERE id=?1",
-                [Uuid::parse_str(b["operation_id"].as_str().ok_or("invalid_id")?)
-                    .map_err(|_| "invalid_id")?
-                    .to_string()],
+                [
+                    Uuid::parse_str(b["operation_id"].as_str().ok_or("invalid_id")?)
+                        .map_err(|_| "invalid_id")?
+                        .to_string(),
+                ],
             )
             .map_err(|_| "ledger")?;
         }
@@ -263,6 +285,12 @@ impl Host {
             && let Some(usage) = self.usage.lock().unwrap().get(id.as_str().unwrap())
         {
             r["observed"]["token_usage"] = usage.clone();
+        }
+        if path == "/v1/chat-controls/read" {
+            r["access_control"] = json!(true);
+            if let Some(now) = self.access.lock().unwrap().get(id.as_str().unwrap()) {
+                r["observed"]["access"] = json!(now);
+            }
         }
         if b.get("operation_id").is_some() {
             r["operation_id"] = b["operation_id"].clone()
@@ -410,9 +438,9 @@ fn run() -> io::Result<i32> {
         println!("{}", bundle.display());
         return Ok(0);
     }
-    #[cfg(all(target_os = "macos",not(feature="fixture")))]
+    #[cfg(all(target_os = "macos", not(feature = "fixture")))]
     let plan = mac::launch()?;
-    #[cfg(any(not(target_os = "macos"),feature="fixture"))]
+    #[cfg(any(not(target_os = "macos"), feature = "fixture"))]
     let plan = registry::launch()?;
     let mut cmd = Command::new(&plan.engine);
     cmd.args(&plan.args);
@@ -430,6 +458,7 @@ fn run() -> io::Result<i32> {
         prefix: format!("cockdex-{}-", Uuid::new_v4()),
         input: Mutex::new(child.stdin.take()),
         usage: Mutex::default(),
+        access: Mutex::default(),
         pending: Mutex::default(),
         questions: Mutex::default(),
         initialize_id: Mutex::new(None),

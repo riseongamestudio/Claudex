@@ -46,6 +46,8 @@ struct Ask {
     request: Value,
     input: Value,
     suggestions: Value,
+    /// Whether Claude may work in a folder, which is not a tool's permission.
+    trust: bool,
     polling: u32,
     seen: Instant,
     answer: Option<Value>,
@@ -128,6 +130,36 @@ pub(crate) fn linked(id: &str) -> bool {
     HOST.get()
         .is_some_and(|host| host.lock().sessions.get(id).is_some_and(Session::linked))
         && claude::asleep(id).is_none()
+}
+
+/// The sessions a message can reach: those listening, and, while a session of
+/// Claude Desktop listens that can wake them, those that no process runs.
+pub(crate) fn reachable() -> impl Fn(&str) -> bool {
+    let listening: HashSet<String> = HOST.get().map_or_else(HashSet::new, |host| {
+        let state = host.lock();
+        let open = state.sessions.iter().filter(|(_, s)| s.linked());
+        open.map(|(id, _)| id.clone()).collect()
+    });
+    let running: HashSet<String> = if listening.is_empty() {
+        HashSet::new()
+    } else {
+        claude::turns().into_keys().collect()
+    };
+    let desktop = |id: &str| claude::known(id).is_some_and(|row| row.desktop_id.is_some());
+    reach(listening, running, desktop)
+}
+fn reach(
+    listening: HashSet<String>,
+    running: HashSet<String>,
+    desktop: impl Fn(&str) -> bool,
+) -> impl Fn(&str) -> bool {
+    let wakes = listening
+        .iter()
+        .any(|id| running.contains(id) && desktop(id));
+    move |id| match (running.contains(id), desktop(id)) {
+        (false, true) => wakes,
+        _ => listening.contains(id),
+    }
 }
 
 /// The sessions shortening their context now, as far as their plugins said.
@@ -331,6 +363,16 @@ impl Host {
             }
             "/claude/mine" => Ok(self.mine(&text(request, "id"), &text(request, "text"))),
             "/claude/ask" => Ok(self.ask(request)),
+            "/claude/trust" => {
+                let folder = text(request, "folder");
+                let Some(folder) = crate::claude_trust::question(&folder) else {
+                    return Ok(json!({"settled":true}));
+                };
+                let mut request = request.clone();
+                request["tool"] = json!(TRUST);
+                request["input"] = json!({"path":folder});
+                Ok(self.ask(&request))
+            }
             "/claude/settled" => {
                 self.lock()
                     .asks
@@ -486,7 +528,7 @@ impl Host {
             }
             return Ok(
                 json!({"thread_id":id,"status":{"type":"idle"},"model":row.model,
-                "effort":row.effort,"goal":null,"observed":{}}),
+                "effort":row.effort,"goal":null,"observed":{},"access":self.access(&row, &Value::Null)}),
             );
         }
         let (usage, picked) = {
@@ -510,9 +552,32 @@ impl Host {
             .unwrap_or(&row.effort);
         Ok(
             json!({"thread_id":id,"status":{"type":kind},"model":model,"effort":effort,"goal":null,
+            "access":self.access(&row, &usage),
             "observed":{"token_usage":{"last":{"totalTokens":usage["context"]["tokens"]},
                 "model_context_window":usage["context"]["window"]}}}),
         )
+    }
+
+    fn access(&self, row: &claude::Listed, usage: &Value) -> Value {
+        let now = usage["mode"].as_str().unwrap_or(&row.permission);
+        if row.host != claude::Host::Desktop {
+            return json!({"now":now,"choices":[],
+                "note":format!("{} · đổi trong cửa sổ dòng lệnh bằng Shift+Tab", access_name(now))});
+        }
+        // Only the person, in Claude Desktop itself, can give a session more:
+        // asked to do it, Claude refuses. So nothing above the mode is offered.
+        let known = usage["mode"].as_str().filter(|_| linked(&row.id));
+        let at = known.and_then(mode_level);
+        let choices: Vec<_> = MODES[..at.map_or(0, |at| at + 1)]
+            .iter()
+            .map(|(id, name)| json!({"id":id,"name":name}))
+            .collect();
+        let note = if at.is_some() {
+            "Ở đây chỉ hạ được. Muốn nâng lại, đổi trong Claude Desktop.".to_owned()
+        } else {
+            format!("{} · đổi trong Claude Desktop", access_name(now))
+        };
+        json!({"now":now,"choices":choices,"note":note})
     }
 
     fn models(&self, id: &str) -> Reply {
@@ -541,6 +606,25 @@ impl Host {
             (_, Some("compact")) => json!({"do":"compact"}),
             (_, Some("configure")) => {
                 json!({"do":"configure","model":request["model"],"effort":request["effort"]})
+            }
+            (_, Some("access")) => {
+                let row = claude::find(id).ok_or("Không thấy phiên Claude này")?;
+                let wanted = text(request, "mode");
+                if row.host != claude::Host::Desktop || !linked(id) {
+                    return Ok(settled("rejected"));
+                }
+                let now = {
+                    let state = self.lock();
+                    let usage = state.sessions.get(id).map(|session| &session.usage);
+                    usage
+                        .and_then(|usage| usage["mode"].as_str())
+                        .and_then(mode_level)
+                };
+                // Never more than it has: that is for Claude Desktop to ask.
+                if mode_level(&wanted).is_none() || mode_level(&wanted) > now {
+                    return Ok(settled("rejected"));
+                }
+                json!({"do":"access","mode":wanted})
             }
             _ => return Ok(settled("rejected")),
         };
@@ -595,6 +679,7 @@ impl Host {
                 request: card(&key, &self.epoch, request),
                 input: request["input"].clone(),
                 suggestions: request["suggestions"].clone(),
+                trust: request["tool"] == TRUST,
                 polling: 0,
                 seen: Instant::now(),
                 answer: None,
@@ -626,6 +711,20 @@ impl Host {
     fn respond(&self, request: &Value) -> Reply {
         let key = request["request_id"].as_str().unwrap_or_default();
         {
+            let folder = {
+                let state = self.lock();
+                let ask = state.asks.get(key).filter(|ask| ask.waiting());
+                ask.filter(|ask| ask.session == request["thread_id"] && ask.trust)
+                    .filter(|ask| {
+                        decision(ask, &request["response"]["answers"])["behavior"] == "allow"
+                    })
+                    .map(|ask| text(&ask.input, "path"))
+            };
+            // Written before the answer is taken, so that a failure can be
+            // told and answered again.
+            if let Some(folder) = folder {
+                crate::claude_trust::grant(&folder)?;
+            }
             let mut state = self.lock();
             let ask = state
                 .asks
@@ -680,6 +779,24 @@ const ONCE: &str = "Cho phép một lần";
 const ALWAYS: &str = "Cho phép trong phiên này";
 const PLAN: &str = "Duyệt kế hoạch";
 const DENY: &str = "Từ chối";
+/// Claude's permission modes, from the one that asks most to the one that
+/// never asks, as Claude Desktop ranks them.
+const MODES: &[(&str, &str)] = &[
+    ("plan", "Lập kế hoạch"),
+    ("default", "Hỏi từng việc"),
+    ("acceptEdits", "Tự sửa tệp"),
+    ("auto", "Tự động"),
+    ("bypassPermissions", "Toàn quyền"),
+];
+fn mode_level(mode: &str) -> Option<usize> {
+    MODES.iter().position(|(id, _)| *id == mode)
+}
+fn access_name(mode: &str) -> &str {
+    let known = MODES.iter().find(|(id, _)| *id == mode);
+    known.map_or("Theo cài đặt của Claude", |(_, name)| name)
+}
+const TRUST: &str = "Tin cậy thư mục này";
+const DISTRUST: &str = "Không tin cậy";
 
 fn text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
@@ -701,6 +818,13 @@ fn card(key: &str, epoch: &str, request: &Value) -> Value {
                 "options":q["options"],"multiSelect":q["multiSelect"] == true,"isOther":true})
         })
         .collect()
+    } else if tool == TRUST {
+        let folder = input["path"].as_str().unwrap_or_default();
+        vec![json!({"id":"0","header":"Tin cậy thư mục","isOther":false,
+            "question":format!("Claude muốn làm việc trong thư mục\n{folder}"),
+            "options":[
+                {"label":TRUST,"description":"Claude đọc, sửa tệp và chạy cấu hình có sẵn trong đó. Chỉ chọn khi bạn biết thư mục này."},
+                {"label":DISTRUST}]})]
     } else {
         let plan = tool == "ExitPlanMode";
         let mut options = vec![json!({"label":if plan {PLAN} else {ONCE}})];
@@ -797,6 +921,12 @@ fn decision(ask: &Ask, answers: &Value) -> Value {
             .into();
         return json!({"behavior":"allow","updatedInput":input});
     }
+    if ask.trust {
+        return match said(0)[..] {
+            [TRUST] => json!({"behavior":"allow"}),
+            _ => json!({"behavior":"deny","message":"Người dùng không tin cậy thư mục này."}),
+        };
+    }
     match said(0).first().copied().unwrap_or(DENY) {
         ONCE => json!({"behavior":"allow"}),
         // Claude takes a yes to a plan only along with the plan itself.
@@ -890,6 +1020,7 @@ mod tests {
             request: card("k", "e", &request),
             input,
             suggestions,
+            trust: tool == TRUST,
             polling: 1,
             seen: Instant::now(),
             answer: None,
@@ -897,6 +1028,17 @@ mod tests {
     }
     fn said(values: &[&str]) -> Value {
         json!({"0":{"answers":values}})
+    }
+
+    #[test]
+    fn only_a_clear_yes_trusts_a_folder() {
+        let trust = ask(TRUST, json!({"path":"D:/moi"}), Value::Null);
+        let specs = crate::questions::question_schema(&trust.request).unwrap();
+        assert_eq!(specs[0].title, "Claude muốn làm việc trong thư mục\nD:/moi");
+        assert_eq!(decision(&trust, &said(&[TRUST]))["behavior"], "allow");
+        for answer in [&[DISTRUST][..], &[], &["ừ"], &[TRUST, DISTRUST]] {
+            assert_eq!(decision(&trust, &said(answer))["behavior"], "deny");
+        }
     }
 
     #[test]
@@ -945,6 +1087,25 @@ mod tests {
             epoch: "e".into(),
             port: 1,
         }))
+    }
+
+    #[test]
+    fn a_sleeping_desktop_session_is_reached_through_an_open_one() {
+        let set = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<HashSet<_>>();
+        let desktop = |id: &str| id.starts_with('d');
+        let reached = reach(set(&["d1", "c1"]), set(&["d1", "d2", "c1"]), desktop);
+        for (id, expected) in [
+            ("d1", true),
+            ("d2", false),
+            ("d-asleep", true),
+            ("c1", true),
+            ("c-closed", false),
+        ] {
+            assert_eq!(reached(id), expected, "{id}");
+        }
+        // Nothing of Claude Desktop is open to wake another.
+        let alone = reach(set(&["c1", "d1"]), set(&["c1"]), desktop);
+        assert!(alone("c1") && !alone("d1") && !alone("d-asleep"));
     }
 
     #[test]
