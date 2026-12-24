@@ -40,9 +40,50 @@ export component ActionButton inherits Rectangle {
 }
 
 // Whose chat it is. The shape tells them apart; colour is kept for charts.
+// A chat without a picture: its letters on a deep colour, lit from above, with
+// the edge of two rings. Everything is a part of `side`, so it can grow.
+export component Monogram inherits Rectangle {
+ in property <length> side;
+ in property <string> letters;
+ in property <color> tint;
+ in property <bool> flip;
+ in property <image> photo;
+ width:root.side;height:root.side;border-radius:root.side/2;clip:true;
+ background:@linear-gradient(180deg,root.tint 0%,root.tint.darker(1.1) 100%);
+ for reach in [0.40,0.54] : Rectangle {
+   x:root.side*((root.flip ? 0.08 : 0.92) - reach);y:root.side*((root.flip ? 0.92 : 0.08) - reach);
+   width:root.side*reach*2;height:self.width;border-radius:self.width/2;
+   border-width:root.side*0.04;border-color:#ffffff1c;
+ }
+ Text {width:parent.width;height:parent.height;text:root.letters;color:#ffffff;font-size:max(1px,root.side*0.37);font-weight:800;vertical-alignment:center;horizontal-alignment:center;}
+ // The light catches the upper edge.
+ Rectangle {width:parent.width;height:parent.height;border-radius:self.width/2;border-width:1px;border-color:@linear-gradient(180deg,#ffffff38 0%,#ffffff0a 60%);}
+ if root.photo.width>0 : Image {width:parent.width;height:parent.height;source:root.photo;image-fit:cover;}
+}
+// Words with a dark edge, for over whatever is behind the window. A stroke would
+// eat into thin letters, stop at the box of the text and leave out the dots of a
+// shortened one, so the edge is the same words in the dark, just off each side.
+export component GlassText inherits Rectangle {
+ in property <string> text;
+ in property <bool> glass;
+ in property <TextHorizontalAlignment> align:left;
+ in property <color> ink:Theme.text;
+ in property <length> size:12px;
+ in property <int> weight:400;
+ min-width:words.preferred-width;preferred-width:words.preferred-width;
+ min-height:words.preferred-height;preferred-height:words.preferred-height;
+ for side in root.glass ? 4 : 0 : Text {x:side==0 ? -0.9px : side==1 ? 0.9px : 0px;y:side==2 ? -0.9px : side==3 ? 0.9px : 0px;width:root.width;height:root.height;
+   text:root.text;color:#000000c4;font-size:root.size;font-weight:root.weight;overflow:elide;horizontal-alignment:root.align;vertical-alignment:center;accessible-role:none;}
+ words:=Text {width:root.width;height:root.height;
+   text:root.text;color:root.ink;font-size:root.size;font-weight:root.weight;overflow:elide;horizontal-alignment:root.align;vertical-alignment:center;}
+}
 export component OwnerMark inherits Rectangle {
  in property <bool> claude;
- in property <color> ink:Theme.text-secondary;
+ // Over whatever is behind the window it wears the dark edge its words have.
+ in property <bool> glass;
+ in property <color> ink:root.glass ? (root.claude ? Theme.accent : Theme.codex) : Theme.text-secondary;
+ if root.glass : Image {width:root.width*7/6;height:self.width;x:(root.width - self.width)/2;y:(root.height - self.height)/2;image-fit:contain;colorize:#000000de;
+   source:root.claude ? @image-url("icons/claude-edge.svg") : @image-url("icons/codex-edge.svg");}
  Image {width:parent.width;height:self.width;y:(parent.height - self.height)/2;image-fit:contain;colorize:root.ink;
    source:root.claude ? @image-url("icons/claude.svg") : @image-url("icons/codex.svg");}
 }

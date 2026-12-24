@@ -730,8 +730,46 @@ fn catalog_source(id: &str) -> Option<PathBuf> {
     validated_catalog_path(&root, id, &path)
 }
 
+/// Codex chats being put away or deleted. It can take Codex a quarter of a
+/// minute; one still there after a minute is listed again.
+static LEAVING: std::sync::Mutex<Vec<(String, std::time::Instant)>> =
+    std::sync::Mutex::new(Vec::new());
+const LEAVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+pub fn set_leaving(id: &str, on: bool) {
+    let mut all = LEAVING.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(had, at)| had != id && at.elapsed() < LEAVES_WITHIN);
+    if on {
+        all.push((id.to_owned(), std::time::Instant::now()));
+    }
+}
+/// Whether Codex no longer lists a chat. Not knowing is not a yes.
+pub fn has_left(id: &str) -> bool {
+    left(&home(), id) == Some(true)
+}
+fn left(home: &Path, id: &str) -> Option<bool> {
+    let db = Connection::open_with_flags(
+        home.join("state_5.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    let _ = db.busy_timeout(std::time::Duration::from_millis(350));
+    db.query_row(
+        "SELECT count(*) FROM threads WHERE id=?1 AND archived=0",
+        [id],
+        |row| row.get::<_, i64>(0),
+    )
+    .ok()
+    .map(|n| n == 0)
+}
+
 fn catalog() -> Vec<Session> {
     let mut rows = codex_catalog();
+    let leaving = LEAVING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    rows.retain(|row| {
+        !leaving
+            .iter()
+            .any(|(id, at)| *id == row.id && at.elapsed() < LEAVES_WITHIN)
+    });
     rows.extend(claude::sessions().into_iter().map(|s| Session {
         title: s.title.split_whitespace().collect::<Vec<_>>().join(" "),
         id: s.id,
@@ -2781,5 +2819,28 @@ mod resting_tests {
         // A session whose file is gone stays hidden without another look.
         resting.put(HOT, path, 5, now, None);
         assert!(matches!(resting.get(HOT, path, 5, now), Some(None)));
+    }
+}
+
+#[cfg(test)]
+mod leaving_tests {
+    use super::*;
+    #[test]
+    fn a_chat_has_left_only_when_codex_says_so() {
+        let home = std::env::temp_dir().join(format!("claudex-left-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        assert_eq!(left(&home, "a"), None);
+        let db = Connection::open(home.join("state_5.sqlite")).unwrap();
+        assert_eq!(left(&home, "a"), None);
+        db.execute_batch(
+            "CREATE TABLE threads (id TEXT, archived INTEGER);
+             INSERT INTO threads VALUES ('a',0),('b',1);",
+        )
+        .unwrap();
+        assert_eq!(left(&home, "a"), Some(false));
+        assert_eq!(left(&home, "b"), Some(true));
+        assert_eq!(left(&home, "c"), Some(true));
+        drop(db);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

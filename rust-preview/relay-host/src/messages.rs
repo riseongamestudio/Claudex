@@ -22,7 +22,9 @@ pub(super) fn retryable_idle_preflight(body: &Value, reply: &Value) -> bool {
         && reply["may_have_sent"] == false
         && matches!(
             reply["reason"].as_str(),
-            Some("queued_thread_active" | "queued_thread_not_idle" | "native_preflight_unavailable")
+            Some(
+                "queued_thread_active" | "queued_thread_not_idle" | "native_preflight_unavailable"
+            )
         )
 }
 
@@ -235,8 +237,14 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
     // can schedule a competing native continuation and lose the notice.
     let quota = body.get("quota_goal_after_delivery");
     if let Some(version) = quota {
-        if failed.is_some() || resume_goal || !version.is_array()
-            || !version[0].is_i64() || !matches!(version[1].as_str(), Some("blocked" | "usageLimited" | "usage_limited"))
+        if failed.is_some()
+            || resume_goal
+            || !version.is_array()
+            || !version[0].is_i64()
+            || !matches!(
+                version[1].as_str(),
+                Some("blocked" | "usageLimited" | "usage_limited")
+            )
             || !version[2].is_i64()
             || version.as_array().unwrap().len() != 3
         {
@@ -294,8 +302,12 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
     } else {
         Value::Null
     };
-    let quota_matches = |g: &Value| g["threadId"] == id && quota.is_some_and(|expected|
-        *expected == json!([g["createdAt"], g["status"], g["updatedAt"]]));
+    let quota_matches = |g: &Value| {
+        g["threadId"] == id
+            && quota.is_some_and(|expected| {
+                *expected == json!([g["createdAt"], g["status"], g["updatedAt"]])
+            })
+    };
     let quota_eligible = quota_matches(&goal);
     let latest_turn = || {
         let Ok(page) = call(
@@ -422,15 +434,24 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
                 "native_method":method,"turn_id":turn});
             if quota.is_some() {
                 // Never replay an accepted notice, even if the goal write is uncertain.
-                let outcome = if !quota_eligible || !read_goal().is_some_and(|g|
-                    quota_matches(&g) && g["objective"] == goal["objective"]
-                        && g["tokenBudget"] == goal["tokenBudget"]) {
+                let outcome = if !quota_eligible
+                    || !read_goal().is_some_and(|g| {
+                        quota_matches(&g)
+                            && g["objective"] == goal["objective"]
+                            && g["tokenBudget"] == goal["tokenBudget"]
+                    }) {
                     "skipped_changed"
                 } else {
-                    let update = call("thread/goal/set",
-                        json!({"threadId":id,"status":"active","origin":"automatic"}));
-                    if read_goal().is_some_and(|g| g["status"] == "active" &&
-                        ["threadId","createdAt","objective","tokenBudget"].iter().all(|k| g[*k] == goal[*k])) {
+                    let update = call(
+                        "thread/goal/set",
+                        json!({"threadId":id,"status":"active","origin":"automatic"}),
+                    );
+                    if read_goal().is_some_and(|g| {
+                        g["status"] == "active"
+                            && ["threadId", "createdAt", "objective", "tokenBudget"]
+                                .iter()
+                                .all(|k| g[*k] == goal[*k])
+                    }) {
                         "active"
                     } else if update.as_ref().is_err_and(|e| e == "native_rejected") {
                         "rejected"
@@ -455,7 +476,14 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
 
 #[test]
 fn idle_only_rejects_non_idle_without_native_writes_or_rehydration() {
-    for status in ["active", "notLoaded", "systemError", "error", "failed", "unknown"] {
+    for status in [
+        "active",
+        "notLoaded",
+        "systemError",
+        "error",
+        "failed",
+        "unknown",
+    ] {
         let body = json!({"thread_id":"t","operation_id":"op","text":"queued","idle_only":true});
         let result = handle("/v1/message", &body, &|method, params| {
             assert_eq!(method, "thread/read");
@@ -465,7 +493,14 @@ fn idle_only_rejects_non_idle_without_native_writes_or_rehydration() {
         .unwrap();
         assert_eq!(result["state"], "rejected");
         assert_eq!(result["may_have_sent"], false);
-        assert_eq!(result["reason"], if status == "active" { "queued_thread_active" } else { "queued_thread_not_idle" });
+        assert_eq!(
+            result["reason"],
+            if status == "active" {
+                "queued_thread_active"
+            } else {
+                "queued_thread_not_idle"
+            }
+        );
         assert!(retryable_idle_preflight(&body, &result));
     }
 }
@@ -504,10 +539,15 @@ fn idle_only_starts_once_without_forwarding_the_private_flag_or_retrying() {
             }
         })
         .unwrap();
-        assert_eq!(*calls.borrow(), ["thread/read", "thread/read", "turn/start"]);
+        assert_eq!(
+            *calls.borrow(),
+            ["thread/read", "thread/read", "turn/start"]
+        );
         assert_eq!(result["accepted"], outcome == "ok");
         assert!(!retryable_idle_preflight(&body, &result));
-        if outcome == "uncertain" { assert_eq!(result["may_have_sent"], true); }
+        if outcome == "uncertain" {
+            assert_eq!(result["may_have_sent"], true);
+        }
     }
 }
 
@@ -520,7 +560,9 @@ fn idle_only_unavailable_preflight_fails_closed_without_resume() {
             assert_eq!(method, "thread/read");
             let count = calls.get();
             calls.set(count + 1);
-            if count == fail_at { return Err("uncertain".into()); }
+            if count == fail_at {
+                return Err("uncertain".into());
+            }
             Ok(json!({"thread":{"id":"t","status":{"type":"idle"}}}))
         })
         .unwrap();
@@ -532,13 +574,27 @@ fn idle_only_unavailable_preflight_fails_closed_without_resume() {
 #[test]
 fn idle_only_rejects_invalid_boolean_and_recovery_guards_before_native_calls() {
     for invalid in [Value::Null, json!("true"), json!(1)] {
-        let result = handle("/v1/message", &json!({"thread_id":"t","operation_id":"op","text":"queued","idle_only":invalid}), &|_, _| panic!("invalid request reached native transport")).unwrap();
+        let result = handle(
+            "/v1/message",
+            &json!({"thread_id":"t","operation_id":"op","text":"queued","idle_only":invalid}),
+            &|_, _| panic!("invalid request reached native transport"),
+        )
+        .unwrap();
         assert_eq!(result["reason"], "invalid_idle_only");
     }
-    for (key, value) in [("resume_goal", json!(true)), ("failed_turn_id", json!("failed")), ("expected_goal", Value::Null), ("quota_goal_after_delivery", json!([1,"blocked",2]))] {
-        let mut body = json!({"thread_id":"t","operation_id":"op","text":"queued","idle_only":true});
+    for (key, value) in [
+        ("resume_goal", json!(true)),
+        ("failed_turn_id", json!("failed")),
+        ("expected_goal", Value::Null),
+        ("quota_goal_after_delivery", json!([1, "blocked", 2])),
+    ] {
+        let mut body =
+            json!({"thread_id":"t","operation_id":"op","text":"queued","idle_only":true});
         body[key] = value;
-        let result = handle("/v1/message", &body, &|_, _| panic!("recovery guard reached native transport")).unwrap();
+        let result = handle("/v1/message", &body, &|_, _| {
+            panic!("recovery guard reached native transport")
+        })
+        .unwrap();
         assert_eq!(result["reason"], "invalid_idle_only_guard");
     }
 }
@@ -551,14 +607,29 @@ fn idle_only_reservation_release_never_applies_to_unguarded_or_uncertain_deliver
     assert!(!retryable_idle_preflight(&json!({}), &reply));
     reply["may_have_sent"] = json!(true);
     assert!(!retryable_idle_preflight(&body, &reply));
-    assert!(!retryable_idle_preflight(&body, &rejected("native_rejected", false)));
+    assert!(!retryable_idle_preflight(
+        &body,
+        &rejected("native_rejected", false)
+    ));
 }
 
 #[test]
 fn quota_notice_precedes_conditional_goal_recovery() {
     use std::cell::Cell;
-    for scenario in ["ok", "paused", "replaced", "lost_notice", "lost_goal", "usageLimited", "usage_limited"] {
-        let initial = if scenario.starts_with("usage") { scenario } else { "blocked" };
+    for scenario in [
+        "ok",
+        "paused",
+        "replaced",
+        "lost_notice",
+        "lost_goal",
+        "usageLimited",
+        "usage_limited",
+    ] {
+        let initial = if scenario.starts_with("usage") {
+            scenario
+        } else {
+            "blocked"
+        };
         let delivered = Cell::new(false);
         let activated = Cell::new(false);
         let body = json!({"thread_id":"t","operation_id":"op","text":"notice",
@@ -582,19 +653,30 @@ fn quota_notice_precedes_conditional_goal_recovery() {
                 }
                 "turn/start" => {
                     assert!(!delivered.replace(true));
-                    if scenario == "lost_notice" { return Err("uncertain".into()); }
+                    if scenario == "lost_notice" {
+                        return Err("uncertain".into());
+                    }
                     Ok(json!({"turn":{"id":"turn"}}))
                 }
                 "thread/goal/set" => {
                     assert!(delivered.get() && !activated.replace(true));
-                    assert_eq!(params,json!({"threadId":"t","origin":"automatic","status":"active"}));
-                    if scenario == "lost_goal" { return Err("uncertain".into()); }
+                    assert_eq!(
+                        params,
+                        json!({"threadId":"t","origin":"automatic","status":"active"})
+                    );
+                    if scenario == "lost_goal" {
+                        return Err("uncertain".into());
+                    }
                     Ok(json!({}))
                 }
                 _ => panic!("unexpected dispatch"),
             }
-        }).unwrap();
-        let resumed = matches!(scenario, "ok" | "lost_goal" | "usageLimited" | "usage_limited");
+        })
+        .unwrap();
+        let resumed = matches!(
+            scenario,
+            "ok" | "lost_goal" | "usageLimited" | "usage_limited"
+        );
         assert_eq!(activated.get(), resumed);
         assert_eq!(result["accepted"], scenario != "lost_notice");
         assert_eq!(result["quota_goal"] == "active", resumed);

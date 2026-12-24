@@ -523,14 +523,11 @@ pub fn small(
         std::sync::Arc::new(desktop_media::detail_picture),
     );
     zoom(&app);
-    let (main, weak) = (main.as_weak(), app.as_weak());
+    let main = main.as_weak();
     app.on_open_in_app(move |id| {
-        if let Some(app) = weak.upgrade() {
-            let _ = app.hide();
-        }
         if let Some(main) = main.upgrade() {
             activate_notice(&main, id.into());
-            main.invoke_rest_heads();
+            main.invoke_fold_heads();
         }
     });
     Some(heads::Panel {

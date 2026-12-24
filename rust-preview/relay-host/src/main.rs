@@ -190,7 +190,10 @@ impl Host {
         };
         Uuid::parse_str(id.as_str().ok_or("invalid_thread")?).map_err(|_| "invalid_thread")?;
         let call = |m: &str, p: Value| self.call(m, p);
-        let read = matches!(path, "/v1/chat-controls/read" | "/v1/chat-controls/models");
+        let read = matches!(
+            path,
+            "/v1/chat-controls/read" | "/v1/chat-controls/models" | "/v1/chat-controls/terminals"
+        );
         let _serial = if read {
             None
         } else {
@@ -210,7 +213,10 @@ impl Host {
                 .map_err(|_| "duplicate_or_unavailable")?;
         }
         let mut r = match path {
-            "/v1/chat-controls/read" | "/v1/chat-controls/models" | "/v1/chat-controls/action" => {
+            "/v1/chat-controls/read"
+            | "/v1/chat-controls/models"
+            | "/v1/chat-controls/terminals"
+            | "/v1/chat-controls/action" => {
                 controls::handle(path, &b, &call).or_else(|error| {
                     if path != "/v1/chat-controls/action" || error == "uncertain" {
                         return Err(error);
@@ -292,6 +298,7 @@ impl Host {
         if path == "/v1/chat-controls/read" {
             r["access_control"] = json!(true);
             r["chat_control"] = json!(true);
+            r["terminals"] = json!(true);
             if let Some(now) = self.access.lock().unwrap().get(id.as_str().unwrap()) {
                 r["observed"]["access"] = json!(now);
             }
@@ -418,9 +425,10 @@ fn run() -> io::Result<i32> {
     #[cfg(all(windows, feature = "fixture"))]
     if let Some(dir) = std::env::args_os()
         .nth(1)
-        .filter(|_| std::env::args_os().nth(2).as_deref() == Some("--fingerprint".as_ref()))
+        .filter(|_| std::env::args_os().nth(2).as_deref() == Some("--verify-schema".as_ref()))
     {
-        println!("{}", compat::inspect(std::path::Path::new(&dir))?);
+        compat::inspect(std::path::Path::new(&dir))?;
+        println!("schema PASS");
         return Ok(0);
     }
     #[cfg(all(windows, feature = "fixture"))]

@@ -24,6 +24,15 @@ mod platform {
         fn claudex_notifications_free(value: *mut c_char);
         fn claudex_present_window(view: *mut std::ffi::c_void) -> i32;
         fn claudex_float_window(view: *mut std::ffi::c_void, corner: f64);
+        fn claudex_scale_window(
+            view: *mut std::ffi::c_void,
+            scale: f64,
+            x: f64,
+            y: f64,
+            alpha: f64,
+        );
+        fn claudex_pointer(x: *mut f64, y: *mut f64);
+        fn claudex_chime();
         fn claudex_take_reopen() -> i32;
         fn claudex_shell_install(rgb: *const f64);
     }
@@ -98,6 +107,29 @@ mod platform {
     pub unsafe fn float_window(view: *mut std::ffi::c_void, corner: f64) {
         unsafe { claudex_float_window(view, corner) }
     }
+    /// Draws a window at a part of its size, about a point given in pixels
+    /// from its top left corner.
+    /// # Safety
+    /// `view` is the live NSView of a window, and this is the UI thread.
+    pub unsafe fn scale_window(
+        view: *mut std::ffi::c_void,
+        scale: f32,
+        tip: (f32, f32),
+        alpha: f32,
+    ) {
+        let [scale, x, y, alpha] = [scale, tip.0, tip.1, alpha].map(f64::from);
+        unsafe { claudex_scale_window(view, scale, x, y, alpha) }
+    }
+    /// The pointer, in points from the top left of the first screen.
+    pub fn pointer() -> (f64, f64) {
+        let (mut x, mut y) = (0., 0.);
+        unsafe { claudex_pointer(&raw mut x, &raw mut y) };
+        (x, y)
+    }
+    /// The sound of an answer, where no notification brings it.
+    pub fn chime() {
+        unsafe { claudex_chime() }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -122,4 +154,6 @@ mod platform {
 pub use platform::{install, notify, poll_click};
 
 #[cfg(target_os = "macos")]
-pub use platform::{float_window, present_window, shell_install, take_reopen};
+pub use platform::{
+    chime, float_window, pointer, present_window, scale_window, shell_install, take_reopen,
+};

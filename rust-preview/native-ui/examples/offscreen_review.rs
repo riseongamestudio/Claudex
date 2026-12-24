@@ -216,14 +216,21 @@ fn sidebar_review(ui: &App, w: &MinimalSoftwareWindow, out: &Path) {
         let origin = if right { 1122 } else { 0 };
         let sample = ui.get_sessions().row_data(0).unwrap();
         let (_, rgb, _) = avatar::identity(sample.id.as_str(), sample.title.as_str());
-        let expected = [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8];
+        let tint = [rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255].map(|part| part as f32);
+        let whole: f32 = tint.iter().sum();
+        // The avatar darkens towards its foot: any shade of its own tint is it.
+        let of_avatar = |pixel: [u8; 3]| {
+            let shade = pixel.iter().map(|part| *part as f32).sum::<f32>() / whole;
+            (0.45..=1.02).contains(&shade)
+                && (0..3).all(|i| (pixel[i] as f32 - tint[i] * shade).abs() <= 2.5)
+        };
         let mut min_x = 58;
         let mut max_x = 0;
         let mut avatar_y = 0;
         for y in 70..730 {
             for x in 0..58 {
                 let pixel = image.get_pixel(origin + x, y).0;
-                if pixel == expected {
+                if of_avatar(pixel) {
                     min_x = min_x.min(x);
                     max_x = max_x.max(x);
                     avatar_y = avatar_y.max(y);
@@ -1300,6 +1307,7 @@ fn navigation_review(out: &Path) {
                 meta: "10:12 · 21/12/2026".into(),
                 active: true,
                 failed: false,
+                ..Default::default()
             }]))
             .into(),
         );

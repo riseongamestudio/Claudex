@@ -719,6 +719,35 @@ fn set_access(thread: &str, request: &Value) -> Result<Value, String> {
 const OLD_RELAY: &str =
     "Codex Desktop đang chạy bản cũ của phần nối. Mở lại Codex một lần rồi thử lại.";
 
+/// The commands a Codex chat has running, which only Codex itself knows.
+fn terminals(thread: &str) -> Result<Value, String> {
+    let relay = Relay::open()?;
+    if relay.state(thread)?["terminals"] != true {
+        return Err(OLD_RELAY.into());
+    }
+    let body = json!({"epoch":relay.epoch,"thread_id":thread});
+    let said = relay
+        .prepare("/v1/chat-controls/terminals", body)?
+        .submit()?;
+    let running = said["terminals"].as_array().ok_or("Codex chưa trả lời")?;
+    let rows = running.iter().map(|row| {
+        let word = |key: &str| row[key].as_str().unwrap_or_default();
+        let mut meta = "Đang chạy".to_owned();
+        if let Some(cpu) = row["cpu"].as_f64() {
+            meta += &format!(" · CPU {cpu:.0}%");
+        }
+        if let Some(memory) = row["rss_kb"].as_u64() {
+            meta += &format!(" · {} MB", memory / 1024);
+        }
+        json!({"id":word("id"),"title":word("command"),"subtitle":word("cwd"),
+            "meta":meta,"active":true,"failed":false,"output":""})
+    });
+    Ok(
+        json!({"thread":thread,"section":"tasks","rows":rows.collect::<Vec<_>>(),
+        "more":false,"next_cursor":null}),
+    )
+}
+
 /// Renames, archives or deletes a chat, in the app it belongs to.
 fn chat_change(thread: &str, request: &Value) -> Result<Value, String> {
     let operation = operation(request)?;
@@ -739,9 +768,39 @@ fn chat_change(thread: &str, request: &Value) -> Result<Value, String> {
     }
     let payload = body.to_string();
     let path = "/v1/chat-controls/action";
-    let done = perform(thread, &operation, &relay.epoch, path, body, &payload);
+    let leaves = !relay.claude && action != "chat_rename";
+    if leaves {
+        crate::data::set_leaving(thread, true);
+    }
+    let mut done = perform(thread, &operation, &relay.epoch, path, body, &payload);
+    if leaves {
+        let unsure = matches!(&done, Ok(reply) if reply["receipt"] == "uncertain");
+        if unsure {
+            done = Ok(see_out(thread, &operation));
+        } else if !matches!(&done, Ok(reply) if reply["receipt"] == "accepted") {
+            crate::data::set_leaving(thread, false);
+        }
+    }
     crate::wake_list();
     done
+}
+
+/// Codex took the request and has not answered: it shuts the chat down first,
+/// which can take longer than anyone waits. Its own list tells when it is done.
+fn see_out(thread: &str, operation: &str) -> Value {
+    for _ in 0..14 {
+        if crate::data::has_left(thread) {
+            if let Ok(db) = ledger() {
+                let _ = db.execute(
+                    "UPDATE ops SET state='accepted' WHERE id=? AND thread=? AND state='uncertain'",
+                    [operation, thread],
+                );
+            }
+            return receipt_reply(thread, operation, Some("accepted"));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    json!({"thread":thread,"operation":operation,"receipt":"uncertain","leaving":true})
 }
 
 /// Begins a chat with the person's first message. It is asked for once; a
@@ -945,6 +1004,10 @@ fn perform_inner(
     if relay.claude && state == "rejected" && reply["reason"].is_string() {
         settled["error"] = reply["reason"].clone();
     }
+    // Claude Desktop has put a question of its own to the person.
+    if relay.claude && reply["native"]["asking"] == true {
+        settled["asking"] = json!(true);
+    }
     Ok(settled)
 }
 
@@ -1069,7 +1132,15 @@ pub fn answer(request: &Value) -> Value {
             json!({"thread":id,"context":crate::context_host::read(id, &state)})
         }
         Some("search_history") => search_history(request),
-        Some("session_inspector") => crate::data::inspector_host::page(request),
+        Some("session_inspector") => {
+            let codex = |id: &&str| crate::data::claude::find(id).is_none();
+            match request["thread"].as_str().filter(codex) {
+                Some(id) if request["section"] == "tasks" => terminals(id).unwrap_or_else(
+                    |error| json!({"thread":id,"section":"tasks","rows":[],"more":false,"error":error}),
+                ),
+                _ => crate::data::inspector_host::page(request),
+            }
+        }
         Some("apk_chunk") => {
             apk_host::dispatch(request).unwrap_or_else(|error| json!({"error":error}))
         }

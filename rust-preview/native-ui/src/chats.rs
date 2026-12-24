@@ -203,6 +203,9 @@ pub fn bind(app: &App, rpc: impl Fn(&Value) -> Result<Value, String> + Send + Sy
                     return;
                 }
                 match reply {
+                    // Not done yet, so the chat stays open.
+                    Ok(reply) if reply["asking"] == true => ui
+                        .set_turn_error("Claude Desktop đang chờ bạn đồng ý trên máy tính.".into()),
                     Ok(_) => {
                         ui.set_turn_menu(false);
                         if action != "rename" {

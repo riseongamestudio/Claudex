@@ -1,22 +1,29 @@
 //! Chats floating at the edge of the desktop. A round head stands for each chat
 //! that has something new, and one for Claudex itself; a click opens the chat,
 //! or the list, in a small window beside them.
-use crate::{App, ChatHeads, HeadBin, HeadRow, Session};
+use crate::{App, ChatHead, HeadBin, HeadRow, HeadSay, HeadTip, Session};
+use motion::{Body, Held, REST, ROW, Spot, TRAIL};
 use serde_json::{Value, json};
-use slint::{ComponentHandle, Image, LogicalSize, Model, ModelRc, PhysicalPosition, VecModel};
+use slint::{ComponentHandle, Image, LogicalSize, Model, ModelRc, PhysicalPosition};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     path::PathBuf,
-    rc::Rc,
+    rc::{Rc, Weak},
     time::{Duration, Instant},
 };
+
+mod motion;
+mod window;
 
 const HOME: &str = "claudex";
 /// More than this would run down the whole edge of a small screen.
 const MOST: usize = 5;
 const PITCH: f32 = 62.;
 const WIDE: f32 = 68.;
+/// How much of each head behind the front one shows.
+const PEEK: f32 = 4.;
+const BIN: f32 = 88.;
 const PANEL: (f32, f32) = (400., 640.);
 
 /// When heads are shown.
@@ -148,11 +155,15 @@ impl Screen {
             self.y + self.h - self.px(88. + 100.),
         )
     }
-    fn over_bin(&self, x: i32, y: i32) -> bool {
+    fn holds(&self, (x, y): (i32, i32)) -> bool {
+        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+    }
+    /// Whether the bin has a head. It lets go later than it catches.
+    fn over_bin(&self, x: i32, y: i32, caught: bool) -> bool {
         let bin = self.bin();
         let half = self.px(44.);
         let (dx, dy) = (i64::from(x - bin.x - half), i64::from(y - bin.y - half));
-        let reach = i64::from(self.px(84.));
+        let reach = i64::from(self.px(if caught { 120. } else { 90. }));
         dx * dx + dy * dy <= reach * reach
     }
 }
@@ -177,33 +188,146 @@ fn mark() -> Image {
     ))
 }
 
-#[derive(Clone)]
+/// A window on its way out of its head, or back into it.
+#[derive(Default)]
+struct Drape {
+    timer: slint::Timer,
+    /// How far out it is: nothing, or all of it.
+    part: Cell<f32>,
+    curtain: RefCell<Option<window::Curtain>>,
+}
+impl Drape {
+    /// Back to nothing at once, for a window that is not being seen.
+    fn cut(&self) {
+        self.timer.stop();
+        self.part.set(0.);
+        self.curtain.take();
+    }
+    fn run(
+        self: &Rc<Self>,
+        window: &slint::Window,
+        tip: (f32, f32),
+        out: bool,
+        then: impl FnOnce() + 'static,
+    ) {
+        let from = self.part.get();
+        let to = if out { 1. } else { 0. };
+        if self.curtain.borrow().is_none() {
+            *self.curtain.borrow_mut() = window::Curtain::new(window, tip, from);
+        }
+        if self.curtain.borrow().is_none() {
+            self.part.set(to);
+            then();
+            return;
+        }
+        let (weak, begun) = (Rc::downgrade(self), Instant::now());
+        let long = if out { 0.24 } else { 0.17 };
+        let then = Cell::new(Some(then));
+        self.timer
+            .start(slint::TimerMode::Repeated, FRAME, move || {
+                let Some(this) = weak.upgrade() else { return };
+                let gone = begun.elapsed().as_secs_f32() / long;
+                this.part.set(from + (to - from) * motion::ease(gone));
+                if let Some(curtain) = this.curtain.borrow().as_ref() {
+                    curtain.draw(this.part.get());
+                }
+                if gone < 1. {
+                    return;
+                }
+                this.timer.stop();
+                if !out && let Some(then) = then.take() {
+                    then();
+                }
+                if let Some(curtain) = this.curtain.borrow().as_ref() {
+                    curtain.reveal();
+                }
+                if !out {
+                    this.curtain.take();
+                    return;
+                }
+                // Until the window itself has been drawn again.
+                let weak = Rc::downgrade(&this);
+                this.timer.start(
+                    slint::TimerMode::SingleShot,
+                    Duration::from_millis(40),
+                    move || {
+                        if let Some(this) = weak.upgrade() {
+                            this.curtain.take();
+                        }
+                    },
+                );
+                if let Some(then) = then.take() {
+                    then();
+                }
+            });
+    }
+}
+
+const FRAME: Duration = Duration::from_millis(8);
+
+/// One head and the window it is in.
+struct Seat {
+    id: RefCell<String>,
+    window: ChatHead,
+    body: Cell<Body>,
+    /// Where the system last put it.
+    put: Cell<Option<(i32, i32)>>,
+}
+impl Seat {
+    fn put(&self) {
+        let at = self.body.get().at;
+        let at = (at.0.round() as i32, at.1.round() as i32);
+        if self.put.replace(Some(at)) != Some(at) {
+            window::shift(self.window.window(), at.0, at.1);
+        }
+    }
+}
+
 struct Carry {
     id: String,
-    /// Where in the window the button went down, and whether it has moved far
-    /// enough since to be a drag.
-    from: (f32, f32),
+    /// Where the button went down, and that point within the head.
+    down: Spot,
+    grip: Spot,
     dragged: bool,
+    held: Held,
+    screen: Option<Screen>,
 }
 
 pub struct Heads {
+    me: Weak<Self>,
     main: slint::Weak<App>,
-    heads: ChatHeads,
+    /// Those on the screen, the front one first, and those not in use.
+    seats: RefCell<Vec<Rc<Seat>>>,
+    spare: RefCell<Vec<Rc<Seat>>>,
     bin: HeadBin,
-    /// Whether the heads are on the screen.
-    up: Cell<bool>,
     file: PathBuf,
     mark: Image,
     make: Box<dyn Fn() -> Option<Panel>>,
     panel: RefCell<Option<Rc<Panel>>>,
+    /// Whether the small window is out, or on its way out.
+    out: Cell<bool>,
+    drape: Rc<Drape>,
+    tip: HeadTip,
+    tip_body: Cell<Body>,
+    turn: slint::Timer,
+    say: HeadSay,
+    said: RefCell<String>,
+    say_drape: Rc<Drape>,
+    say_timer: slint::Timer,
     roll: RefCell<Roll>,
     show: Cell<Show>,
     right: Cell<bool>,
     /// Top of the folded heads, in screen pixels; none until first placed.
     top: Cell<Option<(i32, i32)>>,
     expanded: Cell<bool>,
+    /// Whose chat the small window shows.
+    open: RefCell<String>,
     carry: RefCell<Option<Carry>>,
     closed: Cell<Option<Instant>>,
+    /// When a head was last pressed.
+    touched: Cell<Option<Instant>>,
+    timer: slint::Timer,
+    last: Cell<Option<Instant>>,
     /// Pictures at the size they are drawn: a renderer without a graphics
     /// card picks single dots out of a larger one.
     fitted: RefCell<HashMap<String, (Image, u32, Image)>>,
@@ -220,27 +344,43 @@ impl Heads {
             .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
             .unwrap_or_default();
         let int = |key: &str| saved[key].as_i64().and_then(|n| i32::try_from(n).ok());
-        let this = Rc::new(Self {
+        let bin = window::quietly(HeadBin::new)?;
+        let tip = window::quietly(HeadTip::new)?;
+        let say = window::quietly(HeadSay::new)?;
+        let this = Rc::new_cyclic(|me| Self {
+            me: me.clone(),
             main: main.as_weak(),
-            heads: window::quietly(ChatHeads::new)?,
-            bin: window::quietly(HeadBin::new)?,
-            up: Cell::new(false),
+            seats: Default::default(),
+            spare: Default::default(),
+            bin,
             file,
             mark: mark(),
             make: Box::new(make),
             panel: Default::default(),
+            out: Default::default(),
+            drape: Default::default(),
+            tip,
+            tip_body: Default::default(),
+            turn: Default::default(),
+            say,
+            said: Default::default(),
+            say_drape: Default::default(),
+            say_timer: Default::default(),
             roll: Default::default(),
             show: Cell::new(Show::of(saved["show"].as_i64().unwrap_or(2))),
             right: Cell::new(saved["right"].as_bool().unwrap_or(true)),
             top: Cell::new(int("x").zip(int("y"))),
             expanded: Default::default(),
+            open: Default::default(),
             carry: Default::default(),
             closed: Default::default(),
+            touched: Default::default(),
+            timer: Default::default(),
+            last: Default::default(),
             fitted: Default::default(),
         });
         main.set_heads_show(this.show.get() as i32);
-        let weak = Rc::downgrade(&this);
-        let on = weak.clone();
+        let on = this.me.clone();
         main.on_show_heads(move |show| {
             if let Some(this) = on.upgrade() {
                 this.show.set(Show::of(show.into()));
@@ -250,37 +390,27 @@ impl Heads {
                 }
                 this.save();
                 if this.show.get() == Show::Never {
+                    this.hush();
                     this.fold();
                 }
                 this.draw();
             }
         });
-        let on = weak.clone();
-        this.heads.on_pressed(move |id, x, y| {
+        let on = this.me.clone();
+        main.on_fold_heads(move || {
             if let Some(this) = on.upgrade() {
-                *this.carry.borrow_mut() = Some(Carry {
-                    id: id.into(),
-                    from: (x, y),
-                    dragged: false,
-                });
-            }
-        });
-        let on = weak.clone();
-        this.heads.on_moved(move |x, y| {
-            if let Some(this) = on.upgrade() {
-                this.carried(x, y);
-            }
-        });
-        let on = weak.clone();
-        this.heads.on_released(move || {
-            if let Some(this) = on.upgrade() {
-                this.let_go();
-            }
-        });
-        this.heads.on_put_away(move |id| {
-            if let Some(this) = weak.upgrade() {
-                this.roll.borrow_mut().put_away(&id);
+                this.fold();
                 this.draw();
+            }
+        });
+        let on = this.me.clone();
+        main.on_say_chat(move |id, words| on.upgrade().is_some_and(|this| this.say(&id, &words)));
+        let on = this.me.clone();
+        this.say.on_clicked(move || {
+            if let Some(this) = on.upgrade() {
+                let id = this.said.borrow().clone();
+                this.hush();
+                this.clicked(&id);
             }
         });
         Ok(this)
@@ -292,6 +422,16 @@ impl Heads {
         if let Err(error) = crate::write_pref(self.file.clone(), state.to_string()) {
             eprintln!("claudex_native_ui: chat heads not saved: {error}");
         }
+    }
+
+    /// Does something a little later, if this is still there.
+    fn after(&self, wait: u64, what: impl FnOnce(&Self) + 'static) {
+        let me = self.me.clone();
+        slint::Timer::single_shot(Duration::from_millis(wait), move || {
+            if let Some(this) = me.upgrade() {
+                what(&this);
+            }
+        });
     }
 
     /// The chat in front of the person, in either window.
@@ -323,7 +463,8 @@ impl Heads {
     }
 
     fn fit(&self, id: &str, source: Image, side: f32) -> Image {
-        let side = (side * self.heads.window().scale_factor()).round() as u32;
+        let scale = self.screen().map_or(1., |screen| screen.scale);
+        let side = (side * scale).round() as u32;
         let mut fitted = self.fitted.borrow_mut();
         if let Some((had, at, image)) = fitted.get(id)
             && *had == source
@@ -389,204 +530,495 @@ impl Heads {
         standing.iter().filter_map(head).collect()
     }
 
+    /// A window for a head: one put aside before, or a new one.
+    fn seat(&self) -> Option<Rc<Seat>> {
+        if let Some(seat) = self.spare.borrow_mut().pop() {
+            return Some(seat);
+        }
+        let window = window::quietly(ChatHead::new)
+            .map_err(|error| eprintln!("claudex_native_ui: no chat head: {error}"))
+            .ok()?;
+        let seat = Rc::new(Seat {
+            id: Default::default(),
+            window,
+            body: Default::default(),
+            put: Default::default(),
+        });
+        let (me, of) = (self.me.clone(), Rc::downgrade(&seat));
+        seat.window.on_pressed(move || {
+            if let Some((this, seat)) = me.upgrade().zip(of.upgrade()) {
+                this.pressed(&seat);
+            }
+        });
+        let me = self.me.clone();
+        seat.window.on_moved(move || {
+            if let Some(this) = me.upgrade() {
+                this.carried();
+            }
+        });
+        let me = self.me.clone();
+        seat.window.on_released(move || {
+            if let Some(this) = me.upgrade() {
+                this.let_go();
+            }
+        });
+        let (me, of) = (self.me.clone(), Rc::downgrade(&seat));
+        seat.window.on_put_away(move || {
+            if let Some((this, seat)) = me.upgrade().zip(of.upgrade()) {
+                let id = seat.id.borrow().clone();
+                this.dismiss(&id);
+            }
+        });
+        Some(seat)
+    }
+    /// Shrinks a head to nothing and puts its window aside.
+    fn unseat(&self, seat: Rc<Seat>) {
+        seat.window.set_here(false);
+        self.after(190, move |this| {
+            window::stand(&seat.window, false);
+            seat.id.borrow_mut().clear();
+            this.spare.borrow_mut().push(seat);
+        });
+    }
+    fn dragging(&self) -> bool {
+        self.carry.borrow().as_ref().is_some_and(|c| c.dragged)
+    }
+
     fn draw(&self) {
         let rows = self.rows();
-        if rows.is_empty() {
-            if self.up.replace(false) {
-                window::stand(&self.heads, false);
+        let had = self.seats.borrow().clone();
+        if self.dragging() {
+            for (seat, row) in had.iter().filter_map(|seat| {
+                let id = seat.id.borrow();
+                let row = rows.iter().find(|row| row.id == id.as_str())?;
+                Some((seat, row))
+            }) {
+                seat.tell(row);
             }
             return;
         }
-        let same = {
-            let now = self.heads.get_rows();
-            now.row_count() == rows.len() && now.iter().eq(rows.iter().cloned())
-        };
+        let mut fresh = Vec::new();
+        let seats: Vec<_> = rows
+            .iter()
+            .filter_map(|row| {
+                let known = had.iter().find(|seat| *seat.id.borrow() == row.id.as_str());
+                let seat = known.cloned().or_else(|| {
+                    let seat = self.seat()?;
+                    *seat.id.borrow_mut() = row.id.to_string();
+                    // Nothing to be seen of it yet.
+                    window::stand(&seat.window, true).then(|| {
+                        fresh.push(seat.clone());
+                        seat
+                    })
+                })?;
+                seat.tell(row);
+                Some(seat)
+            })
+            .collect();
+        let same =
+            seats.len() == had.len() && seats.iter().zip(&had).all(|(a, b)| Rc::ptr_eq(a, b));
+        *self.seats.borrow_mut() = seats.clone();
+        for gone in had {
+            if !seats.iter().any(|seat| Rc::ptr_eq(seat, &gone)) {
+                self.unseat(gone);
+            }
+        }
+        if seats.is_empty() {
+            self.hush();
+            return;
+        }
+        let slots = self.slots();
+        for (seat, slot) in seats.iter().zip(&slots) {
+            if fresh.iter().any(|new| Rc::ptr_eq(new, seat)) {
+                seat.body.set(Body::still(*slot));
+                seat.put.take();
+                seat.put();
+                let seat = seat.clone();
+                // Once it has been drawn at nothing, so that it grows.
+                self.after(30, move |_| {
+                    window::still(seat.window.window());
+                    seat.window.set_here(true);
+                });
+            }
+        }
         if !same {
-            self.heads
-                .set_rows(ModelRc::from(Rc::new(VecModel::from(rows))));
+            for seat in seats.iter().rev() {
+                window::stand(&seat.window, true);
+            }
         }
-        if self.carry.borrow().as_ref().is_some_and(|c| c.dragged) {
+        self.mark();
+        self.wake();
+    }
+    /// Which head is open, and which only show an edge.
+    fn mark(&self) {
+        let (open, expanded) = (self.open.borrow(), self.expanded.get());
+        for (i, seat) in self.seats.borrow().iter().enumerate() {
+            seat.window.set_open(expanded && *seat.id.borrow() == *open);
+            seat.window.set_bare(!expanded && i > 0);
+        }
+    }
+
+    fn screen(&self) -> Option<Screen> {
+        self.screen_at(self.top.get())
+    }
+    fn screen_at(&self, at: Option<(i32, i32)>) -> Option<Screen> {
+        let seats = self.seats.borrow();
+        let known = seats.iter().map(|seat| seat.window.window());
+        known
+            .chain([self.bin.window()])
+            .find_map(|window| window::screen(window, at))
+            .or_else(|| window::screen(self.main.upgrade()?.window(), at))
+    }
+    /// Where each head belongs.
+    fn slots(&self) -> Vec<Spot> {
+        let count = self.seats.borrow().len();
+        let Some(screen) = self.screen() else {
+            return vec![(0., 0.); count];
+        };
+        let step = if self.expanded.get() { PITCH } else { PEEK };
+        let deep = |i: usize| (if self.expanded.get() { i } else { i.min(2) }) as f32;
+        let tall = WIDE + step * deep(count.saturating_sub(1));
+        let y = self.top.get().map_or(screen.y + screen.h / 3, |(_, y)| y);
+        let at = screen.heads(self.right.get(), y, tall);
+        (0..count)
+            .map(|i| (at.x as f32, at.y as f32 + deep(i) * step * screen.scale))
+            .collect()
+    }
+
+    /// Sees to it that whatever is out of place moves there.
+    fn wake(&self) {
+        if self.timer.running() {
             return;
         }
-        let first = !self.up.get();
-        self.size();
-        if first {
-            if !window::stand(&self.heads, true) {
-                return;
+        self.last.set(Some(Instant::now()));
+        let me = self.me.clone();
+        self.timer
+            .start(slint::TimerMode::Repeated, FRAME, move || {
+                if let Some(this) = me.upgrade() {
+                    this.tick();
+                }
+            });
+    }
+    fn tick(&self) {
+        let now = Instant::now();
+        let last = self.last.replace(Some(now)).unwrap_or(now);
+        let dt = (now - last).as_secs_f32().min(0.05);
+        let seats = self.seats.borrow().clone();
+        let slots = self.slots();
+        let expanded = self.expanded.get();
+        let scale = self.screen().map_or(1., |screen| screen.scale);
+        let held = self.dragging().then(|| self.held_seat()).flatten();
+        let mut moving = held.is_some();
+        for (i, (seat, slot)) in seats.iter().zip(&slots).enumerate() {
+            let mut body = seat.body.get();
+            if held == Some(i) {
+                self.carry_on(&mut body, dt);
+            } else if i == 0 || expanded {
+                body.goal = *slot;
+                moving |= body.step(if expanded { ROW } else { REST }, dt);
+            } else {
+                // Folded, each goes after the one in front of it.
+                let front = seats[i - 1].body.get().at;
+                let lower = if i <= 2 { PEEK * scale } else { 0. };
+                body.goal = (front.0, front.1 + lower);
+                moving |= body.step(TRAIL, dt);
             }
-            self.up.set(true);
-            self.size();
+            seat.body.set(body);
+            seat.put();
         }
-        self.place();
+        moving |= self.point(&slots, dt);
+        if !moving {
+            self.timer.stop();
+        }
     }
 
-    fn tall(&self) -> f32 {
-        let count = self.heads.get_rows().row_count();
-        if self.expanded.get() {
-            16. + PITCH * count as f32
+    /// Keeps the small window's pointer at the head it speaks for.
+    fn point(&self, slots: &[Spot], dt: f32) -> bool {
+        if !self.out.get() {
+            return false;
+        }
+        let Some((at, size)) = self.panel_place() else {
+            return false;
+        };
+        let Some(screen) = self.screen() else {
+            return false;
+        };
+        let open = self.open.borrow();
+        let seats = self.seats.borrow();
+        let Some(i) = seats.iter().position(|seat| *seat.id.borrow() == *open) else {
+            return false;
+        };
+        let half = 13. * screen.scale;
+        let top = at.y as f32 + 16. * screen.scale;
+        let bottom = at.y as f32 + (size.height - 42.) * screen.scale;
+        let y = (slots[i].1 + WIDE / 2. * screen.scale - half).clamp(top, bottom);
+        let x = if self.right.get() {
+            at.x + screen.px(size.width - 2.)
         } else {
-            68. + 4. * count.saturating_sub(1).min(2) as f32
+            at.x - screen.px(12.)
+        };
+        let mut body = self.tip_body.get();
+        body.goal = (x as f32, y);
+        if !self.tip.get_here() {
+            body = Body::still(body.goal);
         }
-    }
-    fn size(&self) {
-        let window = self.heads.window();
-        let want = LogicalSize::new(WIDE, self.tall());
-        if window.size().to_logical(window.scale_factor()) != want {
-            window.set_size(want);
-        }
-    }
-    fn screen(&self) -> Option<Screen> {
-        window::screen(self.heads.window(), self.top.get())
-    }
-    fn place(&self) {
-        let Some(screen) = self.screen() else { return };
-        let y = self.top.get().map_or(screen.y + screen.h / 3, |(_, y)| y);
-        let at = screen.heads(self.right.get(), y, self.tall());
-        let window = self.heads.window();
-        if window.position() != at {
-            window.set_position(at);
-        }
+        let moving = body.step(ROW, dt);
+        self.tip_body.set(body);
+        self.tip.set_right(self.right.get());
+        self.tip
+            .set_high(*open == HOME || body.at.1 + half < at.y as f32 + 52. * screen.scale);
+        let at = (body.at.0.round() as i32, body.at.1.round() as i32);
+        window::shift(self.tip.window(), at.0, at.1);
+        moving
     }
 
-    fn carried(&self, x: f32, y: f32) {
+    fn pressed(&self, seat: &Seat) {
+        self.touched.set(Some(Instant::now()));
+        let Some(down) = window::pointer(seat.window.window()) else {
+            return;
+        };
+        // What shows of a folded stack is carried by its front.
+        let front = self.seats.borrow().first().cloned();
+        let body = match front {
+            Some(front) if !self.expanded.get() => front.body.get(),
+            _ => seat.body.get(),
+        };
+        *self.carry.borrow_mut() = Some(Carry {
+            id: seat.id.borrow().clone(),
+            down,
+            grip: (down.0 - body.at.0, down.1 - body.at.1),
+            dragged: false,
+            held: Held::default(),
+            screen: None,
+        });
+    }
+    /// Which head is in the hand.
+    fn held_seat(&self) -> Option<usize> {
+        if !self.expanded.get() {
+            return Some(0);
+        }
+        let carry = self.carry.borrow();
+        let id = &carry.as_ref()?.id;
+        let seats = self.seats.borrow();
+        seats.iter().position(|seat| *seat.id.borrow() == *id)
+    }
+    fn carried(&self) {
+        let Some(at) = window::pointer(self.bin.window()) else {
+            return;
+        };
+        let scale = self.screen().map_or(1., |screen| screen.scale);
         let mut carry = self.carry.borrow_mut();
         let Some(held) = carry.as_mut() else { return };
-        let (dx, dy) = (x - held.from.0, y - held.from.1);
-        if !held.dragged && dx.hypot(dy) < 5. {
+        let far = (at.0 - held.down.0).hypot(at.1 - held.down.1);
+        if held.dragged || far < 5. * scale {
             return;
         }
-        let starts = !std::mem::replace(&mut held.dragged, true);
+        held.dragged = true;
         drop(carry);
-        if starts {
-            self.close_panel();
-            if let Some(screen) = self.screen() {
-                let window = self.bin.window();
-                window.set_position(screen.bin());
-                window::stand(&self.bin, true);
-                // What is carried passes over it.
-                window::stand(&self.heads, true);
-                window.set_position(screen.bin());
+        self.hush();
+        self.wake();
+    }
+    /// One frame of being carried.
+    fn carry_on(&self, body: &mut Body, dt: f32) {
+        let Some(hand) = window::pointer(self.bin.window()) else {
+            return;
+        };
+        let mut carry = self.carry.borrow_mut();
+        let Some(carry) = carry.as_mut() else { return };
+        let spot = (hand.0 as i32, hand.1 as i32);
+        if !carry.screen.is_some_and(|screen| screen.holds(spot)) {
+            carry.screen = self.screen_at(Some(spot)).or(carry.screen);
+            let Some(screen) = carry.screen else { return };
+            let at = screen.bin();
+            let window = self.bin.window();
+            window.set_position(at);
+            window::stand(&self.bin, true);
+            window.set_position(at);
+            // What is carried passes over it.
+            for seat in self.seats.borrow().iter().rev() {
+                window::stand(&seat.window, true);
             }
+            self.after(20, |this| this.bin.set_here(this.dragging()));
         }
-        let window = self.heads.window();
-        let scale = window.scale_factor();
-        let at = window.position();
-        window.set_position(PhysicalPosition::new(
-            at.x + (dx * scale).round() as i32,
-            at.y + (dy * scale).round() as i32,
-        ));
-        self.bin.set_near(self.over_bin());
-    }
-
-    /// Where the carried head is, as opposed to the window holding them all.
-    fn held_at(&self) -> Option<(i32, i32)> {
-        let carry = self.carry.borrow();
-        let held = carry.as_ref()?;
-        let window = self.heads.window();
-        let (at, scale) = (window.position(), window.scale_factor());
-        let near = |n: f32| (n * scale).round() as i32;
-        Some((at.x + near(held.from.0), at.y + near(held.from.1)))
-    }
-    fn over_bin(&self) -> bool {
-        self.held_at()
-            .zip(window::screen(self.bin.window(), None))
-            .is_some_and(|((x, y), screen)| screen.over_bin(x, y))
+        let Some(screen) = carry.screen else { return };
+        let caught = screen.over_bin(spot.0, spot.1, carry.held.caught);
+        let bin = screen.bin();
+        let inset = (BIN - WIDE) / 2. * screen.scale;
+        let bin = caught.then_some((bin.x as f32 + inset, bin.y as f32 + inset));
+        let hand = (hand.0 - carry.grip.0, hand.1 - carry.grip.1);
+        carry.held.step(body, hand, bin, dt);
+        self.bin.set_near(caught);
     }
 
     fn let_go(&self) {
-        let dropped = self.over_bin();
-        let Some(held) = self.carry.borrow_mut().take() else {
+        let held = self.held_seat();
+        let Some(carry) = self.carry.borrow_mut().take() else {
             return;
         };
-        if !held.dragged {
-            self.clicked(&held.id);
+        if !carry.dragged {
+            self.clicked(&carry.id);
             return;
         }
-        window::stand(&self.bin, false);
-        self.bin.set_near(false);
-        if dropped {
-            let mut roll = self.roll.borrow_mut();
+        // Taking hold of the head took the keyboard from the small window.
+        if self.out.get()
+            && let Some(panel) = self.panel()
+            && !crate::read_state::foreground(&panel.app)
+        {
+            window::bring(panel.app.window());
+        }
+        self.bin.set_here(false);
+        self.after(170, |this| {
+            if !this.dragging() {
+                window::stand(&this.bin, false);
+                this.bin.set_near(false);
+            }
+        });
+        if carry.held.caught {
             if self.expanded.get() {
-                roll.put_away(&held.id);
+                self.dismiss(&carry.id);
             } else {
-                roll.put_all_away();
+                self.roll.borrow_mut().put_all_away();
+                self.draw();
             }
-        } else {
-            let window = self.heads.window();
-            let at = window.position();
-            self.top.set(Some((at.x, at.y)));
-            if let Some(screen) = self.screen() {
-                let centre = at.x + screen.px(WIDE) / 2;
-                self.right.set(screen.rests_right(centre));
-            }
+            return;
+        }
+        let seat = held.and_then(|i| self.seats.borrow().get(i).cloned());
+        if !self.expanded.get()
+            && let Some((seat, screen)) = seat.zip(carry.screen)
+        {
+            // Thrown, it lands where it was heading.
+            let mut body = seat.body.get();
+            let most = 3200. * screen.scale;
+            body.speed.0 = body.speed.0.clamp(-most, most);
+            body.speed.1 = body.speed.1.clamp(-most, most);
+            seat.body.set(body);
+            let x = body.at.0 + body.speed.0 * 0.14 + (screen.px(WIDE) / 2) as f32;
+            let x = (x as i32).clamp(screen.x, screen.x + screen.w - 1);
+            let y = (body.at.1 + body.speed.1 * 0.1) as i32;
+            self.right.set(screen.rests_right(x));
+            self.top
+                .set(Some((x, y.clamp(screen.y, screen.y + screen.h - 1))));
             self.save();
         }
-        self.fold();
+        // Its window went while it was carried.
+        self.rest();
+        self.draw();
+        self.wake();
+    }
+    fn dismiss(&self, id: &str) {
+        self.roll.borrow_mut().put_away(id);
+        if *self.said.borrow() == id {
+            self.hush();
+        }
+        if self.expanded.get() && *self.open.borrow() == id {
+            self.fold();
+        }
         self.draw();
     }
 
     fn clicked(&self, id: &str) {
+        self.hush();
         // The click that took the focus from the small window also closed it.
         let just = self
             .closed
             .take()
             .is_some_and(|at| at.elapsed() < Duration::from_millis(350));
-        let open = self.heads.get_open();
-        if self.expanded.get() && (just || self.panel_visible()) && open == id {
+        if self.expanded.get() && (just || self.out.get()) && *self.open.borrow() == id {
             self.fold();
             self.draw();
             return;
         }
         self.expanded.set(true);
-        self.heads.set_expanded(true);
         self.open(id);
         self.draw();
     }
 
-    fn panel_visible(&self) -> bool {
-        let panel = self.panel.borrow().clone();
-        panel.is_some_and(|panel| panel.app.window().is_visible())
+    fn panel(&self) -> Option<Rc<Panel>> {
+        self.panel.borrow().clone()
+    }
+    fn panel_place(&self) -> Option<(PhysicalPosition, LogicalSize)> {
+        let screen = self.screen()?;
+        let top = self.top.get().map_or(screen.y + screen.h / 3, |(_, y)| y);
+        Some(screen.panel(self.right.get(), top))
+    }
+    /// Where the pointer touches the small window, from its corner.
+    fn panel_tip(&self) -> (f32, f32) {
+        let (Some((at, size)), Some(screen)) = (self.panel_place(), self.screen()) else {
+            return (0., 0.);
+        };
+        let slots = self.slots();
+        let seats = self.seats.borrow();
+        let open = self.open.borrow();
+        let i = seats.iter().position(|seat| *seat.id.borrow() == *open);
+        let y = slots.get(i.unwrap_or(0)).map_or(at.y as f32, |slot| slot.1);
+        let x = if self.right.get() {
+            size.width * screen.scale
+        } else {
+            0.
+        };
+        let tall = size.height * screen.scale;
+        (
+            x,
+            (y + WIDE / 2. * screen.scale - at.y as f32).clamp(0., tall),
+        )
     }
     fn close_panel(&self) {
-        let panel = self.panel.borrow().clone();
-        if let Some(panel) = panel
-            && panel.app.window().is_visible()
-        {
-            let _ = panel.app.hide();
+        if !self.out.replace(false) {
+            return;
+        }
+        self.tip.set_here(false);
+        self.after(80, |this| {
+            if !this.out.get() {
+                window::stand(&this.tip, false);
+            }
+        });
+        if let Some(panel) = self.panel() {
+            let app = panel.app.as_weak();
+            let tip = self.panel_tip();
+            self.drape.run(panel.app.window(), tip, false, move || {
+                if let Some(app) = app.upgrade() {
+                    let _ = app.hide();
+                }
+            });
         }
     }
-    pub fn fold(&self) {
+    fn fold(&self) {
         self.close_panel();
         self.expanded.set(false);
-        self.heads.set_expanded(false);
-        self.heads.set_open("".into());
+        self.open.borrow_mut().clear();
+        self.mark();
+        self.wake();
     }
 
-    /// The small window lost the keyboard to something else.
+    /// The small window lost the keyboard to something else. Where that is one
+    /// of the heads, the head says what to do: it turns the window to its own
+    /// chat, which is no reason to close and open it.
     pub fn left(&self) {
-        let Some(panel) = self.panel.borrow().clone() else {
-            return;
-        };
+        self.after(60, |this| {
+            let touched = this.touched.get();
+            let touched = touched.is_some_and(|at| at.elapsed() < Duration::from_millis(200));
+            if !touched && this.carry.borrow().is_none() {
+                this.go();
+            }
+        });
+    }
+    fn go(&self) {
+        let Some(panel) = self.panel() else { return };
         // A file is being chosen in a window of the system's.
         if panel.app.get_choosing_file()
-            || !panel.app.window().is_visible()
+            || !self.out.get()
             || crate::read_state::foreground(&panel.app)
         {
             return;
         }
         self.closed.set(Some(Instant::now()));
-        let _ = panel.app.hide();
-        let this = self.main.clone();
+        self.close_panel();
         // Unless that was one of the heads, which will say what to do itself.
-        slint::Timer::single_shot(Duration::from_millis(360), move || {
-            if let Some(ui) = this.upgrade() {
-                ui.invoke_rest_heads();
-            }
-        });
+        self.after(200, |this| this.rest());
     }
     /// Folds again once the small window has stayed closed.
     pub fn rest(&self) {
-        if !self.panel_visible() && self.carry.borrow().is_none() && self.expanded.get() {
+        if !self.out.get() && self.carry.borrow().is_none() && self.expanded.get() {
             self.fold();
             self.draw();
         }
@@ -594,203 +1026,265 @@ impl Heads {
 
     /// The chat shown in the small window changed; it gets a head of its own.
     pub fn opened(&self, id: &str) {
-        if !self.panel_visible() {
+        if !self.out.get() || self.turn.running() {
             return;
         }
-        if id.is_empty() {
-            self.heads.set_open(HOME.into());
-        } else {
+        let id = if id.is_empty() { HOME } else { id };
+        if id != HOME {
             let mut roll = self.roll.borrow_mut();
             if !roll.ids.iter().any(|had| had == id) {
                 roll.bring(id);
             }
-            drop(roll);
-            self.heads.set_open(id.into());
-            self.draw();
         }
+        *self.open.borrow_mut() = id.to_owned();
+        self.draw();
+    }
+
+    /// Has the small window show a chat, or the list.
+    fn turn_to(app: &App, id: &str) {
+        if id == HOME {
+            app.set_sidebar_collapsed(false);
+            return;
+        }
+        if app.get_selected_id() != id {
+            app.invoke_select_session(id.into());
+        }
+        app.set_sidebar_collapsed(true);
+        app.invoke_show_chat();
     }
 
     fn open(&self, id: &str) {
         if self.panel.borrow().is_none() {
-            let made = (self.make)().map(Rc::new);
+            let made = window::beside(|| (self.make)()).map(Rc::new);
             *self.panel.borrow_mut() = made;
         }
-        let Some(panel) = self.panel.borrow().clone() else {
-            return;
-        };
+        let Some(panel) = self.panel() else { return };
         let app = &panel.app;
         if let Some(ui) = self.main.upgrade() {
             app.set_sessions(ui.get_sessions());
             app.set_avatar_revision(app.get_avatar_revision().wrapping_add(1));
         }
-        if id == HOME {
-            app.set_sidebar_collapsed(false);
-        } else {
-            if app.get_selected_id() != id {
-                app.invoke_select_session(id.into());
-            }
-            app.invoke_show_chat();
-        }
-        self.heads.set_open(id.into());
-        let place = |app: &App| {
-            if let Some(screen) = self.screen() {
-                let top = self.top.get().map_or(screen.y + screen.h / 3, |(_, y)| y);
-                let (at, size) = screen.panel(self.right.get(), top);
-                app.window().set_size(size);
-                app.window().set_position(at);
-            }
-        };
-        place(app);
-        if app.show().is_ok() {
-            place(app);
+        let last = self.open.replace(id.to_owned());
+        self.turn.stop();
+        if self.out.get() && !crate::read_state::foreground(app) {
             window::bring(app.window());
-            // The first time, the system's window is only made after this.
-            let weak = app.as_weak();
-            slint::Timer::single_shot(Duration::from_millis(80), move || {
-                let Some(app) = weak.upgrade().filter(|app| app.window().is_visible()) else {
-                    return;
-                };
-                if !crate::read_state::foreground(&app) {
-                    window::bring(app.window());
+        }
+        if self.out.get() && id != HOME && last != HOME && last != id {
+            self.turn_page(app, id);
+            return;
+        }
+        app.set_turning(false);
+        Self::turn_to(app, id);
+        if self.out.replace(true) {
+            return;
+        }
+        // The heads are where they will be, though not all there yet.
+        self.draw();
+        if self.drape.curtain.borrow().is_some() {
+            // Called back on its way in.
+            window::bring(app.window());
+            self.unfurl(app);
+            return;
+        }
+        let Some((at, size)) = self.panel_place() else {
+            return;
+        };
+        self.drape.cut();
+        app.window().set_size(size);
+        let known = window::hold_back(app.window());
+        let aside = PhysicalPosition::new(at.x - 30_000, at.y);
+        app.window().set_position(if known { at } else { aside });
+        if app.show().is_err() {
+            self.out.set(false);
+            return;
+        }
+        window::hold_back(app.window());
+        app.window().set_size(size);
+        app.window().set_position(at);
+        window::bring(app.window());
+        // Once it has been drawn.
+        self.after(35, |this| {
+            if let Some(panel) = this.panel()
+                && this.out.get()
+            {
+                if !crate::read_state::foreground(&panel.app) {
+                    window::bring(panel.app.window());
                 }
                 #[cfg(target_os = "macos")]
-                window::float(app.window(), 12.);
-            });
-        }
-    }
-}
-
-/// What the systems' windows need beyond Slint.
-mod window {
-    use super::Screen;
-    use slint::winit_030::WinitWindowAccessor;
-
-    /// Makes a window that never takes the keyboard. Its attributes are read
-    /// as it is made, not as it is shown.
-    pub fn quietly<T>(make: impl FnOnce() -> T) -> T {
-        super::QUIET.set(true);
-        let made = make();
-        super::QUIET.set(false);
-        made
-    }
-
-    /// Shows a quiet window, or hides it. After the first time the system is
-    /// asked directly: showing again through winit would take the keyboard.
-    pub fn stand(component: &impl slint::ComponentHandle, up: bool) -> bool {
-        let window = component.window();
-        if !window.is_visible() {
-            if !up || component.show().is_err() {
-                return !up;
+                window::float(panel.app.window(), 12.);
+                this.unfurl(&panel.app);
             }
-            #[cfg(windows)]
-            if let Some(hwnd) = handle(window) {
-                use windows_sys::Win32::UI::WindowsAndMessaging::*;
-                unsafe {
-                    // Neither in the task bar nor able to take the keyboard.
-                    let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                    let quiet = (WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW) as isize;
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | quiet);
+        });
+    }
+    fn unfurl(&self, app: &App) {
+        let me = self.me.clone();
+        self.drape
+            .run(app.window(), self.panel_tip(), true, move || {
+                let Some(this) = me.upgrade().filter(|this| this.out.get()) else {
+                    return;
+                };
+                let Some(panel) = this.panel() else { return };
+                if !crate::read_state::foreground(&panel.app) {
+                    window::bring(panel.app.window());
                 }
+                window::stand(&this.tip, true);
+                window::above(this.tip.window(), panel.app.window());
+                this.wake();
+                this.after(20, |this| {
+                    this.tip.set_here(this.out.get());
+                });
+            });
+    }
+    /// From one chat to another: the old one fades, and the new one comes.
+    fn turn_page(&self, app: &App, id: &str) {
+        app.set_turning(true);
+        self.mark();
+        self.wake();
+        let (weak, begun) = (app.as_weak(), Instant::now());
+        let (id, chosen, me) = (id.to_owned(), Cell::new(false), self.me.clone());
+        let step = Duration::from_millis(16);
+        self.turn.start(slint::TimerMode::Repeated, step, move || {
+            let Some(app) = weak.upgrade() else { return };
+            let gone = begun.elapsed().as_millis();
+            if gone < 95 {
+                return;
             }
-            #[cfg(target_os = "macos")]
-            float(window, 0.);
-        } else {
-            #[cfg(windows)]
-            if let Some(hwnd) = handle(window) {
-                use windows_sys::Win32::UI::WindowsAndMessaging::*;
-                let turn = if up { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
-                let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-                unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, turn | still) };
+            if !chosen.replace(true) {
+                Self::turn_to(&app, &id);
+                return;
             }
-            #[cfg(target_os = "macos")]
-            float(window, if up { 0. } else { -1. });
+            app.set_turning(false);
+            if let Some(this) = me.upgrade() {
+                this.turn.stop();
+                this.draw();
+            }
+        });
+    }
+
+    /// Puts what a chat has just said out beside its head. False where that
+    /// cannot be, for a notification to say it instead.
+    fn say(&self, id: &str, words: &str) -> bool {
+        if self.show.get() == Show::Never || self.expanded.get() || self.dragging() {
+            return false;
         }
-        window.request_redraw();
+        let Some(ui) = self.main.upgrade() else {
+            return false;
+        };
+        let Some(row) = ui.get_sessions().iter().find(|row| row.id == id) else {
+            return false;
+        };
+        self.roll.borrow_mut().bring(id);
+        self.draw();
+        let Some((slot, screen)) = self.slots().first().copied().zip(self.screen()) else {
+            return false;
+        };
+        self.say_drape.cut();
+        *self.said.borrow_mut() = id.to_owned();
+        let words: Vec<_> = words.split_whitespace().take(60).collect();
+        let right = self.right.get();
+        self.say.set_name(row.title);
+        self.say.set_words(words.join(" ").into());
+        self.say.set_claude(row.kind.starts_with("Claude"));
+        self.say.set_right(right);
+        let (wide, tall) = (self.say.get_wide(), self.say.get_tall());
+        let window = self.say.window();
+        window::hold_back(window);
+        window.set_size(LogicalSize::new(wide, tall));
+        let x = if right {
+            slot.0 as i32 + screen.px(7. - wide)
+        } else {
+            slot.0 as i32 + screen.px(WIDE - 7.)
+        };
+        let y = slot.1 as i32 + screen.px((WIDE - tall) / 2.);
+        let at = PhysicalPosition::new(x, y);
+        window.set_position(at);
+        window::stand(&self.say, true);
+        window::hold_back(window);
+        window.set_position(at);
+        let tip = (
+            if right { wide } else { 0. } * screen.scale,
+            tall / 2. * screen.scale,
+        );
+        let me = self.me.clone();
+        // A moment for the head to come out first.
+        self.say_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(140),
+            move || {
+                let Some(this) = me.upgrade() else { return };
+                this.say_drape.run(this.say.window(), tip, true, || {});
+                let me = this.me.clone();
+                let left = Cell::new(12);
+                this.say_timer.start(
+                    slint::TimerMode::Repeated,
+                    Duration::from_millis(500),
+                    move || {
+                        let Some(this) = me.upgrade() else { return };
+                        // Not while it is being looked at.
+                        if this.say.get_watched() {
+                            left.set(4);
+                        }
+                        left.set(left.get() - 1);
+                        if left.get() <= 0 {
+                            this.hush();
+                        }
+                    },
+                );
+            },
+        );
         true
     }
-
-    pub fn bring(window: &slint::Window) {
-        #[cfg(windows)]
-        if let Some(hwnd) = handle(window) {
-            use windows_sys::Win32::UI::WindowsAndMessaging::*;
-            #[link(name = "dwmapi")]
-            unsafe extern "system" {
-                fn DwmSetWindowAttribute(
-                    hwnd: windows_sys::Win32::Foundation::HWND,
-                    key: u32,
-                    value: *const std::ffi::c_void,
-                    size: u32,
-                ) -> i32;
+    /// Takes back what was being said.
+    fn hush(&self) {
+        if self.said.take().is_empty() {
+            return;
+        }
+        self.say_timer.stop();
+        let me = self.me.clone();
+        let away = move || {
+            if let Some(this) = me.upgrade()
+                && this.said.borrow().is_empty()
+            {
+                window::stand(&this.say, false);
             }
-            const CORNERS: u32 = 33;
-            const RIM: u32 = 34;
-            let round = 2u32;
-            unsafe {
-                DwmSetWindowAttribute(hwnd, CORNERS, (&raw const round).cast(), 4);
-                // Blue, green, red.
-                let rim = 0x0056_5a5e_u32;
-                DwmSetWindowAttribute(hwnd, RIM, (&raw const rim).cast(), 4);
-                let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW as isize);
-                SetForegroundWindow(hwnd);
-            }
+        };
+        if self.say_drape.part.get() <= 0. {
+            away();
+            return;
         }
-        #[cfg(target_os = "macos")]
-        float(window, 12.);
-        window.with_winit_window(|w| w.focus_window());
-        window.request_redraw();
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn float(window: &slint::Window, corner: f64) {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(handle) = window.window_handle().window_handle()
-            && let RawWindowHandle::AppKit(raw) = handle.as_raw()
-        {
-            // Live Slint NSView, borrowed only on this UI thread.
-            unsafe { crate::mac_notifications::float_window(raw.ns_view.as_ptr(), corner) };
-        }
-    }
-
-    #[cfg(windows)]
-    fn handle(window: &slint::Window) -> Option<windows_sys::Win32::Foundation::HWND> {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        match window.window_handle().window_handle().ok()?.as_raw() {
-            RawWindowHandle::Win32(raw) => Some(raw.hwnd.get() as _),
-            _ => None,
-        }
-    }
-
-    /// The screen that holds `at`, or else the one the window is on.
-    pub fn screen(window: &slint::Window, at: Option<(i32, i32)>) -> Option<Screen> {
-        let found = window.with_winit_window(|w| {
-            let holds = |m: &slint::winit_030::winit::monitor::MonitorHandle| {
-                let (p, s) = (m.position(), m.size());
-                at.is_some_and(|(x, y)| {
-                    (p.x..p.x + s.width as i32).contains(&x)
-                        && (p.y..p.y + s.height as i32).contains(&y)
-                })
-            };
-            let on = w.available_monitors().find(holds);
-            let on = on.or_else(|| w.primary_monitor());
-            on.or_else(|| w.current_monitor()).map(|m| Screen {
-                x: m.position().x,
-                y: m.position().y,
-                w: m.size().width as i32,
-                h: m.size().height as i32,
-                scale: m.scale_factor() as f32,
-            })
-        });
-        found.flatten()
+        let window = self.say.window();
+        let size = window.size();
+        let x = if self.say.get_right() { size.width } else { 0 };
+        let tip = (x as f32, size.height as f32 / 2.);
+        self.say_drape.run(window, tip, false, away);
     }
 }
 
+impl Seat {
+    fn tell(&self, row: &HeadRow) {
+        if self.window.get_who() != *row {
+            self.window.set_who(row.clone());
+        }
+    }
+}
+
+/// How the window being made now is to stand among the system's.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    App,
+    /// Never comes to the front, nor takes the keyboard.
+    Quiet,
+    Beside,
+}
 thread_local! {
-    /// A window being made now is not to come to the front.
-    static QUIET: Cell<bool> = const { Cell::new(false) };
+    static KIND: Cell<Kind> = const { Cell::new(Kind::App) };
 }
 pub fn quiet() -> bool {
-    QUIET.get()
+    KIND.get() == Kind::Quiet
+}
+#[cfg(windows)]
+pub fn owner() -> Option<isize> {
+    (KIND.get() != Kind::App).then(window::owner)
 }
 
 #[cfg(test)]
@@ -864,7 +1358,9 @@ mod tests {
         assert!(at.x + screen.px(size.width) <= -102);
         assert!(at.y >= 0 && at.y + screen.px(size.height) <= 1080);
         let bin = screen.bin();
-        assert!(screen.over_bin(bin.x + 66, bin.y + 66));
-        assert!(!screen.over_bin(bin.x + 300, bin.y));
+        assert!(screen.over_bin(bin.x + 66, bin.y + 66, false));
+        assert!(!screen.over_bin(bin.x + 300, bin.y, true));
+        assert!(!screen.over_bin(bin.x + 66 + 150, bin.y + 66, false));
+        assert!(screen.over_bin(bin.x + 66 + 150, bin.y + 66, true));
     }
 }

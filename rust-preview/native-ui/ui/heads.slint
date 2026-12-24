@@ -1,7 +1,7 @@
 // Chats that float at the edge of the desktop, one round head each, and the
 // place to drop them to put them away.
 import { Theme } from "theme.slint";
-import { OwnerMark } from "controls.slint";
+import { Monogram, OwnerMark } from "controls.slint";
 
 // `home` is Claudex itself, which opens the list of chats.
 export struct HeadRow {id:string,title:string,initial:string,tint:color,flip:bool,photo:image,claude:bool,home:bool,active:bool,pending:bool,count:int}
@@ -10,66 +10,118 @@ component Head inherits Rectangle {
  in property <HeadRow> who;
  in property <bool> open;
  in property <bool> pressed;
- width:52px;height:52px;
- disc:=Rectangle {width:parent.width;height:parent.height;border-radius:self.width/2;clip:true;
-   background:root.who.home ? #262422 : root.who.tint;
-   if !root.who.home : Rectangle {
-     for radius in [20.8px,28.1px] : Rectangle {
-       x:(root.who.flip ? 4.2px : 47.8px) - radius;y:(root.who.flip ? 47.8px : 4.2px) - radius;
-       width:radius*2;height:radius*2;border-radius:radius;border-width:2px;border-color:#ffffff30;
-     }
-     Text {width:parent.width;height:parent.height;text:root.who.initial;color:#f4f2f0;font-size:19px;font-weight:700;horizontal-alignment:center;vertical-alignment:center;}
-     if root.who.photo.width>0 : Image {width:parent.width;height:parent.height;source:root.who.photo;image-fit:cover;}
-   }
-   if root.who.home : Image {x:11px;y:11px;width:30px;height:30px;source:root.who.photo;image-fit:contain;}
+ // Behind another one: only its edge shows, without any marks.
+ in property <bool> bare;
+ // Of its full size.
+ in property <float> part:1;
+ private property <length> side:52px * root.part;
+ private property <float> marked:root.bare ? 0 : 1;
+ animate marked {duration:Theme.motion-hover;}
+ width:68px;height:68px;
+ disc:=Rectangle {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:root.side;height:root.side;border-radius:self.width/2;clip:true;
+   background:#262422;
+   if !root.who.home : Monogram {side:root.side;letters:root.who.initial;tint:root.who.tint;flip:root.who.flip;photo:root.who.photo;}
+   if root.who.home : Image {width:30px*root.part;height:self.width;x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;source:root.who.photo;image-fit:contain;}
    Rectangle {background:#000000;opacity:root.pressed ? 0.22 : 0;animate opacity {duration:Theme.motion-hover;}}
  }
  // An even rim keeps the head apart from whatever is behind it.
- Rectangle {width:parent.width;height:parent.height;border-radius:self.width/2;border-width:root.open ? 2.5px : 1px;border-color:root.open ? Theme.accent : #ffffff2e;animate border-color {duration:Theme.motion-hover;}}
- if !root.who.home : Rectangle {x:parent.width - 17px;y:parent.height - 17px;width:20px;height:20px;border-radius:10px;background:#262422;border-width:1px;border-color:#ffffff2e;
-   OwnerMark {x:4px;y:4px;width:12px;height:12px;claude:root.who.claude;ink:root.who.claude ? #ee8f56 : #f4f2f0;}
+ Rectangle {x:disc.x;y:disc.y;width:root.side;height:root.side;border-radius:self.width/2;border-width:root.open ? 2.5px : 1px;border-color:root.open ? Theme.accent : #ffffff2e;animate border-color {duration:Theme.motion-hover;}}
+ Rectangle {x:8px;y:8px;width:52px;height:52px;opacity:root.marked * clamp(root.part*3 - 2,0,1);
+   if !root.who.home : Rectangle {x:parent.width - 17px;y:parent.height - 17px;width:20px;height:20px;border-radius:10px;background:#262422;border-width:1px;border-color:#ffffff2e;
+     OwnerMark {x:4px;y:4px;width:12px;height:12px;claude:root.who.claude;ink:root.who.claude ? #ee8f56 : #f4f2f0;}
+   }
+   // Waiting for the person, then unread, then at work.
+   if root.who.count>0 || root.who.pending : Rectangle {x:parent.width - max(18px,mark.preferred-width + 10px) + 3px;y:-3px;width:max(18px,mark.preferred-width + 10px);height:18px;border-radius:9px;background:#ee8f56;
+     mark:=Text {width:parent.width;height:parent.height;text:root.who.pending ? "?" : root.who.count>99 ? "99+" : root.who.count;color:#1d120b;font-size:11px;font-weight:700;horizontal-alignment:center;vertical-alignment:center;}
+   }
+   if root.who.count==0 && !root.who.pending && root.who.active : Rectangle {x:parent.width - 13px;y:0px;width:13px;height:13px;border-radius:6.5px;background:#4cc38a;border-width:2px;border-color:#262422;}
  }
- // Waiting for the person, then unread, then at work.
- if root.who.count>0 || root.who.pending : Rectangle {x:parent.width - max(18px,mark.preferred-width + 10px) + 3px;y:-3px;width:max(18px,mark.preferred-width + 10px);height:18px;border-radius:9px;background:#ee8f56;
-   mark:=Text {width:parent.width;height:parent.height;text:root.who.pending ? "?" : root.who.count>99 ? "99+" : root.who.count;color:#1d120b;font-size:11px;font-weight:700;horizontal-alignment:center;vertical-alignment:center;}
- }
- if root.who.count==0 && !root.who.pending && root.who.active : Rectangle {x:parent.width - 13px;y:0px;width:13px;height:13px;border-radius:6.5px;background:#4cc38a;border-width:2px;border-color:#262422;}
 }
 
-export component ChatHeads inherits Window {
- title:"Claudex Heads";no-frame:true;always-on-top:true;background:transparent;
- in property <[HeadRow]> rows;
- in property <bool> expanded;
- in property <string> open;
- callback pressed(string,length,length);
- callback moved(length,length);
+// One head in a window of its own, so that each can go its own way.
+export component ChatHead inherits Window {
+ title:"Claudex Heads";no-frame:true;always-on-top:true;background:transparent;width:68px;height:68px;
+ in property <HeadRow> who;
+ in property <bool> open;
+ in property <bool> bare;
+ // Grows out of nothing, a little too far, and shrinks away again.
+ in property <bool> here;
+ private property <float> part:root.here ? 1 : 0;
+ animate part {duration:root.here ? 280ms : 150ms;easing:root.here ? cubic-bezier(0.34,1.5,0.64,1) : cubic-bezier(0.4,0,1,1);}
+ callback pressed();
+ callback moved();
  callback released();
- callback put-away(string);
- private property <string> held;
- // Folded, the first head stands on the edges of the two behind it.
- for row[i] in root.rows : Head {
-   who:row;open:root.expanded && root.open==row.id;pressed:touch.pressed;
-   x:8px;y:8px + (root.expanded ? i*62px : min(i,2)*4px);z:root.rows.length - i;
-   visible:root.expanded || i<3;
-   animate y {duration:Theme.motion-layout;easing:Theme.ease;}
-   accessible-role:button;accessible-label:row.home ? "Danh sách phiên Claudex" : row.title;
-   accessible-action-default=>{root.pressed(row.id,0px,0px);root.released();}
-   touch:=TouchArea {mouse-cursor:pointer;
-     pointer-event(event)=>{
-       if event.button==PointerEventButton.left && event.kind==PointerEventKind.down {root.pressed(row.id,self.absolute-position.x + self.mouse-x,self.absolute-position.y + self.mouse-y);}
-       if event.button==PointerEventButton.left && (event.kind==PointerEventKind.up || event.kind==PointerEventKind.cancel) {root.released();}
-       if event.button==PointerEventButton.right && event.kind==PointerEventKind.up {root.put-away(row.id);}
-     }
-     moved=>{root.moved(self.absolute-position.x + self.mouse-x,self.absolute-position.y + self.mouse-y);}
+ callback put-away();
+ accessible-role:button;accessible-label:root.who.home ? "Danh sách phiên Claudex" : root.who.title;
+ accessible-action-default=>{root.pressed();root.released();}
+ Head {who:root.who;open:root.open;pressed:touch.pressed;bare:root.bare;part:root.part;}
+ touch:=TouchArea {x:8px;y:8px;width:52px;height:52px;mouse-cursor:pointer;
+   pointer-event(event)=>{
+     if event.button==PointerEventButton.left && event.kind==PointerEventKind.down {root.pressed();}
+     if event.button==PointerEventButton.left && (event.kind==PointerEventKind.up || event.kind==PointerEventKind.cancel) {root.released();}
+     if event.button==PointerEventButton.right && event.kind==PointerEventKind.up {root.put-away();}
    }
+   moved=>{root.moved();}
  }
+}
+
+// The point of a speech bubble, towards the head that speaks. Its foot lies
+// over the rim of what it belongs to.
+component Tip inherits Rectangle {
+ in property <bool> right:true;
+ in property <color> fill;
+ in property <color> rim;
+ Path {width:100%;height:100%;viewbox-width:14;viewbox-height:26;fill:root.fill;stroke-width:0px;
+   commands:root.right ? "M0 1 C4 4 8 10 13.4 13 C8 16 4 22 0 25 Z" : "M14 1 C10 4 6 10 0.6 13 C6 16 10 22 14 25 Z";}
+ Path {width:100%;height:100%;viewbox-width:14;viewbox-height:26;stroke:root.rim;stroke-width:1px;
+   commands:root.right ? "M1.4 1 C4 4 8 10 13.4 13 C8 16 4 22 1.4 25" : "M12.6 1 C10 4 6 10 0.6 13 C6 16 10 22 12.6 25";}
+}
+export component HeadTip inherits Window {
+ title:"Claudex Heads";no-frame:true;always-on-top:true;background:transparent;width:14px;height:26px;
+ in property <bool> right:true;
+ in property <bool> here;
+ // Beside the bar at the top of the window, rather than the chat.
+ in property <bool> high;
+ private property <float> part:root.here ? 1 : 0;
+ animate part {duration:root.here ? 160ms : 70ms;easing:Theme.ease;}
+ if root.part>0.05 : Tip {x:root.right ? 0px : parent.width - self.width;width:14px*root.part;height:26px;right:root.right;
+   fill:root.high ? Theme.panel : Theme.canvas;rim:#5e5a56;animate fill {duration:Theme.motion-hover;}}
+}
+
+// What a chat has just said, put out beside its head for a moment.
+export component HeadSay inherits Window {
+ title:"Claudex Heads";no-frame:true;always-on-top:true;background:transparent;
+ in property <string> name;
+ in property <string> words;
+ in property <bool> claude;
+ in property <bool> right:true;
+ out property <length> wide:ceil((clamp(max(name-size.preferred-width + 20px,words-size.preferred-width),90px,262px) + 28px)/1px)*1px + 13px;
+ out property <length> tall:ceil((20px + 19px + min(words-fit.preferred-height,3*line.preferred-height))/1px)*1px;
+ out property <bool> watched:touch.has-hover;
+ callback clicked();
+ width:root.wide;height:root.tall;
+ name-size:=Text {visible:false;text:root.name;font-size:13px;font-weight:700;}
+ words-size:=Text {visible:false;text:root.words;font-size:13px;}
+ words-fit:=Text {visible:false;width:root.wide - 41px;text:root.words;font-size:13px;wrap:word-wrap;}
+ line:=Text {visible:false;text:"Ag";font-size:13px;}
+ Rectangle {x:root.right ? 0px : 13px;width:parent.width - 13px;height:parent.height;border-radius:14px;background:touch.has-hover ? Theme.hover : Theme.elevated;border-width:1px;border-color:#5e5a56;
+   animate background {duration:Theme.motion-hover;}
+   OwnerMark {x:14px;y:12px;width:13px;height:13px;claude:root.claude;ink:root.claude ? Theme.accent : Theme.text-secondary;}
+   Text {x:34px;y:10px;width:parent.width - 48px;text:root.name;font-size:13px;font-weight:700;color:Theme.text;overflow:elide;}
+   Text {x:14px;y:29px;width:parent.width - 28px;height:root.tall - 39px;text:root.words;font-size:13px;color:Theme.text-secondary;wrap:word-wrap;overflow:elide;}
+ }
+ Tip {x:root.right ? parent.width - 14px : 0px;y:(parent.height - self.height)/2;width:14px;height:26px;right:root.right;fill:touch.has-hover ? Theme.hover : Theme.elevated;rim:#5e5a56;}
+ touch:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}}
 }
 
 // Shown at the bottom of the screen while a head is carried.
 export component HeadBin inherits Window {
  title:"Claudex Heads";no-frame:true;always-on-top:true;background:transparent;width:88px;height:88px;
  in property <bool> near;
- Rectangle {width:root.near ? 76px : 60px;height:self.width;border-radius:self.width/2;background:root.near ? #b4452f : #262422;border-width:1px;border-color:#ffffff3c;
+ in property <bool> here;
+ private property <float> part:root.here ? 1 : 0;
+ animate part {duration:root.here ? 220ms : 140ms;easing:Theme.ease;}
+ Rectangle {width:(root.near ? 78px : 60px)*root.part;height:self.width;y:(parent.height - self.height)/2 + (1 - root.part)*20px;border-radius:self.width/2;background:root.near ? #b4452f : #262422;border-width:1px;border-color:#ffffff3c;opacity:root.part;
    animate width, background {duration:Theme.motion-hover;easing:Theme.ease;}
    Path {width:18px;height:18px;x:(parent.width - 18px)/2;y:(parent.height - 18px)/2;viewbox-width:18;viewbox-height:18;stroke:#f4f2f0;stroke-width:2.2px;commands:"M2 2 L16 16 M16 2 L2 16";}
  }

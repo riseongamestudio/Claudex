@@ -2,8 +2,8 @@
 //! A title edit changes the monogram but never recolors the conversation.
 pub fn identity(id: &str, title: &str) -> (String, u32, bool) {
     const COLORS: [u32; 12] = [
-        0x985337, 0x9b4755, 0x746233, 0x486d60, 0x7e516b, 0x4b6574, 0x955239, 0x815068, 0x5c6746,
-        0x705387, 0x886038, 0x3c6a70,
+        0x6e3f22, 0x74303c, 0x635018, 0x23593f, 0x6a3156, 0x1f547a, 0x7d3a1c, 0x3a4289, 0x475a1f,
+        0x553580, 0x50515a, 0x185b5c,
     ];
     let hash = id.bytes().fold(2166136261u32, |h, b| {
         (h ^ u32::from(b)).wrapping_mul(16777619)

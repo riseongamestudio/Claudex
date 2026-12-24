@@ -49,6 +49,8 @@ struct Live {
     busy: bool,
     waiting: bool,
     since: i64,
+    /// When its process started.
+    began: i64,
     desktop: bool,
     cli: bool,
     name: String,
@@ -212,6 +214,11 @@ pub(crate) fn turns() -> HashMap<String, (bool, bool)> {
     let live = live_now().into_iter();
     live.map(|(id, live)| (id, (live.busy, live.waiting)))
         .collect()
+}
+
+/// When the process of a session started, if it has one.
+pub(crate) fn began(id: &str) -> Option<i64> {
+    live_now().get(id).map(|live| live.began)
 }
 
 /// What the last turn said at its end; nothing if it was cut short or failed.
@@ -507,6 +514,7 @@ fn live(root: &Path, alive: &dyn Fn(i64) -> bool) -> HashMap<String, Live> {
                 busy: matches!(text(&v, "status"), "busy" | "waiting"),
                 waiting: text(&v, "status") == "waiting",
                 since: v["statusUpdatedAt"].as_i64().unwrap_or(0),
+                began: v["startedAt"].as_i64().unwrap_or(0),
                 desktop: text(&v, "entrypoint").starts_with("claude-desktop"),
                 cli: text(&v, "entrypoint") == "cli" && super::uuid(&history),
                 name: text(&v, "name").into(),
@@ -519,9 +527,11 @@ fn live(root: &Path, alive: &dyn Fn(i64) -> bool) -> HashMap<String, Live> {
 }
 
 /// Desktop keeps one copy of a session's card per account and organisation.
-/// The copy used last is the one that tells the truth.
+/// The copy used last is the one that tells the truth. Deleting takes away only
+/// the copy of the account at hand and leaves a mark for all of them.
 fn cards(root: &Path) -> Vec<Value> {
     let mut best = HashMap::<String, Value>::new();
+    let mut deleted = HashMap::<String, i64>::new();
     let files = entries(root)
         .flat_map(|account| entries(&account))
         .filter(|org| {
@@ -535,6 +545,14 @@ fn cards(root: &Path) -> Vec<Value> {
     for file in files {
         let name = file.file_name();
         let name = name.to_str().unwrap_or("");
+        if let Some(id) = name.strip_prefix("deleted_") {
+            let at = file.metadata().ok().and_then(|m| m.modified().ok());
+            let at = at.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+            let at = at.map_or(0, |at| at.as_millis() as i64);
+            let last = deleted.entry(format!("local_{id}")).or_default();
+            *last = at.max(*last);
+            continue;
+        }
         if !name.starts_with("local_") || !name.ends_with(".json") {
             continue;
         }
@@ -547,6 +565,12 @@ fn cards(root: &Path) -> Vec<Value> {
             best.insert(id, card);
         }
     }
+    // One used since then was brought back.
+    best.retain(|id, card| {
+        deleted
+            .get(id)
+            .is_none_or(|at| card["lastActivityAt"].as_i64() > Some(*at))
+    });
     best.into_values().collect()
 }
 
@@ -1369,6 +1393,7 @@ mod tests {
             busy: true,
             waiting,
             since,
+            began: 0,
             desktop: true,
             cli: false,
             name: String::new(),
@@ -1545,7 +1570,14 @@ mod tests {
             .to_string(),
         );
         let cleared = list(&root, &[base.join("desktop")], &|pid| pid != 8);
+        // Deleted under one account, with the copy of the other still there.
+        put(
+            base.join(format!("desktop/{}/{}/deleted_{}", id(12), id(20), id(30))),
+            "10".into(),
+        );
+        let deleted = list(&root, &[base.join("desktop")], &|pid| pid != 8);
         let _ = std::fs::remove_dir_all(&base);
+        assert!(deleted.iter().all(|r| r.id != id(30)), "{deleted:?}");
         assert_eq!(cleared.len(), 3, "{cleared:?}");
         let cleared = cleared.iter().find(|r| r.id == id(30)).unwrap();
         assert!(cleared.path.ends_with(format!("{}.jsonl", id(3))));

@@ -377,6 +377,7 @@ fn overlays(out: &Path, mobile: bool) {
         meta: meta.into(),
         active,
         failed,
+        ..Default::default()
     };
     s.ui.set_inspector_rows(model(vec![
         worker(
@@ -850,6 +851,7 @@ fn lists(out: &Path, mobile: bool) {
         meta: "Đã dừng · 10:12:04 · 24/12".into(),
         active,
         failed,
+        ..Default::default()
     };
     s.ui.set_inspector_rows(model(vec![
         part("Orchid", true, false),
@@ -858,6 +860,43 @@ fn lists(out: &Path, mobile: bool) {
     ]));
     s.ui.set_inspector_open(true);
     s.shot("inspector");
+    s.ui.set_inspector_tab(3);
+    let task = |id: &str, title: &str, meta: &str, active: bool, failed: bool| {
+        crate::InspectorRow {
+        id: id.into(),
+        title: title.into(),
+        subtitle: "cd rust-preview/native-ui; cargo test --release --all-targets 2>&1 | tail -40; echo \"xong: $?\"".into(),
+        meta: meta.into(),
+        active,
+        failed,
+        output: "   Compiling claudex-native-ui v0.3.0\n    Finished `release` profile [optimized] target(s) in 1m 43s\n     Running unittests src/main.rs\ntest result: ok. 344 passed; 0 failed".into(),
+    }
+    };
+    s.ui.set_inspector_rows(model(vec![
+        task(
+            "1",
+            "Dựng Windows kèm đủ test",
+            "Đang chạy · 3 phút 12 giây · 20:14:07 · 24/12",
+            true,
+            false,
+        ),
+        task(
+            "2",
+            "Chờ Mac nối lại rồi cài",
+            "Đã xong · 2 phút 40 giây · 19:55:02 · 24/12",
+            false,
+            false,
+        ),
+        task(
+            "3",
+            "Chạy bộ kiểm trên bản tách",
+            "Lỗi mã 101 · 1 phút 5 giây · 19:40:11 · 24/12",
+            false,
+            true,
+        ),
+    ]));
+    s.ui.set_inspector_seen("1".into());
+    s.shot("tasks");
     let s = shot();
     let place = |name: &str, title: &str| crate::ChatPlace {
         path: name.into(),

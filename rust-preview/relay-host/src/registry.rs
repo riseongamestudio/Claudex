@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(any(not(target_os = "macos"), feature="fixture"))]
+#[cfg(any(not(target_os = "macos"), feature = "fixture"))]
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
@@ -32,7 +32,7 @@ fn read(path: &Path) -> io::Result<Value> {
     }
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
-#[cfg(any(not(target_os = "macos"), feature="fixture"))]
+#[cfg(any(not(target_os = "macos"), feature = "fixture"))]
 pub fn launch() -> io::Result<Plan> {
     let home = std::env::home_dir().ok_or_else(deny)?;
     let base = home.join(".cockdex/desktop-relay");
@@ -110,7 +110,7 @@ pub fn launch() -> io::Result<Plan> {
             let receipt = base.join("rust-compat.json");
             let binding = json!({
                 "version":2, "home":launch_home, "engine":engine, "digest":digest,
-                "protocol":include_str!("../protocol.sha256").trim(),
+                "protocol":crate::compat::spoken(),
                 "review":format!("{:x}", Sha256::digest(serde_json::to_vec(&plan)?))
             });
             // Only cache the check for this exact signed-package path, binary and policy.

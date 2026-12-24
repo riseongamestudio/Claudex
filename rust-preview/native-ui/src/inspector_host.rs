@@ -5,6 +5,8 @@ use rusqlite::params;
 use serde_json::json;
 #[path = "claude_inspector.rs"]
 mod claude_inspector;
+#[path = "claude_tasks.rs"]
+mod claude_tasks;
 
 const WORKERS: &str = "SELECT t.id,coalesce(nullif(t.agent_nickname,''),nullif(t.name,''),nullif(substr(t.title,1,160),''),'Worker'),t.rollout_path,t.updated_at,coalesce(t.thread_source,''),coalesce(t.source,''),coalesce((SELECT e.status FROM thread_spawn_edges e WHERE e.parent_thread_id=?1 AND e.child_thread_id=t.id LIMIT 1),'') FROM threads t WHERE t.archived=0 AND t.id<>?1 AND coalesce(t.thread_source,'') NOT IN ('guardian_review','realtime_voice','voice_chat') AND (t.thread_source IN ('subagent','exec','cli') OR t.source IN ('exec','cli')) AND (t.attached_thread_parent_id=?1 OR EXISTS(SELECT 1 FROM thread_spawn_edges e WHERE e.parent_thread_id=?1 AND e.child_thread_id=t.id)) AND (?2=0 OR (t.updated_at,t.id)<(?3,?4)) ORDER BY t.updated_at DESC,t.id DESC LIMIT ?5";
 const SCHEDULES: &str = "SELECT id,name,status,next_run_at,last_run_at FROM automations WHERE target_thread_id=?1 AND (?2=0 OR (coalesce(next_run_at,9223372036854775807),id)>(?3,?4)) ORDER BY coalesce(next_run_at,9223372036854775807),id LIMIT ?5";
@@ -50,6 +52,7 @@ fn args(body: &Value) -> Result<Args<'_>, &'static str> {
         Some("workers") => "workers",
         Some("schedules") => "schedules",
         Some("requests") => "requests",
+        Some("tasks") => "tasks",
         _ => return Err("Mục kiểm tra không hợp lệ"),
     };
     let limit = match body.get("limit") {
@@ -435,10 +438,11 @@ pub fn page(body: &serde_json::Value) -> serde_json::Value {
                     requests(db, registry.as_ref(), &args)
                 })
             }
-            _ => unreachable!(),
+            // Only the running Codex knows; whoever can ask it answers.
+            _ => Err("Chưa hỏi được Codex"),
         }
     })();
-    result.unwrap_or_else(|error|json!({"thread":body["thread"].as_str().filter(|id|uuid(id)),"section":body["section"].as_str().filter(|section|matches!(*section,"workers"|"schedules"|"requests")),"rows":[],"more":false,"next_cursor":null,"error":error}))
+    result.unwrap_or_else(|error|json!({"thread":body["thread"].as_str().filter(|id|uuid(id)),"section":body["section"].as_str().filter(|section|matches!(*section,"workers"|"schedules"|"requests"|"tasks")),"rows":[],"more":false,"next_cursor":null,"error":error}))
 }
 
 #[cfg(test)]

@@ -88,6 +88,39 @@ pub fn configure_diagnostic(window: &slint::Window, input: bool) -> Result<(), &
     }
 }
 
+/// The rim and shadow of Windows, for the monitor only while it is in use.
+/// Windows 11 draws both around a window it rounds, whatever its frame; the
+/// window and its backdrop therefore round their own surfaces.
+#[cfg(target_os = "windows")]
+pub fn show_rim(window: &slint::Window, on: bool) {
+    if let Ok(hwnd) = windows_hwnd(window) {
+        rim(hwnd, on);
+    }
+}
+#[cfg(target_os = "windows")]
+fn rim(hwnd: windows_sys::Win32::Foundation::HWND, on: bool) {
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: windows_sys::Win32::Foundation::HWND,
+            attribute: u32,
+            value: *const std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    const CORNERS: u32 = 33;
+    const COLOUR: u32 = 34;
+    let (corners, colour) = if on {
+        (2u32, 0xffff_ffffu32)
+    } else {
+        (1, 0xffff_fffe)
+    };
+    // Both are unknown before Windows 11, which has no such rim either.
+    for (what, value) in [(CORNERS, corners), (COLOUR, colour)] {
+        unsafe { DwmSetWindowAttribute(hwnd, what, (&raw const value).cast(), 4) };
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn configure_windows_input(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -256,7 +289,6 @@ fn configure_windows_input(
         } else {
             1u32
         };
-        let next_corner = 2u32;
         if failed.is_none()
             && DwmSetWindowAttribute(
                 hwnd,
@@ -267,14 +299,8 @@ fn configure_windows_input(
         {
             failed = Some("set-nonclient-rendering");
         }
-        // Corner preference is absent on older Windows builds; the style and
-        // NC-rendering changes still remove the frame/shadow on those builds.
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_WINDOW_CORNER_PREFERENCE,
-            (&next_corner as *const u32).cast(),
-            4,
-        );
+        let front = windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+        rim(hwnd, input && front == hwnd);
         let flags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE;
         if failed.is_none()
             && SetWindowPos(

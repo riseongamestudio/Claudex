@@ -558,16 +558,22 @@ pub fn respond_async(body: &Value, call: &dyn Fn(&str, Value) -> Res<Value>) -> 
 #[cfg(test)]
 #[test]
 fn async_card_roundtrip() {
-    let thread=uuid::Uuid::new_v4().to_string();
-    let id=json!(["request_user_input_async","call_qa",0]).to_string();
-    let request=json!({"transport":"desktop-question","method":INPUT,"thread_id":thread,"turn_id":"t","state":"pending","params":{"questions":[{"id":id,"question":"Pick","options":[{"label":"A"}]}]}});
-    let body=json!({"request":request,"response":{"answers":{(id.clone()):{"answers":["A"]}}}});
-    let call=|name:&str,v:Value|match name {
-        "thread/read"=>Ok(json!({"thread":{"id":thread,"status":{"type":"active"}}})),
-        "thread/items/list"=>Ok(json!({"data":[{"turnId":"t","item":{"type":"agentMessage","id":"call_qa","questions":[{"title":"Pick","options":["A"]}]}}]})),
-        "turn/steer"=>{assert_eq!(v["expectedTurnId"],"t");assert!(reply_ids(&json!({"type":"userMessage","content":v["input"]})).contains(&id));Ok(json!({"turnId":"t"}))},
-        _=>panic!("unexpected method")
+    let thread = uuid::Uuid::new_v4().to_string();
+    let id = json!(["request_user_input_async", "call_qa", 0]).to_string();
+    let request = json!({"transport":"desktop-question","method":INPUT,"thread_id":thread,"turn_id":"t","state":"pending","params":{"questions":[{"id":id,"question":"Pick","options":[{"label":"A"}]}]}});
+    let body = json!({"request":request,"response":{"answers":{(id.clone()):{"answers":["A"]}}}});
+    let call = |name: &str, v: Value| match name {
+        "thread/read" => Ok(json!({"thread":{"id":thread,"status":{"type":"active"}}})),
+        "thread/items/list" => Ok(
+            json!({"data":[{"turnId":"t","item":{"type":"agentMessage","id":"call_qa","questions":[{"title":"Pick","options":["A"]}]}}]}),
+        ),
+        "turn/steer" => {
+            assert_eq!(v["expectedTurnId"], "t");
+            assert!(reply_ids(&json!({"type":"userMessage","content":v["input"]})).contains(&id));
+            Ok(json!({"turnId":"t"}))
+        }
+        _ => panic!("unexpected method"),
     };
-    assert_eq!(respond_async(&body,&call).unwrap()["submitted"],true);
-    assert!(respond_async(&body,&call).is_err());
+    assert_eq!(respond_async(&body, &call).unwrap()["submitted"], true);
+    assert!(respond_async(&body, &call).is_err());
 }

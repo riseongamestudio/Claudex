@@ -179,7 +179,7 @@ pub fn inspect(prepare: bool) -> io::Result<Value> {
         "sandbox_service":"Existing compat probe returned sandbox ready; no provisioning or user turn.",
         "cua":"Bundled runtime assets and enabled installed CUA declaration validated; live browser/UI was not exercised.",
         "mcp_parent_binding":"Windows OS package discovery; public MCP launch arguments accepted by original bundled CLI; no manufactured caller identity.",
-        "desktop_metadata":"Pinned protocol fingerprint, native initialize and empty isolated loaded list passed; live Desktop metadata unchanged."
+        "desktop_metadata":"Every method, field and value the relay uses is still there; native initialize and empty isolated loaded list passed; live Desktop metadata unchanged."
     });
     let mut state = "checked";
     if prepare {
@@ -200,7 +200,7 @@ pub fn inspect(prepare: bool) -> io::Result<Value> {
     }
     Ok(
         json!({"state":state,"platform":"windows","plan":path,"existing_review":original.is_some(),
-        "engine":engine,"engineSha256":hash,"protocolSha256":include_str!("../protocol.sha256").trim(),
+        "engine":engine,"engineSha256":hash,"protocolSha256":crate::compat::spoken(),
         "codex_home":home,"node_repl":node,"node_repl_sha256":node_hash,"cua_launches":cua,
         "validated_launch_args":launch.iter().map(|arg|arg.to_string_lossy()).collect::<Vec<_>>(),
         "gates":gates,"evidence":evidence,"activated":false,"environment_changed":false,"restart_required_for_activation":true,

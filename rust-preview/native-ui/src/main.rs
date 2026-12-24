@@ -951,9 +951,13 @@ fn main() -> Result<(), slint::PlatformError> {
         backend = backend.with_winit_window_attributes_hook(move |window| {
             let front = !parked && !heads::quiet();
             use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
-            window
+            let window = window
                 .with_active(front)
-                .with_undecorated_shadow(!heads::quiet())
+                .with_undecorated_shadow(!heads::quiet());
+            match heads::owner() {
+                Some(owner) => window.with_owner_window(owner),
+                None => window,
+            }
         });
         backend.select()?;
     }
@@ -1059,6 +1063,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 && let Some(m) = weak.upgrade()
             {
                 m.set_monitor_focused(*focused);
+                #[cfg(windows)]
+                blur::show_rim(m.window(), *focused && m.get_monitor_input());
             }
             EventResult::Propagate
         });
@@ -1129,6 +1135,22 @@ fn main() -> Result<(), slint::PlatformError> {
                                 let front = ui.invoke_chat_in_front();
                                 if router.about(&notice.token) == Some(front.as_str()) {
                                     router.click(&notice.token);
+                                    continue;
+                                }
+                                // A chat's head says it, where there is one. A
+                                // question keeps its buttons.
+                                if notice.kind == native_notify::NoticeKind::TaskComplete
+                                    && let Some(id) = router.about(&notice.token)
+                                    && ui.invoke_say_chat(
+                                        id.into(),
+                                        notice.body.trim_start_matches("Kết quả: ").into(),
+                                    )
+                                {
+                                    router.click(&notice.token);
+                                    #[cfg(target_os = "macos")]
+                                    if ui.get_notice_sources() & native_notify::MUTED == 0 {
+                                        mac_notifications::chime();
+                                    }
                                     continue;
                                 }
                                 #[cfg(windows)]
@@ -1780,6 +1802,47 @@ fn main() -> Result<(), slint::PlatformError> {
                 heads.rest();
             }
         });
+        // A check has chats of its own, and one of them say something.
+        if is_fixture() {
+            let row = |(i, title): (usize, &str)| Session {
+                id: format!("check-{i}").into(),
+                title: title.into(),
+                kind: ["Claude", "Desktop"][i % 2].into(),
+                pending: i < 4,
+                ..Default::default()
+            };
+            let names = [
+                "Tìm kiếm",
+                "Quản trị",
+                "Kho nhạc",
+                "Nhạc Việt",
+                "Lập mẫu",
+                "Bản đồ",
+                "Âm thanh",
+                "Hẹn giờ",
+                "Cửa hàng",
+                "Vườn",
+            ];
+            let rows: Vec<_> = names.into_iter().enumerate().map(row).collect();
+            app.set_sessions(ModelRc::from(Rc::new(VecModel::from(rows))));
+            let weak = app.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_secs(1), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_sessions_read();
+                }
+            });
+        }
+        if is_fixture() && std::env::args().any(|arg| arg == "--say") {
+            let weak = app.as_weak();
+            slint::Timer::single_shot(std::time::Duration::from_secs(4), move || {
+                if let Some(ui) = weak.upgrade()
+                    && let Some(row) = ui.get_sessions().iter().next()
+                {
+                    let words = "Đã sửa xong phần kéo thả. Test 339 đạt, bản mới đang được cài.";
+                    ui.invoke_say_chat(row.id, words.into());
+                }
+            });
+        }
         Some(heads)
     });
     let background = std::env::args().any(|arg| arg == "--background");

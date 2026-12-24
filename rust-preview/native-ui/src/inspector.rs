@@ -1,12 +1,13 @@
 //! Read-only, per-thread inspection. Invalidate pending pages on thread or tab changes.
 use crate::{App, InspectorRow};
 use serde_json::{Value, json};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 thread_local! {
     /// What was loaded, whatever is being looked for in it.
     static LOADED: RefCell<(Vec<InspectorRow>, crate::sift::Sift)> = RefCell::default();
+    static REFRESHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 fn show(ui: &App) {
     let further = LOADED.with_borrow_mut(|(rows, sift)| {
@@ -19,7 +20,17 @@ fn show(ui: &App) {
             .cloned()
             .collect::<Vec<_>>();
         let found = kept.len();
-        ui.set_inspector_rows(ModelRc::from(Rc::new(VecModel::from(kept))));
+        // The same rows told anew stay where they are.
+        let shown = ui.get_inspector_rows();
+        if shown.row_count() == found && shown.iter().zip(&kept).all(|(a, b)| a.id == b.id) {
+            for (at, row) in kept.into_iter().enumerate() {
+                if shown.row_data(at).as_ref() != Some(&row) {
+                    shown.set_row_data(at, row);
+                }
+            }
+        } else {
+            ui.set_inspector_rows(ModelRc::from(Rc::new(VecModel::from(kept))));
+        }
         sift.further(found, only)
     });
     if further && ui.get_inspector_error().is_empty() {
@@ -28,11 +39,11 @@ fn show(ui: &App) {
 }
 
 pub fn bind(ui: &App, fetch: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static) {
-    let fetch = Arc::new(fetch);
+    let fetch: Fetch = Arc::new(fetch);
     let target = ui.as_weak();
     ui.on_inspect_session(move |tab| {
         let Some(ui) = target.upgrade() else { return };
-        if ui.get_selected_id().is_empty() || !(0..3).contains(&tab) {
+        if ui.get_selected_id().is_empty() || !(0..4).contains(&tab) {
             return;
         }
         ui.set_inspector_epoch(ui.get_inspector_epoch().wrapping_add(1));
@@ -62,77 +73,113 @@ pub fn bind(ui: &App, fetch: impl Fn(&Value) -> Result<Value, String> + Send + S
         show(&ui);
     });
     let target = ui.as_weak();
+    let more = fetch.clone();
     ui.on_next_inspector(move || {
         let Some(ui) = target.upgrade() else { return };
-        if !ui.get_inspector_open() || ui.get_inspector_busy() || !ui.get_inspector_more() {
+        if ui.get_inspector_open() && !ui.get_inspector_busy() && ui.get_inspector_more() {
+            ui.set_inspector_busy(true);
+            ui.set_inspector_error("".into());
+            ask(&ui, more.clone(), false);
+        }
+    });
+    let target = ui.as_weak();
+    let asking = Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
+    ui.on_refresh_inspector(move || {
+        let Some(ui) = target.upgrade() else { return };
+        // One question at a time, however slow the way is.
+        let waits = |at: std::time::Instant| at.elapsed().as_secs() < 20;
+        if ui.get_inspector_busy()
+            || LOADED.with_borrow(|(rows, _)| rows.len() > 100)
+            || (REFRESHING.get() && asking.get().is_some_and(waits))
+        {
             return;
         }
-        let epoch = ui.get_inspector_epoch();
-        let section = ["workers", "schedules", "requests"][ui.get_inspector_tab() as usize];
-        let thread = ui.get_selected_id().to_string();
-        let mut body =
-            json!({"action":"session_inspector","thread":thread,"section":section,"limit":40,
-                "reverse":ui.get_inspector_reverse(),"only":ui.get_inspector_only()});
-        if let Ok(cursor) = serde_json::from_str(ui.get_inspector_cursor().as_str()) {
-            body["cursor"] = cursor;
-        }
-        ui.set_inspector_busy(true);
-        ui.set_inspector_error("".into());
-        let fetch = fetch.clone();
-        let weak = target.clone();
+        asking.set(Some(std::time::Instant::now()));
+        REFRESHING.set(true);
+        ask(&ui, fetch.clone(), true);
+    });
+}
 
-        std::thread::spawn(move || {
-            let result = fetch(&body).and_then(|reply| {
-                if let Some(message) = reply["error"].as_str() {
-                    return Err(message.to_owned());
-                }
-                if reply["thread"] != thread
-                    || reply["section"] != section
-                    || !reply["rows"].is_array()
-                {
-                    return Err("Dữ liệu phiên không khớp".into());
-                }
-                if reply["more"] == true
-                    && (!reply["next_cursor"].is_object()
-                        || reply["next_cursor"] == body["cursor"]
-                        || reply["rows"].as_array().unwrap().is_empty())
-                {
-                    return Err("Trang dữ liệu không hợp lệ".into());
-                }
-                Ok(reply)
-            });
-            let _ = weak.upgrade_in_event_loop(move |ui| {
-                if !ui.get_inspector_open()
-                    || ui.get_inspector_epoch() != epoch
-                    || ui.get_selected_id().as_str() != thread
-                {
-                    return;
-                }
+type Fetch = Arc<dyn Fn(&Value) -> Result<Value, String> + Send + Sync>;
+
+/// Asks for the next page, or once more for all that is shown.
+fn ask(ui: &App, fetch: Fetch, again: bool) {
+    let target = ui.as_weak();
+    let epoch = ui.get_inspector_epoch();
+    let section = ["workers", "schedules", "requests", "tasks"][ui.get_inspector_tab() as usize];
+    let thread = ui.get_selected_id().to_string();
+    let mut body = json!({"action":"session_inspector","thread":thread,"section":section,"limit":if again {LOADED.with_borrow(|(rows, _)| rows.len().clamp(40, 100))} else {40},
+                "reverse":ui.get_inspector_reverse(),"only":ui.get_inspector_only()});
+    if let Ok(cursor) = serde_json::from_str(ui.get_inspector_cursor().as_str())
+        && !again
+    {
+        body["cursor"] = cursor;
+    }
+    let weak = target;
+
+    std::thread::spawn(move || {
+        let result = fetch(&body).and_then(|reply| {
+            if let Some(message) = reply["error"].as_str() {
+                return Err(message.to_owned());
+            }
+            if reply["thread"] != thread || reply["section"] != section || !reply["rows"].is_array()
+            {
+                return Err("Dữ liệu phiên không khớp".into());
+            }
+            if reply["more"] == true
+                && (!reply["next_cursor"].is_object()
+                    || reply["next_cursor"] == body["cursor"]
+                    || reply["rows"].as_array().unwrap().is_empty())
+            {
+                return Err("Trang dữ liệu không hợp lệ".into());
+            }
+            Ok(reply)
+        });
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if again {
+                REFRESHING.set(false);
+            }
+            if !ui.get_inspector_open()
+                || ui.get_inspector_epoch() != epoch
+                || ui.get_selected_id().as_str() != thread
+            {
+                return;
+            }
+            if !again {
                 ui.set_inspector_busy(false);
-                match result {
-                    Err(error) => ui.set_inspector_error(error.into()),
-                    Ok(reply) => {
-                        let mut rows = Vec::new();
-                        for r in reply["rows"].as_array().unwrap() {
-                            let field = |k: &str| {
-                                slint::SharedString::from(r[k].as_str().unwrap_or_default())
-                            };
-                            rows.push(InspectorRow {
-                                id: field("id"),
-                                title: field("title"),
-                                subtitle: field("subtitle"),
-                                meta: field("meta"),
-                                active: r["active"] == true,
-                                failed: r["failed"] == true,
-                            });
-                        }
-                        ui.set_inspector_more(reply["more"] == true);
-                        ui.set_inspector_cursor(reply["next_cursor"].to_string().into());
-                        LOADED.with_borrow_mut(|(all, _)| all.extend(rows));
-                        show(&ui);
+            } else if ui.get_inspector_busy() {
+                return; // The next page is on its way.
+            }
+            match result {
+                // What is shown stays; the next one may get through.
+                Err(_) if again => {}
+                Err(error) => ui.set_inspector_error(error.into()),
+                Ok(reply) => {
+                    let mut rows = Vec::new();
+                    for r in reply["rows"].as_array().unwrap() {
+                        let field =
+                            |k: &str| slint::SharedString::from(r[k].as_str().unwrap_or_default());
+                        rows.push(InspectorRow {
+                            id: field("id"),
+                            title: field("title"),
+                            subtitle: field("subtitle"),
+                            meta: field("meta"),
+                            active: r["active"] == true,
+                            failed: r["failed"] == true,
+                            output: field("output"),
+                        });
                     }
+                    ui.set_inspector_more(reply["more"] == true);
+                    ui.set_inspector_cursor(reply["next_cursor"].to_string().into());
+                    LOADED.with_borrow_mut(|(all, _)| {
+                        if again {
+                            all.clear();
+                        }
+                        all.extend(rows);
+                    });
+                    show(&ui);
                 }
-            });
+            }
         });
     });
 }

@@ -51,7 +51,8 @@ fn fill(ui: &App, owner: &str) {
                     "Chỉ worker đang chạy",
                     "Chỉ lịch đang bật",
                     "Chỉ yêu cầu lỗi",
-                ][tab.clamp(0, 2) as usize],
+                    "Chỉ tác vụ đang chạy",
+                ][tab.clamp(0, 3) as usize],
                 (reverse, ui.get_inspector_only(), ui.get_inspector_compact()),
             );
         }

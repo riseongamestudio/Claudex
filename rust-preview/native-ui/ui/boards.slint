@@ -1,5 +1,5 @@
 import { Theme, Spinner } from "theme.slint";
-import { ActionButton, ChipItem, ChipRow, ClipSize, ControlHit, Menu, OrderWords, OwnerMark, PillButton } from "controls.slint";
+import { ActionButton, ChipItem, ChipRow, ClipSize, ControlHit, GlassText, Menu, OrderWords, OwnerMark, PillButton } from "controls.slint";
 import { ListView, ScrollView } from "scroll.slint";
 
 // What is left for Codex and for Claude, one row each, everywhere the same.
@@ -8,10 +8,8 @@ export global Pools {
  in-out property <[Pool]> rows;
  in-out property <string> headline;
 }
-component Cell inherits Text {
- in property <bool> glass;
- horizontal-stretch:1;min-width:0px;preferred-width:0px;horizontal-alignment:center;vertical-alignment:center;overflow:elide;
- color:Theme.text;stroke:root.glass ? #000000e6 : transparent;stroke-width:root.glass ? 1px : 0px;
+component Cell inherits GlassText {
+ horizontal-stretch:1;min-width:0px;preferred-width:0px;align:center;
 }
 export component PoolTable inherits Rectangle {
  in property <bool> glass;
@@ -21,12 +19,12 @@ export component PoolTable inherits Rectangle {
  VerticalLayout {
    HorizontalLayout {height:15px;
      if root.named : Rectangle {width:24px;}
-     for title in ["5h","Tuần","Hao/h","Lỗi"] : Cell {glass:root.glass;text:title;font-size:10px;color:root.glass ? Theme.text : Theme.text-secondary;}
+     for title in ["5h","Tuần","Hao/h","Lỗi"] : Cell {glass:root.glass;text:title;size:10px;ink:root.glass ? Theme.text : Theme.text-secondary;}
    }
    for row in Pools.rows : HorizontalLayout {height:20px;
      accessible-role:text;accessible-label:row.name+": 5 giờ còn "+row.short+", tuần còn "+row.week+", tiêu "+row.rate+" mỗi giờ, "+row.auth+" lỗi xác thực";
-     if root.named : Rectangle {width:24px;OwnerMark {x:4px;width:15px;height:parent.height;claude:row.claude;ink:row.claude ? Theme.accent : Theme.codex;}}
-     for value in [row.short,row.week,row.rate,row.auth] : Cell {glass:root.glass;text:value;font-size:13px;font-weight:600;}
+     if root.named : Rectangle {width:24px;OwnerMark {x:4px;width:15px;height:parent.height;glass:root.glass;claude:row.claude;ink:row.claude ? Theme.accent : Theme.codex;}}
+     for value in [row.short,row.week,row.rate,row.auth] : Cell {glass:root.glass;text:value;size:13px;weight:600;}
    }
  }
 }

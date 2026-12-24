@@ -9,8 +9,8 @@ use std::{
     path::Path,
 };
 
-type Res<T> = Result<T, &'static str>;
-const UNREAD: &str = "Chưa đọc được lịch sử phiên";
+pub(super) type Res<T> = Result<T, &'static str>;
+pub(super) const UNREAD: &str = "Chưa đọc được lịch sử phiên";
 /// An agent says nothing when it is cut off; one this long silent is not at work.
 const SILENT: i64 = 10 * 60_000;
 
@@ -23,6 +23,7 @@ pub(super) fn page(row: &claude::Listed, args: &Args<'_>) -> Res<Value> {
     match args.section {
         "workers" => Ok(workers(&path, live, now, args)),
         "schedules" => schedules(&path, live, now, args),
+        "tasks" => super::claude_tasks::page(&path, claude::began(&row.id), now, args),
         _ => requests(&path, args),
     }
 }
@@ -97,7 +98,7 @@ struct Timer {
     dropped: bool,
 }
 
-fn moment(line: &Value) -> Option<i64> {
+pub(super) fn moment(line: &Value) -> Option<i64> {
     let at = chrono::DateTime::parse_from_rfc3339(line["timestamp"].as_str()?).ok()?;
     Some(at.timestamp_millis())
 }
@@ -266,7 +267,11 @@ fn backwards(file: &mut File, end: u64, mut each: impl FnMut(u64, &[u8]) -> bool
     Some(())
 }
 /// The same from `at` on, the first one first. Tells where each line begins.
-fn forwards(file: &mut File, at: u64, mut each: impl FnMut(u64, &[u8]) -> bool) -> Option<()> {
+pub(super) fn forwards(
+    file: &mut File,
+    at: u64,
+    mut each: impl FnMut(u64, &[u8]) -> bool,
+) -> Option<()> {
     let mut at = at;
     file.seek(SeekFrom::Start(at)).ok()?;
     let mut input = BufReader::with_capacity(1 << 20, file);

@@ -27,13 +27,17 @@ public final class NativeBubbleBridge {
             android.graphics.Path clip = new android.graphics.Path();
             clip.addCircle(edge*.5f,edge*.5f,edge*.5f,android.graphics.Path.Direction.CW);
             canvas.save();canvas.clipPath(clip);
-            canvas.drawColor(android.graphics.Color.parseColor(color));
-            paint.setColor(0x30ffffff);paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(.045f*edge);
+            // As Monogram in controls.slint draws it: lit from above.
+            int top=android.graphics.Color.parseColor(color);
+            int low=android.graphics.Color.rgb((int)(android.graphics.Color.red(top)/2.1f),(int)(android.graphics.Color.green(top)/2.1f),(int)(android.graphics.Color.blue(top)/2.1f));
+            paint.setShader(new android.graphics.LinearGradient(0,0,0,edge,top,low,android.graphics.Shader.TileMode.CLAMP));
+            canvas.drawRect(0,0,edge,edge,paint);paint.setShader(null);
+            paint.setColor(0x1cffffff);paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(.04f*edge);
             boolean flip=spec.optBoolean("flip");float x=(flip?.08f:.92f)*edge,y=(flip?.92f:.08f)*edge;
             canvas.drawCircle(x,y,.40f*edge,paint);canvas.drawCircle(x,y,.54f*edge,paint);
-            paint.setStyle(android.graphics.Paint.Style.FILL);paint.setColor(0xfffff5e9);
+            paint.setStyle(android.graphics.Paint.Style.FILL);paint.setColor(0xffffffff);
             paint.setTypeface(android.graphics.Typeface.create("sans-serif",android.graphics.Typeface.BOLD));
-            paint.setTextSize(.39f*edge);paint.setTextAlign(android.graphics.Paint.Align.CENTER);
+            paint.setTextSize(.37f*edge);paint.setTextAlign(android.graphics.Paint.Align.CENTER);
             android.graphics.Paint.FontMetrics font=paint.getFontMetrics();
             canvas.drawText(text,edge*.5f,edge*.5f-(font.ascent+font.descent)*.5f,paint);
             canvas.restore();

@@ -1,6 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <UserNotifications/UserNotifications.h>
-#import <QuartzCore/CALayer.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #include <stdlib.h>
 #include <string.h>
@@ -252,7 +252,11 @@ void claudex_float_window(void *viewPtr, double corner) {
     NSWindow *window = view.window;
     if (!window) return;
     if (corner < 0) { [window orderOut:nil]; return; }
-    if (corner == 0) [window orderFrontRegardless];
+    if (corner == 0) {
+        // Over the small window, whichever was clicked last.
+        window.level = NSFloatingWindowLevel + 1;
+        [window orderFrontRegardless];
+    }
     window.collectionBehavior |= NSWindowCollectionBehaviorCanJoinAllSpaces
         | NSWindowCollectionBehaviorFullScreenAuxiliary;
     if (corner <= 0) { window.hasShadow = NO; return; }
@@ -264,6 +268,45 @@ void claudex_float_window(void *viewPtr, double corner) {
     content.layer.masksToBounds = YES;
     window.hasShadow = YES;
     [window invalidateShadow];
+}
+
+void claudex_scale_window(void *viewPtr, double scale, double x, double y, double alpha) {
+    if (![NSThread isMainThread] || !viewPtr) return;
+    NSWindow *window = ((__bridge NSView *)viewPtr).window;
+    NSView *content = window.contentView;
+    if (!content) return;
+    window.alphaValue = alpha;
+    content.wantsLayer = YES;
+    CALayer *layer = content.layer;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (scale >= 1) {
+        layer.affineTransform = CGAffineTransformIdentity;
+    } else {
+        // The point comes in pixels from the top; a layer counts in points,
+        // from its anchor, and upwards unless its view is flipped.
+        double dots = window.backingScaleFactor;
+        CGSize size = content.bounds.size;
+        double left = x / dots - layer.anchorPoint.x * size.width;
+        double up = y / dots;
+        if (!layer.superlayer.contentsAreFlipped) up = size.height - up;
+        up -= layer.anchorPoint.y * size.height;
+        CGAffineTransform move = CGAffineTransformMakeTranslation(left * (1 - scale), up * (1 - scale));
+        layer.affineTransform = CGAffineTransformScale(move, scale, scale);
+    }
+    [CATransaction commit];
+}
+
+void claudex_pointer(double *x, double *y) {
+    NSPoint at = NSEvent.mouseLocation;
+    *x = at.x;
+    *y = NSMaxY(NSScreen.screens.firstObject.frame) - at.y;
+}
+
+void claudex_chime(void) {
+    NSSound *sound = [NSSound soundNamed:@"ClaudexComplete"];
+    [sound stop];
+    [sound play];
 }
 
 // This state belongs to the window, not to the optional material backdrop:

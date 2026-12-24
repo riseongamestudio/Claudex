@@ -334,10 +334,16 @@ impl Worker {
                         let h = (q.rect.bottom - q.rect.top) as usize;
                         let mut out = std::mem::take(&mut *state.recycle.lock().unwrap());
                         out.0.clone_from(&src.0);
-                        if blur_opaque_bgra(&mut out.0, &mut scratch.0, w, h, q.radius).is_err() {
-                            break;
+                        // On some screens, a turned one for instance, Windows
+                        // hands over nothing at all. Left clear, that shows
+                        // what is behind as it is; blurred, it would be black.
+                        if out.0.iter().any(|byte| *byte != 0) {
+                            if blur_opaque_bgra(&mut out.0, &mut scratch.0, w, h, q.radius).is_err()
+                            {
+                                break;
+                            }
+                            clip_corners(&mut out.0, w, h, CORNER * q.dpi as f32 / 96.);
                         }
-                        clip_corners(&mut out.0, w, h, 12. * q.dpi as f32 / 96.);
                         if state.closed.load(Ordering::Acquire) {
                             break;
                         }
@@ -400,7 +406,7 @@ impl Drop for Worker {
     }
 }
 
-fn clip_corners(px: &mut [u8], w: usize, h: usize, r: f32) {
+pub(super) fn clip_corners(px: &mut [u8], w: usize, h: usize, r: f32) {
     let r = r.min(w as f32 / 2.).min(h as f32 / 2.);
     for y in 0..(r.ceil() as usize).min(h / 2) {
         for x in 0..(r.ceil() as usize).min(w / 2) {

@@ -137,6 +137,27 @@ fn models(target: &str, call: Call<'_>) -> Res<Value> {
     )
 }
 
+/// The commands this chat has running behind it.
+fn terminals(target: &str, call: Call<'_>) -> Res<Value> {
+    let result = call(
+        "thread/backgroundTerminals/list",
+        json!({"threadId":target,"limit":100}),
+    )?;
+    let data = result["data"].as_array().ok_or("Invalid terminal list")?;
+    let word = |value: &Value| {
+        let value = value.as_str().unwrap_or_default().chars();
+        value
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(400)
+            .collect::<String>()
+    };
+    let rows = data.iter().take(100).map(|row| {
+        json!({"id":word(&row["processId"]),"command":word(&row["command"]),"cwd":word(&row["cwd"]),
+            "cpu":row["cpuPercent"],"rss_kb":row["rssKb"]})
+    });
+    Ok(json!({"terminals":rows.collect::<Vec<_>>()}))
+}
+
 fn retryable(error: &Value) -> bool {
     let code = &error["codexErrorInfo"];
     if matches!(
@@ -569,6 +590,10 @@ pub fn handle(path: &str, body: &Value, call: &dyn Fn(&str, Value) -> Res<Value>
             fields(body, &[], false)?;
             models(target, call)
         }
+        "/v1/chat-controls/terminals" => {
+            fields(body, &[], false)?;
+            terminals(target, call)
+        }
         "/v1/chat-controls/action" => action(target, body, call),
         _ => Err("Unsupported native chat-control endpoint".into()),
     }?;
@@ -860,5 +885,25 @@ mod tests {
             handle("/v1/chat-controls/action", &body, &call),
             Err("uncertain".into())
         );
+    }
+
+    #[test]
+    fn terminals_are_those_of_the_chat_and_nothing_else_is_passed_on() {
+        let call = |method: &str, params: Value| {
+            assert_eq!(method, "thread/backgroundTerminals/list");
+            assert_eq!(params["threadId"], ID);
+            Ok(
+                json!({"data":[{"processId":"7","itemId":"x","command":"cargo\ntest","cwd":"D:/a",
+                "cpuPercent":3.5,"rssKb":2048,"osPid":9}],"nextCursor":null}),
+            )
+        };
+        let body = json!({"epoch":"e","thread_id":ID});
+        let reply = handle("/v1/chat-controls/terminals", &body, &call).unwrap();
+        assert_eq!(
+            reply,
+            json!({"terminals":[{"id":"7","command":"cargo test","cwd":"D:/a","cpu":3.5,"rss_kb":2048}]})
+        );
+        let odd = |_: &str, _: Value| Ok(json!({}));
+        assert!(handle("/v1/chat-controls/terminals", &body, &odd).is_err());
     }
 }

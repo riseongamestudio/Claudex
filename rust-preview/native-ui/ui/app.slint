@@ -8,9 +8,9 @@ import { MediaPanel, MediaMetrics, MediaState, MediaCell } from "media-panel.sli
 export { MediaState, MediaMetrics, MediaCell }
 import { ListView, ScrollView } from "scroll.slint";
 import { Slider } from "slider.slint";
-import { ChatHeads, HeadBin, HeadRow } from "heads.slint";
-export { ChatHeads, HeadBin, HeadRow }
-import { ActionButton, ChipItem, ChipRow, ClipSize, ControlHit, ListTools, Menu, MenuLayer, OrderWords, OwnerMark, PillButton } from "controls.slint";
+import { ChatHead, HeadBin, HeadRow, HeadSay, HeadTip } from "heads.slint";
+export { ChatHead, HeadBin, HeadRow, HeadSay, HeadTip }
+import { ActionButton, ChipItem, ChipRow, ClipSize, ControlHit, GlassText, ListTools, Menu, MenuLayer, OrderWords, OwnerMark, PillButton, Monogram } from "controls.slint";
 import { Fleet, FleetBar, FleetBoard, FleetLine, Pool, PoolTable, Pools, Usage, UsageBar, UsageBoard, UsageModel } from "boards.slint";
 export { ChipItem, Fleet, FleetBar, FleetLine, Menu, Pool, Pools, Usage, UsageBar, UsageModel }
 import { Button, LineEdit, TextEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
@@ -18,7 +18,7 @@ export struct MediaTile {kind:string,ref-id:string,preview:image,label:string}
 export struct DraftFile { name:string, path:string, tile:MediaTile }
 export struct Session { id: string, title: string, kind: string, task: string, updated: string, active: bool, updated_epoch: int, since:int, pending:bool, unread:bool, compacting:bool, failure:string, control:bool }
 export struct ChatPlace {path:string,name:string,title:string}
-export struct InspectorRow {id:string,title:string,subtitle:string,meta:string,active:bool,failed:bool}
+export struct InspectorRow {id:string,title:string,subtitle:string,meta:string,active:bool,failed:bool,output:string}
 export struct ActionRow { id:string,kind:string,title:string,detail:string,elapsed:float,duration:string,status:string,images:int,image-pos:string,brief:string,source:string }
 export struct ToolBlock { kind:string,title:string,body:string,reference:string,picture:image }
 export struct ToolDetails { ready:bool,error:string,blocks:[ToolBlock] }
@@ -214,15 +214,15 @@ component SessionState inherits HorizontalLayout {
  private property <int> seconds:max(0,root.now - root.item.since);
  min-width:root.table ? 100px : 0px;
  horizontal-stretch:0; alignment:end; spacing:6px;
- if root.item.pending : Text {stroke:root.on-glass ? #000000de : transparent;stroke-width:root.on-glass ? 1px : 0px;text:"Cần phản hồi";color:Theme.accent;font-size:11px;vertical-alignment:center;}
+ if root.item.pending : GlassText {glass:root.on-glass;text:"Cần phản hồi";ink:Theme.accent;size:11px;}
  in property <bool> detail:false;
- if !root.item.pending && root.item.active && root.item.compacting && !root.detail : Text {stroke:root.on-glass ? #000000de : transparent;stroke-width:root.on-glass ? 1px : 0px;text:"Đang rút gọn";color:Theme.text-secondary;font-size:11px;vertical-alignment:center;}
+ if !root.item.pending && root.item.active && root.item.compacting && !root.detail : GlassText {glass:root.on-glass;text:"Đang rút gọn";ink:Theme.text-secondary;size:11px;}
  // A row is reused for another session, and Slint can then keep the width measured
  // for the previous text, which pushes the new one past the edge. Both columns of time
  // fit their longest text instead, so every row ends on the same line.
- if !root.item.pending && root.item.active && !root.item.compacting && root.item.since>0 : Text {min-width:56px;stroke:root.on-glass ? #000000de : transparent;stroke-width:root.on-glass ? 1px : 0px;text:root.seconds<60 ? root.seconds+"s" : root.seconds<3600 ? floor(root.seconds/60)+"m "+mod(root.seconds,60)+"s" : floor(root.seconds/3600)+"h "+floor(mod(root.seconds,3600)/60)+"m"; color:Theme.text-secondary; horizontal-alignment:right; font-size:11px; vertical-alignment:center;}
+ if !root.item.pending && root.item.active && !root.item.compacting && root.item.since>0 : GlassText {min-width:56px;glass:root.on-glass;text:root.seconds<60 ? root.seconds+"s" : root.seconds<3600 ? floor(root.seconds/60)+"m "+mod(root.seconds,60)+"s" : floor(root.seconds/3600)+"h "+floor(mod(root.seconds,3600)/60)+"m"; ink:Theme.text-secondary;align:right; size:11px; }
  if !root.item.pending && root.item.active : ActiveDot {on-glass:root.on-glass;}
- if !root.item.pending && !root.item.active : Text {min-width:root.table && root.item.failure!="" && root.item.unread ? 58px : 80px;stroke:root.on-glass ? #000000de : transparent;stroke-width:root.on-glass ? 1px : 0px;text:root.item.updated;color:Theme.text-secondary;font-size:11px;vertical-alignment:center;horizontal-alignment:right;}
+ if !root.item.pending && !root.item.active : GlassText {min-width:root.table && root.item.failure!="" && root.item.unread ? 58px : 80px;glass:root.on-glass;text:root.item.updated;ink:Theme.text-secondary;size:11px;align:right;}
  // Same place and size as the running dot: quiet time on the left, state on the right.
  if !root.item.pending && !root.item.active && root.item.failure!="" : Rectangle {width:16px; FailureIcon {background:root.on-glass ? #000000bb : transparent;y:(parent.height - self.height)/2;}}
  if !root.item.pending && !root.item.active && root.item.unread : Rectangle {width:14px;accessible-role:text;accessible-label:"Chưa đọc";
@@ -531,19 +531,9 @@ component OptionRow inherits HorizontalLayout {
 }
 export struct ViewOptions {layout:int,source:int,owner:int,status:int,sections:bool,order:int,reverse:bool,density:int}
 export struct SessionLine {item:Session,heading:string,groups:int,initial:string,tint:color,flip:bool,photo:image}
-component ChatAvatar inherits Rectangle {
+component ChatAvatar inherits Monogram {
  in property <SessionLine> entry;
- width:34px; height:34px; border-radius:17px; clip:true;
- background:root.entry.tint;
- for radius in [13.6px,18.4px] : Rectangle {
-    x:(root.entry.flip ? 2.72px : 31.28px) - radius;
-    y:(root.entry.flip ? 31.28px : 2.72px) - radius;
-    width:radius*2; height:radius*2; border-radius:radius;
-    border-width:1.5px; border-color:#ffffff30;
- }
- Text {width:parent.width;height:parent.height;text:root.entry.initial;color:#f4f2f0;
-     vertical-alignment:center;horizontal-alignment:center;font-weight:700;font-size:13px;}
- if root.entry.photo.width>0 : Image {width:parent.width;height:parent.height;source:root.entry.photo;image-fit:cover;}
+ side:34px;letters:root.entry.initial;tint:root.entry.tint;flip:root.entry.flip;photo:root.entry.photo;
 }
 // A shared native transport control: vector icons, keyboard activation and
 // explicit labels stay identical to the image viewer's warm controls.
@@ -1268,6 +1258,13 @@ export component App inherits Window {
  in property <int> heads-show:-1;
  callback show-heads(int);
  callback rest-heads();
+ callback fold-heads();
+ // Has a chat's head say something; false if it could not.
+ callback say-chat(string,string) -> bool;
+ // From one head's chat to another's: out, then in again from its side.
+ in property <bool> turning:false;
+ private property <float> turned:root.turning ? 0 : 1;
+ animate turned {duration:root.turning ? 90ms : 180ms;easing:Theme.ease;}
  callback sessions-read();
  // The chat in front of the person in any window, or nothing.
  callback chat-in-front() -> string;
@@ -1380,7 +1377,9 @@ export component App inherits Window {
  private property <int> page-app:root.current-view!="sessions" || root.current-session.id=="" ? 0 : root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI" ? 2 : 1;
  private property <string> page-heading: root.current-view=="stats" ? "Thống kê"
      : root.current-view=="accounts" ? "Tài khoản"
-     : root.current-view=="settings" ? "Cài đặt" : root.selected-title;
+     : root.current-view=="settings" ? "Cài đặt"
+     // The name as the list has it now; the one it was opened under until then.
+     : root.selected-id!="" && root.current-session.id==root.selected-id && root.current-session.title!="" ? root.current-session.title : root.selected-title;
  out property <bool> offline:root.mobile-layout && root.connection-status=="Mất kết nối · đang tự kết nối lại";
  // Routine reads belong to the chat pane. In the list they would insert a line
  // and push every row down each time a chat opens.
@@ -1739,6 +1738,8 @@ export component App inherits Window {
  in-out property <string> inspector-error;
  callback inspect-session(int);
  callback next-inspector();
+ callback refresh-inspector();
+ in-out property <string> inspector-seen;
  private property <float> inspector-progress:root.inspector-open ? 1 : 0;
  animate inspector-progress {duration:Theme.motion-screen;easing:Theme.ease;}
  in-out property <bool> turn-menu;
@@ -1787,11 +1788,12 @@ export component App inherits Window {
  changed turn-menu=>{if root.turn-menu {root.renamed=root.current-session.title;root.deleting=false;} if root.turn-menu && root.mobile-layout {focus-sink.focus();}}
  changed claude-places=>{if root.new-chat-claude && root.new-chat-folder=="" && root.claude-places.length>0 {root.new-chat-folder=root.claude-places[0].path;}}
  private property <int> text-releases:TextFocus.releases;
- // A box that closes takes the field being typed in with it, and Back is heard
+ // One that opens covers the field being typed in, which would go on taking the
+ // words. A box that closes takes its own field with it, and Back is heard
  // only where something holds the focus. True for every way a box can close.
  private property <int> boxes:(root.inspector-open ? 1 : 0)+(root.requests-open ? 1 : 0)+(root.turn-menu ? 1 : 0)+(root.new-chat-open ? 1 : 0)+(root.picker-visible ? 1 : 0)+(root.goal-visible ? 1 : 0)+(root.pairing-open ? 1 : 0)+(root.destination!="" ? 1 : 0);
  private property <int> boxes-before;
- changed boxes=>{if root.boxes<root.boxes-before && root.mobile-layout {focus-sink.focus();} root.boxes-before=root.boxes;}
+ changed boxes=>{if root.boxes!=root.boxes-before && root.mobile-layout {focus-sink.focus();} root.boxes-before=root.boxes;}
  changed text-releases=>{focus-sink.focus();}
  private property <string> text-owner:root.selected-id;
  // The bubble that held the focus is gone with its chat.
@@ -2136,7 +2138,9 @@ export component App inherits Window {
     width:root.mobile-page || root.chat-page ? parent.width : parent.width - (root.mobile-layout ? self.x : root.dock-width);height:parent.height;background:Theme.canvas;opacity:root.screen-progress;
     // A page covers the session rail; its empty areas must not press what is below.
     TouchArea {enabled:root.mobile-page || root.chat-page;}
-    VerticalLayout { y:(1 - root.screen-progress)*6px; width:parent.width; height:parent.height; spacing:0px;
+    // The bar stays while one chat gives way to another.
+    if root.turned<1 : Rectangle {x:0px;y:0px;width:parent.width;height:48px;background:Theme.panel;}
+    VerticalLayout { y:(1 - root.screen-progress)*6px;opacity:root.turned; width:parent.width; height:parent.height; spacing:0px;
      Rectangle { height:root.mobile_layout ? ((!root.session-readonly && (root.current_view=="sessions")) ? 52px : 48px) : Theme.header-height; background:Theme.panel;
        if root.mobile_layout : HorizontalLayout {padding-left:6px;padding-right:8px;spacing:Theme.space-xs;
         if root.split && !root.mobile-page && root.selected-id!="" : IconButton {width:48px;height:48px;y:(parent.height - self.height)/2;title:root.hide-landscape-rail ? "Mở danh sách phiên" : "Thu danh sách phiên";glyph:root.hide-landscape-rail ? "→" : "←";clicked=>{root.hide-landscape-rail=!root.hide-landscape-rail;}}
@@ -2617,7 +2621,7 @@ export component App inherits Window {
          if root.avatar-error!="" : Text {text:root.avatar-error;color:Theme.danger;font-size:12px;wrap:word-wrap;}
          if root.turn-busy : HorizontalLayout {height:42px;alignment:center;Spinner {indeterminate:true;}}
          HorizontalLayout {height:42px;spacing:5px;
-           for name[i] in ["Worker","Lịch hẹn","Yêu cầu"] : PillButton {height:42px;min-width:0px;horizontal-stretch:1;label:name;clicked=>{if !root.turn-busy {root.turn-menu=false;root.inspect-session(i);}}}
+           for name[i] in ["Worker","Lịch hẹn","Yêu cầu","Tác vụ nền"] : PillButton {height:42px;min-width:0px;horizontal-stretch:1;label:name;clicked=>{if !root.turn-busy {root.turn-menu=false;root.inspect-session(i);}}}
          }
          if !root.session-readonly && !root.turn-busy && root.turn-active : ActionButton {label:"Dừng phản hồi";clicked=>{root.turn-action("stop");}}
          if !root.session-readonly && !root.turn-busy && !root.turn-active && root.resume-turn!="" : ActionButton {label:"Tiếp tục lượt bị ngắt";clicked=>{root.turn-action("resume");}}
@@ -2627,7 +2631,7 @@ export component App inherits Window {
            PillButton {height:42px;min-width:0px;horizontal-stretch:1;label:"Xoá…";clicked=>{root.turn-error="";root.deleting=true;}}
          }
          if root.deleting && !root.turn-busy : VerticalLayout {spacing:8px;
-           Text {text:"Xoá hẳn chat này? Không lấy lại được."+(root.session-claude ? " Claude Desktop sẽ hỏi lại một lần trên máy tính." : "");color:Theme.text;font-size:13px;wrap:word-wrap;}
+           Text {text:"Xoá hẳn chat này? Không lấy lại được.";color:Theme.text;font-size:13px;wrap:word-wrap;}
            HorizontalLayout {height:42px;spacing:5px;
              PillButton {height:42px;min-width:0px;horizontal-stretch:1;label:"Thôi";clicked=>{root.deleting=false;}}
              PillButton {height:42px;min-width:0px;horizontal-stretch:1;danger:true;label:"Xoá hẳn";clicked=>{root.deleting=false;root.change-chat("delete","");}}
@@ -2637,6 +2641,7 @@ export component App inherits Window {
        }
      }
    }
+   Timer {interval:4s;running:root.inspector-open && root.inspector-tab==3 && root.inspector-rows.length>0;triggered=>{root.refresh-inspector();}}
    if root.inspector-progress>0 : Rectangle {
      width:root.width;height:root.height;background:Theme.scrim;opacity:root.inspector-progress;
      TouchArea {clicked=>{root.inspector-open=false;}}
@@ -2650,36 +2655,41 @@ export component App inherits Window {
            Text {text:root.current-session.title;vertical-alignment:center;font-size:16px;font-weight:600;color:Theme.text;overflow:elide;min-width:0px;horizontal-stretch:1;}
            IconButton {glyph:"×";title:"Đóng chi tiết phiên";clicked=>{root.inspector-open=false;}}
          }
-         OptionRow {labels:["Worker","Lịch hẹn","Yêu cầu"];current:root.inspector-tab;choose(tab)=>{if tab!=root.inspector-tab {root.inspect-session(tab);}}}
-         ListTools {owner:"inspector";hint:root.inspector-tab==0 ? "Tìm worker…" : root.inspector-tab==1 ? "Tìm lịch hẹn…" : "Tìm model, tài khoản, lỗi…";
-           words:root.inspector-only ? (root.inspector-tab==0 ? "Đang chạy" : root.inspector-tab==1 ? "Đang bật" : "Chỉ lỗi") : root.inspector-tab==1 ? (root.inspector-reverse ? "Xa nhất" : "Sắp tới") : root.inspector-reverse ? "Cũ nhất" : "Mới nhất";
+         OptionRow {labels:["Worker","Lịch hẹn","Yêu cầu","Tác vụ nền"];current:root.inspector-tab;choose(tab)=>{if tab!=root.inspector-tab {root.inspect-session(tab);}}}
+         ListTools {owner:"inspector";hint:root.inspector-tab==0 ? "Tìm worker…" : root.inspector-tab==1 ? "Tìm lịch hẹn…" : root.inspector-tab==3 ? "Tìm tác vụ, lệnh…" : "Tìm model, tài khoản, lỗi…";
+           words:root.inspector-only ? (root.inspector-tab==0 || root.inspector-tab==3 ? "Đang chạy" : root.inspector-tab==1 ? "Đang bật" : "Chỉ lỗi") : root.inspector-tab==1 ? (root.inspector-reverse ? "Xa nhất" : "Sắp tới") : root.inspector-reverse ? "Cũ nhất" : "Mới nhất";
            query<=>root.inspector-query;search(q)=>{root.search-inspector(q);}}
          Rectangle {vertical-stretch:1;
            property <float> reveal:root.inspector-busy && root.inspector-rows.length==0 ? 0 : 1;
            animate reveal {duration:Theme.motion-screen;easing:Theme.ease;}
            inspector-list:=ListView {bleed:true;x:0px;y:6px*(1 - parent.reveal);width:parent.width;height:parent.height;opacity:parent.reveal;horizontal-scrollbar-policy:always-off;
              scrolled=>{if root.inspector-more && !root.inspector-busy && root.inspector-error=="" && self.content-height + self.content-y - self.visible-height<460px {root.next-inspector();}}
-             for row in root.inspector-rows : Rectangle {height:root.inspector-compact ? 58px : 78px;
+             for row in root.inspector-rows : Rectangle {
+               property <bool> wide:root.inspector-tab==3 && row.id!="" && root.inspector-seen==row.id;
+               height:self.wide ? told.preferred-height + 6px : root.inspector-compact ? 58px : 78px;
                Rectangle {width:parent.width;height:parent.height - 6px;border-radius:10px;background:detail-hit.has-hover && detail-hit.enabled ? Theme.hover : Theme.hover-overlay;
                  animate background {duration:Theme.motion-hover;}
-                 VerticalLayout {padding-left:11px;padding-right:10px;padding-top:8px;padding-bottom:8px;spacing:2px;
+                 told:=VerticalLayout {padding-left:11px;padding-right:10px;padding-top:8px;padding-bottom:8px;spacing:2px;
                    HorizontalLayout {spacing:6px;
                      Text {text:row.title;min-width:0px;horizontal-stretch:1;overflow:elide;color:Theme.text;font-size:14px;font-weight:600;}
                      if row.failed : FailureIcon {}
                      if row.active && !row.failed : ActiveDot {}
-                     if detail-hit.enabled : Rectangle {width:10px;Path {x:0px;y:(parent.height - self.height)/2;width:10px;height:14px;viewbox-width:10;viewbox-height:14;stroke:Theme.text;stroke-width:1.5px;commands:"M2.5 2 L7.5 7 L2.5 12";}}
+                     if detail-hit.enabled : Rectangle {width:10px;Path {x:0px;y:(parent.height - self.height)/2;width:10px;height:14px;viewbox-width:10;viewbox-height:14;stroke:Theme.text;stroke-width:1.5px;commands:wide ? "M0.5 5 L5 9.5 L9.5 5" : "M2.5 2 L7.5 7 L2.5 12";}}
                    }
-                   if !root.inspector-compact : Text {text:row.subtitle;min-width:0px;overflow:elide;color:Theme.text-secondary;font-size:12px;}
+                   if !root.inspector-compact || wide : Text {text:wide && row.subtitle==row.title ? "" : row.subtitle;min-width:0px;overflow:elide;wrap:wide ? word-wrap : no-wrap;color:Theme.text-secondary;font-size:12px;}
+                   if wide && row.output!="" : Rectangle {background:Theme.input;border-radius:8px;
+                     VerticalLayout {padding:9px;Text {text:row.output;wrap:word-wrap;min-width:0px;color:Theme.text;font-size:12px;}}
+                   }
                    Text {text:row.meta;min-width:0px;overflow:elide;color:row.failed ? Theme.danger : Theme.text-secondary;font-size:11px;}
                  }
-                 detail-hit:=ControlHit {enabled:root.inspector-tab==0 && row.id!="" && root.selected-state(root.sessions,row.id).id!="";label:row.title+" · "+row.subtitle+" · "+row.meta;
-                   activated=>{root.inspector-open=false;root.select-session(row.id);}
+                 detail-hit:=ControlHit {enabled:root.inspector-tab==3 || (root.inspector-tab==0 && row.id!="" && root.selected-state(root.sessions,row.id).id!="");label:row.title+" · "+row.subtitle+" · "+row.meta;
+                   activated=>{if root.inspector-tab==3 {root.inspector-seen=wide ? "" : row.id;} else {root.inspector-open=false;root.select-session(row.id);}}
                  }
                }
              }
            }
            if root.inspector-rows.length==0 && !root.inspector-busy && root.inspector-error=="" : Text {
-             text:root.inspector-query!="" || root.inspector-only ? "Không có mục nào khớp" : root.inspector-tab==0 ? "Phiên này chưa có worker" : root.inspector-tab==1 ? "Phiên này chưa có lịch hẹn" : "Phiên này chưa có yêu cầu";
+             text:root.inspector-query!="" || root.inspector-only ? "Không có mục nào khớp" : root.inspector-tab==0 ? "Phiên này chưa có worker" : root.inspector-tab==1 ? "Phiên này chưa có lịch hẹn" : root.inspector-tab==3 ? "Phiên này chưa có tác vụ nền" : "Phiên này chưa có yêu cầu";
              color:Theme.text-secondary;horizontal-alignment:center;vertical-alignment:center;font-size:14px;
            }
            if root.inspector-busy : Spinner {indeterminate:true;width:26px;height:26px;x:(parent.width - self.width)/2;y:root.inspector-rows.length==0 ? (parent.height - self.height)/2 : parent.height - 30px;}
@@ -2938,12 +2948,14 @@ export component App inherits Window {
   callback start-drag();
   Timer {interval:80ms;running:Motion.breathing>0;triggered=>{Motion.breathing -= 1;Motion.beat=mod(Motion.beat+1,25);}}
   private property <bool> settings-expanded:false;
-  Rectangle {width:parent.width;height:parent.height;background:root.surface-color;border-radius:12px;clip:true;ClipSize {}
+  // Behind each group, for what is under the window to show through.
+  private property <color> plate:#2a2a28c0;
+  Rectangle {width:parent.width;height:parent.height;background:root.surface-color;border-radius:8px;clip:true;ClipSize {}
   border-width:1px; border-color:root.monitor-focused && root.monitor-input ? Theme.hover-overlay : transparent;
   VerticalLayout { padding:7px; spacing:4px;
     if root.monitor-input : HorizontalLayout {height:24px;spacing:2px;
       Rectangle {horizontal-stretch:1;
-        Text {stroke:#000000dc;stroke-width:1px;width:parent.width;height:parent.height;text:root.sessions.length+" phiên";color:Theme.text;font-size:12px;vertical-alignment:center;}
+        GlassText {width:parent.width;height:parent.height;glass:true;text:root.sessions.length+" phiên";}
         TouchArea {mouse-cursor:move;pointer-event(e)=>{if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {root.start-drag();}}}
       }
       if root.monitor_input : Rectangle { width:26px;height:24px;border-radius:7px;
@@ -2963,7 +2975,7 @@ export component App inherits Window {
     }
     // One translucent surface behind the whole group. Preserve the same
     // client height and equal columns, without a bar below the metrics.
-    Rectangle {height:pools.height + 2px;border-radius:8px;background:#2a2a28c0;
+    Rectangle {height:pools.height + 2px;border-radius:8px;background:root.plate;
      pools:=PoolTable {x:3px;y:1px;width:parent.width - 6px;glass:true;}
     }
     settings-drawer:=Rectangle {
@@ -2971,19 +2983,19 @@ export component App inherits Window {
       opacity:root.settings-expanded && root.monitor_input ? 1 : 0;
       animate height {duration:Theme.motion-screen;easing:Theme.ease;}
       animate opacity {duration:Theme.motion-screen;easing:Theme.ease;}
-      clip:true;ClipSize {}border-radius:10px;background:Theme.elevated;
+      clip:true;ClipSize {}border-radius:8px;background:root.plate;
       VerticalLayout {x:0px;y:0px;width:parent.width;height:80px;padding:6px;spacing:0px;
         HorizontalLayout {height:34px;spacing:8px;
-          Text {width:66px;text:"Độ đục";color:Theme.text-secondary;font-size:11px;vertical-alignment:center;}
+          GlassText {width:66px;glass:true;text:"Độ đục";ink:Theme.text-secondary;size:11px;}
           Slider {enabled:root.monitor_input && root.settings-expanded;value:root.monitor_alpha;accessible-name:"Độ đục";horizontal-stretch:1;moved(v)=>{root.monitor_alpha=v;root.monitor-settings-changed();}}
-          Text {width:36px;text:round(root.monitor_alpha)+"%";color:Theme.text;font-size:11px;vertical-alignment:center;horizontal-alignment:right;}
+          GlassText {width:36px;glass:true;text:round(root.monitor_alpha)+"%";size:11px;align:TextHorizontalAlignment.right;}
         }
         HorizontalLayout {height:34px;spacing:8px;
-          Text {width:66px;text:"Làm mờ";color:Theme.text-secondary;font-size:11px;vertical-alignment:center;}
+          GlassText {width:66px;glass:true;text:"Làm mờ";ink:Theme.text-secondary;size:11px;}
           if root.blur-available && !root.system-material : Slider {enabled:root.monitor-input && root.settings-expanded;value:root.monitor-blur;accessible-name:"Làm mờ";horizontal-stretch:1;moved(v)=>{root.monitor-blur=v;root.monitor-settings-changed();}}
           if root.blur-available && root.system-material : PillButton {label:root.monitor-blur>0 ? "macOS · Bật" : "macOS · Tắt";height:32px;horizontal-stretch:1;enabled:root.monitor-input && root.settings-expanded;clicked=>{root.monitor-blur=root.monitor-blur>0 ? 0 : 100;root.monitor-settings-changed();}}
-          if root.blur-available && !root.system-material : Text {width:36px;text:round(root.monitor-blur * 0.4)+" px";color:Theme.text;font-size:11px;vertical-alignment:center;horizontal-alignment:right;}
-          if !root.blur-available : Text {text:"Không hỗ trợ";horizontal-stretch:1;color:Theme.text-muted;font-size:11px;horizontal-alignment:right;vertical-alignment:center;}
+          if root.blur-available && !root.system-material : GlassText {width:36px;glass:true;text:round(root.monitor-blur * 0.4)+" px";size:11px;align:TextHorizontalAlignment.right;}
+          if !root.blur-available : GlassText {glass:true;text:"Không hỗ trợ";horizontal-stretch:1;ink:Theme.text-muted;size:11px;align:TextHorizontalAlignment.right;}
         }
       }
     }
@@ -2994,8 +3006,8 @@ export component App inherits Window {
         property <Session> s:root.sessions[i];
         height:22px;width:monitor-list.visible-width;border-radius:6px;background:transparent;
         HorizontalLayout {padding-left:5px;padding-right:root.monitor-input ? 11px : 5px;spacing:6px;
-          OwnerMark {width:12px;claude:s.kind=="Claude" || s.kind=="Claude CLI";}
-          Text {stroke:#000000de;stroke-width:1px;min-width:0px;text:s.title;color:s.active ? Theme.text : Theme.text;font-size:12px;overflow:elide;horizontal-stretch:1;vertical-alignment:center;}
+          OwnerMark {width:12px;glass:true;claude:s.kind=="Claude" || s.kind=="Claude CLI";}
+          GlassText {min-width:0px;horizontal-stretch:1;glass:true;text:s.title;}
           SessionState {on-glass:true;item:s;now:root.now;}
         }
       }

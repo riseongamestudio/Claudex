@@ -83,6 +83,10 @@ pub fn on_input_desktop() -> bool {
 }
 thread_local! { static STATE: RefCell<Option<Host>> = const { RefCell::new(None) }; }
 
+/// Corner of the window in front, in its own units. Rounded in the pixels: a
+/// window rounded by Windows 11 also gets its rim and shadow.
+const CORNER: f32 = 8.;
+
 struct Surface {
     dc: HDC,
     bitmap: HBITMAP,
@@ -526,6 +530,21 @@ pub fn clear_backdrop() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_corners_are_cut_and_all_alike() {
+        let (w, h) = (40, 30);
+        let mut pixels = vec![200u8; w * h * 4];
+        sampler::clip_corners(&mut pixels, w, h, 12.);
+        let at = |x: usize, y: usize| pixels[(y * w + x) * 4 + 3];
+        for (x, y) in [(0, 0), (39, 0), (0, 29), (39, 29)] {
+            assert_eq!(at(x, y), 0);
+        }
+        for (x, y) in [(12, 0), (0, 12), (20, 15), (27, 29), (5, 5)] {
+            assert_eq!(at(x, y), 200);
+        }
+        assert!((1..200).contains(&at(3, 3)));
+        assert_eq!(at(3, 3), at(36, 26));
+    }
     #[test]
     fn hidden_host_lifecycle_preserves_affinity_without_sampling_or_activation() {
         use windows::Win32::UI::WindowsAndMessaging::{
