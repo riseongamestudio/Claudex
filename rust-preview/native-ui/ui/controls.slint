@@ -181,13 +181,16 @@ component Look inherits Rectangle {
  hit:=ControlHit {label:root.kind==0 ? "Danh sách" : root.kind==1 ? "Thẻ lớn" : "Bảng gọn";accessible-role:radio-button;accessible-checked:root.chosen;activated=>{root.clicked();}}
 }
 export component MenuLayer inherits Rectangle {
+ // What the system draws over at either end.
+ in property <length> top;
+ in property <length> bottom;
  private property <float> shown:Menu.owner!="" ? 1 : 0;
  animate shown {duration:Theme.motion-hover;easing:Theme.ease;}
  if root.shown>0 : TouchArea {clicked=>{Menu.owner="";}scroll-event(e)=>{Menu.owner="";return accept;}}
  if root.shown>0 : Rectangle {
-   width:min(Menu.groups.length>0 ? 312px : 248px,root.width - 16px);height:min(box.preferred-height,root.height - 16px);
+   width:min(Menu.groups.length>0 ? 312px : 248px,root.width - 16px);height:min(box.preferred-height,root.height - root.top - root.bottom - 16px);
    x:clamp(Menu.right - self.width,8px,root.width - self.width - 8px);
-   y:max(8px,min(Menu.top,root.height - self.height - 8px)) - (1 - root.shown)*6px;opacity:root.shown;
+   y:max(root.top + 8px,min(Menu.top,root.height - root.bottom - self.height - 8px)) - (1 - root.shown)*6px;opacity:root.shown;
    background:Theme.elevated;border-radius:14px;border-width:1px;border-color:Theme.border;
    drop-shadow-blur:18px;drop-shadow-color:#00000030;drop-shadow-offset-y:4px;
    TouchArea {}

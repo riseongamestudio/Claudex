@@ -745,7 +745,9 @@ fn long_press_timeout() {
                 &focus_item,
             );
             // Like in native text fields, the menu shows once the finger lifts.
-            adaptor.show_menu_on_release.set(true);
+            // Claudex: read-only text never tells Java what it is, so its menu would offer
+            // to paste. Our own buttons beside the selection copy and reply.
+            adaptor.show_menu_on_release.set(!text_input.read_only());
             adaptor
                 .java_helper
                 .defer_action_menu(true)

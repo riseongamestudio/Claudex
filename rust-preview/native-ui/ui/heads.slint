@@ -34,9 +34,9 @@ component Head inherits Rectangle {
    if root.who.count>0 || root.who.pending : Rectangle {x:parent.width - max(18px,mark.preferred-width + 10px) + 3px;y:-3px;width:max(18px,mark.preferred-width + 10px);height:18px;border-radius:9px;background:#ee8f56;
      mark:=Text {width:parent.width;height:parent.height;text:root.who.pending ? "?" : root.who.count>99 ? "99+" : root.who.count;color:#1d120b;font-size:11px;font-weight:700;horizontal-alignment:center;vertical-alignment:center;}
    }
-   if root.who.count==0 && !root.who.pending && root.who.active : Rectangle {x:parent.width - 13px;y:0px;width:13px;height:13px;border-radius:6.5px;background:#4cc38a;border-width:2px;border-color:#262422;}
+   if root.who.count==0 && !root.who.pending && root.who.active : Rectangle {x:parent.width - 13.8px;y:-0.8px;width:14px;height:14px;border-radius:7px;background:#4cc38a;border-width:2px;border-color:#262422;}
    // Only agents or commands are still at work: hollow.
-   if root.who.count==0 && !root.who.pending && !root.who.active && root.who.behind : Rectangle {x:parent.width - 14px;y:-1px;width:14px;height:14px;border-radius:7px;background:#262422;
+   if root.who.count==0 && !root.who.pending && !root.who.active && root.who.behind : Rectangle {x:parent.width - 13.8px;y:-0.8px;width:14px;height:14px;border-radius:7px;background:#262422;
      Rectangle {x:2px;y:2px;width:10px;height:10px;border-radius:5px;border-width:2px;border-color:#4cc38a;}}
  }
 }
