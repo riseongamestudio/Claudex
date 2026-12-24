@@ -145,6 +145,7 @@ impl i_slint_core::platform::Platform for AndroidPlatform {
             if self.window.pending_redraw.take() {
                 self.window.do_render()?;
             }
+            self.window.place_reading_handles();
         }
         Ok(())
     }

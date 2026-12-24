@@ -25,7 +25,10 @@ component ScrollThumb inherits Rectangle {
         background:hit.pressed ? Theme.text : hit.has-hover ? Theme.text-secondary : Theme.text-muted.transparentize(0.5);
         animate background {duration:Theme.motion-hover;}
     }
+    // On a phone it only shows the place: the finger scrolls the page itself, and
+    // a swipe from the edge to go back begins right here.
     hit:=TouchArea {
+        enabled:Platform.os!=OperatingSystemType.android;
         property <length> pointer:root.horizontal ? self.mouse-x : self.mouse-y;
         property <length> previous;
         pointer-event(e)=>{

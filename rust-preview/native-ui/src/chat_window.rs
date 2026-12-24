@@ -340,22 +340,7 @@ pub fn conversation(app: &App) {
                                         let model = ui.get_messages();
                                         let mut added = 0;
                                         for m in messages {
-                                            if display::append(&model, &m) {
-                                                continue;
-                                            }
-                                            if let Some(i) = (0..model.row_count()).find(|&i| {
-                                                model.row_data(i).is_some_and(|v| {
-                                                    v.local_echo
-                                                        && v.wire_body == m.wire_body
-                                                        && v.body == m.body
-                                                        && v.author == m.author
-                                                })
-                                            }) {
-                                                model.set_row_data(i, m);
-                                            } else {
-                                                let _ = model.push_row(m);
-                                                added += 1;
-                                            }
+                                            added += i32::from(display::arrive(&model, m));
                                         }
                                         ui.global::<Motion>().set_appending(added);
                                         reading_ui.model_changed(&ui);

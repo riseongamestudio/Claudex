@@ -44,6 +44,10 @@ i-slint-backend-android-activity = { version="=1.19.1", default-features=false }
 stats-backdrop = { package="claudex-stats-blur-spike", path="spikes/stats-blur" }
 keyring = { version = "3", features = ["windows-native"] }
 windows-sys = { version="0.61.2",features=["Win32_Foundation","Win32_System_Diagnostics_ToolHelp","Win32_System_Threading","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_LibraryLoader","Win32_Graphics_Gdi","Win32_Graphics_OpenGL","Win32_System_DataExchange","Win32_System_Memory"] }
+[dev-dependencies]
+# Only for tests/slint_changes.rs.
+i-slint-core = { version = "=1.19.1", default-features = false }
+
 [build-dependencies]
 cc="1"
 slint-build = "=1.19.1"
@@ -57,6 +61,8 @@ peerlink = { path = "vendor/peerlink" }
 # "Claudex:" in its Java): an empty field shows no cursor handle.
 [patch.crates-io]
 i-slint-backend-android-activity = { path = "vendor/slint-android" }
+# i-slint-core 1.19.1 without its tests; the changes are marked "Claudex:".
+i-slint-core = { path = "vendor/slint-core" }
 
 [profile.dev]
 debug=0

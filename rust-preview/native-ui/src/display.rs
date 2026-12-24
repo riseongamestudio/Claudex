@@ -1273,7 +1273,7 @@ pub fn append(model: &ModelRc<Message>, row: &Message) -> bool {
         return true;
     }
     if row.actions.row_count() > 0
-        && let Some(i) = model.row_count().checked_sub(1)
+        && let Some(i) = settled(model).checked_sub(1)
         && let Some(last) = model.row_data(i)
         && last.actions.row_count() > 0
     {
@@ -1284,6 +1284,40 @@ pub fn append(model: &ModelRc<Message>, row: &Message) -> bool {
         return true;
     }
     false
+}
+
+/// How many rows are part of the history. After them stands what was just sent and is not in the
+/// history yet.
+fn settled(model: &ModelRc<Message>) -> usize {
+    (0..model.row_count())
+        .rev()
+        .find(|&i| model.row_data(i).is_some_and(|m| !m.local_echo))
+        .map_or(0, |i| i + 1)
+}
+
+/// Puts a new row of the history in its place; true when the list grew by it. What the chat does
+/// while a message waits comes before that message, and the message itself, once it is part of the
+/// history, takes the place of what was shown for it.
+pub fn arrive(model: &ModelRc<Message>, row: Message) -> bool {
+    if append(model, &row) {
+        return false;
+    }
+    let end = settled(model);
+    let echo = (end..model.row_count()).find(|&i| {
+        model.row_data(i).is_some_and(|m| {
+            m.wire_body == row.wire_body && m.body == row.body && m.author == row.author
+        })
+    });
+    match echo {
+        Some(i) if i == end => model.set_row_data(i, row),
+        _ => {
+            if let Some(i) = echo {
+                let _ = model.remove_row(i);
+            }
+            let _ = model.insert_row(end, row);
+        }
+    }
+    echo.is_none()
 }
 
 fn same_source(left: &str, right: &str) -> bool {
@@ -1298,6 +1332,63 @@ fn same_source(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod reply_tests {
     use super::*;
+    #[test]
+    fn what_was_sent_waits_below_what_the_chat_does_and_shows_once() {
+        let row = |author: &str, body: &str, kind: &str| {
+            message((
+                author.into(),
+                body.into(),
+                kind.into(),
+                serde_json::json!({"id":body,"kind":"read","status":"ok"}).to_string(),
+                String::new(),
+            ))
+        };
+        let sent = |body: &str| {
+            let mut m = message((
+                "Bạn".into(),
+                body.into(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ));
+            m.local_echo = true;
+            m
+        };
+        let real = |body: &str| {
+            let mut m = sent(body);
+            m.local_echo = false;
+            m
+        };
+        let model = crate::history_model::new(grouped([row("Codex", "a", "action")]));
+        let shown = || {
+            model
+                .iter()
+                .map(|m| {
+                    let actions: String = m.actions.iter().map(|a| a.id.to_string()).collect();
+                    let echo = if m.local_echo { "?" } else { "" };
+                    format!(
+                        "{actions}{}{echo}",
+                        if actions.is_empty() { &m.body } else { "" }
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        for body in ["one", "two"] {
+            let end = model.row_count();
+            model.insert_row(end, sent(body)).unwrap();
+        }
+        let action = |id| grouped([row("Codex", id, "action")]).remove(0);
+        assert!(!arrive(&model, action("b")));
+        assert_eq!(shown(), ["ab", "one?", "two?"]);
+        assert!(arrive(&model, row("Codex", "text", "")));
+        assert!(arrive(&model, action("c")));
+        assert_eq!(shown(), ["ab", "text", "c", "one?", "two?"]);
+        assert!(!arrive(&model, real("two")));
+        assert_eq!(shown(), ["ab", "text", "c", "two", "one?"]);
+        assert!(!arrive(&model, real("one")));
+        assert!(arrive(&model, real("one")));
+        assert_eq!(shown(), ["ab", "text", "c", "two", "one", "one"]);
+    }
     #[test]
     fn a_run_split_by_a_page_edge_is_one_group_unless_it_is_unfolded() {
         let row = |id: &str, kind: &str| {

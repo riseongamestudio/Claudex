@@ -1,11 +1,16 @@
 use crate::{App, Session, SessionLine, ViewOptions};
 use slint::{Model, ModelExt, ModelRc, VecModel};
 use std::rc::Rc;
+/// At work itself, or answered with an agent or a command still at work. The
+/// filters, the parts of the list and its order all go by this.
+fn at_work(r: &Session) -> bool {
+    r.active || r.behind
+}
 pub fn sort(rows: &mut [Session]) {
     // Only compare labels on equal time buckets. Equal labels still need
     // a stable key across the list, overview and cached/offline snapshots.
     rows.sort_by(|a, b| {
-        let key = |s: &Session| (!s.pending, !s.active, std::cmp::Reverse(stamp(s)));
+        let key = |s: &Session| (!s.pending, !at_work(s), std::cmp::Reverse(stamp(s)));
         key(a)
             .cmp(&key(b))
             .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
@@ -271,8 +276,8 @@ fn has(r: &Session, what: Trait, minute: i32) -> bool {
     match what {
         Trait::Pending => r.pending,
         Trait::Unread => r.unread && !r.active && !r.pending,
-        Trait::Active => r.active && !r.pending,
-        Trait::Resting => !r.active && !r.pending && !r.unread,
+        Trait::Active => at_work(r) && !r.pending,
+        Trait::Resting => !at_work(r) && !r.pending && !r.unread,
         Trait::Recent => stamp(r) > 0 && minute.saturating_sub(stamp(r) / 60) < 30,
         Trait::Today => crate::when::days_ago(stamp(r) as i64, minute as i64 * 60) <= 0,
         Trait::Failed => !r.failure.is_empty(),
@@ -304,7 +309,7 @@ fn status(r: &Session, status: i32, minute: i32) -> bool {
         1 => has(r, Trait::Active, minute),
         2 => has(r, Trait::Resting, minute),
         3 => has(r, Trait::Recent, minute),
-        4 => r.active || has(r, Trait::Recent, minute),
+        4 => at_work(r) || has(r, Trait::Recent, minute),
         5 => r.pending,
         6 => has(r, Trait::Unread, minute),
         _ => true,
@@ -390,7 +395,7 @@ fn section(r: &Session, order: i32, now: i64) -> usize {
         3 => r.updated_epoch,
         2 => stamp(r),
         _ if r.pending => return 1,
-        _ if r.active => return 2,
+        _ if at_work(r) => return 2,
         _ => stamp(r),
     };
     match crate::when::days_ago(at as i64, now) {
@@ -610,6 +615,24 @@ pub fn view(name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_chat_with_work_left_behind_it_is_not_at_rest() {
+        let row = Session {
+            behind: true,
+            ..Default::default()
+        };
+        assert!(status(&row, 1, 0) && !status(&row, 2, 0) && status(&row, 4, 0));
+        assert_eq!(section(&row, 0, 0), 2);
+        let mut rows = [
+            Session {
+                updated_epoch: 9,
+                ..Default::default()
+            },
+            row,
+        ];
+        sort(&mut rows);
+        assert!(rows[0].behind);
+    }
     #[test]
     fn activity_snapshots_match_across_sources_and_stable_ties() {
         let apply_activity = |rows: &mut [Session], m: &serde_json::Value| {

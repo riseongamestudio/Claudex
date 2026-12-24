@@ -114,6 +114,10 @@ bind_java_type! {
                 show_cursor_handles: jboolean
             ),
         },
+        fn set_reading_handles {
+            name = "set_reading_handles",
+            sig = (left_x: jint, left_y: jint, right_x: jint, right_y: jint, shown: jboolean),
+        },
         fn set_light_system_bars {
             name = "set_light_system_bars",
             sig = (light: jboolean),
@@ -654,6 +658,17 @@ impl JavaHelper {
         })
     }
 
+    /// Claudex: see `place_reading_handles`.
+    pub fn set_reading_handles(
+        &self,
+        [left_x, left_y, right_x, right_y]: [i32; 4],
+        shown: bool,
+    ) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| {
+            helper.set_reading_handles(env, left_x, left_y, right_x, right_y, shown)
+        })
+    }
+
     pub fn set_light_system_bars(&self, light: bool) -> Result<(), jni::errors::Error> {
         self.with_jni_env(|env, helper| helper.set_light_system_bars(env, light))
     }
@@ -873,6 +888,11 @@ fn callback_move_cursor_handle<'local>(
                     } else {
                         let current_cursor = text_input.as_pin_ref().cursor_position_byte_offset();
                         let current_anchor = text_input.as_pin_ref().anchor_position_byte_offset();
+                        // Claudex: as in Android's own text, a handle stops at the other one.
+                        let (from, to) = text_input.as_pin_ref().selection_anchor_and_cursor();
+                        if (id == 1 && text_pos >= to) || (id == 2 && text_pos <= from) {
+                            return;
+                        }
                         if (id == 1 && current_anchor < current_cursor)
                             || (id == 2 && current_anchor > current_cursor)
                         {

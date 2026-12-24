@@ -2,13 +2,13 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/session_line" android:orientation="horizontal" android:gravity="center_vertical"
     android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="26dp"
-    android:paddingStart="3dp" android:paddingEnd="4dp" android:paddingVertical="2dp">
+    android:paddingStart="3dp" android:paddingEnd="1dp" android:paddingVertical="2dp">
     <ImageView android:id="@+id/session_owner" android:layout_width="13dp" android:layout_height="13dp"
         android:layout_marginEnd="7dp" android:tint="@color/widget_muted" android:visibility="invisible"/>
     <TextView android:id="@+id/session_title" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
         android:includeFontPadding="false" android:textSize="13sp" android:textColor="@color/widget_text" android:maxLines="1" android:ellipsize="end"/>
     <TextView android:id="@+id/session_status" android:layout_width="wrap_content" android:layout_height="wrap_content"
         android:layout_marginStart="8dp" android:includeFontPadding="false" android:textSize="11sp" android:textColor="@color/widget_muted" android:maxLines="1"/>
-    <ImageView android:id="@+id/session_dot" android:layout_width="8dp" android:layout_height="8dp"
-        android:layout_marginStart="5dp" android:src="@drawable/widget_running" android:importantForAccessibility="no"/>
+    <ImageView android:id="@+id/session_dot" android:layout_width="14dp" android:layout_height="14dp"
+        android:layout_marginStart="4dp" android:src="@drawable/widget_running" android:importantForAccessibility="no"/>
 </LinearLayout>

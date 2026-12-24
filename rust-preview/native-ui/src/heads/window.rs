@@ -79,13 +79,20 @@ pub fn still(_window: &slint::Window) {
     }
 }
 
+/// Only the place changes, and what the window shows goes along with it as it
+/// is: without the last of these the system works out what to draw anew.
+#[cfg(windows)]
+const ONLY_MOVE: u32 = {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOREDRAW
+};
+
 /// Moves a window without having it drawn again.
 pub fn shift(window: &slint::Window, x: i32, y: i32) {
     #[cfg(windows)]
     if let Some(hwnd) = handle(window) {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
-        let only = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, only) };
+        unsafe { SetWindowPos(hwnd, std::ptr::null_mut(), x, y, 0, 0, ONLY_MOVE) };
         return;
     }
     window.set_position(slint::PhysicalPosition::new(x, y));
@@ -98,12 +105,11 @@ pub fn shift_all<'a>(moves: impl Iterator<Item = (&'a slint::Window, (i32, i32))
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
         let moves: Vec<_> = moves.collect();
         if moves.len() > 1 {
-            let only = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
             let none = std::ptr::null_mut();
             let mut batch = unsafe { BeginDeferWindowPos(moves.len() as i32) };
             for (window, (x, y)) in &moves {
                 if let Some(hwnd) = handle(window).filter(|_| !batch.is_null()) {
-                    batch = unsafe { DeferWindowPos(batch, hwnd, none, *x, *y, 0, 0, only) };
+                    batch = unsafe { DeferWindowPos(batch, hwnd, none, *x, *y, 0, 0, ONLY_MOVE) };
                 }
             }
             if !batch.is_null() && unsafe { EndDeferWindowPos(batch) } != 0 {

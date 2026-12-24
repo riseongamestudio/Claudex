@@ -244,6 +244,8 @@ class SlintInputView extends View {
     private final Rect mSelectionRect = new Rect();
     private ActionMode mCurrentActionMode;
     private boolean mActionMenuDeferred = false;
+    // Claudex: the handles belong to a selection in text that cannot be edited.
+    private boolean mReading = false;
 
     // The ids that callback_popup_menu_action in javahelper.rs expects.
     private static final int MENU_CUT = 0;
@@ -446,6 +448,13 @@ class SlintInputView extends View {
 
     // numHandles: 0=hidden, 1=cursor handle, 2=selection handles
     public void setCursorPos(int leftX, int leftY, int rightX, int rightY, int cursorHeight, int numHandles) {
+        if (mReading) {
+            // Claudex: a keyboard on its way out must not take the handles of the text along.
+            if (numHandles == 0) {
+                return;
+            }
+            mReading = false;
+        }
         int handleHeight = 0;
         if (numHandles == 1) {
             hideHandle(mLeftHandle);
@@ -481,6 +490,19 @@ class SlintInputView extends View {
                 Math.max(leftX, rightX), Math.max(leftY, rightY) + handleHeight);
         if (mCurrentActionMode != null) {
             mCurrentActionMode.invalidateContentRect();
+        }
+    }
+
+    // Claudex: a selection in text that cannot be edited. An x of -1 is out of view.
+    public void setReadingHandles(int leftX, int leftY, int rightX, int rightY, boolean shown) {
+        if (shown) {
+            mReading = true;
+            hideHandle(mCursorHandle);
+            mLeftHandle = updateHandle(mLeftHandle, InputHandle.SELECTION_START, leftX, leftY);
+            mRightHandle = updateHandle(mRightHandle, InputHandle.SELECTION_END, rightX, rightY);
+        } else if (mReading) {
+            mReading = false;
+            hideCursor();
         }
     }
 
@@ -756,6 +778,10 @@ public class SlintAndroidJavaHelper {
                 mInputView.setCursorPos(anchorX, anchorY, curX, curY, cursorHeight, numHandles);
             }
         });
+    }
+
+    public void set_reading_handles(int leftX, int leftY, int rightX, int rightY, boolean shown) {
+        mActivity.runOnUiThread(() -> mInputView.setReadingHandles(leftX, leftY, rightX, rightY, shown));
     }
 
     public void set_handle_color(int color) {

@@ -48,37 +48,13 @@ global TextFocus {
  in-out property <bool> held;
  in-out property <int> releases;
 }
-// Text to read and select. Slint tells Android where the selection handles go
-// only when they are first shown: for read-only text it never reports a move,
-// so they stayed on screen while the words scrolled away. Let go instead.
+// Text to read and select.
 component SelectableText inherits TextInput {
  read-only:true;
+ // Nothing can be typed here, so nothing says that it could.
+ text-cursor-width:0px;
  private property <bool> held:Platform.os==OperatingSystemType.android && self.has-focus;
- private property <length> now-y:root.held ? root.absolute-position.y : 0px;
- private property <length> held-y;
- private property <bool> placed;
- changed held=>{TextFocus.held=root.held;if !root.held {root.placed=false;}}
- changed now-y=>{
-   if root.held && !root.placed {root.held-y=root.now-y;root.placed=true;}
-   else if root.held && abs((root.now-y - root.held-y)/1px)>12 {TextFocus.releases+=1;}
- }
- // Android gives text the focus only once the finger lifts, yet a long press
- // selects a word only in text that has it. Take it as soon as the finger rests.
- private property <bool> resting;
- private property <length> rest-y;
- // Slint also reports a cursor move when the app itself sets the text, a moment
- // after the element appears or its text changes. That is no finger: a list just
- // opened, or a reply still being written, must not take the focus. Two ticks,
- // because a late timer runs before the report it should outlast.
- private property <int> settling:Platform.os==OperatingSystemType.android ? 2 : 0;
- changed text=>{if Platform.os==OperatingSystemType.android {root.settling=2;root.resting=false;}}
- Timer {interval:50ms;running:root.settling>0;triggered=>{root.settling=root.settling - 1;}}
- public function touched() {
-   if Platform.os==OperatingSystemType.android && root.settling==0 && !self.has-focus {root.rest-y=self.absolute-position.y;root.resting=true;}
- }
- cursor-position-changed(pos)=>{root.touched();}
- Timer {interval:180ms;running:root.resting;triggered=>{
-   root.resting=false;if abs((root.absolute-position.y - root.rest-y)/1px)<4 {root.focus();}}}
+ changed held=>{TextFocus.held=root.held;}
 }
 // Goes into every clipping box with round corners that can change size. Slint
 // draws the content of such a box into a picture and keeps it until something
@@ -231,8 +207,7 @@ component SessionState inherits HorizontalLayout {
  min-width:root.table ? 100px : 0px;
  horizontal-stretch:0; alignment:end; spacing:6px;
  if root.item.pending : GlassText {glass:root.on-glass;text:"Cần phản hồi";ink:Theme.accent;size:11px;}
- in property <bool> detail:false;
- if !root.item.pending && root.item.active && root.item.compacting && !root.detail : GlassText {glass:root.on-glass;text:"Đang rút gọn";ink:Theme.text-secondary;size:11px;}
+ if !root.item.pending && root.item.active && root.item.compacting : GlassText {glass:root.on-glass;text:"Đang rút gọn";ink:Theme.text-secondary;size:11px;}
  // A row is reused for another session, and Slint can then keep the width measured
  // for the previous text, which pushes the new one past the edge. Both columns of time
  // fit their longest text instead, so every row ends on the same line.
@@ -245,6 +220,25 @@ component SessionState inherits HorizontalLayout {
    if root.item.behind : BehindRing {x:0.2px;y:(parent.height - 14px)/2 + 0.2px;on-glass:root.on-glass;}
    if root.item.unread : Dot {x:3px;y:(parent.height - self.height)/2;ink:Theme.accent;on-glass:root.on-glass && !root.item.behind;}
  }
+}
+// What a chat is doing, in words, beside other things on the same line. The
+// words give way first; the time and the dot never do.
+component TurnState inherits HorizontalLayout {
+ in property <Session> item;
+ in property <int> now;
+ in property <length> size:12px;
+ // No room for the words.
+ in property <bool> brief:false;
+ private property <int> seconds:max(0,root.now - root.item.since);
+ spacing:6px;horizontal-stretch:0;
+ if root.item.pending : Text {text:"Cần phản hồi";color:Theme.accent;font-size:root.size;vertical-alignment:center;}
+ if !root.item.pending && !root.brief : Text {text:root.item.compacting ? "Đang rút gọn" : "Đang phản hồi";color:Theme.text-secondary;font-size:root.size;vertical-alignment:center;min-width:0px;overflow:elide;}
+ // As wide as the longest time of its kind, so that nothing beside it moves
+ // with the seconds.
+ if !root.item.pending && root.item.active && root.item.since>0 : Text {
+   text:root.seconds<60 ? root.seconds+"s" : root.seconds<3600 ? floor(root.seconds/60)+"m "+mod(root.seconds,60)+"s" : floor(root.seconds/3600)+"h "+floor(mod(root.seconds,3600)/60)+"m";
+   width:(root.seconds<60 ? 1.95 : root.seconds<600 ? 3.6 : 4.2) * root.size;color:Theme.text-secondary;font-size:root.size;horizontal-alignment:right;vertical-alignment:center;}
+ if !root.item.pending && root.item.active : ActiveDot {}
 }
 // Agent and session rows share mobile type scale and reserve the right edge
 // for status. Long nicknames elide without pushing activity outside the row.
@@ -424,7 +418,7 @@ component ChatComposerEdit inherits Rectangle {
     // Request editor focus only when the desktop switches conversations.
     // Polling, message arrivals and Android navigation must not steal focus.
     changed focus-session => { if root.focus-session!="" {editor.focus();} }
-    init => { if root.focus-session!="" {editor.focus();} }
+    init => { if root.focus-session!="" {editor.focus();editor.set-selection-offsets(1000000,1000000);} }
     // Android grows the editor with wrapped text until this bound, then the
     // inner ScrollView becomes the only scroll owner. This avoids clipping the
     // last line while keeping the composer bounded above the IME.
@@ -695,7 +689,6 @@ component ToolBlockView inherits Rectangle {
    font-family:root.block.kind=="note" ? "" : ToolDetail.family;font-size:12px;
    color:root.block.kind=="command" || root.line-of-diff ? Theme.text : root.block.kind=="gap" || root.block.kind=="note" ? Theme.text-muted : Theme.text-secondary;
    selection-background-color:Theme.selection;selection-foreground-color:Theme.text;
-   cursor-position-changed(pos)=>{content.touched();}
  }
  if root.added || root.removed : Text {x:10px;y:0px;text:root.added ? "+" : "−";font-family:ToolDetail.family;font-size:12px;color:root.added ? Theme.success : Theme.danger;}
  if ApkActions.mobile && content.has-selection : SelectionTools {
@@ -746,7 +739,7 @@ component NativeMessagePart inherits Rectangle {
    font-size:root.part.code ? 13px : root.part.heading==1 ? 20px : root.part.heading==2 ? 18px : root.part.heading>0 ? 16px : 15px;color:Theme.text;
    selection-background-color:Theme.selection;selection-foreground-color:Theme.text;
    accessible-label:root.part.code ? "Khối mã " + root.part.language : "Nội dung tin nhắn";
-   cursor-position-changed(pos)=>{root.cursor-y=pos.y;content.touched();}
+   cursor-position-changed(pos)=>{root.cursor-y=pos.y;}
  }
  if content.has-selection && (root.can-reply || ApkActions.mobile) : SelectionTools {
    stacked:parent.height>=88px;
@@ -860,7 +853,7 @@ component ProseBubble inherits Rectangle {
           // is too narrow to keep it free; the button lies over the text there.
           width:max(1px,parent.width - self.x * 2 - (root.can-reply && !root.mine && !ApkActions.mobile ? 46px : 0px));height:self.preferred-height;
           text:root.m.body;color:Theme.text;font-size:15px;wrap:word-wrap;
-          cursor-position-changed(pos)=>{root.cursor-y=pos.y;prose.touched();}
+          cursor-position-changed(pos)=>{root.cursor-y=pos.y;}
           accessible-label:"Nội dung tin nhắn";}
         if prose.has-selection && (root.can-reply || ApkActions.mobile) : SelectionTools {
           stacked:parent.height>=88px;
@@ -1070,7 +1063,11 @@ component FoldableMessage inherits Rectangle {
    x:0px;y:0px;width:parent.width;height:parent.height;
    pointer-event(e)=>{if e.kind==PointerEventKind.down && e.button==PointerEventButton.right {root.show-menu(self.absolute-position.x+self.mouse-x,self.absolute-position.y+self.mouse-y);}}
    // The whole row folds, like a row of actions; the name opens the chat.
-   clicked=>{if root.peer && self.pressed-y<root.head && self.mouse-y<root.head {root.flip();}}
+   clicked=>{
+     if root.peer && self.pressed-y<root.head && self.mouse-y<root.head {root.flip();}
+     // Beside its words a message is as empty as the space around it.
+     else if Platform.os==OperatingSystemType.android {TextFocus.releases+=1;}
+   }
  if root.peer : Rectangle {
     x:root.incoming ? root.control + 2px : 3px;y:2px;width:max(0px,parent.width - root.control - 5px);height:root.head - 4px;
     // Mirror the header groups without reversing Vietnamese reading order.
@@ -1239,8 +1236,7 @@ component CardHistory inherits Rectangle {
       for msg[index] in root.page.messages : MessageBubble {window-width:root.window-width;window-height:root.window-height; changed y=>{root.anchor-moved(index,self.y);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);} thread:root.item.id;peer-state(id)=>{return root.peer-state(id);}session-pending:root.item.pending;anchor=>{root.follow=false;}m:msg;open(kind,label)=>{root.open(kind,label);}}
       if root.item.failure!="" && !root.item.active && !root.item.pending : FailureNotice {reason:root.item.failure;}
       if root.item.active || root.item.pending : HorizontalLayout {height:24px;alignment:start;spacing:5px;
-        if !root.item.pending : Text {text:root.item.compacting ? "Đang rút gọn ngữ cảnh" : "Đang phản hồi";color:Theme.text-secondary;font-size:11px;vertical-alignment:center;}
-        SessionState {detail:true;item:root.item;now:root.now;}
+        TurnState {size:11px;item:root.item;now:root.now;}
       }
    }
  }
@@ -2144,8 +2140,12 @@ export component App inherits Window {
               ChatAvatar {entry:root.avatar-for(entry.item,root.avatar-revision);x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;}
               // A failed session can be unread too: the dot takes the lower corner then.
               if !entry.item.active && !entry.item.pending && entry.item.unread : Rectangle {
-                x:parent.width - 16px;y:entry.item.failure!="" ? parent.height - 16px : 0px;width:16px;height:16px;border-radius:8px;background:Theme.panel;
+                x:parent.width - 16px;y:entry.item.failure!="" || entry.item.behind ? parent.height - 16px : 0px;width:16px;height:16px;border-radius:8px;background:Theme.panel;
                 Dot {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;ink:Theme.accent;}
+              }
+              if entry.item.behind && !entry.item.active && !entry.item.pending && entry.item.failure=="" : Rectangle {
+                x:parent.width - 16px;y:0px;width:16px;height:16px;border-radius:8px;background:Theme.panel;
+                BehindRing {x:3.2px;y:3.2px;width:10px;height:10px;border-radius:5px;}
               }
               if entry.item.active || entry.item.pending || entry.item.failure!="" : Rectangle {
                 x:parent.width - 16px;y:0px;width:16px;height:16px;border-radius:8px;background:Theme.panel;
@@ -2208,9 +2208,16 @@ export component App inherits Window {
     }
     if root.current_view=="sessions" : Rectangle { vertical-stretch:1; history := ScrollView { opacity:root.history-shown;content-width:self.visible-width; content-height:stack.preferred-height; content-y <=> root.chat_position;  horizontal-scrollbar-policy:always-off;
  changed content-height => {root.chat-visible=self.visible-height; root.chat-height=self.content-height;}
- changed visible-height => {root.chat-visible=self.visible-height; if root.follow-end {root.chat_position=min(0px,self.visible-height - self.content-height);} }
+ // Slint leaves a position that is linked to another past its end. When the view
+ // grows, as when the keyboard goes, the end stays at the bottom; on a phone
+ // whoever sees the end also follows it.
+ changed visible-height => {if root.mobile-layout && root.history-ready && self.content-height + self.content-y<=max(self.visible-height,root.chat-visible) + 3px {root.follow-end=true;}
+   else if root.history-ready && root.chat-visible>0px && self.visible-height>root.chat-visible && self.content-height + self.content-y<self.visible-height {root.chat_position=min(0px,self.visible-height - self.content-height);}
+   root.chat-visible=self.visible-height; if root.follow-end {root.chat_position=min(0px,self.visible-height - self.content-height);} }
  changed content-y => { if root.history-ready && !root.anchor-compensating && !root.follow-end && self.content-y> -max(480px,self.visible-height*1.5) {root.chat-scrolled(self.content-y);} }
  scrolled => { root.follow-end=self.content-height + self.content-y <= self.visible-height + 3px; if root.desktop-reading-enabled {root.desktop-reading-scrolled();} root.chat-scrolled(self.content-y); }
+ // Beside the words a tap puts the keyboard away, as a tap on them does.
+ TouchArea {enabled:root.mobile-layout;width:history.visible-width;height:max(stack.y + stack.height,history.visible-height);clicked=>{focus-sink.focus();}}
  // The newest rows arrive first. While older ones are still to come they
  // already sit where they will stay, at the bottom.
  stack := VerticalLayout { x:0px; y:root.history-more ? max(0px,history.visible-height - self.preferred-height) : 0px; width:history.visible-width; height:self.preferred-height; padding:10px;padding-left:12px;padding-right:2px; spacing:10px; for m[index] in root.messages : MessageBubble {can-view:true;arriving:index>=root.messages.length - Motion.appending;window-width:root.width;window-height:root.height; init=>{root.report-reading-row(index,self.y,self.height);} changed height=>{root.report-reading-row(index,self.y,self.height);} changed y=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} thread:root.selected-id;peer-state(id)=>{return root.selected-state(root.sessions,id);}can-reply:!root.session-readonly && root.outgoing=="";quote(t,a,b)=>{root.add-reply(t,a,b);}session-pending:root.current-session.pending;anchor=>{root.follow-end=false;}m:m;open(kind,label)=>{if kind=="peer" {root.open-peer(label);} else {root.open-media(kind,label);}}}
@@ -2218,8 +2225,7 @@ export component App inherits Window {
     // All that is at work, on one line: the answer, then what runs behind it.
     if root.answering || root.running-tasks>0 || root.running-agents>0 : HorizontalLayout {
       height:root.mobile-layout && (root.running-tasks>0 || root.running-agents>0) ? 36px : 28px; spacing:7px; alignment:start;
-      if root.answering && !root.current-session.pending : Text {text:root.current-session.compacting ? "Đang rút gọn ngữ cảnh" : "Đang phản hồi";color:Theme.text-secondary;font-size:12px;vertical-alignment:center;}
-      if root.answering : SessionState {detail:true;item:root.current-session;now:root.now;}
+      if root.answering : TurnState {brief:root.mobile-layout && root.running-tasks>0 && root.running-agents>0 && parent.width<330px;item:root.current-session;now:root.now;}
       if root.running-tasks>0 : StillRunning {touch:root.mobile-layout;many:root.running-tasks;what:"tác vụ nền";name:root.running-task;clicked=>{root.inspect-session(3);}}
       if root.running-agents>0 : StillRunning {touch:root.mobile-layout;many:root.running-agents;what:"agent";name:root.running-agent;clicked=>{root.inspect-session(0);}}
     }

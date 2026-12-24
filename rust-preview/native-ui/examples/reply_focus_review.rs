@@ -115,10 +115,16 @@ fn main() {
         settle(&w, lw, lh, late);
         key(&w, "def");
         settle(&w, lw, lh, 100);
-        let ok = answer == "xyz" && done && ui.get_draft() == "def";
+        // One that is opened again goes on after what it already says.
+        ui.set_reply_index(0);
+        settle(&w, lw, lh, late.max(16));
+        key(&w, "w");
+        settle(&w, lw, lh, 100);
+        let again = ui.get_draft_replies().row_data(0).unwrap().answer;
+        let ok = answer == "xyz" && again == "xyzw" && done && ui.get_draft() == "def";
         bad += !ok as i32;
         println!(
-            "{name}: answer {answer:?}, closed {done}, draft {:?}",
+            "{name}: answer {answer:?}, then {again:?}, closed {done}, draft {:?}",
             ui.get_draft()
         );
         ui.hide().unwrap();

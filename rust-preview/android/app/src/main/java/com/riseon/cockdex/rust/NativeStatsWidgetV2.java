@@ -309,6 +309,8 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
     Boolean claude; // Whose chat it is, once known.
     long at;
     boolean active, pending, unread;
+    boolean behind; // Agents or commands still at work, whether or not it has answered.
+    boolean atWork() { return active || behind; }
     Row(String id, String name, long at) { this.id = id; this.name = name; this.at = at; }
   }
 
@@ -379,6 +381,12 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
         Row row = attentionRow(indexed, pending.optString(i), attentionTitles);
         if (row != null) row.pending = true;
       }
+      JSONArray behind = snapshot.optJSONArray("behind_ids");
+      if (age < FRESH_MS && behind != null) for (int i = 0; i < behind.length(); i++) {
+        if (hidden.contains(behind.optString(i))) continue;
+        Row row = attentionRow(indexed, behind.optString(i), attentionTitles);
+        if (row != null) row.behind = true;
+      }
       List<Row> next = new ArrayList<>(indexed.values());
       JSONArray claudes = snapshot.optJSONArray("claude_ids");
       java.util.Set<String> claude = new java.util.HashSet<>();
@@ -388,7 +396,7 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
         if (row.claude == null && claudes != null) row.claude = claude.contains(row.id);
       }
       next.sort((a, b) -> a.pending != b.pending ? Boolean.compare(b.pending, a.pending)
-          : a.active != b.active ? Boolean.compare(b.active, a.active) : Long.compare(b.at, a.at));
+          : a.atWork() != b.atWork() ? Boolean.compare(b.atWork(), a.atWork()) : Long.compare(b.at, a.at));
       rows = next;
     }
     /** What is chosen in the app's list, or null where nothing was. */
@@ -449,9 +457,11 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
       boolean unread = row.unread && !row.active && !row.pending;
       v.setTextViewText(R.id.session_status, row.pending ? "Cần trả lời" : time);
       v.setTextColor(R.id.session_status, app.getColor(row.pending ? R.color.widget_accent : R.color.widget_muted));
-      v.setViewVisibility(R.id.session_dot, unread || row.active && !row.pending ? View.VISIBLE : View.GONE);
-      v.setImageViewResource(R.id.session_dot, unread ? R.drawable.widget_unread : R.drawable.widget_running);
-      v.setContentDescription(R.id.session_line, (row.claude == null ? "" : row.claude ? "Claude, " : "Codex, ") + row.name + (row.active && !row.pending ? ", đang chạy" : unread ? ", chưa đọc" : "") + ", " + (row.pending ? "Cần trả lời" : time));
+      boolean behind = row.behind && !row.active && !row.pending;
+      v.setViewVisibility(R.id.session_dot, unread || row.atWork() && !row.pending ? View.VISIBLE : View.GONE);
+      v.setImageViewResource(R.id.session_dot, unread && behind ? R.drawable.widget_unread_behind
+          : unread ? R.drawable.widget_unread : behind ? R.drawable.widget_behind : R.drawable.widget_running);
+      v.setContentDescription(R.id.session_line, (row.claude == null ? "" : row.claude ? "Claude, " : "Codex, ") + row.name + (row.active && !row.pending ? ", đang chạy" : (unread ? ", chưa đọc" : "") + (behind ? ", còn việc chạy nền" : "")) + ", " + (row.pending ? "Cần trả lời" : time));
       v.setOnClickFillInIntent(R.id.session_line, new Intent().putExtra("noticeThread", "feed:" + row.id).putExtra("noticeOwner", row.owner));
       return v;
     }

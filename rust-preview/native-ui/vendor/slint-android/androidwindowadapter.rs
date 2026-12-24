@@ -47,6 +47,8 @@ pub struct AndroidWindowAdapter {
     /// Whether the cursor handle should be shown.
     /// They are shown when taping, but hidden whenever keys are pressed
     pub(crate) show_cursor_handles: Cell<bool>,
+    /// Claudex: where the handles of a selection in read-only text were last put.
+    reading_handles: Cell<Option<[i32; 4]>>,
 
     long_press: RefCell<Option<LongPressDetection>>,
     /// Whether a long press selected text and the text selection menu waits for the finger to lift.
@@ -128,13 +130,18 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
                     if let Some(text_input) =
                         focus_item.downcast::<i_slint_core::items::TextInput>()
                     {
-                        let color = text_input.as_pin_ref().selection_background_color();
+                        // Claudex: the colour of a selection is meant to stay behind the words;
+                        // the handles have to be seen.
+                        let color = text_input.as_pin_ref().color().color();
                         self.java_helper
                             .set_handle_color(color.with_alpha(1.))
                             .unwrap_or_else(|e| print_jni_error(&self.app, e));
                     }
                 }
             }
+            // Claudex: Slint reports read-only text once, whenever it happens to be drawn after it
+            // got the focus. It is no input; `place_reading_handles` follows its selection.
+            InputMethodRequest::Update(_) if self.focused_reading_text().is_some() => {}
             InputMethodRequest::Update(props) => {
                 self.java_helper
                     .set_imm_data(
@@ -196,6 +203,66 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
 }
 
 impl AndroidWindowAdapter {
+    /// Claudex: the read-only text that has the focus.
+    fn focused_reading_text(&self) -> Option<i_slint_core::item_tree::ItemRc> {
+        let item = WindowInner::from_pub(&self.window).focus_item.borrow().upgrade()?;
+        let reading = item
+            .downcast::<i_slint_core::items::TextInput>()
+            .is_some_and(|text| text.as_pin_ref().read_only());
+        reading.then_some(item)
+    }
+
+    /// Claudex: keeps the two handles at the ends of what is selected in read-only text, wherever
+    /// it scrolls to. Runs once per turn of the event loop, and tells Java only what changed.
+    pub(crate) fn place_reading_handles(&self) {
+        let places = self.focused_reading_text().and_then(|item| {
+            let text = item.downcast::<i_slint_core::items::TextInput>()?;
+            let text = text.as_pin_ref();
+            let (from, to) = text.selection_anchor_and_cursor();
+            if from == to {
+                return None;
+            }
+            let (clip, geometry) = item.absolute_clip_rect_and_geometry();
+            let clip = clip.inflate(1., 1.);
+            let scale = self.window.scale_factor();
+            let offset = self.offset.get();
+            let place = |at, affinity| {
+                let caret = i_slint_core::renderer::RendererSealed::text_input_cursor_rect_for_byte_offset(
+                    &self.renderer,
+                    text,
+                    &item,
+                    at,
+                    affinity,
+                )
+                .translate(geometry.origin.to_vector());
+                let foot = i_slint_core::lengths::LogicalPoint::new(caret.min_x(), caret.max_y());
+                if clip.contains(foot) {
+                    [(foot.x * scale) as i32 + offset.x, (foot.y * scale) as i32 + offset.y]
+                } else {
+                    [-1, -1]
+                }
+            };
+            use i_slint_core::items::TextCursorAffinity;
+            let [left_x, left_y] = place(from, TextCursorAffinity::NextCharacter);
+            // The end of a line, not the beginning of the next.
+            let [right_x, right_y] = place(to, TextCursorAffinity::PreviousCharacter);
+            let color = text.color().color().with_alpha(1.);
+            Some(([left_x, left_y, right_x, right_y], color))
+        });
+        let now = places.as_ref().map(|(at, _)| *at);
+        if now == self.reading_handles.replace(now) {
+            return;
+        }
+        let result = match places {
+            Some((at, color)) => self
+                .java_helper
+                .set_handle_color(color)
+                .and_then(|()| self.java_helper.set_reading_handles(at, true)),
+            None => self.java_helper.set_reading_handles([-1; 4], false),
+        };
+        result.unwrap_or_else(|e| print_jni_error(&self.app, e));
+    }
+
     fn cancel_menu_on_release(&self) {
         if self.show_menu_on_release.take() {
             self.java_helper
@@ -226,6 +293,7 @@ impl AndroidWindowAdapter {
             light_system_bars: Cell::new(None),
             offset: Default::default(),
             show_cursor_handles: Cell::new(false),
+            reading_handles: Cell::new(None),
             long_press: RefCell::default(),
             show_menu_on_release: Cell::new(false),
             last_pressed_state: Cell::new(ButtonState(0)),
@@ -726,9 +794,16 @@ impl AndroidWindowAdapter {
 fn long_press_timeout() {
     let Some(adaptor) = CURRENT_WINDOW.with_borrow(|x| x.upgrade()) else { return };
     let Some(current) = adaptor.long_press.take() else { return };
-    if let Some(focus_item) =
-        i_slint_core::window::WindowInner::from_pub(&adaptor.window).focus_item.borrow().upgrade()
-    {
+    // Claudex: Slint gives text the focus only when the finger lifts, which is too late here.
+    let inner = WindowInner::from_pub(&adaptor.window);
+    if let Some(pressed) = inner.item_under_pointer().filter(|item| {
+        item.downcast::<i_slint_core::items::TextInput>()
+            .is_some_and(|text| !text.as_pin_ref().has_focus())
+    }) {
+        inner.set_focus_item(&pressed, true, i_slint_core::input::FocusReason::PointerClick);
+    }
+    let focus_item = inner.focus_item.borrow().upgrade();
+    if let Some(focus_item) = focus_item {
         if let Some(text_input) = focus_item.downcast::<i_slint_core::items::TextInput>() {
             let text_input = text_input.as_pin_ref();
             let geometry = focus_item

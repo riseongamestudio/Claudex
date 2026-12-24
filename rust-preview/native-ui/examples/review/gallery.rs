@@ -804,6 +804,11 @@ fn lists(out: &Path, mobile: bool) {
     let s = shot();
     s.ui.set_sidebar_collapsed(false);
     s.shot("list");
+    if !mobile {
+        let s = shot();
+        s.ui.set_sidebar_collapsed(true);
+        s.shot("list-folded");
+    }
     let s = shot();
     s.ui.set_sidebar_collapsed(false);
     s.ui.invoke_show_list_menu();
@@ -925,6 +930,30 @@ fn lists(out: &Path, mobile: bool) {
     s.ui.set_running_tasks(2);
     s.ui.set_running_agents(1);
     s.shot("running");
+    if mobile {
+        // Read a little above the end over the keyboard; when it goes the end
+        // stays at the bottom, with no gap under it.
+        let s = shot();
+        let rest = || s.ui.get_chat_visible() - s.ui.get_chat_height();
+        s.ui.set_history_ready(true);
+        step_frames_by(&s.w, PHONE.0, 1000, 300, 90);
+        s.ui.set_follow_end(false);
+        s.ui.set_chat_position(rest() + 8.);
+        step_frames_by(&s.w, PHONE.0, 1000, 300, 90);
+        s.step(300);
+        assert!(rest() < -8., "the chat is too short to tell");
+        assert!((s.ui.get_chat_position() - rest()).abs() < 1.);
+        assert!(s.ui.get_follow_end());
+        s.ui.hide().unwrap();
+    }
+    // All of it on one line of the narrowest phones.
+    for width in if mobile { &[360, 320][..] } else { &[] } {
+        let s = shot();
+        scale(&s.w, PHONE.0 as f32 / *width as f32);
+        s.ui.set_running_tasks(2);
+        s.ui.set_running_agents(1);
+        s.shot(&format!("running-{width}"));
+    }
     let s = shot();
     s.ui.set_notifications_enabled(true);
     s.ui.set_notice_sources(3 + 16);

@@ -2085,25 +2085,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
                     let mut added = 0;
                     for m in messages_from_reply(&reply) {
                         has_media |= m.media.row_count() > 0;
-                        if display::append(&model, &m) {
-                            continue;
-                        }
-                        if let Some(i) = (0..model.row_count())
-                            .rev()
-                            .take_while(|&i| model.row_data(i).is_some_and(|v| v.local_echo))
-                            .find(|&i| {
-                                model.row_data(i).is_some_and(|v| {
-                                    v.wire_body == m.wire_body
-                                        && v.body == m.body
-                                        && v.author == m.author
-                                })
-                            })
-                        {
-                            model.set_row_data(i, m);
-                        } else {
-                            let _ = model.push_row(m);
-                            added += 1;
-                        }
+                        added += i32::from(display::arrive(&model, m));
                     }
                     if after.is_some() {
                         ui.global::<Motion>().set_appending(added);
