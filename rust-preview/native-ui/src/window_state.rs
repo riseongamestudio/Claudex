@@ -199,6 +199,12 @@ impl Track {
                 }
                 self.place(window);
             }
+            #[cfg(windows)]
+            if maximized && self.maximized {
+                if let Some(bounds) = self.bounds {
+                    window.with_winit_window(|w| keep_normal_size(w, bounds));
+                }
+            }
             return;
         }
         if self.settle > 0 {
@@ -214,6 +220,61 @@ impl Track {
         } else if let (Some(b), Some(s)) = (self.bounds, current) {
             self.bounds = Some(b.on_screen(s));
         }
+    }
+}
+
+/// The size was given before the window knew the scale of its screen, and was
+/// scaled again. A window that opens maximized shows it once it is restored.
+#[cfg(windows)]
+fn keep_normal_size(window: &slint::winit_030::winit::window::Window, bounds: Bounds) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    };
+    let Ok(RawWindowHandle::Win32(raw)) = window.window_handle().map(|h| h.as_raw()) else {
+        return;
+    };
+    let hwnd = raw.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    // A live window of this thread, and structures that outlast the calls.
+    unsafe {
+        let mut place: WINDOWPLACEMENT = std::mem::zeroed();
+        place.length = size_of::<WINDOWPLACEMENT>() as u32;
+        let mut frame = RECT {
+            left: 0,
+            top: 0,
+            right: bounds.w as i32,
+            bottom: bounds.h as i32,
+        };
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & !WS_MAXIMIZE;
+        let more = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if GetWindowPlacement(hwnd, &raw mut place) == 0
+            || AdjustWindowRectExForDpi(&raw mut frame, style, 0, more, GetDpiForWindow(hwnd)) == 0
+        {
+            return;
+        }
+        let normal = &mut place.rcNormalPosition;
+        normal.right = normal.left + frame.right - frame.left;
+        normal.bottom = normal.top + frame.bottom - frame.top;
+        // As it is now, and without taking the keyboard.
+        place.showCmd = SW_SHOWNA as u32;
+        SetWindowPlacement(hwnd, &raw const place);
+    }
+}
+
+/// The first window Windows tells of a change between light and dark still
+/// gets the old answer when it asks which it is, and so keeps the old title
+/// bar. It asks once more after the app has changed.
+#[cfg(windows)]
+fn match_title(app: &App, asked: &mut Option<bool>) {
+    use slint::winit_030::winit::window::Theme as Title;
+    let light = app.global::<crate::Theme>().get_light();
+    if asked.replace(light) != Some(light) {
+        app.window().with_winit_window(|w| {
+            if w.theme() != Some(if light { Title::Light } else { Title::Dark }) {
+                w.set_theme(None);
+            }
+        });
     }
 }
 
@@ -269,10 +330,14 @@ pub fn bind(app: &App, monitor: &StatsMonitor, file: PathBuf) -> (slint::Timer, 
     let state = RefCell::new(state);
     let (app, monitor) = (app.as_weak(), monitor.as_weak());
     let timer = slint::Timer::default();
+    #[cfg(windows)]
+    let mut asked = None;
     timer.start(slint::TimerMode::Repeated, TICK, move || {
         let (Some(app), Some(monitor)) = (app.upgrade(), monitor.upgrade()) else {
             return;
         };
+        #[cfg(windows)]
+        match_title(&app, &mut asked);
         let mut reopen = None;
         {
             let mut state = state.borrow_mut();

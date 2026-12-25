@@ -1933,6 +1933,8 @@ export component App inherits Window {
  changed media-context => {root.media-hold=false;MediaState.open=false;}
  navigation:=FocusScope {
   width:root.width;height:root.height;
+ // The longest of the words that begin a line of Thông báo, in this font.
+ notice-lead:=Text {visible:false;text:"Bong bóng";font-size:14px;}
   focus-sink := FocusScope { width:0px; height:0px; }
   capture-key-pressed(event)=>{
    if event.modifiers.control && !event.modifiers.alt && (event.text=="f" || event.text=="F") && root.find-available && !root.inspector-open && !root.turn-menu && !root.media-viewer-visible && !root.picker-visible && !root.goal-visible && Menu.owner=="" && !root.pairing-open {
@@ -2377,7 +2379,7 @@ export component App inherits Window {
       }
       for line in [{lead:"Báo khi",bits:[8,16]},{lead:"Từ phiên",bits:[1,2,4]},{lead:"Báo cả",bits:[32,64]}] : HorizontalLayout {height:40px;padding-left:8px;spacing:2px;
         opacity:root.notifications-enabled ? 1 : 0.46;animate opacity {duration:Theme.motion-screen;}
-        Text {text:line.lead;width:66px;color:Theme.text-secondary;font-size:14px;vertical-alignment:center;}
+        Text {text:line.lead;width:notice-lead.preferred-width + 3px;color:Theme.text-secondary;font-size:14px;vertical-alignment:center;}
         for bit in line.bits : Rectangle {
           // Off is stored for what a chat did, on for where it is.
           property <bool> chosen:root.notifications-enabled && (bit==64 ? root.feed-enabled : mod(floor(root.notice-sources / bit),2)==(bit<8 ? 1 : 0));
@@ -2395,7 +2397,7 @@ export component App inherits Window {
       }
       if root.mobile-layout : Text {text: !root.notifications-enabled ? "Đã tắt thông báo" : !root.feed-enabled ? "Chỉ nhận khi đang mở Claudex" : root.feed-push ? "Nhận thông báo qua Firebase" : root.feed-running ? "Đang dùng kết nối nền dự phòng" : "Đang chờ ghép nối hoặc quyền thông báo";font-size:12px;color:Theme.text-secondary;wrap:word-wrap;}
       if root.heads-show!=-1 : HorizontalLayout {height:40px;padding-left:8px;spacing:2px;
-        Text {text:"Bong bóng";width:66px;color:Theme.text-secondary;font-size:14px;vertical-alignment:center;}
+        Text {text:"Bong bóng";width:notice-lead.preferred-width + 3px;color:Theme.text-secondary;font-size:14px;vertical-alignment:center;}
         for name[n] in ["tắt","khi có tin","luôn hiện"] : Rectangle {
           property <bool> chosen:root.heads-show==n;
           width:head-word.preferred-width + 20px;border-radius:9px;
