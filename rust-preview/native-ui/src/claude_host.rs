@@ -806,10 +806,28 @@ impl Host {
         })
     }
 
+    /// With permissions bypassed Claude asks nobody about a command, and refuses
+    /// at once the few it holds back. Plugins before 1.1.1 would wait for a word
+    /// from here, with nothing to be seen in Claude.
+    fn unasked(&self, request: &Value) -> bool {
+        let shell = matches!(
+            request["tool"].as_str(),
+            Some("Bash" | "PowerShell" | "Monitor")
+        );
+        shell && {
+            let state = self.lock();
+            let session = state.sessions.get(&text(request, "id"));
+            session.is_some_and(|session| session.usage["mode"] == "bypassPermissions")
+        }
+    }
+
     /// One question or permission: listed while its plugin waits for it here.
     fn ask(&self, request: &Value) -> Value {
         if own_picture(request) {
             return json!({"behavior":"allow"});
+        }
+        if self.unasked(request) {
+            return json!({"settled":true});
         }
         let key = text(request, "key");
         {
@@ -1292,6 +1310,22 @@ mod tests {
         println!("{:?}", claude::ending(&row.path));
         crate::addons::leave(history.to_str().unwrap()).unwrap();
         write_private(&place, &open).unwrap();
+    }
+
+    #[test]
+    fn a_command_waits_for_nobody_where_permissions_are_bypassed() {
+        let host = host();
+        let ask = |tool: &str| json!({"id":"s","tool":tool,"input":{}});
+        let mode = |mode: &str| {
+            let mut state = host.lock();
+            state.sessions.entry("s".into()).or_default().usage = json!({"mode":mode});
+        };
+        mode("default");
+        assert!(!host.unasked(&ask("Bash")));
+        mode("bypassPermissions");
+        assert!(host.unasked(&ask("Bash")) && !host.unasked(&ask("AskUserQuestion")));
+        assert_eq!(host.ask(&ask("Bash")), json!({"settled":true}));
+        assert!(host.lock().asks.is_empty());
     }
 
     #[test]

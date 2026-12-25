@@ -37,3 +37,13 @@ test('answered in Claude first, or refused by Claudex, there is no answer of our
   const said: any = await $.classic.PermissionRequest(more)
   expect(said?.decision).toBe(undefined)
 })
+test('with permissions bypassed a command is refused at once, and a question still waits', async ($, on) => {
+  const seen = around(on, { behavior: 'allow' })
+  const bypassed = { permission_mode: 'bypassPermissions', tool_input: {} }
+  const said: any = await $.classic.PermissionRequest({ ...bypassed, tool_name: 'Bash' } as any)
+  expect(said?.decision).toBe(undefined)
+  expect(seen.asked.length).toBe(0)
+  await $.classic.PermissionRequest({ ...bypassed, tool_name: 'AskUserQuestion' } as any)
+  await $.classic.PermissionRequest({ ...bypassed, permission_mode: 'default', tool_name: 'Bash' } as any)
+  expect(seen.asked.length).toBe(2)
+})

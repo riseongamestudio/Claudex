@@ -259,6 +259,14 @@ async function put($, path, what, signal, patient) {
   }
 }
 
+// With permissions bypassed Claude asks nobody about a command: the few it holds
+// back it refuses at once, and finds another way. To wait here for an answer
+// would stop the session with nothing to be seen in Claude.
+const SHELLS = ["Bash", "PowerShell", "Monitor"];
+function unasked(e) {
+  return e.permission_mode === "bypassPermissions" && SHELLS.includes(e.tool_name);
+}
+
 // The tools that take work to another folder, and how each names it.
 const PLACES = {
   mcp__ccd_session__start_session: "cwd",
@@ -335,7 +343,7 @@ export function register(on) {
   });
   on("classic.PermissionRequest", async ($, e, next) => {
     const decided = await next(e);
-    if (decided?.decision) return decided;
+    if (decided?.decision || unasked(e)) return decided;
     const decision = await ask($, e, next.signal);
     return decision ? { ...decided, decision } : decided;
   });
