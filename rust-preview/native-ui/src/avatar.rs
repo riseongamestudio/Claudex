@@ -152,6 +152,16 @@ pub fn bind(ui: &crate::App, base: PathBuf, changed: impl Fn(&str) + 'static) {
     });
     join(ui);
 }
+/// The chat the menu is about: one of the list, or the open one.
+pub(crate) fn acted(ui: &crate::App) -> slint::SharedString {
+    let listed = ui.get_acted_id();
+    if listed.is_empty() {
+        ui.get_selected_id()
+    } else {
+        listed
+    }
+}
+
 /// A window that shows the same pictures.
 pub fn join(ui: &crate::App) {
     ui.on_avatar_for(|item, _| {
@@ -162,7 +172,7 @@ pub fn join(ui: &crate::App) {
     let weak = ui.as_weak();
     ui.on_reset_avatar(move || {
         if let Some(ui) = weak.upgrade() {
-            save(&ui, ui.get_selected_id().to_string(), None);
+            save(&ui, acted(&ui).to_string(), None);
         }
     });
 }
@@ -241,7 +251,7 @@ pub fn save(ui: &crate::App, id: String, source: Option<PathBuf>) {
             let Some(ui) = weak.upgrade() else { return };
             ui.set_avatar_busy(false);
             if let Err(err) = result {
-                if ui.get_selected_id() == id.as_str() {
+                if acted(&ui) == id.as_str() {
                     ui.set_avatar_error(err.into());
                 }
                 return;
@@ -267,7 +277,7 @@ pub fn desktop_picker(ui: &crate::App) {
     let weak = ui.as_weak();
     ui.on_choose_avatar(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let id = ui.get_selected_id().to_string();
+        let id = acted(&ui).to_string();
         if id.is_empty() || ui.get_choosing_file() || ui.get_avatar_busy() {
             return;
         }

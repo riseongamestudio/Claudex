@@ -42,6 +42,10 @@ fn plugin(home: &Path, wanted: impl Fn(&str) -> bool) -> Option<String> {
 fn ours(home: &Path) -> Option<String> {
     plugin(home, |name| name == OURS)
 }
+/// Whether every session Claude starts has our plugin.
+pub(crate) fn in_claude() -> bool {
+    ours(&claude_home()).is_some()
+}
 fn bridged(home: &Path) -> bool {
     plugin(home, |name| {
         name.starts_with("bridge-claude-codex@") || name.starts_with("multi-agent-bridge@")
@@ -74,7 +78,7 @@ fn usual() -> Vec<PathBuf> {
     places
 }
 
-fn run(program: &Path, arguments: &[&std::ffi::OsStr], folder: &Path) -> Result<(), String> {
+fn run(program: &Path, arguments: &[&std::ffi::OsStr], folder: &Path) -> Result<String, String> {
     let mut command = Command::new(program);
     command
         .args(arguments)
@@ -92,7 +96,7 @@ fn run(program: &Path, arguments: &[&std::ffi::OsStr], folder: &Path) -> Result<
     }
     let output = command.output().map_err(|e| e.to_string())?;
     if output.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     let said = [output.stderr, output.stdout]
         .iter()
@@ -153,6 +157,106 @@ fn desktop_folders() -> Vec<PathBuf> {
     }
 }
 
+/// Claude Code goes on with a session in the background, as it was set.
+pub(crate) fn go_on(history: &str, row: &crate::data::claude::Listed) -> Result<(), String> {
+    let program = bundled(&desktop_folders())
+        .or_else(|| find("claude", &usual()))
+        .ok_or("Không thấy Claude Code trên máy này.")?;
+    let folder = Path::new(&row.cwd);
+    if !folder.is_dir() {
+        return Err("Thư mục của phiên không còn trên máy này.".into());
+    }
+    let known = run(
+        &program,
+        &["agents", "--json", "--all"].map(std::ffi::OsStr::new),
+        folder,
+    )?;
+    let mut words = vec!["--bg".to_owned(), "--resume".into(), history.into()];
+    let wanted = options(row);
+    let job = history.split('-').next().unwrap_or_default();
+    match again(&wanted, went_on(history, &known).then(|| kept(job))) {
+        Again::Fresh => words.extend(wanted),
+        Again::AsBefore => {}
+        // Claude Code removes the folder of a background session with it, and
+        // this one may work in a folder of that kind.
+        Again::Anew if apart(folder) => return Err(CHANGED.into()),
+        Again::Anew => {
+            run(&program, &["rm", job].map(std::ffi::OsStr::new), folder)?;
+            words.extend(wanted);
+        }
+    }
+    let words: Vec<_> = words.iter().map(std::ffi::OsStr::new).collect();
+    run(&program, &words, folder).map(drop).map_err(|error| {
+        if error.contains("disclaimer") {
+            BYPASS.into()
+        } else {
+            error
+        }
+    })
+}
+/// Only the person can agree to this, once for each computer.
+const BYPASS: &str = "Phiên đặt chế độ bỏ qua hỏi quyền, và Claude Code cần bạn đồng ý một lần trên máy tính: mở terminal, chạy claude --dangerously-skip-permissions rồi gửi lại.";
+
+const CHANGED: &str = "Phiên đã đổi model hoặc chế độ quyền từ lần chạy trước. Mở phiên trong Claude một lần rồi gửi lại.";
+
+fn options(row: &crate::data::claude::Listed) -> Vec<String> {
+    let mode = match row.permission.as_str() {
+        "default" => "manual",
+        mode => mode,
+    };
+    [
+        ("--model", row.model.as_str()),
+        ("--effort", row.effort.as_str()),
+        ("--permission-mode", mode),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.is_empty())
+    .flat_map(|(flag, value)| [flag.to_owned(), value.to_owned()])
+    .collect()
+}
+/// Whether Claude Code lists it among those that went on in the background.
+fn went_on(history: &str, known: &str) -> bool {
+    let known: Value = serde_json::from_str(known).unwrap_or_default();
+    let mut jobs = known.as_array().into_iter().flatten();
+    jobs.any(|job| job["kind"] == "background" && job["sessionId"] == history)
+}
+/// How it was set when it did.
+fn kept(job: &str) -> Option<Vec<String>> {
+    let file = claude_home().join("jobs").join(job).join("state.json");
+    let state: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+    let flags = state["respawnFlags"].as_array()?.iter();
+    flags.map(|flag| Some(flag.as_str()?.to_owned())).collect()
+}
+#[derive(Debug, PartialEq)]
+enum Again {
+    Fresh,
+    AsBefore,
+    Anew,
+}
+/// One that went on before keeps how it was set, and saying it again would begin
+/// a copy. It must not go on with more than it is allowed by now.
+fn again(wanted: &[String], before: Option<Option<Vec<String>>>) -> Again {
+    let sorted = |flags: &[String]| {
+        let mut pairs: Vec<_> = flags.chunks(2).map(<[String]>::to_vec).collect();
+        pairs.sort();
+        pairs
+    };
+    match before {
+        None => Again::Fresh,
+        Some(Some(kept)) if sorted(&kept) == sorted(wanted) => Again::AsBefore,
+        Some(_) => Again::Anew,
+    }
+}
+/// Whether a folder is a worktree of its own.
+fn apart(folder: &Path) -> bool {
+    folder.ancestors().any(|path| path.join(".git").is_file())
+}
+/// Ends it again. The conversation stays.
+pub(crate) fn leave(history: &str) -> Result<(), String> {
+    let job = history.split('-').next().unwrap_or_default();
+    claude(&["stop", job].map(std::ffi::OsStr::new))
+}
+
 fn claude(arguments: &[&std::ffi::OsStr]) -> Result<(), String> {
     let program = find("claude", &usual())
         .or_else(|| bundled(&desktop_folders()))
@@ -162,6 +266,7 @@ fn claude(arguments: &[&std::ffi::OsStr]) -> Result<(), String> {
         arguments,
         &std::env::home_dir().unwrap_or_default(),
     )
+    .map(drop)
 }
 
 fn install_ours() -> Result<String, String> {
@@ -332,6 +437,29 @@ pub fn refresh_ours() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_goes_on_as_it_was_set_and_never_as_a_copy() {
+        let mut row = crate::data::claude::sample("id", "D:/work");
+        row.model = "claude-opus-5-6".into();
+        row.permission = "default".into();
+        let wanted = options(&row);
+        assert_eq!(
+            wanted.join(" "),
+            "--model claude-opus-5-6 --permission-mode manual"
+        );
+        let open = r#"[{"kind":"interactive","sessionId":"h"}]"#;
+        let before = r#"[{"kind":"background","sessionId":"h"}]"#;
+        assert!(!went_on("h", "[]") && !went_on("h", open) && went_on("h", before));
+        assert_eq!(again(&wanted, None), Again::Fresh);
+        let flags = |all: &str| Some(Some(all.split(' ').map(str::to_owned).collect()));
+        let same = flags("--permission-mode manual --model claude-opus-5-6");
+        assert_eq!(again(&wanted, same), Again::AsBefore);
+        // Allowed less since, or nobody knows how much.
+        let more = flags("--model claude-opus-5-6 --permission-mode bypassPermissions");
+        assert_eq!(again(&wanted, more), Again::Anew);
+        assert_eq!(again(&wanted, Some(None)), Again::Anew);
+    }
 
     #[test]
     fn only_a_copy_for_every_session_counts() {

@@ -43,8 +43,7 @@ pub(super) fn at_work(id: &str) -> bool {
         let at = entry.metadata().ok()?.modified().ok()?;
         Some(at.elapsed().map_or(0, |ago| ago.as_millis()) < SILENT as u128)
     };
-    let agents = std::fs::read_dir(path.with_extension("").join("subagents"));
-    let mut agents = agents.into_iter().flatten().flatten().filter(|entry| {
+    let mut agents = agents(&path).filter(|entry| {
         entry.path().extension().is_some_and(|kind| kind == "jsonl") && lately(entry) == Some(true)
     });
     agents.any(|entry| {
@@ -55,6 +54,13 @@ pub(super) fn at_work(id: &str) -> bool {
     }) || super::claude_tasks::any(&path, claude::began(id))
 }
 
+/// All that the agents of a session keep, given its history.
+fn agents(path: &Path) -> impl Iterator<Item = std::fs::DirEntry> + use<> {
+    let folders = claude::agent_folders(&path.with_extension("")).into_iter();
+    let folders = folders.filter_map(|at| std::fs::read_dir(at).ok());
+    folders.flatten().flatten()
+}
+
 /// Whether an agent is at work.
 fn at_it(path: &Path, now: i64) -> bool {
     let written = || {
@@ -63,20 +69,16 @@ fn at_it(path: &Path, now: i64) -> bool {
     };
     let meta = std::fs::read(path.with_extension("meta.json")).unwrap_or_default();
     let meta: Value = serde_json::from_slice(&meta).unwrap_or_default();
-    let session = path
-        .ancestors()
-        .nth(2)
-        .and_then(|of| of.file_name()?.to_str());
+    let mut above = path.ancestors();
+    above.find(|at| at.ends_with("subagents"));
+    let session = above.next().and_then(|of| of.file_name()?.to_str());
     meta["finished"] != true
         && written().is_some_and(|at| now - at < SILENT)
         && session.is_some_and(|of| claude::owner(of).is_some())
 }
 
 fn workers(path: &Path, live: bool, now: i64, args: &Args<'_>) -> Value {
-    let mut found = std::fs::read_dir(path.with_extension("").join("subagents"))
-        .into_iter()
-        .flatten()
-        .flatten()
+    let mut found = agents(path)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
             let id = name.strip_suffix(".meta.json")?.to_owned();
@@ -105,6 +107,9 @@ fn workers(path: &Path, live: bool, now: i64, args: &Args<'_>) -> Value {
         let word = |key: &str| text(meta[key].as_str().unwrap_or_default(), 160);
         let ended = meta["finished"] == true;
         let active = !ended && live && now - at < SILENT;
+        // Those of a workflow are never said to be finished; their last words tell.
+        let flow = meta["agentType"] == "workflow-subagent";
+        let ended = ended || flow && !active && claude::ending(&said).is_some();
         let mut title = word("description");
         if title.is_empty() {
             title = "Worker".into();

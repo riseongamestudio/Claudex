@@ -1292,6 +1292,54 @@ fn navigation_review(out: &Path) {
     // A selected chat must not insert a Back button into the Home nav row.
     assert_home(&home, &pixels(), 160);
     save(&win, out, "navigation-home-after-chat-back", 393, 852);
+    // The list has the menu of each of its chats, and opens none of them.
+    let hold = |x: f32, y: f32, button, wait: u64, (w, h): (u32, u32)| {
+        let position = slint::LogicalPosition::new(x, y);
+        win.dispatch_event(WindowEvent::PointerMoved { position });
+        win.dispatch_event(WindowEvent::PointerPressed { position, button });
+        step_frames(&win, w, h, wait);
+        win.dispatch_event(WindowEvent::PointerReleased { position, button });
+        step_frames(&win, w, h, 300);
+    };
+    ui.global::<ApkActions>().set_mobile(true);
+    let open = ui.get_selected_id();
+    let row = (150..800).step_by(20).find(|y| {
+        hold(150., *y as f32, PointerEventButton::Left, 100, (393, 852));
+        let opened = ui.get_sidebar_collapsed();
+        if opened {
+            back();
+            step_frames(&win, 393, 852, 300);
+        }
+        opened
+    });
+    let row = row.expect("no chat in the list") as f32;
+    ui.set_selected_id(open.clone());
+    step_frames(&win, 393, 852, 300);
+    hold(150., row, PointerEventButton::Left, 700, (393, 852));
+    assert!(ui.get_turn_menu() && !ui.get_acted_id().is_empty());
+    assert!(!ui.get_sidebar_collapsed() && ui.get_selected_id() == open);
+    save(&win, out, "list-menu", 393, 852);
+    back();
+    step_frames(&win, 393, 852, 300);
+    assert!(!ui.get_turn_menu());
+    // Lifting the finger was that press's own: the next tap opens the chat.
+    hold(150., row, PointerEventButton::Left, 100, (393, 852));
+    assert!(ui.get_sidebar_collapsed());
+    back();
+    step_frames(&win, 393, 852, 300);
+    ui.global::<ApkActions>().set_mobile(false);
+    ui.set_mobile_layout(false);
+    step_frames(&win, 1100, 800, 400);
+    let menu = (100..700).step_by(20).find(|y| {
+        hold(110., *y as f32, PointerEventButton::Right, 30, (1100, 800));
+        ui.get_turn_menu()
+    });
+    assert!(menu.is_some() && !ui.get_acted_id().is_empty());
+    save(&win, out, "list-menu-desktop", 1100, 800);
+    ui.set_turn_menu(false);
+    ui.set_mobile_layout(true);
+    ui.set_selected_id(open);
+    step_frames(&win, 393, 852, 400);
     // Keep the same shell and pointer/back behavior as the session menu.
     let mut failed = sessions().iter().collect::<Vec<_>>();
     failed[0].compacting = true;
@@ -1512,6 +1560,7 @@ fn navigation_review(out: &Path) {
 fn reply_review(out: &Path) {
     let dir = out.join(uuid::Uuid::new_v4().to_string());
     let ui = app();
+    selection::bind(&ui);
     ui.set_turn_active(false);
     let win = last_window();
     let writer = composer::bind(&ui, dir.clone());
@@ -1595,6 +1644,9 @@ fn reply_review(out: &Path) {
     let encoded = composer::wire_text(&ui, body);
     assert!(ui.invoke_begin_send(id.clone(), encoded.clone().into()));
     assert!(!ui.get_outgoing().contains("<response-annotations>"));
+    assert_eq!(ui.get_outgoing_message().replies.row_count(), 2);
+    step_frames(&win, 360, 720, 320);
+    save(&win, out, "reply-on-its-way", 360, 720);
     ui.invoke_finish_send(id.clone(), "Offline".into());
     ui.set_selected_id("other".into());
     ui.invoke_open_draft("other".into());
@@ -1639,6 +1691,17 @@ fn reply_review(out: &Path) {
         active.answer
     );
     save(&win, out, "reply-remove-earlier", 360, 720);
+    // Only a picture: never its name, not even on its way.
+    ui.invoke_remove_reply(0);
+    let id = ui.get_selected_id();
+    ui.invoke_attach_path(id.clone(), "C:/x/anh.png".into());
+    assert!(ui.invoke_begin_send(id.clone(), "".into()));
+    let going = ui.get_outgoing_message();
+    assert_eq!((going.body.as_str(), going.media.row_count()), ("", 1));
+    ui.invoke_finish_send(id, "".into());
+    let rows = ui.get_messages();
+    let echo = rows.row_data(rows.row_count() - 1).unwrap();
+    assert!(echo.local_echo && echo.media == going.media);
     println!(
         "PASS reply pairs, UTF-8, editor input, independent draft, failed send, restart, echo"
     );

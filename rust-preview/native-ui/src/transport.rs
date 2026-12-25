@@ -160,10 +160,11 @@ impl Relay {
         let stream =
             TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|_| OFF)?;
         stream
-            .set_read_timeout(Some(Duration::from_secs(if body.is_some() {
-                16
-            } else {
-                3
+            .set_read_timeout(Some(Duration::from_secs(match (&body, self.claude) {
+                // Claude may have to start the session first.
+                (Some(_), true) => 22,
+                (Some(_), false) => 16,
+                (None, _) => 3,
             })))
             .map_err(|_| OFF)?;
         stream

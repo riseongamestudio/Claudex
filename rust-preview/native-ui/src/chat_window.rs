@@ -492,6 +492,7 @@ pub fn small(
     app.set_session_readonly(true);
     app.set_connection_status("Đã kết nối".into());
     avatar::join(&app);
+    avatar::desktop_picker(&app);
     apk_client::bind(&app);
     inspector::bind(&app, |body| Ok(transport::inspect(body)));
     composer::join(&app, drafts);

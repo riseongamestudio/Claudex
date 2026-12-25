@@ -1354,6 +1354,33 @@ export component App inherits Window {
  animate new-chat-progress {duration:Theme.motion-screen;easing:Theme.ease;}
  private property <string> renamed;
  private property <bool> deleting;
+ // The chat of the list the menu is about; empty when it is the open one.
+ out property <string> acted-id;
+ private property <bool> acting;
+ private property <length> acted-x;
+ private property <length> acted-y;
+ private property <Session> menu-session:root.acted-id=="" ? root.current-session : root.session-of(root.acted-id);
+ private property <bool> menu-active:root.acted-id=="" ? root.turn-active : root.menu-session.active;
+ function act-on(id:string,x:length,y:length) {
+   if root.session-of(id).id!=id || root.turn-busy {return;}
+   root.acted-id=id;root.acted-x=x;root.acted-y=y;root.acting=true;
+   root.turn-error="";root.avatar-error="";root.turn-menu=true;
+ }
+ // A finger has no second button: it stays on the chat instead, and lifting
+ // it then does not open that chat.
+ private property <string> pressed-id;
+ private property <bool> held;
+ private property <length> pressed-x;
+ private property <length> pressed-y;
+ function press(id:string,x:length,y:length) {
+   root.held=false;
+   if ApkActions.mobile {root.pressed-x=x;root.pressed-y=y;root.pressed-id=id;}
+ }
+ Timer {interval:450ms;running:root.pressed-id!="";triggered=>{root.held=true;root.act-on(root.pressed-id,root.pressed-x,root.pressed-y);root.pressed-id="";}}
+ function open-row(id:string) {
+   root.pressed-id="";
+   if root.held {root.held=false;} else {root.select-session(id);root.show-chat();}
+ }
  // Claude has a folder only where it was at work before; Codex can have a new one.
  function choose-owner(claude:bool) {root.new-chat-claude=claude;root.new-chat-folder=claude && root.claude-places.length>0 ? root.claude-places[0].path : "";root.new-chat-error="";}
  function begin-chat() {root.new-chat-error="";root.new-chat-open=true;root.load-chat-places();}
@@ -1422,8 +1449,8 @@ export component App inherits Window {
  private property <bool> session-running:root.current-session.active;
  changed session-running => {if root.selected-id!="" && !root.session-readonly {root.refresh-goal();}}
  // An agent belongs to the chat that sent it out.
- private property <bool> can-rename:root.current-session.id!="" && root.current-session.kind!="Agent" && root.current-session.kind!="Claude Agent" && (!root.session-claude || root.current-session.control);
- private property <bool> can-remove:root.can-rename && root.current-session.kind!="Claude CLI";
+ private property <bool> can-rename:root.menu-session.id!="" && root.menu-session.kind!="Agent" && root.menu-session.kind!="Claude Agent" && ((root.menu-session.kind!="Claude" && root.menu-session.kind!="Claude CLI") || root.menu-session.control);
+ private property <bool> can-remove:root.can-rename && root.menu-session.kind!="Claude CLI";
  private property <bool> session-claude:root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI" || root.current-session.kind=="Claude Agent";
  private property <int> page-app:root.current-view!="sessions" || root.current-session.id=="" ? 0 : root.session-claude ? 2 : 1;
  private property <string> page-heading: root.current-view=="stats" ? "Thống kê"
@@ -1721,6 +1748,8 @@ export component App inherits Window {
  // Compact action groups can leave a page too short to scroll.
  Timer {interval:200ms;running:root.history-more && root.history-ready && root.chat-visible>0px && root.chat-height<=root.chat-visible && root.chat-exposed;triggered=>{root.chat-scrolled(0px);}}
  in-out property <string> outgoing:"";
+ // The same as it will stand in the chat.
+ in property <Message> outgoing-message;
  in-out property <string> send-error:"";
  in-out property <[DraftFile]> draft-files;
  in-out property <[ReplyPair]> draft-replies;
@@ -1756,7 +1785,7 @@ export component App inherits Window {
  in-out property <int> avatar-revision;
  in-out property <bool> avatar-busy;
  in-out property <string> avatar-error;
- private property <SessionLine> chat-avatar:root.avatar-for(root.current-session,root.avatar-revision);
+ private property <SessionLine> chat-avatar:root.avatar-for(root.menu-session,root.avatar-revision);
  in-out property <string> context-used;
  in-out property <string> context-limit;
  in-out property <float> context-ratio:-1;
@@ -1849,7 +1878,7 @@ export component App inherits Window {
  }
  private property <float> turn-progress:turn-menu ? 1 : 0;
  animate turn-progress {duration:Theme.motion-layout;easing:Theme.ease;}
- changed turn-menu=>{if root.turn-menu {root.renamed=root.current-session.title;root.deleting=false;} if root.turn-menu && root.mobile-layout {focus-sink.focus();}}
+ changed turn-menu=>{if root.turn-menu {if !root.acting {root.acted-id="";} root.acting=false;root.renamed=root.menu-session.title;root.deleting=false;} if root.turn-menu && root.mobile-layout {focus-sink.focus();}}
  changed claude-places=>{if root.new-chat-claude && root.new-chat-folder=="" && root.claude-places.length>0 {root.new-chat-folder=root.claude-places[0].path;}}
  private property <int> text-releases:TextFocus.releases;
  private property <SelectedPlace> selected-place:TextFocus.place(TextFocus.serial);
@@ -2120,7 +2149,7 @@ export component App inherits Window {
             }
             SessionState {item:line.item;now:root.now;}
           }
-          tap:=SessionHit {item:line.item;selected:line.item.id==root.selected-id;x:0px;y:0px;width:parent.width;height:head;activated=>{root.select-session(line.item.id);root.show-chat();}}
+          tap:=SessionHit {item:line.item;selected:line.item.id==root.selected-id;x:0px;y:0px;width:parent.width;height:head;activated=>{root.open-row(line.item.id);}context-requested(x,y)=>{root.act-on(line.item.id,x,y);}pressing(x,y)=>{root.press(line.item.id,x,y);}pressing-over=>{root.pressed-id="";}}
         }
       }
       // Siblings of the list are outside its clip. The list's own scrollbar
@@ -2187,7 +2216,7 @@ export component App inherits Window {
             }
             
           }
-          h:=SessionHit {item:entry.item;selected:entry.item.id==root.selected-id;x:0px;y:0px;width:parent.width;height:parent.height;activated=>{if compact {root.suppress-peek=true;}root.select-session(entry.item.id);root.show-chat();}}
+          h:=SessionHit {item:entry.item;selected:entry.item.id==root.selected-id;x:0px;y:0px;width:parent.width;height:parent.height;activated=>{if compact {root.suppress-peek=true;}root.open-row(entry.item.id);}context-requested(x,y)=>{if compact {root.suppress-peek=true;}root.act-on(entry.item.id,x,y);}pressing(x,y)=>{root.press(entry.item.id,x,y);}pressing-over=>{root.pressed-id="";}}
 
         }
       }
@@ -2253,6 +2282,16 @@ export component App inherits Window {
  // The newest rows arrive first. While older ones are still to come they
  // already sit where they will stay, at the bottom.
  stack := VerticalLayout { x:0px; y:root.history-more ? max(0px,history.visible-height - self.preferred-height) : 0px; width:history.visible-width; height:self.preferred-height; padding:10px;padding-left:12px;padding-right:2px; spacing:10px; for m[index] in root.messages : MessageBubble {can-view:true;at-work:root.turn-active;handing-over:root.turn-busy;hand-over=>{root.turn-action("now");}arriving:index>=root.messages.length - Motion.appending;window-width:root.width;window-height:root.height; init=>{root.report-reading-row(index,self.y,self.height);} changed height=>{root.report-reading-row(index,self.y,self.height);} changed y=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} thread:root.selected-id;peer-state(id)=>{return root.selected-state(root.sessions,id);}can-reply:!root.session-readonly && root.outgoing=="";quote(t,a,b)=>{root.add-reply(t,a,b);}session-pending:root.current-session.pending;anchor=>{root.follow-end=false;}m:m;open(kind,label)=>{if kind=="peer" {root.open-peer(label);} else {root.open-media(kind,label);}}}
+    // On its way it already sits where the sent message will.
+    if root.outgoing!="" : VerticalLayout { spacing:5px;
+      pending := MessageBubble {m:root.outgoing-message;window-width:root.width;window-height:root.height;thread:root.selected-id;peer-state(id)=>{return root.selected-state(root.sessions,id);}}
+      HorizontalLayout { spacing:7px; alignment:end;
+        if root.send-error=="" : VerticalLayout {alignment:center; Spinner { indeterminate:true; width:12px; height:12px; }}
+        if root.send-error=="" : Text { text:"Đang gửi…"; font-size:10px; color:Theme.text-secondary; vertical-alignment:center; height:15px; }
+        if root.send-error!="" : Text { text:root.send-error; max-width:max(1px,pending.width - 90px); font-size:12px; wrap:word-wrap; color:Theme.danger; vertical-alignment:center; horizontal-alignment:right; }
+        if root.send-error!="" : PillButton {label:"Sửa lại"; width:74px; clicked => {root.recover-text();}}
+      }
+    }
     if root.current-session.failure!="" && !root.current-session.active && !root.current-session.pending : FailureNotice {reason:root.current-session.failure;}
     // All that is at work, on one line: the answer, then what runs behind it.
     if root.answering || root.running-tasks>0 || root.running-agents>0 : HorizontalLayout {
@@ -2269,23 +2308,7 @@ export component App inherits Window {
       use-other(sig,id)=>{root.question-use-other(sig,id);}
       submit(sig)=>{root.question-submit(sig);}
     }
-    // On its way it already sits where the sent message will.
-    if root.outgoing!="" : VerticalLayout { spacing:5px;
-      pending := Rectangle { height:max(40px,sent.preferred-height + 20px); min-width:0px;
-        measure := Text {visible:false; text:root.outgoing; font-size:15px; wrap:no-wrap;}
-        Rectangle {
-          x:parent.width - self.width; width:min(pending.width, min(640px,max(78px,measure.preferred-width + 28px))); height:parent.height;
-          background:Theme.input; border-radius:17px; border-bottom-right-radius:2px;
-          sent := Text {x:14px; y:(parent.height - self.height)/2; width:max(1px,parent.width - 28px); height:self.preferred-height; text:root.outgoing; color:Theme.text; font-size:15px; wrap:word-wrap;}
-        }
-      }
-      HorizontalLayout { spacing:7px; alignment:end;
-        if root.send-error=="" : VerticalLayout {alignment:center; Spinner { indeterminate:true; width:12px; height:12px; }}
-        if root.send-error=="" : Text { text:"Đang gửi…"; font-size:10px; color:Theme.text-secondary; vertical-alignment:center; height:15px; }
-        if root.send-error!="" : Text { text:root.send-error; max-width:max(1px,pending.width - 90px); font-size:12px; wrap:word-wrap; color:Theme.danger; vertical-alignment:center; horizontal-alignment:right; }
-        if root.send-error!="" : PillButton {label:"Sửa lại"; width:74px; clicked => {root.recover-text();}}
-      }
-    } } }
+    } }
     if root.selected-id=="" && (!root.mobile-layout || root.split) : VerticalLayout {
       alignment:center;spacing:10px;padding:20px;
       Image {height:40px;source:Theme.mark;image-fit:contain;}
@@ -2701,15 +2724,15 @@ export component App inherits Window {
      TouchArea {clicked=>{if !root.turn-busy {root.turn-menu=false;}}}
      Rectangle {
        width:min(340px,root.width - 24px);height:turn-box.preferred-height;
-       x:root.mobile-layout ? (root.width - self.width)/2 : max(12px,root.width - self.width - 12px - root.pane-inset);
-       y:root.mobile-layout ? root.height - (self.height + root.safe-bottom + 8px) * root.turn-progress : 48px - (1 - root.turn-progress)*10px;
+       x:root.mobile-layout ? (root.width - self.width)/2 : root.acted-id!="" ? clamp(root.acted-x,12px,root.width - self.width - 12px) : max(12px,root.width - self.width - 12px - root.pane-inset);
+       y:root.mobile-layout ? root.height - (self.height + root.safe-bottom + 8px) * root.turn-progress : (root.acted-id!="" ? clamp(root.acted-y,12px,max(12px,root.height - self.height - 12px)) : 48px) - (1 - root.turn-progress)*10px;
        background:Theme.elevated;border-color:Theme.border;border-width:1px;border-radius:16px;
        TouchArea {}
        turn-box:=VerticalLayout {padding:14px;spacing:10px;
          HorizontalLayout {height:36px;spacing:6px;
-           if root.can-rename : ThemedEdit {horizontal-stretch:1;text<=>root.renamed;placeholder-text:"Tên chat";accepted=>{if root.renamed!=root.current-session.title {root.change-chat("rename",root.renamed);}}}
-           if root.can-rename && root.renamed!=root.current-session.title && root.renamed!="" : ActionButton {width:64px;height:36px;label:"Lưu";clicked=>{root.change-chat("rename",root.renamed);}}
-           if !root.can-rename : Text {text:"Thao tác phiên";font-size:16px;font-weight:600;color:Theme.text;vertical-alignment:center;horizontal-stretch:1;}
+           if root.can-rename : ThemedEdit {horizontal-stretch:1;text<=>root.renamed;placeholder-text:"Tên chat";accepted=>{if root.renamed!=root.menu-session.title {root.change-chat("rename",root.renamed);}}}
+           if root.can-rename && root.renamed!=root.menu-session.title && root.renamed!="" : ActionButton {width:64px;height:36px;label:"Lưu";clicked=>{root.change-chat("rename",root.renamed);}}
+           if !root.can-rename : Text {text:root.acted-id=="" ? "Thao tác phiên" : root.menu-session.title;overflow:elide;font-size:16px;font-weight:600;color:Theme.text;vertical-alignment:center;horizontal-stretch:1;}
            IconButton {glyph:"×";clicked=>{if !root.turn-busy {root.turn-menu=false;}}}
          }
          HorizontalLayout {height:44px;spacing:8px;
@@ -2719,13 +2742,14 @@ export component App inherits Window {
          }
          if root.avatar-error!="" : Text {text:root.avatar-error;color:Theme.danger;font-size:12px;wrap:word-wrap;}
          if root.turn-busy : HorizontalLayout {height:42px;alignment:center;Spinner {indeterminate:true;}}
-         HorizontalLayout {height:42px;spacing:5px;
+         if root.acted-id=="" : HorizontalLayout {height:42px;spacing:5px;
            for name[i] in ["Worker","Lịch hẹn","Yêu cầu","Tác vụ nền"] : PillButton {height:42px;min-width:0px;horizontal-stretch:1;label:name;clicked=>{if !root.turn-busy {root.turn-menu=false;root.inspect-session(i);}}}
          }
-         if !root.session-readonly && !root.turn-busy && root.turn-active : ActionButton {label:"Dừng phản hồi";clicked=>{root.turn-action("stop");}}
-         if !root.session-readonly && !root.turn-busy && !root.turn-active && root.resume-turn!="" : ActionButton {label:"Tiếp tục lượt bị ngắt";clicked=>{root.turn-action("resume");}}
-         if !root.session-readonly && !root.turn-busy && !root.turn-active : PillButton {height:42px;label:"Nén ngữ cảnh";clicked=>{root.turn-action("compact");}}
-         if root.can-remove && !root.turn-busy && !root.turn-active && !root.deleting : HorizontalLayout {height:42px;spacing:5px;
+         if root.acted-id=="" && !root.session-readonly && !root.turn-busy && root.turn-active : ActionButton {label:"Dừng phản hồi";clicked=>{root.turn-action("stop");}}
+         if root.acted-id=="" && !root.session-readonly && !root.turn-busy && !root.turn-active && root.resume-turn!="" : ActionButton {label:"Tiếp tục lượt bị ngắt";clicked=>{root.turn-action("resume");}}
+         if root.acted-id=="" && !root.session-readonly && !root.turn-busy && !root.turn-active : PillButton {height:42px;label:"Nén ngữ cảnh";clicked=>{root.turn-action("compact");}}
+         if root.can-remove && !root.turn-busy && root.menu-active && root.acted-id!="" : Text {text:"Phiên đang chạy. Lưu trữ và xoá được khi phiên nghỉ.";color:Theme.text-secondary;font-size:13px;wrap:word-wrap;}
+         if root.can-remove && !root.turn-busy && !root.menu-active && !root.deleting : HorizontalLayout {height:42px;spacing:5px;
            PillButton {height:42px;min-width:0px;horizontal-stretch:1;label:"Lưu trữ";clicked=>{root.change-chat("archive","");}}
            PillButton {height:42px;min-width:0px;horizontal-stretch:1;label:"Xoá…";clicked=>{root.turn-error="";root.deleting=true;}}
          }

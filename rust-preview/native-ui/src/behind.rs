@@ -51,6 +51,11 @@ pub fn mark(rows: &mut [Session]) {
     });
 }
 
+/// Whether something works behind this chat, as last seen.
+pub(crate) fn at_work(id: &str) -> bool {
+    known().behind.contains(id)
+}
+
 /// Changes with the answer, so the list is made anew.
 pub fn pulse() -> u64 {
     use std::hash::{Hash, Hasher};

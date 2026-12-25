@@ -183,7 +183,8 @@ pub fn bind(app: &App, rpc: impl Fn(&Value) -> Result<Value, String> + Send + Sy
     let weak = app.as_weak();
     app.on_change_chat(move |action, name| {
         let Some(ui) = weak.upgrade() else { return };
-        let id = ui.get_selected_id().to_string();
+        let id = crate::avatar::acted(&ui).to_string();
+        let listed = !ui.get_acted_id().is_empty();
         if id.is_empty() || ui.get_turn_busy() {
             return;
         }
@@ -199,16 +200,26 @@ pub fn bind(app: &App, rpc: impl Fn(&Value) -> Result<Value, String> + Send + Sy
                 if reply.is_ok() {
                     catch_up(&ui);
                 }
-                if ui.get_selected_id() != id.as_str() {
-                    return;
-                }
+                // The menu may be about another chat by now.
+                let shown = crate::avatar::acted(&ui) == id.as_str();
                 match reply {
                     // Not done yet, so the chat stays open.
-                    Ok(reply) if reply["asking"] == true => ui
-                        .set_turn_error("Claude Desktop đang chờ bạn đồng ý trên máy tính.".into()),
+                    Ok(reply) if reply["asking"] == true => {
+                        if shown {
+                            ui.set_turn_error(
+                                "Claude Desktop đang chờ bạn đồng ý trên máy tính.".into(),
+                            );
+                        }
+                    }
                     Ok(_) => {
-                        ui.set_turn_menu(false);
-                        if action != "rename" {
+                        if shown {
+                            ui.set_turn_menu(false);
+                        }
+                        // Another chat stays open, and so does the list.
+                        if action == "rename" || ui.get_selected_id() != id.as_str() {
+                        } else if listed {
+                            show_none(&ui);
+                        } else {
                             ui.invoke_leave_chat();
                             // A phone is back at its list. A computer shows both,
                             // and had the chat that is gone still open.
@@ -217,7 +228,8 @@ pub fn bind(app: &App, rpc: impl Fn(&Value) -> Result<Value, String> + Send + Sy
                             }
                         }
                     }
-                    Err(error) => ui.set_turn_error(error.into()),
+                    Err(error) if shown => ui.set_turn_error(error.into()),
+                    Err(_) => {}
                 }
             });
         });

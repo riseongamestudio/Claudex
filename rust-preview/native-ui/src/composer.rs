@@ -137,6 +137,30 @@ fn render_replies(ui: &App, e: &Entry) {
     };
     ui.set_draft_replies(slint::ModelRc::new(slint::VecModel::from(rows)));
 }
+/// What is being sent, as it will stand in the chat: with its pictures, not their names.
+fn on_its_way(ui: &App, e: &Entry) -> crate::Message {
+    let files = ui.get_draft_files();
+    let shown = |f: &crate::DraftFile| cfg!(not(target_os = "android")) && !f.tile.kind.is_empty();
+    let all = files.row_count() > 0 && files.iter().all(|f| shown(&f));
+    let mut msg = crate::display::sent(if e.files_only && all { "" } else { &e.pending });
+    if e.files_only {
+        // The names shown for it are no part of the message.
+        msg.wire_body = "".into();
+    }
+    if !e.pending.is_empty() {
+        let tiles: Vec<_> = files
+            .iter()
+            .filter(shown)
+            .map(|mut f| {
+                f.tile.ref_id = f.path;
+                f.tile.label = f.name;
+                f.tile
+            })
+            .collect();
+        msg.media = slint::ModelRc::new(slint::VecModel::from(tiles));
+    }
+    msg
+}
 fn render(ui: &App, e: &Entry) {
     render_replies(ui, e);
     let items = e
@@ -171,7 +195,12 @@ fn render(ui: &App, e: &Entry) {
     for i in 0..ui.get_draft_files().row_count() {
         ui.invoke_preview_draft(i as i32);
     }
+    ui.set_outgoing_message(on_its_way(ui, e));
     ui.set_outgoing(crate::display::preview_text(&e.pending).into());
+    #[cfg(not(target_os = "android"))]
+    if !e.pending.is_empty() {
+        ui.invoke_refresh_tiles(true);
+    }
     ui.set_send_error(
         if e.pending.is_empty() {
             String::new()
@@ -489,7 +518,7 @@ fn attach(
         if !e.pending.is_empty() {
             return false;
         }
-        e.sent_at_row = ui.get_messages().row_count();
+        e.sent_at_row = crate::display::settled(&ui.get_messages());
         e.queued = ui.get_turn_active() && chat_is_claude(&ui, &id);
         e.files_only = text.trim().is_empty();
         e.pending = if e.files_only {
@@ -522,44 +551,24 @@ fn attach(
         }
         let current = ui.get_selected_id() == id;
         if error.is_empty() {
-            let body = std::mem::take(&mut e.pending);
+            // The rows of another chat show nothing of this one.
+            let mut msg = if current {
+                ui.get_outgoing_message()
+            } else {
+                crate::display::sent(&e.pending)
+            };
+            e.pending.clear();
             e.replies.clear();
             e.pending_body = None;
-            let tiles: Vec<_> = if current {
-                ui.get_draft_files()
-                    .iter()
-                    .filter(|f| !f.tile.kind.is_empty())
-                    .map(|mut f| {
-                        f.tile.ref_id = f.path;
-                        f.tile.label = f.name;
-                        f.tile
-                    })
-                    .collect()
-            } else {
-                vec![]
-            };
             e.files.clear();
             e.files_only = false;
             let model = ui.get_messages();
             let already_visible = (e.sent_at_row..model.row_count()).rev().any(|i| {
-                model.row_data(i).is_some_and(|m| {
-                    !m.local_echo && m.author == "Bạn" && (m.wire_body == body || m.body == body)
-                })
+                model
+                    .row_data(i)
+                    .is_some_and(|m| !m.local_echo && crate::display::same_message(&msg, &m))
             });
             if current && ui.get_history_ready() && !already_visible {
-                let mut msg = crate::display::formatted_message((
-                    "Bạn".into(),
-                    body,
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                ));
-                #[cfg(not(target_os = "android"))]
-                {
-                    msg.media = slint::ModelRc::new(slint::VecModel::from(tiles));
-                }
-                #[cfg(target_os = "android")]
-                let _ = tiles;
                 msg.local_echo = true;
                 if e.queued {
                     msg.status = "queued".into();

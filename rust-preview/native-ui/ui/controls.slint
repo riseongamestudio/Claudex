@@ -7,11 +7,17 @@ export component ControlHit inherits FocusScope {
     out property <bool> pressed:pointer.pressed;
     callback activated;
     callback context-requested(length,length);
+    // A finger, or the mouse, went down here; and it is no longer down.
+    callback pressing(length,length);
+    callback pressing-over();
     accessible-role:button; accessible-enabled:root.enabled; accessible-label:root.label;
     accessible-action-default=>{if root.enabled {root.activated();}}
-    key-pressed(e)=>{if root.enabled && (e.text==Key.Return || e.text==" ") {root.activated(); return accept;} return reject;}
+    key-pressed(e)=>{if root.enabled && (e.text==Key.Return || e.text==" ") {root.activated(); return accept;}
+        if root.enabled && (e.text==Key.Menu || (e.text==Key.F10 && e.modifiers.shift)) {root.context-requested(root.absolute-position.x+12px,root.absolute-position.y+min(root.height,42px)); return accept;} return reject;}
     Rectangle {border-radius:9px;border-width:root.has-focus ? 1px : 0px; border-color:Theme.accent;}
-    pointer:=TouchArea {enabled:root.enabled;mouse-cursor:root.enabled ? MouseCursor.pointer : MouseCursor.default;clicked=>{root.activated();}pointer-event(e)=>{if e.kind==PointerEventKind.down && e.button==PointerEventButton.right {root.context-requested(self.absolute-position.x+self.mouse-x,self.absolute-position.y+self.mouse-y);}}}
+    pointer:=TouchArea {enabled:root.enabled;mouse-cursor:root.enabled ? MouseCursor.pointer : MouseCursor.default;clicked=>{root.activated();}pointer-event(e)=>{if e.kind==PointerEventKind.down && e.button==PointerEventButton.right {root.context-requested(self.absolute-position.x+self.mouse-x,self.absolute-position.y+self.mouse-y);}
+        else if e.kind==PointerEventKind.down {root.pressing(self.absolute-position.x+self.mouse-x,self.absolute-position.y+self.mouse-y);}
+        else if e.kind==PointerEventKind.up || e.kind==PointerEventKind.cancel {root.pressing-over();}}}
 }
 export component PillButton inherits Rectangle {
  in property <bool> enabled:true;

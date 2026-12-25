@@ -66,7 +66,8 @@ fn identity(desktop: &str, history: &str) -> String {
 }
 /// The same for the process that writes this history, once Claude has said so.
 pub(crate) fn owner(history: &str) -> Option<String> {
-    let live = live(&std::env::home_dir()?.join(".claude"), &alive);
+    let mut live = live(&std::env::home_dir()?.join(".claude"), &alive);
+    adopt(&mut live, &carded());
     let mut rows = live.into_iter();
     Some(rows.find(|(_, live)| live.history == history)?.0)
 }
@@ -100,6 +101,14 @@ pub(crate) fn of_worker(path: &Path) -> bool {
     let name = path.file_stem().and_then(|name| name.to_str());
     name.is_some_and(|name| name.starts_with("agent-"))
 }
+/// Where the agents of a session keep what they say, given its folder: those of
+/// a workflow have one of their own each.
+pub(crate) fn agent_folders(session: &Path) -> Vec<PathBuf> {
+    let all = session.join("subagents");
+    let mut folders: Vec<_> = entries(&all.join("workflows")).collect();
+    folders.push(all);
+    folders
+}
 /// An agent as a session. There are thousands, so none is in the list; one is
 /// looked for when it is opened, and then stays where it was found.
 fn worker(root: &Path, id: &str) -> Option<Listed> {
@@ -110,7 +119,8 @@ fn worker(root: &Path, id: &str) -> Option<Listed> {
     let had = known().get(id).cloned().filter(|path| path.is_file());
     let path = had.or_else(|| {
         let sessions = entries(&root.join("projects")).flat_map(|project| entries(&project));
-        let mut files = sessions.map(|at| at.join("subagents").join(format!("{file}.jsonl")));
+        let folders = sessions.flat_map(|at| agent_folders(&at));
+        let mut files = folders.map(|at| at.join(format!("{file}.jsonl")));
         files.find(|path| path.is_file())
     })?;
     known().insert(id.to_owned(), path.clone());
@@ -236,10 +246,34 @@ fn finish(rows: &mut HashMap<String, Live>, over: &HashMap<String, (i64, Option<
         }
     }
 }
+/// The histories of Claude Desktop's sessions, and what those are known by.
+fn carded() -> Vec<(String, String)> {
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let rows = last.iter().flat_map(|rows| rows.values());
+    rows.filter(|row| row.desktop_id.is_some())
+        .filter_map(|row| Some((row.path.file_stem()?.to_str()?.to_owned(), row.id.clone())))
+        .collect()
+}
+/// A session of Claude Desktop may go on without it, and then its process
+/// knows no other name than that of its history.
+fn adopt(live: &mut HashMap<String, Live>, cards: &[(String, String)]) {
+    for (history, id) in cards.iter().filter(|(history, id)| history != id) {
+        if !live.contains_key(id)
+            && let Some(row) = live.remove(history)
+        {
+            live.insert(id.clone(), row);
+        }
+    }
+}
+/// Whether Claude Desktop itself runs this session, with all its tools.
+pub(crate) fn in_desktop(id: &str) -> bool {
+    live_now().get(id).is_some_and(|live| live.desktop)
+}
 fn live_now() -> HashMap<String, Live> {
     let mut rows = std::env::home_dir()
         .map(|home| live(&home.join(".claude"), &alive))
         .unwrap_or_default();
+    adopt(&mut rows, &carded());
     finish(&mut rows, &crate::claude_host::over());
     rows
 }
@@ -738,7 +772,16 @@ fn heading(path: &Path) -> Option<(String, String, bool)> {
 
 /// `root` is `~/.claude`; `desktop` holds Claude Desktop's session cards.
 pub(crate) fn list(root: &Path, desktop: &[PathBuf], alive: &dyn Fn(i64) -> bool) -> Vec<Listed> {
-    let live = live(root, alive);
+    let mut live = live(root, alive);
+    let cards: Vec<_> = desktop.iter().flat_map(|dir| cards(dir)).collect();
+    let names = cards.iter().map(|card| {
+        let written = text(card, "cliSessionId");
+        (
+            written.to_owned(),
+            identity(text(card, "sessionId"), written),
+        )
+    });
+    adopt(&mut live, &names.collect::<Vec<_>>());
     let files = transcripts(root);
     let modified = |path: &Path| {
         let at = path.metadata().ok()?.modified().ok()?;
@@ -748,7 +791,7 @@ pub(crate) fn list(root: &Path, desktop: &[PathBuf], alive: &dyn Fn(i64) -> bool
     let waiting = |id: &str| live.get(id).is_some_and(|l| l.waiting);
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
-    for card in desktop.iter().flat_map(|dir| cards(dir)) {
+    for card in cards {
         let written = text(&card, "cliSessionId");
         let id = identity(text(&card, "sessionId"), written);
         // The process knows of a new history before the card does.
@@ -1318,6 +1361,25 @@ pub(crate) fn records(line: &Value) -> Vec<Value> {
 }
 
 #[cfg(test)]
+pub(crate) fn sample(id: &str, cwd: &str) -> Listed {
+    Listed {
+        id: id.into(),
+        desktop_id: Some(format!("local_{id}")),
+        title: String::new(),
+        cwd: cwd.into(),
+        path: PathBuf::new(),
+        updated: 0,
+        host: Host::Desktop,
+        archived: false,
+        model: String::new(),
+        effort: String::new(),
+        permission: String::new(),
+        since: None,
+        waiting: false,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1410,6 +1472,12 @@ mod tests {
         .unwrap();
         let row = worker(&root, &id).unwrap();
         assert_eq!((row.title.as_str(), row.path), ("Đọc nguồn", file));
+        let folder = folder.join("workflows/wf_1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("agent-aa1c12ff7cf3c67c0.jsonl");
+        std::fs::write(&file, "{}\n").unwrap();
+        let id = worker_name("agent-aa1c12ff7cf3c67c0").unwrap();
+        assert_eq!(worker(&root, &id).unwrap().path, file);
         std::fs::remove_dir_all(&root).unwrap();
 
         let of = "5f6d1f70-1111-4000-8000-000000000000";
@@ -1751,6 +1819,14 @@ mod tests {
             .to_string(),
         );
         let cleared = list(&root, &[base.join("desktop")], &|pid| pid != 8);
+        // Going on in the background, without Claude Desktop.
+        put(
+            root.join("sessions/7.json"),
+            json!({"pid":7,"sessionId":id(1),"status":"busy","statusUpdatedAt":6,
+                "kind":"bg","entrypoint":"cli","cwd":"/w"})
+            .to_string(),
+        );
+        let without = list(&root, &[base.join("desktop")], &|pid| pid != 8);
         // Deleted under one account, with the copy of the other still there.
         put(
             base.join(format!("desktop/{}/{}/deleted_{}", id(12), id(20), id(30))),
@@ -1759,6 +1835,9 @@ mod tests {
         let deleted = list(&root, &[base.join("desktop")], &|pid| pid != 8);
         let _ = std::fs::remove_dir_all(&base);
         assert!(deleted.iter().all(|r| r.id != id(30)), "{deleted:?}");
+        assert_eq!(without.len(), 3, "{without:?}");
+        let without = without.iter().find(|r| r.id == id(30)).unwrap();
+        assert_eq!((without.host, without.since), (Host::Desktop, Some(6)));
         assert_eq!(cleared.len(), 3, "{cleared:?}");
         let cleared = cleared.iter().find(|r| r.id == id(30)).unwrap();
         assert!(cleared.path.ends_with(format!("{}.jsonl", id(3))));

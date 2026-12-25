@@ -258,6 +258,10 @@ pub fn bind(ui: &App) {
                 ui.invoke_preview_draft(i as i32);
             }
         }
+        let going = ui.get_outgoing_message().media;
+        if going.row_count() > 0 {
+            hydrate(&ui, &going, true);
+        }
         let rows = ui.get_messages();
         for i in (0..rows.row_count()).rev() {
             let Some(row) = rows.row_data(i) else {

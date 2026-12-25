@@ -2224,7 +2224,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let avatar_app = app.clone();
     ui.on_choose_avatar(move || {
         let Some(ui) = weak.upgrade() else { return };
-        let id = ui.get_selected_id();
+        let id = avatar::acted(&ui);
         if id.is_empty() || ui.get_choosing_file() || ui.get_avatar_busy() {
             return;
         }

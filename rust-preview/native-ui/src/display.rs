@@ -1288,11 +1288,54 @@ pub fn append(model: &ModelRc<Message>, row: &Message) -> bool {
 
 /// How many rows are part of the history. After them stands what was just sent and is not in the
 /// history yet.
-fn settled(model: &ModelRc<Message>) -> usize {
+pub fn settled(model: &ModelRc<Message>) -> usize {
     (0..model.row_count())
         .rev()
         .find(|&i| model.row_data(i).is_some_and(|m| !m.local_echo))
         .map_or(0, |i| i + 1)
+}
+
+/// A message of the person's as the chat shows it.
+pub fn sent(text: &str) -> Message {
+    let none = String::new;
+    formatted_message(("Bạn".into(), text.to_owned(), none(), none(), none()))
+}
+
+/// Whether a row of the history is what was sent. On its way a message gains a list of its files
+/// and whole paths for its links, and loses blank ends: only what the person wrote is compared.
+pub fn same_message(sent: &Message, row: &Message) -> bool {
+    fn words(m: &Message) -> String {
+        let mut said = m.wire_body.as_str();
+        if said
+            .trim_start()
+            .starts_with("# Files mentioned by the user:")
+            && let Some((_, asked)) = said.split_once("## My request:")
+        {
+            said = asked;
+        }
+        let mut all = String::new();
+        let mut add = |part: &str| {
+            let mut rest = part;
+            while let Some((before, link)) = rest.split_once("](") {
+                all.push_str(before);
+                rest = link.split_once(')').map_or("", |(_, after)| after);
+            }
+            all.push_str(rest);
+        };
+        match decode_replies(said) {
+            Some((pairs, body)) => {
+                for (quote, answer) in &pairs {
+                    add(quote);
+                    add(answer);
+                }
+                add(&body);
+            }
+            None => add(said),
+        }
+        all.retain(|c| !c.is_whitespace() && c != '`');
+        all
+    }
+    sent.author == row.author && words(sent) == words(row)
 }
 
 /// Puts a new row of the history in its place; true when the list grew by it. What the chat does
@@ -1303,11 +1346,8 @@ pub fn arrive(model: &ModelRc<Message>, row: Message) -> bool {
         return false;
     }
     let end = settled(model);
-    let echo = (end..model.row_count()).find(|&i| {
-        model.row_data(i).is_some_and(|m| {
-            m.wire_body == row.wire_body && m.body == row.body && m.author == row.author
-        })
-    });
+    let echo = (end..model.row_count())
+        .find(|&i| model.row_data(i).is_some_and(|m| same_message(&m, &row)));
     match echo {
         Some(i) if i == end => model.set_row_data(i, row),
         _ => {
@@ -1332,6 +1372,29 @@ fn same_source(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod reply_tests {
     use super::*;
+    #[test]
+    fn a_message_is_known_again_after_what_sending_does_to_it() {
+        let quoted = encode_replies(&[("• [a](b.md)".into(), "sai".into())], "");
+        let files = "# Files mentioned by the user:\n\n## a.png: C:\\a.png\n\n## My request:\n";
+        for (said, kept) in [
+            (quoted.clone(), quoted.trim().to_owned()),
+            (quoted.clone(), quoted.replace("b.md", "/x/b.md")),
+            ("xem đi".into(), format!("{files}xem đi")),
+            (quoted.clone(), format!("{files}{quoted}")),
+            ("/tmp/a là gì\n".into(), "`/tmp/a` là gì".into()),
+        ] {
+            assert!(same_message(&sent(&said), &sent(&kept)), "{kept}");
+            let model = crate::history_model::new(vec![]);
+            let mut echo = sent(&said);
+            echo.local_echo = true;
+            model.insert_row(0, echo).unwrap();
+            assert!(!arrive(&model, sent(&kept)));
+            assert_eq!(model.row_count(), 1);
+        }
+        assert!(!same_message(&sent("một"), &sent("hai")));
+        assert!(!same_message(&sent(&quoted), &sent("sai")));
+        assert_eq!(sent(&quoted).replies.row_count(), 1);
+    }
     #[test]
     fn what_was_sent_waits_below_what_the_chat_does_and_shows_once() {
         let row = |author: &str, body: &str, kind: &str| {
