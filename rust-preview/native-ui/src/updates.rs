@@ -15,8 +15,8 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, String>;
-const REPO: &str = "https://github.com/riseongamestudio/Cockdex";
-const API: &str = "https://api.github.com/repos/riseongamestudio/Cockdex/releases?per_page=100";
+const REPO: &str = "https://github.com/riseongamestudio/Claudex";
+const API: &str = "https://api.github.com/repos/riseongamestudio/Claudex/releases?per_page=100";
 const MANIFEST: &str = "Claudex-update.json";
 const MAX_PACKAGE: u64 = 512 * 1024 * 1024;
 const CHECK_BUDGET: Duration = Duration::from_secs(45);

@@ -16,7 +16,7 @@ final class ReleaseCheck {
   RateLimited(long at){super("GitHub API rate limit");retryAt=at;}
  }
  static final long MAX_APK_BYTES=512L*1024*1024;
- private static final String REPO="riseongamestudio/Cockdex";
+ private static final String REPO="riseongamestudio/Claudex";
  private static final String APK="Claudex-android.apk";
  static final class Update {
   final String version,url,sha256;final long size;
