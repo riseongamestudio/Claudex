@@ -921,12 +921,19 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let reading = desktop_reading::Reading::bind(&ui);
     eprintln!("claudex_native_ui: App created");
     let media_client = Arc::new(android_media::Client::new(app.clone()));
-    // A bubble opens on one conversation and stays there.
+    // A bubble opens on one conversation and stays there, but for that of
+    // Claudex itself, which opens the list.
     let bubble = intent_text(&app, "bubbleSession")
         .and_then(|id| uuid::Uuid::parse_str(&id).ok())
         .map(|id| id.to_string());
-    let in_bubble = bubble.is_some();
-    ui.set_bubble(in_bubble);
+    let one_chat = bubble.is_some();
+    let in_bubble = one_chat || intent_text(&app, "bubbleList").is_some();
+    ui.set_bubble(one_chat);
+    ui.set_bubble_list(in_bubble && !one_chat);
+    let reading_app = app.clone();
+    ui.on_chat_shown(move |id| {
+        let _ = android_upgrade::application_call(&reading_app, "bubbleReading", Some(id.as_str()));
+    });
     if in_bubble {
         android_bubble::connect(&app);
     }
@@ -1089,7 +1096,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
     // Keep the navigation visible on mobile after a restart. Collapsing the
     // rail solely because a pairing key exists hid the session list while the
     // reconnect was still in flight and made Android look unlike desktop.
-    ui.set_sidebar_collapsed(in_bubble);
+    ui.set_sidebar_collapsed(one_chat);
     let pairing_key = Arc::new(Mutex::new(saved_pairing.clone()));
     let avatar_app = app.clone();
     avatar::bind(

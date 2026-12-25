@@ -87,6 +87,7 @@ public final class QuestionActions extends BroadcastReceiver {
 
     @Override public void onReceive(Context context, Intent intent) {
         ClaudexApplication app = (ClaudexApplication) context.getApplicationContext();
+        if ("cockdex-chats".equals(intent.getAction())) { app.listThrownAway(); return; }
         String tag = intent.getStringExtra("tag"), session = intent.getStringExtra("session");
         String option = intent.getStringExtra("option");
         Bundle typed = RemoteInput.getResultsFromIntent(intent);
