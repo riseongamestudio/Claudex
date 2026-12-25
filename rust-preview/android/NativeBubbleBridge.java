@@ -101,6 +101,7 @@ public final class NativeBubbleBridge {
         final String canonical=ClaudexApplication.canonicalSession(id);
         if(context==null||canonical==null)return;
         final android.content.Context application=context.getApplicationContext();
+        if(application instanceof ClaudexApplication)((ClaudexApplication)application).renewHead(canonical);
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
             if(application instanceof ClaudexApplication && android.os.Build.VERSION.SDK_INT>=30) {
                 ClaudexApplication app=(ClaudexApplication)application;

@@ -930,6 +930,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let in_bubble = one_chat || intent_text(&app, "bubbleList").is_some();
     ui.set_bubble(one_chat);
     ui.set_bubble_list(in_bubble && !one_chat);
+    ui.set_sheet(intent_text(&app, "bubbleSheet").is_some());
     let reading_app = app.clone();
     ui.on_chat_shown(move |id| {
         let _ = android_upgrade::application_call(&reading_app, "bubbleReading", Some(id.as_str()));

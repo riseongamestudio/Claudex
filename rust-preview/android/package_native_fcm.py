@@ -23,7 +23,7 @@ ZXING_SHA = '71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13'
 ABIS = {'arm64-v8a': 'aarch64-linux-android', 'x86_64': 'x86_64-linux-android'}
 JAVA_SOURCES = [
     'ClaudexApplication.java', 'NoticeService.java', 'NativeMediaActivity.java',
-    'NativeBubbleBridge.java', 'BubbleGate.java', 'QuestionActions.java',
+    'NativeBubbleBridge.java', 'BubbleGate.java', 'QuestionActions.java', 'ChatHeads.java',
     *['app/src/main/java/com/riseon/cockdex/rust/' + name + '.java' for name in (
         'NativeStatsWidgetV2', 'NativeDocumentPickerActivity',
         'NativeNotificationClickActivity', 'QrScannerActivity', 'NativeQrBridge',

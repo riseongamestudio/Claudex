@@ -1308,7 +1308,7 @@ export component App inherits Window {
  // The chat in front of the person in any window, or nothing.
  callback chat-in-front() -> string;
  no-frame:root.panel;always-on-top:root.panel;
- icon: @image-url("../../assets/claudex.png"); title:"Claudex"; preferred-width:1180px; preferred-height:760px; min-width:root.mobile-layout ? 280px : 784px; min-height:root.mobile-layout ? 200px : 510px; background:Theme.canvas;
+ icon: @image-url("../../assets/claudex.png"); title:"Claudex"; preferred-width:1180px; preferred-height:760px; min-width:root.mobile-layout ? 280px : 784px; min-height:root.mobile-layout ? 200px : 510px; background:root.sheet ? Theme.canvas.with-alpha(0) : Theme.canvas;
  in-out property <int> now; in-out property <[Session]> sessions; in-out property <[Message]> messages;
  // Accounts of Claude, which Cockpit Tools on the computer keeps.
  in-out property <[Addon]> addons;
@@ -1426,6 +1426,8 @@ export component App inherits Window {
  in property <bool> bubble:false;
  // The bubble of Claudex itself: the list, and the chats opened from it.
  in property <bool> bubble-list:false;
+ // Drawn under the app's own chat heads on a phone, over what lies behind.
+ in property <bool> sheet:false;
  callback open-list();
  // What another window wrote for this chat meanwhile.
  callback reread-draft();
@@ -2013,8 +2015,10 @@ export component App inherits Window {
    focus-sink.focus();
    return accept;
   }
+ if root.sheet : Rectangle {background:Theme.canvas;border-top-left-radius:20px;border-top-right-radius:20px;}
  Rectangle {
   x:0px;y:root.safe-top;height:max(0px,root.height - root.safe-top - root.bottom-inset);width:root.width;clip:true;
+  border-top-left-radius:root.sheet ? 20px : 0px;border-top-right-radius:self.border-top-left-radius;
   Rectangle {z:2;clip:true;x:root.mobile-layout ? (root.chat-page ? (root.drawer-progress>0 ? 0px : -self.width) : root.mobile-page ? 0px : (root.drawer-progress - 1) * self.width) : root.desktop-rail-x;
    y:0px;height:parent.height;width:root.onboarding ? root.width : root.rail-width;background:Theme.panel;
    sidebar-hover:=TouchArea {
@@ -2457,7 +2461,7 @@ export component App inherits Window {
         HorizontalLayout {spacing:8px;
           VerticalLayout {alignment:center;spacing:4px;
             Text {text:"Bong bóng chat";color:Theme.text;font-size:14px;}
-            sub:=Text {text:root.bubble-preference==1 ? "Cho phép mọi cuộc trò chuyện" : root.bubble-preference==2 ? "Chỉ các cuộc trò chuyện đã chọn" : root.bubble-preference==0 ? "Đang tắt trong Android" : "Quản lý trong Android";color:Theme.text-muted;font-size:12px;overflow:elide;}
+            sub:=Text {text:root.bubble-preference==1 ? "Cho phép mọi cuộc trò chuyện" : root.bubble-preference==2 ? "Chỉ các cuộc trò chuyện đã chọn" : root.bubble-preference==3 ? "Bấm để cho Claudex hiện trên ứng dụng khác" : root.bubble-preference==0 ? "Đang tắt trong Android" : "Quản lý trong Android";color:Theme.text-muted;font-size:12px;overflow:elide;}
           }
           Rectangle {width:28px;
             Path {x:9px;y:(parent.height - 14px)/2;width:8px;height:14px;viewbox-width:8;viewbox-height:14;stroke:Theme.text-secondary;stroke-width:1.7px;commands:"M1 1 L7 7 L1 13";}

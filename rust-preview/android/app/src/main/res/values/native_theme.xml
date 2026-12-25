@@ -5,6 +5,12 @@
         <item name="android:windowLightStatusBar">@bool/claudex_light</item>
         <item name="android:windowBackground">@color/claudex_window</item>
     </style>
+    <!-- The panel under the app's own chat heads: what is behind stays in sight. -->
+    <style name="ClaudexHeads" parent="ClaudexNative">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
     <color name="claudex_window">#FBFAF9</color>
     <bool name="claudex_light">true</bool>
 </resources>

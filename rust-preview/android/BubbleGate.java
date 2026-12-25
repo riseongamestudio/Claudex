@@ -91,6 +91,8 @@ public final class BubbleGate extends android.content.ContentProvider {
             app.openList();
         } else if ("asked".equals(method)) {
             return app.asked();
+        } else if ("panel".equals(method)) {
+            app.panelShown("1".equals(session), more.getBinder("life"));
         } else if ("open".equals(method)) {
             app.setPendingNoticeThread("feed:" + session, app.nativePeerOwner());
         } else if ("shown".equals(method) || "hidden".equals(method)) {
