@@ -369,7 +369,7 @@ impl Heads {
         let int = |key: &str| saved[key].as_i64().and_then(|n| i32::try_from(n).ok());
         let bin = window::quietly(HeadBin::new)?;
         let tip = window::quietly(HeadTip::new)?;
-        tip.set_system_rim(cfg!(windows));
+        tip.set_mac(cfg!(target_os = "macos"));
         let say = window::quietly(HeadSay::new)?;
         let this = Rc::new_cyclic(|me| Self {
             me: me.clone(),

@@ -512,6 +512,10 @@ fn apply_macos(enabled: bool) -> Result<(), String> {
     let parent = path.parent().ok_or("Thiếu thư mục LaunchAgents")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let xml = mac_plist(&exe)?;
+    // macOS tells about the background work of apps each time one is written.
+    if std::fs::read_to_string(&path).is_ok_and(|there| there == xml) {
+        return Ok(());
+    }
     let tmp = parent.join(format!(".{MAC_LABEL}.{}.tmp", std::process::id()));
     std::fs::write(&tmp, xml).map_err(|e| e.to_string())?;
     if let Err(error) = std::fs::rename(&tmp, &path) {

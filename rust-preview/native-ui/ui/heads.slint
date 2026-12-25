@@ -78,15 +78,18 @@ component Tip inherits Rectangle {
  // The middle of the rim it grows from, and how far out it has come.
  in property <length> foot;
  in property <float> part:1;
+ // How far within the rim the window ends, where its rim is outside it.
+ in property <length> within;
  // Its ends stay off the edge of its own window, whose height is rounded.
  private property <float> f:root.foot/1px;
  private property <float> end:root.f + ((root.right ? 13.4 : 0.6) - root.f)*root.part;
  private property <float> bend:root.f + (root.end - root.f)*0.42;
+ private property <float> inward:(root.right ? -1 : 1)*(root.within/1px);
  private property <float> back:root.right ? 0 : 14;
  Path {width:100%;height:100%;viewbox-width:14;viewbox-height:26;fill:root.fill;stroke-width:0px;
-  MoveTo {x:root.back;y:1;} LineTo {x:root.f;y:1;}
-  CubicTo {control-1-x:root.f;control-1-y:6;control-2-x:root.bend;control-2-y:9;x:root.end;y:13;}
-  CubicTo {control-1-x:root.bend;control-1-y:17;control-2-x:root.f;control-2-y:20;x:root.f;y:25;}
+  MoveTo {x:root.back;y:1;} LineTo {x:root.f + root.inward;y:1;}
+  CubicTo {control-1-x:root.f + root.inward;control-1-y:6;control-2-x:root.bend + root.inward;control-2-y:9;x:root.end + root.inward;y:13;}
+  CubicTo {control-1-x:root.bend + root.inward;control-1-y:17;control-2-x:root.f + root.inward;control-2-y:20;x:root.f + root.inward;y:25;}
   LineTo {x:root.back;y:25;} Close {}
  }
  Path {width:100%;height:100%;viewbox-width:14;viewbox-height:26;stroke:root.rim;stroke-width:root.line;
@@ -101,15 +104,16 @@ export component HeadTip inherits Window {
  in property <bool> here;
  // Beside the bar at the top of the window, rather than the chat.
  in property <bool> high;
- // Windows draws the rim of a window one pixel wide and lets a third of what
- // is behind through.
- in property <bool> system-rim;
+ // Both draw the rim of a window themselves, one pixel wide: Windows on its
+ // last pixels, letting a third of what is behind through; a Mac as a shade
+ // around it.
+ in property <bool> mac;
  private property <float> part:root.here ? 1 : 0;
  animate part {duration:root.here ? 160ms : 70ms;easing:Theme.ease;}
  // As `Heads::point` places it: over two pixels of the window.
  if root.part>0.05 : Tip {width:14px;height:26px;right:root.right;part:root.part;
-   foot:root.right ? 1.5phx : round(12px/1phx)*1phx + 0.5phx;line:root.system-rim ? 1.25phx : 1px;
-   fill:root.high ? Theme.panel : Theme.canvas;rim:root.system-rim ? #5e5a56ab : #5e5a56;animate fill {duration:Theme.motion-hover;}}
+   within:root.mac ? 0.5phx : 0phx;foot:(root.right ? 2phx : round(12px/1phx)*1phx) + (root.right == root.mac ? 0.5phx : -0.5phx);line:root.mac ? 1phx : 1.25phx;
+   fill:root.high ? Theme.panel : Theme.canvas;rim:root.mac ? #0000004d : #5e5a56ab;animate fill {duration:Theme.motion-hover;}}
 }
 
 // What a chat has just said, put out beside its head for a moment.
