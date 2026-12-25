@@ -67,12 +67,12 @@ Host and guest wall clocks differed by about4.5s; they must not be subtracted.
 Independent review verified the28 frame digests, target visibility, color changes
 and clock arithmetic. The unique test package was force-stopped and uninstalled;
 its PID was absent, production APK hashes matched before/after and the ordinary
-Cockdex Activity reopened. Original instrumentation and peer devices were kept.
+Claudex Activity reopened. Original instrumentation and peer devices were kept.
 Evidence: `work/input-latency028-normal/{result,summary,clock-pixel-summary}.json`.
 
 ## Current-page follow-up and remaining boundary
 
-A fresh ordinary Cockdex reopen fetched the currently served interface and
+A fresh ordinary Claudex reopen fetched the currently served interface and
 started on an overview without an opened conversation. Sidebar, Settings and
 outside-close results appeared earlier than the old loaded-page cases. These
 were different page/data/load conditions, not an acceptance benchmark for028.

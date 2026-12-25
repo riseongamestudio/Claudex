@@ -1,4 +1,4 @@
-# Cockdex 0.1.38
+# Claudex 0.1.38
 
 The Windows tray now watches the backend process it started. If that process
 exits abnormally, the tray retries after one second. Repeated startup failures

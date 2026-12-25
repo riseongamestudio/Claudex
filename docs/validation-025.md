@@ -5,7 +5,7 @@
 The sections below retain the earlier build checkpoint and its exact measured
 versions; their pending-release/activation statements are superseded here.
 Windows and Android025/code26 are now public at
-[v0.1.25](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.25),
+[v0.1.25](https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.25),
 source `b8021b10d907aa5eb40df05b83fd519572d18e01`. Unauthenticated downloads
 matched all three published asset hashes. Actual legacy Android016/023 update
 requests offer025, and one native023 update-button tap displayed the offer.
@@ -109,7 +109,7 @@ pixels. Invalidate, layout, visual/visibility callbacks and a content-visibility
 override did not consistently recover it. A separate minimal Activity/default
 WebView loading static HTML also painted correctly and later lost its text and
 colored block without any intervention. This reproduces the problem beyond
-Cockdex CSS, backend and Activity implementation.
+Claudex CSS, backend and Activity implementation.
 
 Provider159.0.8154.58/API36 and emulator37.2.13 software/GFXStream render paths
 are recorded. No production renderer/layer workaround was added. The next

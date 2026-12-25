@@ -2,7 +2,7 @@
 
 `app/desktop_relay.py` is a tested, inactive transport prototype. It does not
 attach to the current Desktop, change its configuration, patch its installation,
-or claim that current Desktop approvals can already be answered from Cockdex.
+or claim that current Desktop approvals can already be answered from Claudex.
 
 The relay starts one original engine with the original argument vector and
 inherited environment. It adds no initialize call or capabilities, clones no
@@ -12,7 +12,7 @@ protocol lines still pass through unchanged. No conversation transcript is saved
 
 ## Backend integration
 
-`RelayAdapter` reads only Cockdex's own active metadata, by default
+`RelayAdapter` reads only Claudex's own active metadata, by default
 `%LOCALAPPDATA%/CodexCockpit/desktop-relay/active.json`. The registry contains an
 ephemeral loopback URL, random bearer key, relay epoch and process identifiers.
 It is created exclusively and removed on orderly shutdown. It is not an OpenAI
@@ -52,7 +52,7 @@ limit stops additional mirroring/remote answers while native forwarding continue
 
 ## Packaging and activation review
 
-The normal Cockdex binary uses `console=False`, so it cannot serve as an inherited
+The normal Claudex binary uses `console=False`, so it cannot serve as an inherited
 stdio wrapper. `CodexDesktopRelay.spec` stages an optional `console=True` helper;
 it is included under `desktop-relay/` in the portable archive and never installs
 or activates itself as Desktop's CLI. A command prefix can have the shape:

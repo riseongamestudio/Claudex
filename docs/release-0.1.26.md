@@ -1,4 +1,4 @@
-# Cockdex 0.1.26 — Windows
+# Claudex 0.1.26 — Windows
 
 Android stays at signed0.1.25/code26. This release updates the PC backend and
 the shared conversation renderer served to the paired Android app.

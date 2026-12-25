@@ -1,7 +1,7 @@
 # UI and resource verification for 0.1.23
 
 All Android observations below used only the dedicated `emulator-5558`, with
-actual installed Cockdex and Java WebView evaluation/native Android input. No
+actual installed Claudex and Java WebView evaluation/native Android input. No
 DevTools attachment, paint workaround, synthetic push or chat message was used.
 
 ## Measured catalog improvement

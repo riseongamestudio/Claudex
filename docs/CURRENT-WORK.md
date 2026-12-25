@@ -1,4 +1,4 @@
-# Cockdex maintainer status
+# Claudex maintainer status
 
 ## Windows and Android 0.1.39
 
@@ -29,10 +29,10 @@ The live host served the same six UI assets as the local build. Android acceptan
 
 ## Historical activation of Windows 0.1.36 and Android 0.1.34
 
-[Windows 0.1.36](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.36)
+[Windows 0.1.36](https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.36)
 was installed. The public ZIP and checksum file were downloaded without credentials
 and verified against commit 0f964ad. The installed updater selected
-[Android 0.1.34](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.34)
+[Android 0.1.34](https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.34)
 for a 0.1.16 client and offered no update to a 0.1.34 client.
 
 [Chat navigation and commands](release-0.1.36.md) include transcript previews,
@@ -42,7 +42,7 @@ tier on a temporary thread preserved its other settings. The installed Windows
 backend passed native send capability inspection. The registered restart succeeded on 2026-12-13. After Codex moved from
 26.1209.2770 to 26.1209.5187, the installed relay followed the bundled engine.
 The engine path, digest and automatic upgrade evidence were the only changes
-to the staged plan. The live Cockdex thread returned its actual goal, model
+to the staged plan. The live Claudex thread returned its actual goal, model
 and effort, 12 models and 83 command descriptors. These counts describe the
 catalog. Availability depends on the selected model and thread state.
 

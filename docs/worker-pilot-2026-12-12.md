@@ -25,7 +25,7 @@ Agent audit không tự gửi/register event, khởi chạy gateway/worker, hay 
 - Live plan `.cockdex/desktop-relay/review.json`: SHA-256
   `e1e8be6a609ec470eea10321123b105b56529748446ca01e99008dd57fda0c2e`.
 - Helper tại
-  `C:\Users\NGDtuanh\AppData\Local\Programs\Cockdex\desktop-relay\worker-count-lifetime-20261212\CodexDesktopRelay.exe`:
+  `%USERPROFILE%\AppData\Local\Programs\Cockdex\desktop-relay\worker-count-lifetime-20261212\CodexDesktopRelay.exe`:
   SHA-256 `9fdcdad13261e86350375737ca9bf537617cd7aaf4ec8d29495f11ca73537fe1`;
   `workerEventsEnabled` trong plan là boolean `true`.
 - Source Relay `app/desktop_relay.py`: SHA-256
@@ -65,10 +65,10 @@ Các lệnh sau chỉ là chuẩn bị. Supervisor giữ credential riêng tư, 
 descriptor owner/supervisor hay nội dung `credentials.json` vào chat.
 
 ```powershell
-$workerPython = 'C:\Users\NGDtuanh\Documents\Codex\Cockdex\.build-env\Scripts\python.exe'
-$workerCLI = 'C:\Users\NGDtuanh\Documents\Codex\Cockdex\scripts\cockdex-worker.py'
-$pilotState = 'C:\Users\NGDtuanh\.cockdex\worker-pilot-20261212\gateway-live-pilot'
-$evidenceHome = 'C:\Users\NGDtuanh\.codex'
+$workerPython = '%USERPROFILE%\Documents\Codex\Cockdex\.build-env\Scripts\python.exe'
+$workerCLI = '%USERPROFILE%\Documents\Codex\Cockdex\scripts\cockdex-worker.py'
+$pilotState = '%USERPROFILE%\.cockdex\worker-pilot-20261212\gateway-live-pilot'
+$evidenceHome = '%USERPROFILE%\.codex'
 $pilotMain = '01a2687c-d9ac-7ce0-bfd0-59f0cdeb7548'
 
 # One foreground supervisor only. No automatic Desktop bootstrap/restart.
@@ -127,7 +127,7 @@ tự suy chỉ từ exit code và không gắn `completed` khi result báo thấ
 Preflight chỉ đọc đúng API adapter ngay trước `send`:
 
 ```powershell
-& $workerPython -c "import sys,json;sys.path.insert(0,r'C:\Users\NGDtuanh\Documents\Codex\Cockdex\app');from worker_gateway import WorkerRelayTransport;r=WorkerRelayTransport();print(json.dumps(r.target('01a2687c-d9ac-7ce0-bfd0-59f0cdeb7548')))"
+& $workerPython -c "import sys,json;sys.path.insert(0,r'%USERPROFILE%\Documents\Codex\Cockdex\app');from worker_gateway import WorkerRelayTransport;r=WorkerRelayTransport();print(json.dumps(r.target('01a2687c-d9ac-7ce0-bfd0-59f0cdeb7548')))"
 ```
 
 Active case cần `ready:true/status:active`, lưu timestamp trước gửi và đối
@@ -161,10 +161,10 @@ trên Main để thử cơ chế phục hồi.
 ## Đích, bằng chứng và giới hạn hiện tại
 
 - Chỉ dùng Main Desktop hiện hữu có ID ở trên; không tạo Main thay thế, resume, gửi tin người dùng giả hay mượn context của chat khác.
-- Helper candidate đã đặt tại `C:\Users\NGDtuanh\AppData\Local\Programs\Cockdex\desktop-relay\worker-candidate-20261212\CodexDesktopRelay.exe`; SHA-256 **`89f6000dbb18b5529afd045a499455831775df666b1d062250888980e58ca46f`**. Lần đọc hiện tại khớp.
+- Helper candidate đã đặt tại `%USERPROFILE%\AppData\Local\Programs\Cockdex\desktop-relay\worker-candidate-20261212\CodexDesktopRelay.exe`; SHA-256 **`89f6000dbb18b5529afd045a499455831775df666b1d062250888980e58ca46f`**. Lần đọc hiện tại khớp.
 - Candidate plan: `work/worker-candidate/review-candidate.json`, SHA-256 `b001f415f1bcb20afa0ae1701c9da032ed1fae99990b6bcca9d957e66213f0ef`. Đây là đề xuất, không phải live plan.
 - **Không copy candidate plan nguyên xi:** `proposedCodeXCliPath` còn trỏ vào `AppData\Local\CodexCockpit\desktop-relay\CodexDesktopRelay.exe`. Bản đề xuất cuối phải sửa đúng helper candidate ở trên; `proposedCommand[0]` cũng phải bằng đúng đường dẫn đó. `proposedCommand` chỉ là metadata; biến `CODEX_CLI_PATH` mới chọn helper khi Desktop khởi động.
-- Live plan chính xác: `C:\Users\NGDtuanh\.cockdex\desktop-relay\review.json`; hash đọc hiện tại `93d8e1100ce4479994afaa59dbd56457675e25a8501add016ca78f27a7fe05a1`. Registry owner là `.cockdex\desktop-relay\active.json`; không in token, không thay hoặc khôi phục registry của tiến trình cũ.
+- Live plan chính xác: `%USERPROFILE%\.cockdex\desktop-relay\review.json`; hash đọc hiện tại `93d8e1100ce4479994afaa59dbd56457675e25a8501add016ca78f27a7fe05a1`. Registry owner là `.cockdex\desktop-relay\active.json`; không in token, không thay hoặc khôi phục registry của tiến trình cũ.
 - Snapshot chỉ đọc: `work/worker-pilot-2026-12-12-preflight.json`. Snapshot này **không phải backup trước activation**; phải đo và sao lưu lại ngay trước thay đổi.
 - Môi trường đang khác nhau: User `CODEX_CLI_PATH` trỏ helper **0.1.20**, Process của phiên kiểm tra còn **0.1.19**, Machine không đặt. Tiến trình helper quan sát được gồm 0.1.18/0.1.19. Không suy phiên đang chạy từ User setting hay từ tên thư mục bản mới.
 - Hash helper rollback hiện tại: User020 `cf07186f75d6489b584756165ca7cd15edc5f429e441b510513088396b1526e9`; Process019 `9d6626578bc68af7fc44758709906142db36070f7fde2e499cc9da0cdb87e5fa`.
@@ -174,7 +174,7 @@ CLI được đọc từ [worker-gateway-cli.md](worker-gateway-cli.md), [candid
 
 ## 1. Chốt đủ checkpoint trước mọi activation/restart
 
-Root lập bảng theo **đúng ID** của các chat Desktop đang hoạt động, ABook Desktop/Lead đang điều phối CLI, Main và Cockdex. Mỗi chủ chat ghi checkpoint bền vững: việc đang làm, file/worktree, lệnh nền đang chạy, approval đang chờ, việc cần tiếp tục; xác nhận không còn tác vụ dễ mất/không thể ngắt. Không gửi lại tin đã nhận, không dùng CLI làm chat đích.
+Root lập bảng theo **đúng ID** của các chat Desktop đang hoạt động, ABook Desktop/Lead đang điều phối CLI, Main và Claudex. Mỗi chủ chat ghi checkpoint bền vững: việc đang làm, file/worktree, lệnh nền đang chạy, approval đang chờ, việc cần tiếp tục; xác nhận không còn tác vụ dễ mất/không thể ngắt. Không gửi lại tin đã nhận, không dùng CLI làm chat đích.
 
 Chỉ chuyển sang bước 2 khi đồng thời có:
 
@@ -187,7 +187,7 @@ Bất kỳ mục nào chưa đạt: giữ `NOT_READY`, không đổi live plan/e
 
 ## 2. Backup chính xác trước activation
 
-Thực hiện trong cửa sổ bảo trì đã chốt, ngay trước khi viết live plan/env. Dùng thư mục riêng tư mới dưới `C:\Users\NGDtuanh\.cockdex\worker-pilot-20261212\backup\<UTC timestamp>`; không ghi credential vào repo.
+Thực hiện trong cửa sổ bảo trì đã chốt, ngay trước khi viết live plan/env. Dùng thư mục riêng tư mới dưới `%USERPROFILE%\.cockdex\worker-pilot-20261212\backup\<UTC timestamp>`; không ghi credential vào repo.
 
 Backup phải gồm:
 
@@ -209,7 +209,7 @@ Backup phải gồm:
 5. Thoát/mở lại Codex một lần theo thời điểm đã chốt. Không điều khiển đóng các chat hoặc dừng các CLI/job riêng lẻ để ép đạt checkpoint.
 6. Sau mở lại, xác minh bằng tiến trình/registry owner thật: executable candidate đúng hash, epoch mới, plan canonical đúng, `alive:true`, `worker_events:true`, `worker_events_protocol:1`, `worker_tool_output:true`. Dùng `RelayAdapter` với registry đã duyệt; không dò pipe hoặc sao token.
 7. Đọc đúng Main ID qua target preflight: phải là loaded original Desktop main, không phải subagent. Nếu chưa loaded, dừng pilot; không tạo/resume Main hoặc gửi tin giả để làm nó loaded.
-8. Kiểm tra không hồi quy Edge đúng profile và đường Cockdex trả lời/Accept đã có. Đó là kiểm tra riêng; không suy từ schema/metadata PASS. Nếu lỗi, ngừng pilot và đi rollback sau checkpoint, không đổi policy hay browser verifier.
+8. Kiểm tra không hồi quy Edge đúng profile và đường Claudex trả lời/Accept đã có. Đó là kiểm tra riêng; không suy từ schema/metadata PASS. Nếu lỗi, ngừng pilot và đi rollback sau checkpoint, không đổi policy hay browser verifier.
 
 Không có cờ CLI để hot-attach candidate vào private stdio owner cũ. Thay env/plan chỉ áp dụng cho lần Desktop launch kế tiếp.
 
@@ -218,11 +218,11 @@ Không có cờ CLI để hot-attach candidate vào private stdio owner cũ. Tha
 Ví dụ sau dùng source client đã đóng băng, không sửa gói đã duyệt. Đây là lệnh **tương lai**, chưa chạy trong lượt lập kế hoạch này. Đường dẫn credential/result đều riêng tư.
 
 ```powershell
-$workerRoot = 'C:\Users\NGDtuanh\Documents\Codex\Cockdex\work\worker-candidate\source-client'
-$workerPython = 'C:\Users\NGDtuanh\Documents\Codex\Cockdex\work\worker-candidate\client-validation-venv\Scripts\python.exe'
+$workerRoot = '%USERPROFILE%\Documents\Codex\Cockdex\work\worker-candidate\source-client'
+$workerPython = '%USERPROFILE%\Documents\Codex\Cockdex\work\worker-candidate\client-validation-venv\Scripts\python.exe'
 $workerCLI = Join-Path $workerRoot 'scripts\cockdex-worker.py'
-$pilotState = 'C:\Users\NGDtuanh\.cockdex\worker-pilot-20261212'
-$evidenceHome = 'C:\Users\NGDtuanh\.codex'
+$pilotState = '%USERPROFILE%\.cockdex\worker-pilot-20261212'
+$evidenceHome = '%USERPROFILE%\.codex'
 $pilotMain = '01a2687c-d9ac-7ce0-bfd0-59f0cdeb7548'
 
 # Foreground supervisor terminal; stop gracefully with Ctrl+C at pilot end.

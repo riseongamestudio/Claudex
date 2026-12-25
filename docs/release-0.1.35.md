@@ -1,4 +1,4 @@
-# Cockdex 0.1.35
+# Claudex 0.1.35
 
 Markdown tables now render as real tables in conversation messages, including
 the one-column viewer list that previously displayed literal pipes and divider

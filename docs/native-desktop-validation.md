@@ -12,7 +12,7 @@ Verified on 2026-12-10 on the installed Desktop engine 0.174.0-alpha.17.
 
 ## Current continuation: approval UI and native async answer staging
 
-Cockdex is installed and running from `%LOCALAPPDATA%/Programs/Cockdex`.
+Claudex is installed and running from `%LOCALAPPDATA%/Programs/Cockdex`.
 The user opened this installation after the old tray exited. The complete data
 directory moved to `%LOCALAPPDATA%/Cockdex`; pairing state and FCM configuration
 were retained. The local authenticated status reports provider availability and
@@ -83,7 +83,7 @@ browser-stability claim is supported by these spot checks.
 - Task Manager, OrganiCat and the Firebase chat each performed real browser
   interactions in their own runtimes. Browser IDs must come from each runtime's
   inventory; a numeric ID copied from another chat is not a valid binding.
-- The runtime-text filters were built, smoke-tested and installed in Cockdex.
+- The runtime-text filters were built, smoke-tested and installed in Claudex.
 - The FCM provider validated the one registered device. This is provider-side
   registration verification, not proof of notification delivery on Android.
 - A real native request_permissions call was approved by the user on OPPO and
@@ -92,7 +92,7 @@ browser-stability claim is supported by these spot checks.
 
 ## Historical failure evidence before native async support
 
-- Existing Desktop async questions cannot be answered through Cockdex's current
+- Existing Desktop async questions cannot be answered through Claudex's current
   app-tools adapter. `ExternalControl.perform` rejects the `desktop-question`
   transport; the supported app-tools catalog has no native answer operation.
 - Other native approval categories have not each received live OPPO validation.
@@ -131,7 +131,7 @@ installed SDK's adb.exe still fails with path-access denial after a scoped
 read grant. ADB existence was separately confirmed. Do not copy or launch it
 through another execution channel to bypass that denial. No current Android
 log or screenshot was acquired in that managed follow-up. Full access was later
-restored. OPPO was connected at 192.168.0.205:33131; its Cockdex screen was captured
+restored. OPPO was connected at 192.168.0.205:33131; its Claudex screen was captured
 in `work/oppo-after-update.png` after the signed update. That ADB endpoint later
 went offline and refused reconnection. Do not operate the separately discovered
 Xiaomi device as a substitute.
@@ -174,7 +174,7 @@ correction. The source and installed helper remain inert unless invoked.
 On the new Ask for approval turn, this chat invoked the actual built-in
 request_permissions tool for network access (not a fixture or chat envelope).
 It returned network.enabled=true, scope=session. The human explicitly confirmed
-in this chat: "tôi vừa cấp quyền từ điện thoại, bạn có thấy không?". Cockdex's
+in this chat: "tôi vừa cấp quyền từ điện thoại, bạn có thấy không?". Claudex's
 external-control operation store contains completed submitted Relay receipts
 for the current owner epoch during that test (native IDs 4 and 7). The original
 turn continued. The live Relay has no pending request for this chat afterward,
@@ -217,7 +217,7 @@ An actual request_permissions test then returned an empty permission profile in
 0.1 seconds. A concurrent 100-second observer of the live Relay saw no request
 for this chat. The user selected Ask for approval during the already running
 turn, but this turn still has never policy. A new Ask for approval turn is needed
-before any claim that native approval reached Cockdex or was resolved on OPPO.
+before any claim that native approval reached Claudex or was resolved on OPPO.
 
 ### Additional user-requested UI corrections installed
 
@@ -231,18 +231,18 @@ For the user-specified reference ratio (100/7 weekly percentage points equals
 100 five-hour points), the account meter uses green=min(H,7W), amber=H-green,
 and empty=100-H. The gradient stop inside the filled width is 100*green/H, not
 green itself. Table/list/cards regressions include 1/100, 1/84, zero week,
-fractional percentages and unknown week. Actual Cockdex native UI was inspected:
+fractional percentages and unknown week. Actual Claudex native UI was inspected:
 an account with week=0 and 5h=100 shows a fully amber five-hour bar while ordinary
 accounts retain green bars. The new backend and UI were smoke-tested, installed,
 and reopened without stopping Codex Desktop. An obsolete release-link allowlist
-was also corrected to accept Cockdex's renamed repository; its existing safety
+was also corrected to accept Claudex's renamed repository; its existing safety
 and update-flow tests now pass. A later user input interrupted further native UI
 inspection, so no additional clicks were attempted. Browser activity was closed.
 
 ### Full-access findings and Relay launch-context candidate
 
 The hook discovery probe now succeeds with the exact bundled engine and explicit
-CODEX_HOME. It reports the Cockdex PermissionRequest hook enabled and trusted.
+CODEX_HOME. It reports the Claudex PermissionRequest hook enabled and trusted.
 The PowerShell hook protocol fixture also passes in full access. Neither result
 establishes hook dispatch for an original Desktop request.
 
@@ -268,7 +268,7 @@ selected for the next Desktop launch. The review plan explicitly records
 `liveEdgeAndRemoteAcceptPassed:false`. No currently running Desktop was stopped.
 
 Still required after loading that candidate: observe the original native approval
-in Cockdex, human acceptance on OPPO, native engine resolution and continuation,
+in Claudex, human acceptance on OPPO, native engine resolution and continuation,
 then an actual external Edge read/click in the same session. Static launch parity
 and fixture success are not substitutes for that combined validation.
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 engine, cwd = sys.argv[1:3]
 environment = os.environ.copy()
-environment['CODEX_HOME'] = r'C:\Users\NGDtuanh\.codex'
+environment['CODEX_HOME'] = os.path.expanduser('~/.codex')
 scratch = tempfile.TemporaryDirectory(prefix='cockdex-hook-read-')
 scratch_path = Path(scratch.name).as_posix()
 process = subprocess.Popen([engine, '-c', f'log_dir="{scratch_path}/logs"', '-c', f'sqlite_home="{scratch_path}/state"', '--enable', 'hooks', 'app-server'], env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,

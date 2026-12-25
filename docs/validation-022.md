@@ -1,4 +1,4 @@
-# Cockdex 0.1.22 verification
+# Claudex 0.1.22 verification
 
 Release0.1.22 is public. This file separates measured results from remaining
 goal checks; publication is not a claim that the overall user goal is complete.

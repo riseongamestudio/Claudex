@@ -1,4 +1,4 @@
-> Vendored Cockdex local candidate `1.2.3+cockdex.20261212`, based on upstream 1.2.2.
+> Vendored Claudex local candidate `1.2.3+cockdex.20261212`, based on upstream 1.2.2.
 > This is not an upstream release. See [display projection scope](docs/COCKDEX-PROJECTION.md).
 
 # Claude–Codex Bridge

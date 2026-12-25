@@ -1,6 +1,6 @@
-# Cockdex 0.1.24 — Windows and bridge provenance
+# Claudex 0.1.24 — Windows and bridge provenance
 
-Cockdex now displays a verified Claude or Codex author separately from the chat
+Claudex now displays a verified Claude or Codex author separately from the chat
 that transported the message. An ordinary inter-chat message without a matching
 receipt retains its transport label. Missing, conflicting or withdrawn evidence
 does not leave a stale author label in cached expanded messages.
@@ -30,4 +30,4 @@ send: no Claude session was live during this verification.
 
 This is a Windows-only release. Android remains 0.1.23/code24 with its existing
 signed APK; the updated chat renderer is served by the PC. The worker CLI and
-active Relay are unchanged. Updating Cockdex does not require restarting Codex.
+active Relay are unchanged. Updating Claudex does not require restarting Codex.

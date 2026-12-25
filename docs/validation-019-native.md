@@ -1,4 +1,4 @@
-# Original native Cockdex validation after restart
+# Original native Claudex validation after restart
 
 Device: dedicated emulator5558, real Cockdex0.1.19 app. Root thread:
 `01a25481-72e8-7611-b936-d44aebb42d0e`.
@@ -22,24 +22,24 @@ and backend desktop-native send/image capabilities before testing.
 3. Android native ACTION_OPEN_DOCUMENT: picked Cockdex-fixture.txt and PNG through
    both real chooser workflows, then submitted through the composer. Root received
    one native image part and file context referring to uploaded PC bytes. Reading
-   the txt returned “Cockdex arbitrary file upload fixture”.
+   the txt returned “Claudex arbitrary file upload fixture”.
 4. Edge RiseOn, exact instance f09b2d61-35b5-4c87-97bc-7ebc6b765ebc: new own test tab
    opened, read, clicked link, verified navigation; own tab closed. Other tabs intact.
 5. Actual Windows clipboard end-to-end: copied txt and a disposable mp4 fixture
-   in an owned Explorer window, Ctrl+V in the actual Cockdex window, observed both
+   in an owned Explorer window, Ctrl+V in the actual Claudex window, observed both
    previews, sent by Enter. Root received both uploaded file contexts. Bytes/SHA256
    matched. This proves file/video transport; the mp4 fixture is not playable media.
 6. Actual Windows bitmap paste: opened the owned PNG in Paint, selected/copied,
-   Ctrl+V in Cockdex. Image preview appeared, then original root received one native
+   Ctrl+V in Claudex. Image preview appeared, then original root received one native
    image part. Both real sends reconciled to transcript rows; draft and preview cleared.
    Paint/Explorer QA windows were closed. Local disposable files removed with literal
    PowerShell paths; retained credential-free report `work/windows-paste-019-runtime.json`.
 7. Actual filtered-chat synchronization: emulator source was CLI, root absent from
    rail. Selected root, sent a fresh QA input. The actual native echo appeared once,
-   provisional rows fell to0 without reselect/reload, selected header stayed Cockdex.
+   provisional rows fell to0 without reselect/reload, selected header stayed Claudex.
    `work/native-ui-019-runtime.json` records this exact state.
 8. Selected-text reply from the actual Android app reached this root as the native
-   user message `[Cockdex QA quote reply 0.1.19]`, with the quoted prior QA message
+   user message `[Claudex QA quote reply 0.1.19]`, with the quoted prior QA message
    in a `Quoted message` envelope. The observed transcript kept the quote, hid the
    raw header and reconciled outgoing rows to0. The original user message is the
    receipt; no separate JSON runtime report was saved for this send. The UI workflow

@@ -1,12 +1,12 @@
-# Cockdex for Android
+# Claudex for Android
 
-A small native Android shell for your self-hosted Cockdex. The normal app screen has no browser address bar or tabs. It uses Android System WebView and the same desktop/mobile interface as the PC server.
+A small native Android shell for your self-hosted Claudex. The normal app screen has no browser address bar or tabs. It uses Android System WebView and the same desktop/mobile interface as the PC server.
 
 ## Connect
 
-1. Run Cockdex on your PC. When away from home, connect the PC and phone to the same Tailscale network.
-2. Open the Android app on the same Wi-Fi. It searches for Cockdex PCs for up to eight seconds; choose your PC and tap Connect. You can also enter a server URL such as `https://your-pc.your-tailnet.ts.net`.
-3. Request pairing in Cockdex and approve the phone on the PC once. The WebView keeps its authentication cookie. Later launches reopen the saved PC automatically.
+1. Run Claudex on your PC. When away from home, connect the PC and phone to the same Tailscale network.
+2. Open the Android app on the same Wi-Fi. It searches for Claudex PCs for up to eight seconds; choose your PC and tap Connect. You can also enter a server URL such as `https://your-pc.your-tailnet.ts.net`.
+3. Request pairing in Claudex and approve the phone on the PC once. The WebView keeps its authentication cookie. Later launches reopen the saved PC automatically.
 
 After pairing, the app learns that PC's LAN and Tailscale addresses from its authenticated connection information. It prefers LAN on Wi-Fi and tries saved Tailscale addresses when away. Moving between these addresses does not require a new pairing code. If the LAN address changes, discovery can locate a candidate again, but the candidate must prove the paired PC's identity before receiving the authentication cookie.
 
@@ -14,7 +14,7 @@ Discovery works on the local network. Tailscale does not forward LAN mDNS discov
 
 Long-press the launcher icon and choose **Máy chủ** to change the server. The PC and server must remain running.
 
-On Android 13 and later, Cockdex requests notification permission on first launch if needed. After pairing, Cockdex registers for Firebase Cloud Messaging (FCM). Check registration or turn off alerts in **Cài đặt → Thông báo câu hỏi và yêu cầu duyệt**. A notification opens the matching chat and request. The phone needs to reach the paired PC when opening the request.
+On Android 13 and later, Claudex requests notification permission on first launch if needed. After pairing, Claudex registers for Firebase Cloud Messaging (FCM). Check registration or turn off alerts in **Cài đặt → Thông báo câu hỏi và yêu cầu duyệt**. A notification opens the matching chat and request. The phone needs to reach the paired PC when opening the request.
 
 Optional setup link for a future QR flow:
 
@@ -39,12 +39,12 @@ Outputs: `app/build/outputs/apk/debug/app-debug.apk` and `app/build/reports/lint
 For push delivery, place this project's Android SDK configuration in the ignored
 `app/google-services.json` file. The PC uses a service account in the `cockdex-riseon`
 Firebase project with permission to send FCM messages. Set `COCKDEX_FCM_CREDENTIALS`
-to the private service account JSON outside the repository. Cockdex validates the
+to the private service account JSON outside the repository. Claudex validates the
 device registration with FCM. A push includes the chat title, a bounded question or
 approval preview, opaque request identifiers, and up to three compatible quick
 choices. It does not contain cookies, pairing secrets, or raw approval responses.
 Notifications hide their detail on the lock screen. Tapping the notification opens
-the exact request in Cockdex; its quick choices validate the live request with the
+the exact request in Claudex; its quick choices validate the live request with the
 paired PC before submitting. A submitted choice stays marked as waiting until
 Codex confirms it; uncertain submissions are not automatically retried.
 
@@ -70,7 +70,7 @@ Then build `:app:assembleRelease`. Reuse the same private key for updates. Witho
 
 - Only explicit HTTP/HTTPS server URLs are accepted; embedded credentials are rejected.
 - Discovery announcements do not establish trust. The PC's persistent installation ID and private connection proof key establish which saved addresses belong to the paired PC.
-- Before transmitting the fixed Cockdex authentication cookie to an alias, the app verifies a fresh HMAC challenge bound to the installation ID and exact origin. Other cookies are never copied. Authentication cookies remain HttpOnly and SameSite=Strict; HTTPS aliases also use Secure.
+- Before transmitting the fixed Claudex authentication cookie to an alias, the app verifies a fresh HMAC challenge bound to the installation ID and exact origin. Other cookies are never copied. Authentication cookies remain HttpOnly and SameSite=Strict; HTTPS aliases also use Secure.
 - Alias probes run off the UI thread with a two-second deadline per candidate, bounded saved addresses, no redirects, and no background discovery. The proof guards against stale addresses and impersonated discovery IDs; HTTPS/Tailscale still supplies transport protection.
 - Top-level navigation stays inside the configured origin. User-tapped external HTTP/HTTPS links open an installed browser.
 - Invalid TLS certificates are blocked; there is no bypass button.

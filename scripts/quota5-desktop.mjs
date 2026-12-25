@@ -3,7 +3,7 @@
 const dispatchQuota5 = async()=>{
 const threadId='01a2687c-c60f-7ac2-ae86-efbfa715e61f'
 const run=async(args='')=>{
- const r=await tools.exec_command({workdir:'C:/Users/NGDtuanh/Documents/Codex/Cockdex',cmd:'python app/quota5_delivery.py '+args})
+ const r=await tools.exec_command({workdir:'.',cmd:'python app/quota5_delivery.py '+args})
  if(r.exit_code!==0)throw Error('Inspect quota delivery ledger')
  return r.output.trim()?JSON.parse(r.output):null
 }

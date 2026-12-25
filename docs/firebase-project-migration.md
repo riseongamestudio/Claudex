@@ -1,6 +1,6 @@
 # Firebase project migration, 2026-12-11
 
-Canonical project ID: `cockdex-riseon`. Display name: Cockdex. Parent organization:
+Canonical project ID: `cockdex-riseon`. Display name: Claudex. Parent organization:
 `riseongamestudio-org` (`846342550227`). Android package remains
 `com.riseon.cockdex`; the release signing certificate is unchanged.
 
@@ -38,10 +38,10 @@ the pairing form's taps; `showLogin()` now completes that startup screen before
 presenting the form. The pairing UI regression checks that removal, and the
 installed PC asset was updated and served back to the phone.
 
-The phone's normal pairing UI then created the exact `NGDtuanh-OPPO` request,
+The phone's normal pairing UI then created the exact `<user>-OPPO` request,
 the local owner approved it, and the app loaded the eight Desktop chats. The
 app received real FCM (one observed message logged 1917 ms transit). The root
-operator resent only the still-pending Cockdex QA question after registration,
+operator resent only the still-pending Claudex QA question after registration,
 confirmed its exact text/options in Android SystemUI, and tapped `Đạt` on that
 notification. The original Desktop async question returned `Đạt` with its exact
 question-item identity. No answer API substitute was used. Evidence:
@@ -59,7 +59,7 @@ local owner approved. The app saved the matching server identity/proof and
 registered push again. The root operator opened the exact pending request in
 the Android app, selected its original option and pressed Send. The original
 Desktop `request_user_input_async` returned the exact question-item identity
-and answer `Đã nhận từ máy ảo Cockdex`. This is a native async answer check,
+and answer `Đã nhận từ máy ảo Claudex`. This is a native async answer check,
 not a sent chat-message substitute or an HTTP-only receipt.
 
 A subsequent notification initially had provider acceptance without a new
@@ -92,7 +92,7 @@ already absent. Evidence: `work/firebase-migration/legacy-cleanup.json`.
 ## Data recovery during installation
 
 An older executable had recreated `CodexPoolMonitor` with a different server
-identity. The canonical Cockdex directory retained the original paired phone
+identity. The canonical Claudex directory retained the original paired phone
 and registered push token. After graceful backend shutdown, both versions of
 the recreated legacy directory were archived intact, including the physical
 data hidden by the packaged tool's AppData view. No database files were merged.

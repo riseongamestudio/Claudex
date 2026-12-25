@@ -1,4 +1,4 @@
-# Cockdex 0.1.33
+# Claudex 0.1.33
 
 Conversation search now retains a bounded in-memory index of visible message text.
 Repeated searches and paging reuse that index instead of rebuilding native metadata
@@ -11,7 +11,7 @@ ambiguous proofs and partial text never silently become complete search results.
 Large histories use an explicit complete uncached fallback when the cache cap is
 exceeded. There is no persistent search database and no hidden analysis/tool index.
 
-A read-only source probe of the actual Cockdex chat, with 29,735 indexed entries in
+A read-only source probe of the actual Claudex chat, with 29,735 indexed entries in
 a 508 MB source file, measured about 6.9 seconds to build the index and 31–35 ms for
 three subsequent queries, retaining about 5.9 MB of indexed data. The initial Session
 parse took another 5.2 seconds in that separate probe process. These measurements

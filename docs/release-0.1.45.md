@@ -1,6 +1,6 @@
-# Cockdex 0.1.45
+# Claudex 0.1.45
 
-- Integrated the former CodexWatch recovery behavior into Cockdex.
+- Integrated the former CodexWatch recovery behavior into Claudex.
 - Added Settings → Tự tiếp tục công việc, enabled by default.
 - Recovery uses the native Desktop connection, exact owner/thread/turn checks,
   durable once-only receipts, and never retries uncertain sends.

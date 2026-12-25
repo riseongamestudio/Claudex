@@ -354,8 +354,8 @@ from permanent missing HTML text. No such additional run is claimed here.
 Root approved a test-APK-only `MinimalWebActivity`, declared only in
 `android/app/src/androidTest/AndroidManifest.xml`. It uses a newly created default
 WebView, full-window stable geometry, static inline HTML with black text/cyan
-background/magenta block, no backend, no Cockdex CSS, no JS, no renderer settings
-or layer changes. It does not use the Cockdex Activity lifecycle/overlay code.
+background/magenta block, no backend, no Claudex CSS, no JS, no renderer settings
+or layer changes. It does not use the Claudex Activity lifecycle/overlay code.
 Its exact HTML, wall clock/uptime events and pixel captures are retained.
 
 Two cold minimal processes were compared at host launch+0.5/2/5/15s. PID11390
@@ -385,7 +385,7 @@ Evidence: `work/android-startup-025-minimal.json`,
 `android-startup-025-original-matched.json`,
 `android-startup-025-original-matched{1,2}-*.png`.
 
-The rendering failure therefore exists beyond Cockdex's CSS, backend and
+The rendering failure therefore exists beyond Claudex's CSS, backend and
 original Activity implementation. It does not yet identify whether the WebView
 provider, emulator graphics translation or another emulator presentation layer
 is responsible. No production redraw workaround is justified by this evidence.
@@ -455,8 +455,8 @@ original app then ran two cold cycles each, with real2/5/15s captures retained:
 |---|---|---|
 | Minimal static run1 | Text/magenta visible5/15s | Visible2/5/15s |
 | Minimal static run2 | Visible2s, lost HTML5/15s | Visible2/5/15s |
-| Cockdex original run1 | Native loading70%@5s, blank15s | Catalog visible5/15s |
-| Cockdex original run2 | Catalog visible5s, blank15s | Blank5/15s;5s includes a system data-warning heads-up overlay |
+| Claudex original run1 | Native loading70%@5s, blank15s | Catalog visible5/15s |
+| Claudex original run2 | Catalog visible5s, blank15s | Blank5/15s;5s includes a system data-warning heads-up overlay |
 
 The diagnostic original run2's812colors at5s came from that system warning,
 not partial application content. No warning was dismissed and no network/data
@@ -491,7 +491,7 @@ Pairing digest, provider and AVD config hash matched before/after. SurfaceFlinge
 still reported SwiftShader GLES; guest Vulkan device count stayed1. These
 readbacks do not establish that every renderer path was identical.
 
-Three independent default-WebView static cycles and three unchanged Cockdex
+Three independent default-WebView static cycles and three unchanged Claudex
 cycles were captured natively at2/5/15s. Minimal run1 retained text/magenta through
 15s. Minimal runs2/3 showed text/magenta at2s but lost HTML at5/15s, leaving only
 cyan or white/cyan. Original runs1/2 showed native loading at2s and blank/gray

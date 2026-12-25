@@ -23,7 +23,7 @@ For installed invocation, lifecycle and measured results, start with
 packaged gateway's same-WAL restart have separate live evidence on2026-12-12;
 the detailed commands and receipt contract below remain unchanged.
 
-This is an opt-in Cockdex source gateway, not an automatically deployed callback
+This is an opt-in Claudex source gateway, not an automatically deployed callback
 service. It does not start or restart Codex Desktop, create a Desktop chat, or
 grant a standalone CLI worker a `codex_app` identity. The coordinator reports the
 reviewed worker-enabled owner is now loaded; this alone does not prove actual
@@ -60,7 +60,7 @@ checkout Python+script prefix in every command below:
 .\CockdexWorker.exe serve
 # Separate supervisor terminal: supply the real captured worker evidence.
 .\CockdexWorker.exe register --thread-started-file C:\Work\AppWorker\started.json `
-  --worker-rollout-file C:\Users\NGDtuanh\.codex\sessions\<actual-rollout>.jsonl `
+  --worker-rollout-file %USERPROFILE%\.codex\sessions\<actual-rollout>.jsonl `
   --main-thread-id <existing-loaded-Main-UUID> --name AppWorker `
   --credentials C:\Work\AppWorker\credentials.json
 .\CockdexWorker.exe prepare --kind completed --text-file C:\Work\AppWorker\result.txt `
@@ -82,7 +82,7 @@ Start the gateway explicitly in a supervisor terminal:
 .build-env\Scripts\python.exe scripts\cockdex-worker.py serve
 ```
 
-It uses the existing reviewed Cockdex Relay registry through `RelayAdapter`.
+It uses the existing reviewed Claudex Relay registry through `RelayAdapter`.
 It never discovers arbitrary pipes or copies another chat's caller context.
 Its private SQLite WAL, public loopback descriptor, and supervisor credential
 are under `~/.cockdex/worker-events/`. The listener binds only `127.0.0.1` at an
@@ -136,7 +136,7 @@ Enroll that worker into one exact existing, loaded, non-agent Desktop chat:
 ```powershell
 .build-env\Scripts\python.exe scripts\cockdex-worker.py register `
   --thread-started-file C:\Work\worker-started.json `
-  --worker-rollout-file C:\Users\NGDtuanh\.codex\sessions\<actual-rollout>.jsonl `
+  --worker-rollout-file %USERPROFILE%\.codex\sessions\<actual-rollout>.jsonl `
   --main-thread-id 01a2687c-d9ac-7ce0-bfd0-59f0cdeb7548 `
   --name AppWorker `
   --credentials C:\Work\AppWorker.credentials.json

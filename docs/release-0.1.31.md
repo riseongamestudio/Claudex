@@ -1,4 +1,4 @@
-# Cockdex 0.1.31 — chat controls and consistent conversation rendering
+# Claudex 0.1.31 — chat controls and consistent conversation rendering
 
 Candidate; publication and live Desktop acceptance are not yet complete.
 

@@ -171,7 +171,7 @@ regressions and the frozen capability probe passed (`work/strict-auto-review-020
 The actual installed Desktop renderer derives this field from a private feature
 gate, its everyday work mode and the requested network permission. It exposes
 no direct user selector. Public request/thread/turn schemas omit those inputs.
-Cockdex therefore leaves this optional field absent by default and does not
+Claudex therefore leaves this optional field absent by default and does not
 invent a policy selector or infer the private host decision from Full access.
 Its exact wire support is not a claim that the host's private automatic decision
 has been replicated, nor an actual native security-approval runtime proof.

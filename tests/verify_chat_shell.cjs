@@ -235,7 +235,7 @@ async function settingsUpdates(){
  for(const android of [false,true]){
   const {dom,w}=setup(false,'http://127.0.0.1:8765/',android?'Android CodexCockpitAndroid/0.1.0':'Windows');
   try{
-   const calls=[];let watchdogCalls=0;w.monitorControl.watchdogSettings=async()=>{watchdogCalls++;return{enabled:true}};let payload={current:'0.1.0',latest:'0.2.0',available:true,checking:false,windows_url:'https://github.com/riseongamestudio/Cockdex/releases/download/v0.2.0/windows.zip',android_url:'https://github.com/riseongamestudio/Cockdex/releases/download/v0.2.0/android.apk'};
+   const calls=[];let watchdogCalls=0;w.monitorControl.watchdogSettings=async()=>{watchdogCalls++;return{enabled:true}};let payload={current:'0.1.0',latest:'0.2.0',available:true,checking:false,windows_url:'https://github.com/riseongamestudio/Claudex/releases/download/v0.2.0/windows.zip',android_url:'https://github.com/riseongamestudio/Claudex/releases/download/v0.2.0/android.apk'};
    w.fetch=async url=>{calls.push(url);return{ok:true,json:async()=>payload};};
    const button=w.document.getElementById('shell-settings');button.focus();button.click();
    await new Promise(resolve=>setTimeout(resolve,0));
@@ -249,7 +249,7 @@ async function settingsUpdates(){
    payload={...payload,windows_url:'javascript:alert(1)',android_url:'https://evil.test/releases/download/malware.apk'};
    modal.querySelector('.settings-check').click();await new Promise(resolve=>setTimeout(resolve,0));assert.equal(download.hidden,true);assert.equal(download.hasAttribute('href'),false);
    for(const suffix of [':444','?token=unexpected','#unexpected']){
-    const link=suffix.startsWith(':')?'https://github.com'+suffix+'/riseongamestudio/Cockdex/releases/download/v0.2.0/app.apk':'https://github.com/riseongamestudio/Cockdex/releases/download/v0.2.0/app.apk'+suffix;
+    const link=suffix.startsWith(':')?'https://github.com'+suffix+'/riseongamestudio/Claudex/releases/download/v0.2.0/app.apk':'https://github.com/riseongamestudio/Claudex/releases/download/v0.2.0/app.apk'+suffix;
     payload={...payload,windows_url:link,android_url:link};modal.querySelector('.settings-check').click();await new Promise(resolve=>setTimeout(resolve,0));assert(download.hidden&&!download.hasAttribute('href'),'download cannot escape canonical GitHub origin/path through port/query/fragment');
    }
    modal.querySelector('[aria-label="Đóng cài đặt"]').click();assert.equal(modal.open,false);assert.equal(w.document.activeElement,button);
@@ -263,7 +263,7 @@ async function nativeAndroidUpdates(){
   try{
    const calls=[];let deadTailnet=false,origins=['https://user:secret@unsafe.test','https://unsafe.test/path','javascript:alert(1)','http://192.168.1.112:8765','https://cockdex.test.ts.net','https://other-pc-alias.ts.net'];
    let local={available:true,version:'0.1.20',version_code:21,sha256:'a'.repeat(64),size:1048576,download_path:'/download/Cockdex-android.apk'};
-   let release={current:'0.1.20',latest:'0.1.16',available:false,checking:false,android_url:'https://github.com/riseongamestudio/Cockdex/releases/download/v0.1.16/Cockdex-android.apk'};
+   let release={current:'0.1.20',latest:'0.1.16',available:false,checking:false,android_url:'https://github.com/riseongamestudio/Claudex/releases/download/v0.1.16/Cockdex-android.apk'};
    w.fetch=async(url,options={})=>{calls.push(url);if(options.mode==='no-cors'){assert.equal(options.credentials,'omit');assert(!url.includes('unsafe.test'));assert(url.endsWith('/api/android-update'));if(deadTailnet&&url.includes('other-pc-alias.ts.net'))throw new TypeError('DNS unreachable');return{type:'opaque',status:0};}return{ok:true,json:async()=>url==='/api/android-update'?local:url==='/api/control/connection-info'?{server_id:ids.a,origins}:release};};
    const d=w.document,settings=d.getElementById('shell-settings');settings.click();await tick();
    const download=d.querySelector('.settings-download'),status=d.querySelector('.settings-status'),version=d.querySelector('.settings-version');
@@ -277,10 +277,10 @@ async function nativeAndroidUpdates(){
     assert(download.hidden&&!download.hasAttribute('href'),'old native cannot silently use same-origin APK without DownloadListener');
     assert(d.querySelector('.settings-note').textContent.includes('Chưa có địa chỉ tải'));
     assert(!d.querySelector('.settings-manual-update').hidden);assert.equal(d.querySelector('.settings-manual-update input').value,'https://cockdex.test.ts.net/download/Cockdex-android.apk');
-    origins=['http://192.168.1.112:8765'];release={...release,latest:'0.1.19',available:false,android_url:'https://github.com/riseongamestudio/Cockdex/releases/download/v0.1.19/Cockdex-android.apk'};
-    d.querySelector('.settings-check').click();await tick();assert(download.href.includes('github.com/riseongamestudio/Cockdex/releases/download/v0.1.19/'),'GitHub Releases is primary even when PC also has a newer internal APK');
-    release={...release,latest:'0.1.20',android_url:'https://github.com/riseongamestudio/Cockdex/releases/download/v0.1.20/Cockdex-android.apk'};
-    d.querySelector('.settings-check').click();await tick();assert(download.href.includes('github.com/riseongamestudio/Cockdex/releases/download/v0.1.20/'),'same-version local APK never takes precedence over GitHub');
+    origins=['http://192.168.1.112:8765'];release={...release,latest:'0.1.19',available:false,android_url:'https://github.com/riseongamestudio/Claudex/releases/download/v0.1.19/Cockdex-android.apk'};
+    d.querySelector('.settings-check').click();await tick();assert(download.href.includes('github.com/riseongamestudio/Claudex/releases/download/v0.1.19/'),'GitHub Releases is primary even when PC also has a newer internal APK');
+    release={...release,latest:'0.1.20',android_url:'https://github.com/riseongamestudio/Claudex/releases/download/v0.1.20/Cockdex-android.apk'};
+    d.querySelector('.settings-check').click();await tick();assert(download.href.includes('github.com/riseongamestudio/Claudex/releases/download/v0.1.20/'),'same-version local APK never takes precedence over GitHub');
     local={available:false};d.querySelector('.settings-check').click();await tick();assert(download.href.includes('github.com'),'release compared against phone016, even though backend020 reports available=false');
     local={available:true,version:'0.1.21',version_code:22,sha256:'invalid',size:1,download_path:'/download/Cockdex-android.apk'};release={...release,latest:'0.1.16'};
     d.querySelector('.settings-check').click();await tick();assert(download.hidden&&!settings.classList.contains('has-update'),'invalid local manifest cannot advertise APK');
@@ -404,7 +404,7 @@ function filteredEmptyStateRegression(){
 }
 async function platformUpdateRegressions(){
  const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
- const github=(tag,file)=>'https://github.com/riseongamestudio/Cockdex/releases/download/v'+tag+'/'+file;
+ const github=(tag,file)=>'https://github.com/riseongamestudio/Claudex/releases/download/v'+tag+'/'+file;
  for(const scenario of [
   {ua:'Android CockdexAndroid/0.1.20',android:'0.1.21',windows:'0.1.22',pcAvailable:false,update:true,tag:'0.1.21'},
   {ua:'Android CockdexAndroid/0.1.21',android:'0.1.21',windows:'0.1.22',pcAvailable:true,update:false},

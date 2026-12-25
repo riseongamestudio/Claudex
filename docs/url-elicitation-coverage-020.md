@@ -7,7 +7,7 @@ response dispatched, and no running helper/plan/configuration changed.
 ## Decision
 
 A generic MCP URL elicitation is not inherently Desktop-only. A user can consent
-on Cockdex and use their phone's browser if the provider supports that user's
+on Claudex and use their phone's browser if the provider supports that user's
 cross-device flow. The blanket `mode == 'url'` exclusion and its “never claim
 remote identity” comment are current implementation choices, not a protocol
 requirement to perform every URL flow on the PC.
@@ -16,7 +16,7 @@ This does not prove that every provider URL works on a phone. A PC-loopback
 callback, device-bound browser session, OS credential requirement or an explicit
 attestation/user-verification mechanism may require its original environment.
 Such requirements must be established for that request, not inferred from
-`mode: url` alone. Cockdex must not rewrite an OAuth URL, substitute a callback,
+`mode: url` alone. Claudex must not rewrite an OAuth URL, substitute a callback,
 export cookies or fabricate device/attestation data to make one work.
 
 ## Official semantics
@@ -35,7 +35,7 @@ URL APIs. Dangerous schemes include `javascript:`, `data:` and `file:`. OAuth st
 redirect validation and identity binding remain server responsibilities.
 [Official security guidance](https://modelcontextprotocol.io/specification/2025-11-25/basic/security_best_practices#oauth-authorization-url-validation)
 
-The authorized generic Cockdex opener accepts reviewed HTTP and HTTPS URLs,
+The authorized generic Claudex opener accepts reviewed HTTP and HTTPS URLs,
 including LAN development links; it does not rewrite the server's URL or add an
 unrequested loopback-only product gate. The UI must show the actual scheme.
 
@@ -91,7 +91,7 @@ requests should remain separate gates.
 
 `serverRequest/resolved` can retire the exact answered prompt. It must not mark
 the external OAuth/payment interaction as successfully completed. Likewise,
-returning to Cockdex, browser-launch success and a human “I finished” message
+returning to Claudex, browser-launch success and a human “I finished” message
 cannot prove provider completion.
 
 The engine's pinned `ServerNotification` schema has no dedicated
@@ -113,7 +113,7 @@ For a future implementation, keep two correlated states:
 | Completion unknown | No supported completion event | Show unconfirmed state with manual continuation; never claim success |
 
 The `-32042` URL-elicitation-required error is a further MCP retry path, not an
-instruction to replay arbitrary user/model work. The Cockdex client should not
+instruction to replay arbitrary user/model work. The Claudex client should not
 retry an original operation automatically unless the owner exposes an exact,
 supported retry operation and its delivery/idempotency are known.
 
@@ -138,9 +138,9 @@ validation before claiming the complete feature:
    User consent and the exact action response must not be silently inferred from
    a visibility/resume event.
 4. **Android:** the existing `route()` is not sufficient: same-origin URLs stay
-   inside Cockdex. A dedicated gesture-only native route must force the approved
+   inside Claudex. A dedicated gesture-only native route must force the approved
    URL into an external browser with `ACTION_VIEW`/`CATEGORY_BROWSABLE`, even for
-   same-origin content. Validate the currently displayed Cockdex origin and
+   same-origin content. Validate the currently displayed Claudex origin and
    captured navigation generation before returning any result. Prefer a narrow
    route over exposing arbitrary JavaScript-to-native launch commands. The
    existing exported `cockdex://connect` setup route must not become an
@@ -148,10 +148,10 @@ validation before claiming the complete feature:
 5. **Windows:** `NativeFolderPicker` currently exposes folder/clipboard methods,
    not a URL-elicitation contract. A direct in-window anchor may navigate the
    privileged app renderer. Use a narrow native external-browser path, with
-   trusted Cockdex origin and actual user-initiated navigation enforced. Check
+   trusted Claudex origin and actual user-initiated navigation enforced. Check
    WebView2's user-initiation signal where available. Do not use a command string
    or rely solely on JavaScript claiming that a user clicked. No auth page may
-   replace the privileged Cockdex renderer or share its native JS bridge.
+   replace the privileged Claudex renderer or share its native JS bridge.
 6. Keep the consent lifecycle visible after launch. If dispatch fails, report
    failure/cancel rather than successful opening. If reply delivery is uncertain,
    retain an uncertain state and inspect the original request; do not auto-send
@@ -170,9 +170,9 @@ Added after research; the subsequent packaging status is recorded below:
 - `desktop_relay.py`: generic URL request validation, exact action-only replies,
   nullable-turn identity preservation and `supports_url_elicitation` capability.
   Existing distinct attestation/verification/challenge exclusions remain.
-- Windows `NativeFolderPicker.open_external_url`: trusted Cockdex window origin,
+- Windows `NativeFolderPicker.open_external_url`: trusted Claudex window origin,
   validated URL and native non-command URL dispatch. It reports dispatch only.
-- Android `cockdex://external?url=...`: one URL value, trusted current Cockdex
+- Android `cockdex://external?url=...`: one URL value, trusted current Claudex
   origin, actual WebView navigation gesture, forced external `ACTION_VIEW` even
   for same-origin links. No new JS/native file or command bridge.
 - URL-mode quick notification answers remain absent; full URL review is needed.
@@ -203,11 +203,11 @@ original URL native request was proven by these tests.
 ### Native Android opening observation
 
 On emulator5558, an actual ADB tap on an owned diagnostic anchor inside the
-authenticated Cockdex WebView opened an owned non-sensitive HTTP fixture in
+authenticated Claudex WebView opened an owned non-sensitive HTTP fixture in
 `com.android.chrome`. The server received the exact path/query, including
-`a%2Fb`; its user agent was not the Cockdex WebView. No request occurred before
+`a%2Fb`; its user agent was not the Claudex WebView. No request occurred before
 the physical tap. An unsafe `javascript:` target tapped through the same route
-did not launch another activity or change the Cockdex URL. The paired identity,
+did not launch another activity or change the Claudex URL. The paired identity,
 canonical URL and pair requests were unchanged. This proves the native opener
 and gesture route, not original URL consent delivery or provider authentication.
 `work/android-url-020-runtime.json` records the observation.

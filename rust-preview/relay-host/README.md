@@ -1,4 +1,4 @@
-# Cockdex Desktop relay
+# Claudex Desktop relay
 
 The helper proxies the Desktop-owned Codex app-server on stdio. Only the Desktop process should launch it. Running a separate server does not give access to existing chats. Extracting a package does not change CODEX_CLI_PATH or restart anything.
 

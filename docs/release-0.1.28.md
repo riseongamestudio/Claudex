@@ -1,4 +1,4 @@
-# Cockdex 0.1.28 — shared conversation performance
+# Claudex 0.1.28 — shared conversation performance
 
 Windows backend/shared interface update; Android remains0.1.25/code26.
 

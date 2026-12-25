@@ -48,8 +48,8 @@
   contains ConnectionRoutes, foreground retry and native loading feedback.
   SHA256: 4cb184f93a1b52bb0cdbd947c8d7147f62b6d8146ae89d50232a1a6ba38a0988.
 - Real OPPO UI tests passed within an orchestrated device-control run: tapping
-  the synthetic choice returned `Cockdex 0.1.12 OK`; Android RemoteInput returned
-  `Cockdex OK`. Each answer was compared with the exact result of its original
+  the synthetic choice returned `Claudex 0.1.12 OK`; Android RemoteInput returned
+  `Claudex OK`. Each answer was compared with the exact result of its original
   waiting MCP call. These are not chat-message substitutions. Fixtures are
   `work/qa-on-oppo.py` and the credential-free result JSON files in `work/`.
 - The installed app loaded the explicit .ts.net URL through Tailscale. Selecting
@@ -63,7 +63,7 @@ The user no longer has the hotspot topology available. The network-switch
 regression is verified at the routing-policy level and with installed-app
 tailnet/dead-origin recovery; the original physical hotspot failure has not
 been reproduced. Quick choices and inline text were tested through the supported
-Cockdex human-input MCP transport. This does not establish live support for an
+Claudex human-input MCP transport. This does not establish live support for an
 older owner Relay's read-only Desktop async-question transport; the previously
 deferred owner restart was not performed here.
 

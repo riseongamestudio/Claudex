@@ -1,9 +1,9 @@
 # Existing Codex Desktop integration boundary
 
-## Cockdex questions through MCP
+## Claudex questions through MCP
 
 `CockdexInput.exe` exposes `ask_user(thread_id, questions)` over MCP stdio.
-It waits for an authenticated human response in the existing Cockdex chat UI
+It waits for an authenticated human response in the existing Claudex chat UI
 and returns that exact answer as the result of the original MCP tool call.
 It never sends a synthetic chat message or treats the answer as permission.
 The backend binds each question to its chat, request and operation identifiers;
@@ -11,7 +11,7 @@ resolved, expired or mismatched replies are rejected. Empty `answers` means Skip
 
 The helper requires the already-installed local integration key and backend.
 Register it as the `cockdex` MCP server with a 900-second tool timeout. Its
-instructions tell clients to use `ask_user` for Cockdex remote questions.
+instructions tell clients to use `ask_user` for Claudex remote questions.
 The helper supports UTF-8 independently of Windows console codepages.
 
 This is a separate tool contract. Existing Desktop `request_user_input_async`
@@ -21,9 +21,9 @@ Native approval support and actual phone verification must be reported separatel
 
 ## Native runtime command approvals
 
-Cockdex can receive a `PermissionRequest` command hook from the bundled Codex
+Claudex can receive a `PermissionRequest` command hook from the bundled Codex
 Desktop runtime. The installed `desktop-permission-hook.ps1` posts the command,
-working directory, thread and turn to the local Cockdex backend. Cockdex verifies
+working directory, thread and turn to the local Claudex backend. Claudex verifies
 that the thread belongs to Desktop and displays the request in that thread on
 the paired phone. The waiting hook returns Codex's `allow` or `deny` result
 only after a decision from a paired device.
@@ -79,7 +79,7 @@ Writes have an operation UUID. Accepted writes are returned once; transport
 loss becomes `delivery_unknown` and the same operation is locked until the
 caller inspects the selected Desktop chat. The adapter never retries a submitted
 write. Multiple registered Desktop pipes are rejected as ambiguous rather than
-guessed. The adapter keeps a bounded in-memory ledger; the Cockdex caller should
+guessed. The adapter keeps a bounded in-memory ledger; the Claudex caller should
 persist its own operation receipt if it must survive restart.
 
 The official app-server contract does define ordinary input and approvals on a
@@ -125,4 +125,4 @@ and [Codex on mobile](https://learn.chatgpt.com/docs/mobile). That separate,
 supported route pairs the ChatGPT mobile app with the same-account Desktop host
 and supports sending, answering and approvals. Availability depends on account,
 workspace and rollout. This adapter does not activate Remote Control or reuse
-its credentials; Cockdex cannot claim those phone-app capabilities as its own.
+its credentials; Claudex cannot claim those phone-app capabilities as its own.

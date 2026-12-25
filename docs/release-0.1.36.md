@@ -1,4 +1,4 @@
-# Cockdex 0.1.36
+# Claudex 0.1.36
 
 Chat and agent messages now mirror their side rails and fold controls. Only the
 sender name is underlined. Search and status use compact icons. A floating

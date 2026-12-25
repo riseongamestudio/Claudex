@@ -1,9 +1,9 @@
-# Active Cockdex work, 2026-12-12
+# Active Claudex work, 2026-12-12
 
 ## Live continuation checkpoint 20:20 +07
 
 21:29 RELEASE022 PUBLIC VERIFIED: tag/sourcec47be06072a0aef97f2fbfe996973a6f1806b0aa,
-https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.22 . PublicAPK
+https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.22 . PublicAPK
 download/hash matched d8c34682…; Windowsasset digest42a54321… matches. Actual
 installedPC updater offers022 to Android016/020/021, latest for022;021 asset
 digests unchanged. Source goal still active: IdlePilot preparedunsent awaiting
@@ -77,10 +77,10 @@ Relay source commit4780cb5 fixes exact Desktop owner lifetime, EOF/closed-stream
 errors, transport-vs-JSON status, uncertain-send no-replay, and complete attachment
 batches. Owner/closed-transport/17image+23file suites passed independently.
 Frozen helper installed separately at
-`C:/Users/NGDtuanh/AppData/Local/Programs/Cockdex/desktop-relay/worker-count-lifetime-20261212/CodexDesktopRelay.exe`,
+`%USERPROFILE%/AppData/Local/Programs/Cockdex/desktop-relay/worker-count-lifetime-20261212/CodexDesktopRelay.exe`,
 SHA256 `9fdcdad13261e86350375737ca9bf537617cd7aaf4ec8d29495f11ca73537fe1`.
 Live plan/User CODEX_CLI_PATH reversibly staged/read back at20:19:54; backup
-`C:/Users/NGDtuanh/.cockdex/worker-pilot-20261212/backup/20261212T131954Z-lifetime`.
+`%USERPROFILE%/.cockdex/worker-pilot-20261212/backup/20261212T131954Z-lifetime`.
 Plan SHA256 `e1e8be6a609ec470eea10321123b105b56529748446ca01e99008dd57fda0c2e`.
 No owner/registry takeover or new activation has occurred. No restart task is armed.
 
@@ -112,7 +112,7 @@ Historical018/019 snapshots are not pending restart instructions.
 
 ## Latest direct user steering (ongoing)
 
-- Cockdex 0.1.20 is published at https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.20.
+- Claudex 0.1.20 is published at https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.20.
   Source commit: c2f5c08. Signed Android APK/code21 SHA256:
   ae8c4de7e86b5452f7aa943061d3040bbfa6f3224e5438294fc0fa1e59600431.
   Windows ZIP SHA256:
@@ -219,7 +219,7 @@ Historical018/019 snapshots are not pending restart instructions.
   request auto-opens dialog, badge survives Back, clicking badge reopens, UI Reject
   resolves exact request and clears badge. No real phone pairing granted.
   work/pairing-visible-020-runtime.json. This is not the existing native window.
-- .codex-acc2..5 absent. Installed/data/startup paths use Cockdex. Legacy
+- .codex-acc2..5 absent. Installed/data/startup paths use Claudex. Legacy
   CodexPoolMonitor.NativeWindow IPC name was found, fixed, tested, built/installed.
   Historical migration/fallback string readers remain intentionally compatible.
 - Weekly-only quota factor7 and weekly-backed green/min(hourly,weekly*7), blocked
@@ -299,10 +299,10 @@ Historical018/019 snapshots are not pending restart instructions.
 
 ## Tools and coordination
 
-- Repo C:/Users/NGDtuanh/Documents/Codex/Cockdex.
+- Repo %USERPROFILE%/Documents/Codex/Cockdex.
 - Own app WebView helper work/android-cockdex-eval.cjs; ADB forward18767 must match
   current package PID. Never use that helper on Edge.
-- work/install-020-ui.py replaces ONLY Cockdex UI/backend and verifies loaded019
+- work/install-020-ui.py replaces ONLY Claudex UI/backend and verifies loaded019
   unchanged. Never run install-019.py, which overwrites a loaded helper.
 - Planka exact chat01a25482-749f-7e20-88bb-08c69ed4e284 reports browser issues.
   Debugger-unattached old tab resolved using new own tab on same RiseOn instance;
@@ -414,7 +414,7 @@ restart remains prohibited. This is an observed live turn, not a lock-file wait.
   and byte-verified text file. Receipt proves parent admission only; no child
   task was launched or claimed.
 - Main now sent FRESH MAIN_READY and owner explicitly approved restart. ABook
-  checkpoint was requested; Cockdex writers still active. DO NOT restart or
+  checkpoint was requested; Claudex writers still active. DO NOT restart or
   mutate live plan/env until fresh all-owner checkpoints and own freeze.
   Corrected candidate is PRIVATE candidate-normalized.json, SHA7b9d2eb8...;
   active review/config remains unchanged. worker-pilot-stage.py only prepared
@@ -424,7 +424,7 @@ Full evidence and bounds: validation-021.md.
 
 ## SAFE source checkpoint before coordinated helper reload
 
-All Cockdex agents are terminal/frozen. Latest Status+Agent options UI tests and
+All Claudex agents are terminal/frozen. Latest Status+Agent options UI tests and
 actual source WebView411/900 pass; native Android paste/gallery/Back/typing pass
 on5558 withoutCDP. Final signed021/code22 cert/hash verified (validation-021).
 Final PC021 backend/UI installed with exact active019 untouched. Main freshREADY
@@ -440,13 +440,13 @@ never replace v020assets, build/copyhelpers before finalWindowsZIP.
 
 ## STAGED_VERIFIED 18:45:57+07 — restart not yet performed
 
-Main freshREADY + ABook terminal/idle boundedREADY until18:50 + Cockdex all
+Main freshREADY + ABook terminal/idle boundedREADY until18:50 + Claudex all
 writersSAFE verified. Atomic live plan now candidate7b9d2eb8...; User
 CODEX_CLI_PATH points exactworker-candidate89f6000d. Process019 and Machineunset
 unchanged; active.json untouched. Backup verified at
-C:/Users/NGDtuanh/.cockdex/worker-pilot-20261212/backup/20261212T114557Z/manifest.json.
+%USERPROFILE%/.cockdex/worker-pilot-20261212/backup/20261212T114557Z/manifest.json.
 Exact user step: fully exit Codex Desktop, then open private launcher
-C:/Users/NGDtuanh/.cockdex/worker-pilot-20261212/Open-Codex-worker-pilot.cmd.
+%USERPROFILE%/.cockdex/worker-pilot-20261212/Open-Codex-worker-pilot.cmd.
 It refuses a still-running official app, verifieshelperhash/Userenv and opens
 the original installed package launcher. No restart or test event yet.
 

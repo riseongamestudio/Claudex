@@ -5,7 +5,7 @@ from datetime import datetime
 from contextlib import closing
 
 TARGET = '01a2687c-c60f-7ac2-ae86-efbfa715e61f'
-ROOT = Path(r'C:/Users/NGDtuanh/Documents/Codex/2026-12-12/ch-o/work/abook-context/quota5')
+ROOT = Path.home().joinpath('Documents/Codex/2026-12-12/ch-o/work/abook-context/quota5')
 MODES = ('HOLD', 'SAVE', 'NORMAL')
 
 def read(path):

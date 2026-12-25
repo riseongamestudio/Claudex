@@ -11,9 +11,9 @@ See `remaining-work.md` for evidence and runtime limits.
 
 Latest Android follow-up, 2026-12-11: 0.1.15/versionCode 16 was signed and
 installed in place on OPPO CPH2121. The notification small-icon resource now
-uses the Cockdex mark as a transparent, monochrome vector instead of a bell.
+uses the Claudex mark as a transparent, monochrome vector instead of a bell.
 Firebase's default notification icon also points to that resource. A real FCM
-notification in OPPO SystemUI visibly showed the Cockdex mark. The operator
+notification in OPPO SystemUI visibly showed the Claudex mark. The operator
 tapped its exact QA `Đạt` choice and the original Desktop async question
 returned that answer. Evidence: `work/oppo-0.1.15-notification-icon.png`.
 Windows remains 0.1.14; this Android-only icon update did not restart Desktop.
@@ -54,11 +54,11 @@ signature was verified with the existing signing key.
 
 - Signed Android 0.1.11 was installed with adb install -r on OPPO CPH2121;
   installed versionCode=12/versionName=0.1.11 were read back. Pairing was kept.
-- Windows 0.1.11 was installed in the canonical Cockdex Programs folder. Only
-  Cockdex was restarted; Codex Desktop and Edge were left running.
+- Windows 0.1.11 was installed in the canonical Claudex Programs folder. Only
+  Claudex was restarted; Codex Desktop and Edge were left running.
 - Live backend confirmed push_diagnostics.available=true. FCM accepted multiple
   real notifications. OPPO SystemUI XML/screenshot showed the actual question
-  text and choice/reply buttons while Cockdex was in the background.
+  text and choice/reply buttons while Claudex was in the background.
 - This observation revealed a first-message fallback being used as chat title.
   The final Windows build fixes that using the existing Desktop sidebar catalog.
 - The attempted coordinate tap did not return an answer. It is not counted as

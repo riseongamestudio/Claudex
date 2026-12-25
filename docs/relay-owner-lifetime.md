@@ -5,14 +5,14 @@ after the coordinated automatic Desktop reload on13December06:18+07. Actual
 owner/features and one native Android Send/answer are verified. Source-only
 and older-candidate findings below retain their original narrower scope.
 
-## Why a restart could leave Cockdex connected to an old engine
+## Why a restart could leave Claudex connected to an old engine
 
 The old relay could retain its engine after its launching Desktop exited.
 `active.json` intentionally refuses replacement while its recorded owner is
 alive or cannot be verified dead. A later launch therefore preserved its native
-Desktop engine in passthrough, but could not expose Cockdex operations. The
+Desktop engine in passthrough, but could not expose Claudex operations. The
 previous singleton runtime status also could not be replaced by a different
-live instance. A running helper PID did not establish Cockdex readiness.
+live instance. A running helper PID did not establish Claudex readiness.
 
 ## Lifetime contract
 

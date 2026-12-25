@@ -1,4 +1,4 @@
-# Navigation correction in Cockdex 0.1.20
+# Navigation correction in Claudex 0.1.20
 
 User requirement: opening a chat from All sessions and pressing Back must return
 to that exact list, preserving scroll/filter/view state. Navigation should also

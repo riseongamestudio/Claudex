@@ -1,4 +1,4 @@
-# Cockdex 0.1.34
+# Claudex 0.1.34
 
 Original user-message history now counts and previews every admitted image,
 including image13 and later. The shared message renderer no longer clips the

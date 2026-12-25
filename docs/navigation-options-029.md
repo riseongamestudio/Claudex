@@ -53,7 +53,7 @@ in [the Android investigation](android-input-latency-028.md).
 
 ## Installed and ordinary Android observation
 
-[Windows029](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.29)
+[Windows029](https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.29)
 was published and installed. Independent unauthenticated asset downloads matched
 the ZIP and checksum-file digests. The actual updater selects Windows029 and
 Android025 independently, including an Android016 client receiving the025 offer.

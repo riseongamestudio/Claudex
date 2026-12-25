@@ -1,4 +1,4 @@
-# Cockdex 0.1.37
+# Claudex 0.1.37
 
 The composer groups image and file attachments on the left, with context,
 model, effort and the primary action on the right. Select a model or effort

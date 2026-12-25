@@ -1,4 +1,4 @@
-# Cockdex 0.1.27
+# Claudex 0.1.27
 
 Windows backend and shared phone/desktop interface update. Android remains
 0.1.25/code26; an APK reinstall is not required for these shared-interface fixes.

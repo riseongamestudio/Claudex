@@ -34,7 +34,7 @@ ledger through a shell substitute and did not infer a sender from a quoted label
 
 The safe current behavior is to treat the native chip as transport context,
 assess the content, and report a genuine source only when the exact bridge receipt
-matches. Cockdex can display its own accurate source if it reads this supported
+matches. Claudex can display its own accurate source if it reads this supported
 receipt; that cannot remove or replace the separate native Codex Desktop chip.
 
 There is no supported complete fix for the native chip in this installed host.
@@ -73,7 +73,7 @@ not that an already-running MCP server reloaded them at a particular instant.
 `node --check` passed for the canonical MCP entrypoint and peer-framing module.
 
 The user's standing authorization currently exists in
-`C:/Users/NGDtuanh/.codex/AGENTS.md`; this session receives the same instructions.
+`%USERPROFILE%/.codex/AGENTS.md`; this session receives the same instructions.
 It applies to legitimate desktop coordination here. A plugin cannot manufacture
 that user's consent on a new machine, override a host's mandatory approval policy,
 or guarantee every unrelated chat will follow its text. Assessment should be the

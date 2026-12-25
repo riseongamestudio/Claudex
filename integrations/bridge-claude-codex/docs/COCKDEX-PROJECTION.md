@@ -1,4 +1,4 @@
-# Cockdex display projection candidate
+# Claudex display projection candidate
 
 This vendored local candidate is based on upstream bridge 1.2.2. Its candidate
 identity is `1.2.3+cockdex.20261212`; this is not an upstream release claim.
@@ -41,9 +41,9 @@ retried. A rollout flush arriving after the budget still produces no author clai
 The module and this document are in `COMMON_RUNTIME_FILES`, so native and
 portable packaging includes them. This vendored runtime is already an extracted
 native package; do not run upstream source-release synchronization expecting the
-full upstream Git build/test tree. Cockdex's focused source checks are in
-`tests/verify_bridge_publisher.mjs` at the Cockdex project root.
+full upstream Git build/test tree. Claudex's focused source checks are in
+`tests/verify_bridge_publisher.mjs` at the Claudex project root.
 
 The account-local record is evidence for honest application display, not
 cryptographic attestation against malicious software running as the same user.
-Reader schema details live in Cockdex `docs/bridge-provenance-contract.md`.
+Reader schema details live in Claudex `docs/bridge-provenance-contract.md`.

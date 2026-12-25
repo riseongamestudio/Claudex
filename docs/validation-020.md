@@ -1,4 +1,4 @@
-# Cockdex 0.1.20 current validation
+# Claudex 0.1.20 current validation
 
 Work remains open. No further Codex restart was requested or performed.
 
@@ -61,7 +61,7 @@ Work remains open. No further Codex restart was requested or performed.
   automatically opened its approval dialog; badge1 persisted after Back, clicking
   badge reopened the dialog, UI Reject resolved only that request and cleared the
   badge. Window closed, no pairing granted. This tests served app behavior in a
-  real renderer, not the existing native Cockdex window.
+  real renderer, not the existing native Claudex window.
   `work/pairing-visible-020-runtime.json`.
 - The new user requirement adds automatic discovery of an unknown new address
   belonging to the same paired PC. Android now queues candidates
@@ -134,7 +134,7 @@ Details: `native-form-coverage-020.md`, `url-elicitation-coverage-020.md`.
 
 Android native opener QA also passed on5558: a real tap opened a non-sensitive
 owned fixture in Chrome, with exact encoded path/query and non-WebView user agent;
-no prefetch occurred. An unsafe-scheme tap stayed in Cockdex. Paired identity and
+no prefetch occurred. An unsafe-scheme tap stayed in Claudex. Paired identity and
 pair requests stayed unchanged. This tests the opener route, not original native
 URL consent delivery or real provider authentication
 (`work/android-url-020-runtime.json`).

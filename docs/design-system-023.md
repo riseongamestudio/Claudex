@@ -1,4 +1,4 @@
-# Cockdex 0.1.23 interface verification
+# Claudex 0.1.23 interface verification
 
 This is source UI evidence, separate from installation and native-device QA.
 The capture fixture hosts the actual index, shell, account renderer, form renderer

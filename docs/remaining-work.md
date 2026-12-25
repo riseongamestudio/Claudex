@@ -1,4 +1,4 @@
-# Cockdex verification status, 2026-12-12
+# Claudex verification status, 2026-12-12
 
 Current verification is maintained in [the completion audit](completion-audit-025.md).
 Windows030 is installed and Android remains025; the older release/restart notes
@@ -49,7 +49,7 @@ It supersedes stale pending-restart statements in the historical validation note
 - Firebase project `cockdex-riseon` in `riseongamestudio-org`; real OPPO FCM receipt.
 - Original Desktop async question answered from the Android app and from a
   notification choice, returning exact original question identities.
-- Actual OPPO notification displays the monochrome Cockdex mark instead of a bell.
+- Actual OPPO notification displays the monochrome Claudex mark instead of a bell.
 - Normal OPPO pairing request, local approval and claim; startup overlay tap
   interception fixed and regression tested.
 - `cockdex` and `riseon-cockdex` are in recoverable Google project deletion;

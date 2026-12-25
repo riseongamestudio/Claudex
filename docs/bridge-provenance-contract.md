@@ -5,7 +5,7 @@ message text, caller IDs, routing, permissions or model authority. It separates 
 verified bridge sender from the Codex chat used to transport the message.
 
 The packaged bridge may publish its own verified delivery metadata, bound to one
-exact authoritative native incoming item. Cockdex reads this public projection;
+exact authoritative native incoming item. Claudex reads this public projection;
 it does not read the bridge's private delivery ledger or borrow a chat context.
 The trust boundary is the current OS account, as for other local app state. This
 is not cryptographic process attestation against malicious same-user software.

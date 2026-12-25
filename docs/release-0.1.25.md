@@ -1,4 +1,4 @@
-# Cockdex 0.1.25
+# Claudex 0.1.25
 
 Windows 0.1.25 and Android 0.1.25 (version code26).
 

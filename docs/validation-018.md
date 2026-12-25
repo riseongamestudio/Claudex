@@ -1,4 +1,4 @@
-# Cockdex 0.1.18 validation, 2026-12-12
+# Claudex 0.1.18 validation, 2026-12-12
 
 Latest Windows build is installed. Android code19 debug is installed on dedicated
 `cockdex_fcm` emulator5558; signed release APK is built. OPPO was unavailable and

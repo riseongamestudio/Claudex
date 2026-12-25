@@ -1,4 +1,4 @@
-# Cockdex 0.1.25 completion audit
+# Claudex 0.1.25 completion audit
 
 This supersedes the current-status wording in the older024/020/019 audits,
 while preserving the original version and scope of each recorded measurement.
@@ -11,7 +11,7 @@ They extend this scope and are not closed by the earlier release evidence.
 
 ## Published and installed
 
-[v0.1.25](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.25)
+[v0.1.25](https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.25)
 contains Windows025 and signed Android025/code26, source tag
 `b8021b10d907aa5eb40df05b83fd519572d18e01`. All three assets were downloaded
 without credentials and their SHA256 digests matched. Legacy016/023 Android
@@ -23,7 +23,7 @@ async answers work after the coordinated lifecycle025 Relay reopen. The final
 backend-only update preserved eight protected worker/Relay/identity hashes and
 did not restart Codex. Optional worker-host ingress remains OFF.
 
-Subsequent [Windows026](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.26)
+Subsequent [Windows026](https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.26)
 is also published, installed and independently downloaded/hash-verified. Android
 stays025; the actual update API selects both platforms independently.026 contains
 the two subsequent presentation fixes described below without replacing the
@@ -114,7 +114,7 @@ backdrop coordinates from dialog padding and resets keyboard baselines for new
 layout widths/orientations. Regression cases include split resize-event ordering,
 retained focus, actual same-layout IME shrink/close and dialog focus restoration.
 These are source-level behavior checks; they do not measure every OEM's resize
-ordering or compositor timing. [Windows027](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.27)
+ordering or compositor timing. [Windows027](https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.27)
 is published, installed and independently downloaded/hash-verified. Its actual
 served shell matches the reviewed source. The installed native-send capability
 and eight independent helper/identity hashes were preserved without restarting
@@ -146,7 +146,7 @@ Native video/trace was not run because the proposed diagnostic's guest-process
 ownership and clock correlation were not yet adequate; both peer slots were
 released before any recording/trace started.
 
-[Windows028](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.28)
+[Windows028](https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.28)
 is published and installed; the served index matches the reviewed source.
 All21 UI suites, focused pending-question/full-message cases, frozen backend
 and isolated native WebView2 checks passed. Unauthenticated public downloads
@@ -199,7 +199,7 @@ Methodology, exact limits and artifacts are in the input investigation above.
 
 ### Navigation and shared options (029)
 
-[Windows029](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.29)
+[Windows029](https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.29)
 is public and installed with Android remaining025. Unchanged overlay close no
 longer renders its underlying page; mobile saved-split uses a full-page chat and
 Back to its original overview, retaining the desktop preference. Shared phone
@@ -219,7 +219,7 @@ protected helper/identity hashes passed without restarting Codex. Details:
 
 ### Agent polling, metadata and empty states (030)
 
-[Windows030](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.1.30)
+[Windows030](https://github.com/riseongamestudio/Claudex/releases/tag/v0.1.30)
 is public and installed. An independently reproduced source defect polled the
 Agent endpoint every five seconds while Status was closed. Requests now run
 only while its Agent tab is visible; close, another tab, hidden document and

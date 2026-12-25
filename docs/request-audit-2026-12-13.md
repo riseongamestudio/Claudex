@@ -1,4 +1,4 @@
-# Additional Cockdex requests, 2026-12-13
+# Additional Claudex requests, 2026-12-13
 
 These requests extend the existing completion audit; a release does not imply
 that every row below is complete.
@@ -12,7 +12,7 @@ Android acceptance uses the emulator as requested. See [current work](CURRENT-WO
 Finish implementation, packaging, recovery testing and independent review
 before contacting other sessions. If every other session is idle, do not wake
 anyone for a checkpoint. Confirm the same terminal turns twice and check the
-inventory again before closing. Starting Cockdex, resuming a goal, an unexpected machine
+inventory again before closing. Starting Claudex, resuming a goal, an unexpected machine
 restart or an earlier usage limit never authorizes waking another session.
 Resume only the sessions explicitly paused by this coordinator for that
 specific restart, once per verified original thread. Otherwise wait for a

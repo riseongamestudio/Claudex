@@ -1,6 +1,6 @@
 # Agent operations through the verified parent
 
-The native owner does not offer Cockdex a direct child-input/Stop/approval API.
+The native owner does not offer Claudex a direct child-input/Stop/approval API.
 An agent's composer therefore uses `desktop-agent-parent`: the server resolves
 authoritative ancestry, verifies the selected child and expected parent, and
 sends a transparent user request to that exact Desktop parent. Client IDs are

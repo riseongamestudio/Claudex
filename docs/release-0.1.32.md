@@ -1,4 +1,4 @@
-# Cockdex 0.1.32 candidate
+# Claudex 0.1.32 candidate
 
 This candidate improves the conversation, account and native command interfaces.
 Installation, native helper activation and public release remain separate checks.

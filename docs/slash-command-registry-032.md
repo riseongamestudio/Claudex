@@ -85,7 +85,7 @@ These entries are still visible in help with their surface and availability reas
 | `/cloud`, `/cloud-environment`, `/local` | Desktop environment routing; info/status methods do not prove chat migration capability. |
 | `/ide`, `/ide-context` | Requires genuine IDE context registration; do not fabricate context from arbitrary files. |
 | `/pin` | Use an existing supported Desktop pin connector if available; do not write private state DBs. |
-| `/pet`, `/pets`, `/theme` | Existing Cockdex presentation settings may be exposed with explicit Cockdex scope; TUI/Desktop semantics differ. |
+| `/pet`, `/pets`, `/theme` | Existing Claudex presentation settings may be exposed with explicit Claudex scope; TUI/Desktop semantics differ. |
 | `/delete`, `/logout` | Public native methods exist but destructive/account-wide scope needs separate reviewed confirmation, outside the first032 action batch. |
 | `/presets` | Native/catalog-backed reusable prompt UI; do not invent custom command contents. |
 | `/daybreak` | Feature/account-gated; no verified matching public settings-update field for an existing chat in this inventory. |
@@ -93,13 +93,13 @@ These entries are still visible in help with their surface and availability reas
 | `/setup-default-sandbox` | Native setup/provisioning; not a permission-picker alias and never implicit. |
 | `/import` | Separate migration workflow; not a current-chat read action. |
 | `/app`, `/dot` | Surface navigation; no guessed launch/deep-link route or alternate recipient. |
-| `/quit`, `/exit` | Client-local close action only with explicit Cockdex scope; never terminate Desktop, native jobs or global services by alias. |
+| `/quit`, `/exit` | Client-local close action only with explicit Claudex scope; never terminate Desktop, native jobs or global services by alias. |
 | `/init`, `/recap` | CLI actions that may generate content/files; do not implement as fake prompt aliases. Need a real explicitly reviewed action/workflow. |
 | `/daemon`, `/rc`, `/remote` | CLI/remote-server lifecycle; not a way to replace the existing Desktop owner. |
 | `/warnings`, `/rollout` | Diagnostics/read-only UI; expose bounded selected-thread metadata and redact private details. |
 | `/test-approval`, `/debug-m-drop`, `/debug-m-update` | Test/debug-only commands; unavailable in normal user registry. |
 
-This covers the current upstream CLI enum plus documented Desktop-only additions and explicit Cockdex help/context aliases. Aliases `cwd→pwd`, `clean→stop`, `pet→pets`, and `remote→rc` share metadata while preserving any platform-specific description. An implementation can expose an unavailable command with a concrete reason without pretending it executed.
+This covers the current upstream CLI enum plus documented Desktop-only additions and explicit Claudex help/context aliases. Aliases `cwd→pwd`, `clean→stop`, `pet→pets`, and `remote→rc` share metadata while preserving any platform-specific description. An implementation can expose an unavailable command with a concrete reason without pretending it executed.
 
 ## Backend acceptance contract
 

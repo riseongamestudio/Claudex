@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 from updates import ASSETS, LEGACY_ASSETS, CURRENT_VERSION, REPOSITORY, UpdateChecker, release_info, version, client_update_status
 
 pc_current = {'current': '0.1.20', 'latest': '0.1.20', 'available': False,
-              'android_url': 'https://github.com/riseongamestudio/Cockdex/releases/download/v0.1.20/Cockdex-android.apk'}
+              'android_url': 'https://github.com/riseongamestudio/Claudex/releases/download/v0.1.20/Cockdex-android.apk'}
 for ua in ('Android CockdexAndroid/0.1.16', 'Android CodexCockpitAndroid/0.1.16'):
     phone = client_update_status(pc_current, ua)
     assert phone['current'] == '0.1.16' and phone['available'] and phone['platform'] == 'android'

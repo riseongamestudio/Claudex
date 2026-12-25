@@ -1,4 +1,4 @@
-# Cockdex 0.1.21 candidate validation
+# Claudex 0.1.21 candidate validation
 
 This candidate is not the active Codex Desktop Relay. The active 0.1.19 owner,
 its configuration and the separate worker-event candidate stay unchanged until
@@ -116,7 +116,7 @@ separate pending steps.
 
 ## Public release verified
 
-v0.1.21 is public at the fixed RiseOn Cockdex GitHub repository, tag target
+v0.1.21 is public at the fixed RiseOn Claudex GitHub repository, tag target
 dde0acdd994d99234aff3a967c6f420be7056055. GitHub asset digests match the signed
 APK and packaged Windows ZIP. A fresh public APK download matches
 0f3c75c572a5d0dd67424d44fc78fcdf8a587511b62ba8382d361488ae0079dc.

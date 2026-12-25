@@ -82,9 +82,9 @@ and [atlas assembler](https://github.com/openai/skills/blob/main/skills/.curated
 Only the selected row is decoded; aliases share cached frames. Runtime does not
 generate art or install anything into the Codex pet directory.
 
-Cockdex maps idle→idle, running→running, thinking→review, input→waiting,
+Claudex maps idle→idle, running→running, thinking→review, input→waiting,
 done→waving, failure→failed. Those status mappings and a 100 ms default frame hold
-are Cockdex policy; the source contract does not establish identical Codex timing.
+are Claudex policy; the source contract does not establish identical Codex timing.
 Directional rows animate during an OS drag and revert afterward. The remaining
 named atlas rows are available to an explicit `pet_state` supplied by the caller.
 OS reduced animation holds the first frame with no animation timer, following the

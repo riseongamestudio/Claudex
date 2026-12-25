@@ -1,4 +1,4 @@
-# Cockdex 0.1.39
+# Claudex 0.1.39
 
 On Windows and mobile, the recent conversations heading now fits on one row
 even when older sessions follow it. The earlier sessions keep their own label.

@@ -60,7 +60,7 @@ Use a separate Relay worker-event operation on the connection already owned by
 the original Desktop process. Do not call `send_message`, submit nonempty
 `input`, set `clientUserMessageId`, impersonate a native inter-chat sender, or
 change Main's model, policy or tools. The output is a genuine result of the
-Cockdex worker-event gateway, with the worker's identity inside its envelope.
+Claudex worker-event gateway, with the worker's identity inside its envelope.
 No standalone worker needs a Desktop app-tools identity for this route.
 
 ## Minimal gateway contract
@@ -90,7 +90,7 @@ No standalone worker needs a Desktop app-tools identity for this route.
 
 The serialized output envelope should identify its real gateway source, event
 UUID, worker UUID, fixed Main UUID, kind, and text. Do not name it
-`codex_app.send_message_to_thread`, which the gateway did not execute. Cockdex
+`codex_app.send_message_to_thread`, which the gateway did not execute. Claudex
 needs an explicit renderer for this standalone output, without inventing a
 matching function call or appending a human bubble.
 

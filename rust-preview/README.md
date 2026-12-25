@@ -1,6 +1,6 @@
 # Claudex native · Windows, macOS và Android
 
-[Windows, macOS và Android 0.2.26](https://github.com/riseongamestudio/Cockdex/releases/tag/v0.2.26)
+[Windows, macOS và Android 0.2.26](https://github.com/riseongamestudio/Claudex/releases/tag/v0.2.26)
 
 Bản production hiện dùng renderer Slint native trong `native-ui/` trên Windows,
 macOS và Android. `claudex-preview` và các phần Dioxus/WebView bên dưới chỉ là
@@ -123,6 +123,6 @@ Lịch sử đọc lùi theo ranh giới từng tin. Khi tìm kiếm, Claudex ch
 
 Gói Windows chứa `desktop-relay/CodexDesktopRelay.exe`, macOS chứa helper trong `Contents/Helpers`.
 Giải nén không thay đổi cấu hình Codex hay tự giành quyền điều khiển từ một relay khác.
-Dùng `--relay-status` để kiểm tra kết nối hiện hành. Xem [cơ chế kiểm tra và kích hoạt](https://github.com/riseongamestudio/Cockdex/blob/main/rust-preview/relay-host/README.md).
+Dùng `--relay-status` để kiểm tra kết nối hiện hành. Xem [cơ chế kiểm tra và kích hoạt](https://github.com/riseongamestudio/Claudex/blob/main/rust-preview/relay-host/README.md).
 
 Trên Windows, mở Codex bằng lối tắt thông thường. Trong Claudex, vào Cài đặt → Dùng relay đi kèm Claudex. Claudex kiểm tra gói đang chạy trước khi đăng ký đường dẫn riêng cho tài khoản Windows. Thay đổi có hiệu lực từ lần mở lại Codex, không tự đóng các phiên. Dòng “Đã kết nối với Codex Desktop · Rust” xác nhận đúng relay. Có thể hoàn tác trong cùng mục. Đường dẫn tùy chỉnh của ứng dụng khác được giữ nguyên. Không xóa thư mục chứa bản cũ nếu muốn khôi phục đường dẫn đó.

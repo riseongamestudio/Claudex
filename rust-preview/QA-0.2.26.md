@@ -1,4 +1,4 @@
-## Cockdex 0.2.26
+## Claudex 0.2.26
 
 Windows passed 64 Rust tests. The hidden WebView2 and ARM64 WebKit runs selected two excerpts, sent one message with both quotes and attachments to an isolated relay and checked the pending row. A second launch restored two quotes including an edit, text, an image and a file. Removing one quote and switching chats verified isolation. WebView2 additionally played the video fixture. Hidden WebKit needed a periodic read of document readiness during smoke only.
 

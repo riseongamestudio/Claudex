@@ -1,4 +1,4 @@
-# Cockdex 0.1.29 — mobile navigation and shared options
+# Claudex 0.1.29 — mobile navigation and shared options
 
 Windows backend and shared interface update. Android remains0.1.25/code26;
 the phone receives the shared interface from its paired PC.

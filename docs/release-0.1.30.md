@@ -1,4 +1,4 @@
-# Cockdex 0.1.30 — stop hidden Agent refreshes
+# Claudex 0.1.30 — stop hidden Agent refreshes
 
 Windows backend/shared interface update; Android remains0.1.25/code26.
 

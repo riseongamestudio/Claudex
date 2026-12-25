@@ -1,4 +1,4 @@
-# Cockdex 0.1.23 verification
+# Claudex 0.1.23 verification
 
 Release0.1.23 is public and installed on PC. The overall goal remains
 active. This record separates component fixtures, native runtime and remaining
@@ -100,7 +100,7 @@ checks; older dated audits are historical, and CURRENT-WORK.md is authoritative.
 
 ## Outstanding boundaries
 
-Do not claim that Codex's native sender chip can be renamed by Cockdex, that every
+Do not claim that Codex's native sender chip can be renamed by Claudex, that every
 native approval type has actual phone-to-original-decision coverage, or that a
 local packet fixture proves a physical hotspot topology. Archived-session
 transition and current tray feedback timing still need bounded actual evidence.

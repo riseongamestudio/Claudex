@@ -42,7 +42,7 @@ the executable is there and the documentation is under `docs`.
 
 ```powershell
 $workerCLI = Join-Path $PWD 'CockdexWorker.exe'
-& $workerCLI --codex-home 'C:\Users\NGDtuanh\.codex' capture `
+& $workerCLI --codex-home '%USERPROFILE%\.codex' capture `
   --exec-jsonl 'C:\Work\ExistingJob\exec.jsonl' `
   --thread-started-file 'C:\Work\Recovery\started.json' `
   --evidence-file 'C:\Work\Recovery\evidence.json'

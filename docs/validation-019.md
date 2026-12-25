@@ -1,4 +1,4 @@
-# Cockdex 0.1.19: compatible Codex updates
+# Claudex 0.1.19: compatible Codex updates
 
 This supersedes the pending-update diagnosis in validation-018.md. Codex Desktop
 really restarted, then updated itself from package26.1209.2433.0 to26.1209.2770.0.
@@ -50,7 +50,7 @@ The human explicitly deferred restarting Codex and asked to continue independent
 checks. Do not ask for another restart until they indicate availability. These
 additional actual checks passed on the installed0.1.19:
 
-- `work/paired-restart-019.json`: real paired cookie survives Cockdex restart;
+- `work/paired-restart-019.json`: real paired cookie survives Claudex restart;
   original emulator pairing also authenticates with unchanged server ID/proof.
 - `work/native-clipboard-019-runtime.json`: actual Windows CF_HDROP supplies
   exact text and video-file bytes/MIME through NativeFolderPicker. Cross-origin

@@ -1,4 +1,4 @@
-# Cockdex 0.1.40
+# Claudex 0.1.40
 
 - Android dùng hai nốt đi lên cho câu hỏi và một tiếng ngắn, nhẹ khi hoàn thành. Các kênh đã tắt âm, đổi âm hoặc chỉnh mức ưu tiên giữ nguyên lựa chọn của bạn.
 - Windows dùng âm tin nhắn cho câu hỏi và âm thư đến cho tác vụ hoàn thành. Windows quản lý âm lượng, chế độ im lặng và Không làm phiền. Thông báo ghép nối vẫn im lặng.
