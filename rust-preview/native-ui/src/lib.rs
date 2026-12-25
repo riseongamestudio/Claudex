@@ -1521,24 +1521,25 @@ pub fn android_main(app: slint::android::AndroidApp) {
                 ui.set_connection_status("Không tìm thấy phiên của thông báo".into());
             }
             // What was scanned or pressed is for the app itself.
-            if in_bubble {
-                return;
-            }
-            if let Some(code) = android_qr::consume(&qr_poll) {
-                ui.set_pairing_code(code.clone().into());
-                ui.invoke_connect_remote(code.into());
-            }
-            let Some(mut state) = click_state.lock().ok() else {
+            let id = if in_bubble {
+                android_bubble::next()
+            } else {
+                if let Some(code) = android_qr::consume(&qr_poll) {
+                    ui.set_pairing_code(code.clone().into());
+                    ui.invoke_connect_remote(code.into());
+                }
+                let Some(mut state) = click_state.lock().ok() else {
+                    return;
+                };
+                if prompt && ui.get_paired() && ui.get_notifications_enabled() {
+                    prompt = false;
+                    state.request_permission();
+                }
+                state.consume_click(None)
+            };
+            let Some(id) = id else {
                 return;
             };
-            if prompt && ui.get_paired() && ui.get_notifications_enabled() {
-                prompt = false;
-                state.request_permission();
-            }
-            let Some(id) = state.consume_click(None) else {
-                return;
-            };
-            drop(state);
             if ui.get_sessions().iter().any(|row| row.id.as_str() == id) {
                 ui.invoke_reveal_notice(id.into());
             } else {

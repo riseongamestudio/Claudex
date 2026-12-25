@@ -1000,8 +1000,9 @@ public final class ClaudexApplication extends Application {
             if (session == null && !list || !((ClaudexApplication) getApplication()).acceptsNoticeOwner(getIntent().getStringExtra("noticeOwner"))) finish();
         }
         @Override protected void onResume() { super.onResume(); front = true; tell("shown");
-            boolean home = list && BubbleGate.listAsked(this);
-            try { System.loadLibrary("claudex_native_ui"); NativeBubbleBridge.shown(home); }
+            android.os.Bundle asked = list ? BubbleGate.asked(this) : android.os.Bundle.EMPTY;
+            String chat = canonicalSession(asked.getString("chat"));
+            try { System.loadLibrary("claudex_native_ui"); NativeBubbleBridge.shown(asked.getBoolean("list"), chat == null ? "" : chat); }
             catch (LinkageError unavailable) { /* It opens as it was left. */ }
         }
         @Override protected void onPause() { tell("hidden"); front = false; super.onPause(); }
@@ -1069,7 +1070,25 @@ public final class ClaudexApplication extends Application {
 
     private static final String LIST_TAG = "cockdex-chats";
     private boolean listAsked;
-    boolean listAsked() { synchronized (noticeLock) { boolean was = listAsked; listAsked = false; return was; } }
+    /** What the bubble of the list is to open with, told once. */
+    android.os.Bundle asked() {
+        android.os.Bundle answer = new android.os.Bundle();
+        synchronized (noticeLock) {
+            SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            answer.putBoolean("list", listAsked);
+            answer.putString("chat", prefs.getString("bubble_next", null));
+            listAsked = false;
+            prefs.edit().remove("bubble_next").apply();
+        }
+        return answer;
+    }
+
+    /** Whether one bubble stands for every chat. Up to Android 12 the system
+     * takes a picture of the bubble it leaves for another, shrinks it to
+     * nothing instead of hiding it, and draws it in full, over every app, once
+     * all bubbles were thrown away and one returns. With one there is no other
+     * to go to. */
+    private boolean oneBubble() { return Build.VERSION.SDK_INT < 33 && getBubblePreference() == 1; }
 
     /** Called from native code: from a chat's bubble to that of the list. */
     public String openBubbleList(String unused) { BubbleGate.tell(this, "list", null, null); return null; }
@@ -1078,7 +1097,7 @@ public final class ClaudexApplication extends Application {
             if (getBubblePreference() != 1 || pairingOwner == null) return;
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("list_away").apply();
             ensureChannels();
-            listAsked = postList(getSystemService(NotificationManager.class), pairingOwner, true);
+            listAsked = postList(getSystemService(NotificationManager.class), pairingOwner, true, null, null, null, true);
         }
     }
 
@@ -1091,7 +1110,7 @@ public final class ClaudexApplication extends Application {
      * more notice that says nothing. Tells whether it was put there just now.
      * Caller holds noticeLock. */
     private boolean offerList(NotificationManager manager, String owner) {
-        if (getBubblePreference() != 1 || manager.getCurrentInterruptionFilter() > NotificationManager.INTERRUPTION_FILTER_ALL) return false;
+        if (oneBubble() || getBubblePreference() != 1 || manager.getCurrentInterruptionFilter() > NotificationManager.INTERRUPTION_FILTER_ALL) return false;
         boolean others = false;
         for (android.service.notification.StatusBarNotification n : manager.getActiveNotifications()) {
             if ((n.getNotification().flags & Notification.FLAG_BUBBLE) == 0) continue;
@@ -1103,13 +1122,34 @@ public final class ClaudexApplication extends Application {
             if (others) return false;
             prefs.edit().remove("list_away").apply();
         }
-        return postList(manager, owner, false);
+        return postList(manager, owner, false, null, null, null, true);
     }
 
-    private boolean postList(NotificationManager manager, String owner, boolean open) {
+    /** The one bubble, as the chat with news. Android shows the words beside a
+     * bubble only while its notice is in the shade too, where the chat has one
+     * of its own: it leaves the shade once the words were shown. */
+    private boolean postNews(NotificationManager manager, String owner, String chat, Icon avatar, String news) {
+        main.removeCallbacks(settle);
+        if (!postList(manager, owner, false, chat, avatar, news, false)) return false;
+        settle = () -> {
+            synchronized (noticeLock) {
+                if (!acceptsNoticeOwner(owner)) return;
+                for (android.service.notification.StatusBarNotification n : manager.getActiveNotifications())
+                    if (LIST_TAG.equals(n.getTag()) && (n.getNotification().flags & Notification.FLAG_BUBBLE) != 0)
+                        postList(manager, owner, false, chat, avatar, news, true);
+            }
+        };
+        main.postDelayed(settle, 7000);
+        return true;
+    }
+    private Runnable settle = () -> { };
+
+    /** As the list itself, or as the chat with news. */
+    private boolean postList(NotificationManager manager, String owner, boolean open, String chat, Icon avatar, String news, boolean quiet) {
         try {
-            String name = "Danh sách chat";
-            Icon icon = Icon.createWithResource(this, getApplicationInfo().icon);
+            String name = chat == null ? "Danh sách chat" : chat;
+            String text = news == null ? "Mở mọi chat của Claudex" : news;
+            Icon icon = avatar == null ? Icon.createWithResource(this, getApplicationInfo().icon) : avatar;
             android.app.Person app = new android.app.Person.Builder().setName(name).setKey(LIST_TAG).setIcon(icon).build();
             Intent target = new Intent(this, NativeListBubble.class).setAction(Intent.ACTION_VIEW)
                     .setData(android.net.Uri.parse("cockdex://bubble/list"))
@@ -1121,13 +1161,13 @@ public final class ClaudexApplication extends Application {
             PendingIntent tap = PendingIntent.getActivity(this, 0, new Intent(this, android.app.NativeActivity.class)
                     .setAction(Intent.ACTION_MAIN).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE);
             manager.notify(LIST_TAG, 1, new Notification.Builder(this, SILENT_CHANNEL)
-                    .setSmallIcon(notificationIcon()).setContentTitle(name).setContentText("Mở mọi chat của Claudex")
+                    .setSmallIcon(notificationIcon()).setContentTitle(name).setContentText(text)
                     .setContentIntent(tap).setShortcutId(LIST_TAG).setOnlyAlertOnce(true).setShowWhen(false)
                     .setCategory(Notification.CATEGORY_MESSAGE)
                     .setStyle(new Notification.MessagingStyle(new android.app.Person.Builder().setName("Bạn").build())
-                            .addMessage("Mở mọi chat của Claudex", System.currentTimeMillis(), app))
+                            .addMessage(text, System.currentTimeMillis(), app))
                     .setBubbleMetadata(new Notification.BubbleMetadata.Builder(LIST_TAG)
-                            .setDesiredHeight(640).setSuppressNotification(true).setAutoExpandBubble(open).setDeleteIntent(away).build())
+                            .setDesiredHeight(640).setSuppressNotification(quiet).setAutoExpandBubble(open).setDeleteIntent(away).build())
                     .build());
             return true;
         } catch (RuntimeException unavailable) {
@@ -1154,6 +1194,13 @@ public final class ClaudexApplication extends Application {
         synchronized (noticeLock) {
             if (shown) {
                 openBubbles.put(session, life);
+                SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+                if (session.equals(prefs.getString("bubble_next", null))) prefs.edit().remove("bubble_next").apply();
+                // Read now. A notice that carries a bubble would take it along.
+                NotificationManager manager = getSystemService(NotificationManager.class);
+                String told = "cockdex-completed-" + session;
+                for (android.service.notification.StatusBarNotification n : manager.getActiveNotifications())
+                    if (told.equals(n.getTag()) && n.getNotification().getBubbleMetadata() == null) manager.cancel(told, n.getId());
                 try { life.linkToDeath(() -> bubbleShown(session, false, life), 0); }
                 catch (android.os.RemoteException gone) { openBubbles.remove(session); }
             } else if (life.equals(openBubbles.get(session))) {
@@ -1352,7 +1399,8 @@ public final class ClaudexApplication extends Application {
                     } catch (org.json.JSONException invalid) { change.remove(entry.getKey()); }
                 }
                 change.putString(session, payload.toString()).apply();
-                Intent bubble = new Intent(this, bubbleFor(session))
+                boolean one = oneBubble();
+                Intent bubble = new Intent(this, one ? NativeListBubble.class : bubbleFor(session))
                         .setAction(Intent.ACTION_VIEW)
                         .setData(android.net.Uri.parse("cockdex://bubble/" + session))
                         .putExtra("bubbleSession", session)
@@ -1366,8 +1414,13 @@ public final class ClaudexApplication extends Application {
                         .build();
                 ShortcutManager shortcuts = getSystemService(ShortcutManager.class);
                 if (shortcuts != null) shortcuts.pushDynamicShortcut(shortcut);
-                builder.setShortcutId(shortcutId)
-                        .setBubbleMetadata(new Notification.BubbleMetadata.Builder(shortcutId)
+                builder.setShortcutId(shortcutId);
+                if (one) {
+                    NotificationManager manager = getSystemService(NotificationManager.class);
+                    if (manager.getCurrentInterruptionFilter() <= NotificationManager.INTERRUPTION_FILTER_ALL
+                            && postNews(manager, owner, safeTitle.isEmpty() ? "Claudex" : safeTitle, avatar, preview))
+                        prefs.edit().putString("bubble_next", session).apply();
+                } else builder.setBubbleMetadata(new Notification.BubbleMetadata.Builder(shortcutId)
                                 .setDesiredHeight(640)
                                 .build());
               } catch (RuntimeException unsupported) {

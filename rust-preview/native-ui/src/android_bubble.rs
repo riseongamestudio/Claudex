@@ -74,18 +74,42 @@ pub extern "system" fn Java_com_riseon_cockdex_NativeBubbleBridge_peer(
 
 static SHOWN: std::sync::OnceLock<slint::Weak<crate::App>> = std::sync::OnceLock::new();
 
-/// The bubble is before the person again, perhaps asked for its list.
+static NEXT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The chat the bubble was asked for and has not opened yet.
+pub fn next() -> Option<String> {
+    NEXT.lock().ok()?.take()
+}
+
+/// The bubble is before the person again, perhaps asked for its list or for
+/// one chat.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_riseon_cockdex_NativeBubbleBridge_shown(
-    _: jni::JNIEnv,
+    mut env: jni::JNIEnv,
     _: jni::objects::JClass,
     list: jni::sys::jboolean,
+    chat: jni::objects::JString,
 ) {
+    let chat: String = env.get_string(&chat).map(Into::into).unwrap_or_default();
+    if !chat.is_empty()
+        && let Ok(mut next) = NEXT.lock()
+    {
+        *next = Some(chat);
+    }
     if let Some(ui) = SHOWN.get() {
         let _ = ui.upgrade_in_event_loop(move |ui| {
             ui.invoke_reread_draft();
             if list != 0 {
                 ui.set_sidebar_collapsed(false);
+            }
+            // One not in the list yet waits for it.
+            if let Ok(mut next) = NEXT.lock()
+                && let Some(chat) = next.take_if(|chat| {
+                    slint::Model::iter(&ui.get_sessions()).any(|row| row.id == chat.as_str())
+                })
+            {
+                drop(next);
+                ui.invoke_reveal_notice(chat.into());
             }
         });
     }
