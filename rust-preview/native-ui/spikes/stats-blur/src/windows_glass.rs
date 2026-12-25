@@ -8,7 +8,7 @@
 mod watch;
 use super::{sampler::Request, *};
 use std::sync::{Arc, Mutex};
-use watch::{Picture, Watch};
+use watch::{Layers, Picture, Watch};
 use windows::{
     core::{s, Interface, BOOL, HRESULT, PCSTR},
     Win32::{
@@ -74,7 +74,8 @@ pub(super) struct Glass {
     device: IDCompositionDesktopDevice,
     _target: IDCompositionTarget,
     _root: IDCompositionVisual2,
-    picture: IDCompositionVisual2,
+    whole: IDCompositionVisual2,
+    bounds: IDCompositionRectangleClip,
     blur: IDCompositionGaussianBlurEffect,
     clip: IDCompositionRectangleClip,
     asked: Arc<Mutex<Picture>>,
@@ -121,9 +122,17 @@ impl Glass {
                 .cast::<IDCompositionDevice3>()?
                 .CreateGaussianBlurEffect()?;
             blur.SetBorderMode(D2D1_BORDER_MODE_HARD)?;
-            picture.SetEffect(&blur)?;
+            // A window on the move lies on the picture, and both are blurred as
+            // one, no farther than the picture goes.
+            let layers = device.CreateVisual()?;
+            let bounds = device.CreateRectangleClip()?;
+            layers.SetClip(&bounds)?;
+            layers.AddVisual(&picture, true, None)?;
+            let whole = device.CreateVisual()?;
+            whole.AddVisual(&layers, true, None)?;
+            whole.SetEffect(&blur)?;
             let root = device.CreateVisual()?;
-            root.AddVisual(&picture, true, None)?;
+            root.AddVisual(&whole, true, None)?;
             let clip = device.CreateRectangleClip()?;
             root.SetClip(&clip)?;
             let target = device.CreateTargetForHwnd(back, false)?;
@@ -133,13 +142,21 @@ impl Glass {
                 update,
                 hidden: [front, back],
                 from: RECT::default(),
+                layers: Layers {
+                    device: device.clone(),
+                    all: layers,
+                    picture,
+                    create,
+                },
+                held: None,
             }));
             let watch = Watch::start(asked.clone())?;
             Ok(Self {
                 device,
                 _target: target,
                 _root: root,
-                picture,
+                whole,
+                bounds,
                 blur,
                 clip,
                 asked,
@@ -165,11 +182,15 @@ impl Glass {
             let mut asked = self.asked.lock().unwrap();
             asked.from = from;
             asked.ask()?;
+            asked.place()?;
         }
         unsafe {
-            self.picture
-                .SetOffsetX2((from.left - of.rect.left) as f32)?;
-            self.picture.SetOffsetY2((from.top - of.rect.top) as f32)?;
+            self.whole.SetOffsetX2((from.left - of.rect.left) as f32)?;
+            self.whole.SetOffsetY2((from.top - of.rect.top) as f32)?;
+            self.bounds.SetLeft2(0.)?;
+            self.bounds.SetTop2(0.)?;
+            self.bounds.SetRight2((from.right - from.left) as f32)?;
+            self.bounds.SetBottom2((from.bottom - from.top) as f32)?;
             self.blur.SetStandardDeviation2(blur)?;
             self.clip.SetLeft2(0.)?;
             self.clip.SetTop2(0.)?;
@@ -191,7 +212,10 @@ impl Glass {
 }
 impl Drop for Glass {
     fn drop(&mut self) {
-        let id = std::mem::take(&mut self.asked.lock().unwrap().id);
+        let mut asked = self.asked.lock().unwrap();
+        asked.held = None;
+        let id = std::mem::take(&mut asked.id);
+        drop(asked);
         let _ = unsafe { DwmUnregisterThumbnail(id) };
     }
 }

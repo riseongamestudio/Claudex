@@ -485,6 +485,16 @@ fn submit_turn(
         "action":action,"thread":id,"operation":operation,
         "epoch":state["epoch"],"goal":state["goal"],"turn":resume
     }));
+    // Refused before anything was done, and only this reply says why: the
+    // receipt keeps no more than that it was.
+    if let Ok(v) = &reply
+        && v["thread"] == id
+        && v["operation"] == operation
+        && v["receipt"] == "rejected"
+    {
+        let why = v["error"].as_str().unwrap_or("Thao tác bị từ chối.");
+        return Err(why.to_owned());
+    }
     let receipt = rpc(&json!({"action":"receipt","thread":id,"operation":operation}));
     let accepted = match &receipt {
         Ok(v) => v["thread"] == id && v["operation"] == operation && v["receipt"] == "accepted",
@@ -676,6 +686,22 @@ mod turn_tests {
             assert_eq!(result.is_ok(), changed);
             assert_eq!(*sent.lock().unwrap(), 1);
         }
+    }
+
+    #[test]
+    fn a_refusal_says_why() {
+        let rpc: Rpc = Arc::new(|request| {
+            let mut reply = json!({"thread":request["thread"],
+                "operation":request["operation"],"receipt":"rejected"});
+            reply["error"] = json!(match request["action"].as_str().unwrap() {
+                "compact" => "Phiên đang ngủ.",
+                _ => "Thao tác bị từ chối.",
+            });
+            Ok(reply)
+        });
+        let state = json!({"epoch":"e","goal":null});
+        let error = submit_turn(&rpc, "thread", "compact", "", &state).unwrap_err();
+        assert_eq!(error, "Phiên đang ngủ.");
     }
 
     #[test]

@@ -245,7 +245,9 @@ fn deliver(item: &Item, epoch: &str) -> Result<bool, String> {
             }
             Ok(true)
         }
-        Ok(reply) if reply["receipt"] == "rejected" => Err("Tin bị từ chối".into()),
+        Ok(reply) if reply["receipt"] == "rejected" => {
+            Err(reply["error"].as_str().unwrap_or("Tin bị từ chối").into())
+        }
         Err(_) if receipt(&db, &item.thread, &item.id)?.is_none() => Ok(false),
         _ => Err("Chưa rõ kết quả, hãy kiểm tra lịch sử".into()),
     }

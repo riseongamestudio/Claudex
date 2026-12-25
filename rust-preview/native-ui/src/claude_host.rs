@@ -715,6 +715,7 @@ impl Host {
                             self.run(&helper, command)
                         })
                 }
+                _ if self.helper(id).is_some() => Err(ASLEEP.into()),
                 _ => Err(UNLINKED.into()),
             }
         };
@@ -847,6 +848,8 @@ pub(crate) fn asked(id: &str) -> Option<String> {
 
 const UNLINKED: &str =
     "Phiên Claude này chưa nối với Claudex. Mở lại phiên trong Claude rồi thử lại.";
+/// A message wakes it, from here or from a phone.
+const ASLEEP: &str = "Phiên đang nghỉ. Nhắn phiên một tin rồi thử lại.";
 const NOBODY: &str = "Chưa có phiên Claude Desktop nào đang mở làm được việc này. Mở một phiên khác trong Claude rồi thử lại.";
 /// Said by a session before it has done anything of what it was asked.
 fn unable(error: &str) -> bool {

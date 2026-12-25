@@ -19,7 +19,10 @@ every window but the two of the monitor (`dwmapi` #163 and #164, undocumented),
 under a DirectComposition Gaussian. It runs at the pace of the screen, and no
 pixel or frame passes through this process. The picture holds the windows, and
 their places, as of the last call, so `windows_glass_watch.rs` sleeps on window
-events and asks again when one over the monitor comes, goes or moves. If any
+events and asks again when one over the monitor comes, goes or moves. Asking
+takes DWM 3 to 10 ms, so a window being dragged is laid on the picture as one of
+its own as it is taken hold of, and only its offset changes until it is let go.
+If any
 part of this is missing, the sampler described below takes over.
 
 ## Root cause and production replacement

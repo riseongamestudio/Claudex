@@ -2374,7 +2374,10 @@ pub fn android_main(app: slint::android::AndroidApp) {
                     }
                     match v["receipt"].as_str() {
                         Some("accepted") => Some(Ok(())),
-                        Some("rejected") => Some(Err("Máy tính từ chối gửi tin.".to_string())),
+                        Some("rejected") => Some(Err(v["error"]
+                            .as_str()
+                            .unwrap_or("Máy tính từ chối gửi tin.")
+                            .to_string())),
                         _ => None,
                     }
                 };
