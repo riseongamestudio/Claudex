@@ -57,3 +57,5 @@ Bản 414: mã phiên trong Claudex là mã của Claude Desktop (`hostSessionId
 Plugin 1.0.7: dòng `/tên` khớp lệnh có thật thì chạy lệnh đó. Claude từ chối mọi tin của plugin bắt đầu bằng `/`, kể cả khi có dấu cách phía trước, nên đường dẫn đứng đầu tin được đặt trong dấu `` ` ``.
 
 Bản 420, plugin 1.0.8: duyệt tin cậy thư mục và cài plugin từ điện thoại. Test của plugin: `claude plugin test claude-plugin/claudex`.
+
+Bản 448: tin gửi giữa lượt chờ xong bước đang chạy mới được đọc. "Gửi ngay" dưới tin đó dừng lượt (`turn.abort`): lệnh Bash đang chạy tự chuyển xuống nền và chạy tới hết, tin vào lượt mới ngay. `turn.background` không dùng được từ plugin. Ảnh gửi từ Claudex hiện lại trong lịch sử vì `claude.rs` nhận ra đường dẫn thuộc `claude-relay/images` (giữ 90 ngày); đường dẫn khác vẫn là chữ. Agent phụ của Claude không phải một phiên, nên bấm vào thì mở tại chỗ: vừa làm gì, nói hay báo cáo gì, được giao gì (`claude_inspector.rs`, hàm `told`).

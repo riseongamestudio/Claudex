@@ -189,6 +189,8 @@ impl<'a> Shot<'a> {
         let ui = app();
         let w = last_window();
         slash::bind(&ui);
+        crate::selection::bind(&ui);
+        ui.global::<ApkActions>().set_mobile(mobile);
         ui.global::<Theme>().set_light(light());
         ui.set_sessions(model(session_rows()));
         ui.set_selected_title("Fish Sort".into());
@@ -908,6 +910,85 @@ fn lists(out: &Path, mobile: bool) {
     ]));
     s.ui.set_inspector_seen("1".into());
     s.shot("tasks");
+    // An agent of Claude's opens where it is listed.
+    let s = shot();
+    s.ui.set_inspector_tab(0);
+    let mut agent = task(
+        "agent-1",
+        "U4b màn Dự án mới",
+        "Đang chạy · 07:06:37 · 25/12",
+        true,
+        false,
+    );
+    agent.subtitle = "Agent · Sonnet · high".into();
+    agent.output = "Vừa làm\n• Read: create.slint\n• Bash: Chạy bộ thử đầu cuối\n\nNói gần nhất\nMàn đã khớp bản cũ, đang chạy lại 12 kịch bản.\n\nĐược giao\nLàm tiếp màn tạo dự án theo đề U4B.".into();
+    let mut older = agent.clone();
+    older.id = "agent-2".into();
+    older.title = "U3a2: finish the project page".into();
+    older.active = false;
+    s.ui.set_inspector_rows(model(vec![agent, older]));
+    s.ui.set_inspector_seen("agent-1".into());
+    s.ui.set_inspector_open(true);
+    s.shot("agents");
+    // Words are selected by a press on them; the bar keeps clear of them.
+    for (name, at, lines) in [
+        (
+            "select-mine",
+            if mobile { (300., 472.) } else { (955., 430.) },
+            0.,
+        ),
+        (
+            "select-first",
+            if mobile { (60., 86.) } else { (404., 75.) },
+            0.,
+        ),
+        (
+            "select-lines",
+            if mobile { (60., 593.) } else { (400., 349.) },
+            20.,
+        ),
+    ] {
+        let s = shot();
+        let p = |y: f32| slint::LogicalPosition::new(at.0, at.1 + y);
+        let left = slint::platform::PointerEventButton::Left;
+        use slint::platform::WindowEvent::{PointerMoved, PointerPressed, PointerReleased};
+        s.w.dispatch_event(PointerMoved { position: p(0.) });
+        for _ in 0..2 {
+            s.w.dispatch_event(PointerPressed {
+                position: p(0.),
+                button: left,
+            });
+            if lines > 0. {
+                s.w.dispatch_event(PointerMoved { position: p(lines) });
+            }
+            s.w.dispatch_event(PointerReleased {
+                position: p(lines),
+                button: left,
+            });
+            if lines > 0. {
+                break;
+            }
+        }
+        s.shot(name);
+    }
+    let s = shot();
+    let mut waiting = display::message((
+        "Bạn".into(),
+        "sao chưa làm tiếp?".into(),
+        String::new(),
+        String::new(),
+        String::new(),
+    ));
+    waiting.local_echo = true;
+    waiting.status = "queued".into();
+    let rows = s.ui.get_messages();
+    rows.as_any()
+        .downcast_ref::<VecModel<Message>>()
+        .unwrap()
+        .push(waiting);
+    s.ui.set_turn_active(true);
+    s.ui.set_follow_end(true);
+    s.shot("waiting");
     let s = shot();
     let place = |name: &str, title: &str| crate::ChatPlace {
         path: name.into(),

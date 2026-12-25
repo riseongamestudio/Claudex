@@ -26,6 +26,47 @@ pub(crate) fn inline_url(value: &Value) -> Option<&str> {
     .then_some(url)
 }
 
+/// Names a picture sent to Claude from here, as the URL of a block. No picture's own data
+/// begins this way, and only a name `message` in `claude_host` gives is taken.
+pub(crate) fn kept_url(path: &str) -> Option<String> {
+    let rest = Path::new(path).strip_prefix(kept_folder()?).ok()?;
+    let name = rest.to_str()?.replace('\\', "/");
+    let kind = match name.rsplit_once('.')?.1 {
+        "jpg" => "jpeg",
+        kind @ ("png" | "gif" | "webp") => kind,
+        _ => return None,
+    };
+    let url = format!("data:image/{kind};base64,@{name}");
+    kept_path(&url)?.is_file().then_some(url)
+}
+fn kept_folder() -> Option<PathBuf> {
+    #[cfg(test)]
+    return Some(std::env::temp_dir().join("claudex-kept-pictures"));
+    #[cfg(not(test))]
+    crate::claude_host::picture_folder()
+}
+fn kept_path(url: &str) -> Option<PathBuf> {
+    let (folder, name) = url.split_once(",@")?.1.split_once('/')?;
+    let (number, kind) = name.strip_prefix("anh-")?.split_once('.')?;
+    let plain =
+        |s: &str| !s.is_empty() && s.len() < 8 && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    (uuid::Uuid::parse_str(folder).is_ok() && plain(number) && plain(kind))
+        .then(|| kept_folder().map(|root| root.join(folder).join(name)))?
+}
+/// The picture such a URL names, encoded as if it had been in the record; None for any other.
+pub(crate) fn kept(url: &str) -> Option<Result<String, String>> {
+    let path = kept_path(url)?;
+    let read = || {
+        let link = std::fs::symlink_metadata(&path).map_err(|_| "Ảnh không còn trên máy tính")?;
+        if !link.is_file() || link.len() > 32 * 1024 * 1024 {
+            return Err("Ảnh vượt giới hạn xem trước".to_owned());
+        }
+        let bytes = std::fs::read(&path).map_err(|_| "Không đọc được ảnh")?;
+        Ok(STANDARD.encode(bytes))
+    };
+    Some(read())
+}
+
 /// The blocks of a record that may hold pictures: a user message or the result
 /// of a tool call. Assistant text and hidden reasoning are never a source.
 pub(crate) fn pictures(record: &Value) -> Option<&Vec<Value>> {
@@ -81,6 +122,8 @@ pub(super) fn dispatch(request: &Value) -> Result<Value, String> {
             .skip(first)
         {
             let (prefix, encoded) = url.split_once(',').ok_or("Ảnh không hợp lệ")?;
+            let file = kept(url).transpose()?;
+            let encoded = file.as_deref().unwrap_or(encoded);
             let span = spans.range(url);
             let size = span.map_or(encoded.len(), |(_, length)| length);
             if size

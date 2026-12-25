@@ -21,6 +21,8 @@ pulldown-cmark = {version="0.13.6",default-features=false}
 slint = { version="=1.19.1", default-features=false, features=["std","compat-1-18","renderer-femtovg","renderer-software","unstable-fontique-012"] }
 peerlink={git="ssh://git@github-riseon/riseongamestudio/PeerLink.git",rev="a34b63dc7b648e077661e8fe58cb21ff27ac2908"}
 serde_json="1"
+# Where selected words lie; vendored below.
+i-slint-core = { version = "=1.19.1", default-features = false }
 qrcode={version="=0.14.1",default-features=false}
 [target.'cfg(not(target_os="android"))'.dependencies]
 claudex-push-sender = { path="crates/push-sender" }
@@ -44,10 +46,6 @@ i-slint-backend-android-activity = { version="=1.19.1", default-features=false }
 stats-backdrop = { package="claudex-stats-blur-spike", path="spikes/stats-blur" }
 keyring = { version = "3", features = ["windows-native"] }
 windows-sys = { version="0.61.2",features=["Win32_Foundation","Win32_System_Diagnostics_ToolHelp","Win32_System_Threading","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_LibraryLoader","Win32_Graphics_Gdi","Win32_Graphics_OpenGL","Win32_System_DataExchange","Win32_System_Memory"] }
-[dev-dependencies]
-# Only for tests/slint_changes.rs.
-i-slint-core = { version = "=1.19.1", default-features = false }
-
 [build-dependencies]
 cc="1"
 slint-build = "=1.19.1"

@@ -31,6 +31,7 @@ mod picker;
 mod pools;
 mod questions;
 mod read_state;
+mod selection;
 mod session_list;
 mod sift;
 mod slash;
@@ -2409,6 +2410,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
     });
     android_media::bind(&ui, media_client.clone(), pairing_key.clone());
     slash::bind(&ui);
+    selection::bind(&ui);
     {
         let (owner, client, key) = (
             pairing_key.clone(),

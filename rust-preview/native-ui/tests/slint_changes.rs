@@ -1,7 +1,6 @@
 //! What `vendor/slint-core` changes in Slint itself.
 use i_slint_core::input::TouchPhase;
 use i_slint_core::platform::InternalEvent;
-use i_slint_core::renderer::RendererSealed;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, LogicalSize};
@@ -91,6 +90,17 @@ fn a_list_in_a_page_scrolls_first_and_text_is_measured_after_the_background() {
     ui.show().unwrap();
     let window = WINDOW.with_borrow(|w| w.clone().unwrap());
     window.set_size(LogicalSize::new(200., 400.));
+    // Touched, a text stays where it is, though its beginning is out of view.
+    ui.set_words("line\n".repeat(12).into());
+    ui.set_page(-360.);
+    let (position, button) = (LogicalPosition::new(60., 60.), PointerEventButton::Left);
+    let surface = ui.window();
+    surface.dispatch_event(WindowEvent::PointerPressed { position, button });
+    surface.dispatch_event(WindowEvent::PointerReleased { position, button });
+    for _ in 0..5 {
+        wait(100);
+    }
+    assert_eq!(ui.get_page(), -360.);
 
     // A quick drag, and one after the finger rested long enough for the words to take it.
     for rest in [0, 150] {

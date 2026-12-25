@@ -43,6 +43,8 @@ pub fn decode(
         .nth(index)
         .ok_or("Không tìm thấy ảnh trong tin này")?;
     let (prefix, encoded) = url.split_once(',').ok_or("Ảnh không hợp lệ")?;
+    let file = crate::transport::media_host::kept(url).transpose()?;
+    let encoded = file.as_deref().unwrap_or(encoded);
     let format = match prefix {
         "data:image/png;base64" => ImageFormat::Png,
         "data:image/jpeg;base64" => ImageFormat::Jpeg,

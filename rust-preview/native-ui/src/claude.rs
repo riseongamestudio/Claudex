@@ -944,11 +944,12 @@ fn peers(at: &Value, origin: &Value, content: &Value) -> Vec<Value> {
 }
 
 fn spoken(at: &Value, content: Vec<Value>) -> Vec<Value> {
-    let content: Vec<_> = content
+    let mut pictures = vec![];
+    let mut content: Vec<_> = content
         .into_iter()
         .filter_map(|mut part| {
             if part["type"] == "input_text" {
-                let own = own_words(text(&part, "text"));
+                let own = attached(own_words(text(&part, "text")), &mut pictures);
                 if own.is_empty() {
                     return None;
                 }
@@ -957,6 +958,7 @@ fn spoken(at: &Value, content: Vec<Value>) -> Vec<Value> {
             Some(part)
         })
         .collect();
+    content.append(&mut pictures);
     if content.is_empty() {
         return vec![];
     }
@@ -964,6 +966,38 @@ fn spoken(at: &Value, content: Vec<Value>) -> Vec<Value> {
         at,
         json!({"type":"message","role":"user","content":content}),
     )]
+}
+
+/// Takes the pictures sent from here out of the list of files a message begins with. Claude gets
+/// them as files; to the person they are part of the message.
+fn attached(said: String, pictures: &mut Vec<Value>) -> String {
+    const HEAD: &str = "# Files mentioned by the user:";
+    const ASKED: &str = "## My request:";
+    let listed = said
+        .strip_prefix(HEAD)
+        .and_then(|rest| rest.split_once(ASKED));
+    let Some((files, asked)) = listed else {
+        return said;
+    };
+    let before = pictures.len();
+    let others: Vec<_> = files
+        .lines()
+        .filter(|line| {
+            let path = line.strip_prefix("## ").and_then(|l| l.split_once(": "));
+            let url = path.and_then(|(_, path)| crate::transport::media_host::kept_url(path));
+            let Some(url) = url else { return true };
+            pictures.push(json!({"type":"input_image","image_url":url}));
+            false
+        })
+        .collect();
+    if pictures.len() == before {
+        return said;
+    }
+    if others.iter().any(|line| line.starts_with("## ")) {
+        let others = others.join("\n");
+        return format!("{HEAD}\n\n{}\n\n{ASKED}{asked}", others.trim());
+    }
+    asked.trim().to_owned()
 }
 
 /// An answer to quoted parts of a reply, as Claude Desktop writes it: every
@@ -1244,6 +1278,44 @@ mod tests {
     }
     fn user(content: Value) -> Value {
         json!({"type":"user","timestamp":AT,"message":{"role":"user","content":content}})
+    }
+
+    #[test]
+    fn pictures_sent_from_here_are_shown_in_the_message() {
+        use crate::transport::media_host;
+        let id = uuid::Uuid::new_v4().to_string();
+        let root = std::env::temp_dir().join("claudex-kept-pictures");
+        std::fs::create_dir_all(root.join(&id)).unwrap();
+        let path = root.join(&id).join("anh-1.jpg");
+        std::fs::write(&path, [0xff, 0xd8, 0xff]).unwrap();
+        let head = "# Files mentioned by the user:\n\n";
+        let said = |files: &str| {
+            let words = format!("{head}{files}\n\n## My request:\nxem đi");
+            let line = json!({"type":"attachment","timestamp":AT,"attachment":{"type":"queued_command",
+                "prompt":words,"origin":{"kind":"plugin","name":"claudex","asUser":true}}});
+            records(&line)[0]["payload"]["content"].clone()
+        };
+        let ours = format!("## anh-1.jpg: {}", path.display());
+        let only = said(&ours);
+        assert_eq!(only[0]["text"], "xem đi");
+        let url = media_host::inline_url(&only[1]).unwrap();
+        assert_eq!(media_host::kept(url), Some(Ok("/9j/".into())));
+        // Another file stays in the list, and a path of someone's own is no picture.
+        let other = "## a.txt: C:/a.txt\n\n## x.jpg: C:/x.jpg";
+        let both = said(&format!("{ours}\n\n{other}"));
+        assert_eq!(
+            both[0]["text"],
+            format!("{head}{other}\n\n## My request:\nxem đi")
+        );
+        assert_eq!(both.as_array().unwrap().len(), 2);
+        assert_eq!(said(other).as_array().unwrap().len(), 1);
+        for bad in ["@../../x/anh-1.jpg", "@anh-1.jpg", "AAAA"] {
+            assert_eq!(
+                media_host::kept(&format!("data:image/jpeg;base64,{bad}")),
+                None
+            );
+        }
+        std::fs::remove_dir_all(root.join(id)).unwrap();
     }
 
     #[test]

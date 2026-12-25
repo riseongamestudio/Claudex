@@ -58,9 +58,9 @@ fn workers(path: &Path, live: bool, now: i64, args: &Args<'_>) -> Value {
             let name = entry.file_name().into_string().ok()?;
             let id = name.strip_suffix(".meta.json")?.to_owned();
             let said = entry.path().with_file_name(format!("{id}.jsonl"));
-            let at = std::fs::metadata(said).ok()?.modified().ok()?;
+            let at = std::fs::metadata(&said).ok()?.modified().ok()?;
             let at = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
-            Some((at, id, entry.path()))
+            Some((at, id, entry.path(), said))
         })
         .collect::<Vec<_>>();
     found.sort_by(|a, b| b.cmp(a));
@@ -74,7 +74,7 @@ fn workers(path: &Path, live: bool, now: i64, args: &Args<'_>) -> Value {
     };
     let more = found.len() > from.saturating_add(args.limit);
     let rows = found.into_iter().skip(from).take(args.limit);
-    let rows = rows.map(|(at, id, meta)| {
+    let rows = rows.map(|(at, id, meta, said)| {
         let meta: Value = std::fs::read(meta)
             .ok()
             .and_then(|raw| serde_json::from_slice(&raw).ok())
@@ -104,11 +104,114 @@ fn workers(path: &Path, live: bool, now: i64, args: &Args<'_>) -> Value {
             "Đã dừng"
         };
         json!({"id":id,"title":title,"subtitle":subtitle,"meta":format!("{status} · {}",date(Some(at))),
-            "active":active,"failed":false})
+            "active":active,"failed":false,
+            // The count of what runs asks for `only`, often, and shows nothing of it.
+            "output":if args.only && !active {String::new()} else {told(&said,at,active)}})
     });
     // The place in the list is the whole cursor; its name only has to be one.
     let next = Some(((from + args.limit) as i64, args.thread.to_owned()));
     finish(args, rows.collect(), next, more)
+}
+
+/// What an agent was asked, did last and said last. Kept until its history grows.
+fn told(path: &Path, at: i64, active: bool) -> String {
+    type Kept = HashMap<std::path::PathBuf, (i64, bool, String)>;
+    static KEPT: std::sync::LazyLock<std::sync::Mutex<Kept>> =
+        std::sync::LazyLock::new(Default::default);
+    let lock = || KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((then, was, words)) = lock().get(path)
+        && (*then, *was) == (at, active)
+    {
+        return words.clone();
+    }
+    let words = tell(path, active).unwrap_or_default();
+    let mut kept = lock();
+    if kept.len() > 400 {
+        kept.clear();
+    }
+    kept.insert(path.to_owned(), (at, active, words.clone()));
+    words
+}
+/// The beginning of what was written, its lines as they are.
+fn cut(words: &str, most: usize) -> String {
+    let words = words.trim();
+    match words.char_indices().nth(most) {
+        Some((end, _)) => format!("{}…", words[..end].trim_end()),
+        None => words.to_owned(),
+    }
+}
+fn tell(path: &Path, active: bool) -> Option<String> {
+    const STEPS: usize = 6;
+    /// Requests kept beside the talk are long; further back than this is not worth the wait.
+    const BACK: u64 = 6 << 20;
+    let mut file = File::open(path).ok()?;
+    let end = file.metadata().ok()?.len();
+    let mut asked = String::new();
+    let mut seen = 0;
+    forwards(&mut file, 0, |_, line| {
+        seen += 1;
+        let line: Value = serde_json::from_slice(line).unwrap_or_default();
+        if line["type"] == "user" {
+            let said = &line["message"]["content"];
+            let said = said.as_str().or_else(|| said[0]["text"].as_str());
+            asked = cut(said.unwrap_or_default(), 700);
+        }
+        asked.is_empty() && seen < 8
+    });
+    let (mut steps, mut said) = (vec![], String::new());
+    backwards(&mut file, end, |at, line| {
+        if memchr::memmem::find(line, br#""role":"assistant""#).is_some()
+            && let Ok(line) = serde_json::from_slice::<Value>(line)
+            && line["type"] == "assistant"
+        {
+            let parts = line["message"]["content"].as_array();
+            for part in parts.into_iter().flatten().rev() {
+                match part["type"].as_str() {
+                    Some("text") if said.is_empty() => {
+                        said = cut(part["text"].as_str().unwrap_or_default(), 1200);
+                    }
+                    Some("tool_use") if steps.len() < STEPS => steps.push(step(part)),
+                    _ => {}
+                }
+            }
+        }
+        (steps.len() < STEPS || said.is_empty()) && end - at < BACK
+    })?;
+    steps.reverse();
+    let part = |name: &str, words: String| (!words.is_empty()).then(|| format!("{name}\n{words}"));
+    let steps = part("Vừa làm", steps.join("\n"));
+    let said = part(
+        if active {
+            "Nói gần nhất"
+        } else {
+            "Báo cáo"
+        },
+        said,
+    );
+    let all = if active { [steps, said] } else { [said, steps] };
+    let all = all.into_iter().chain([part("Được giao", asked)]);
+    Some(all.flatten().collect::<Vec<_>>().join("\n\n"))
+}
+/// One step of an agent in a line: what it said of it, or else what it was done to.
+fn step(part: &Value) -> String {
+    let input = &part["input"];
+    let word = |key: &str| input[key].as_str().filter(|word| !word.is_empty());
+    let file = || word("file_path").map(|path| path.rsplit(['/', '\\']).next().unwrap_or(path));
+    let what = word("description")
+        .or_else(file)
+        .or_else(|| word("pattern"))
+        .or_else(|| word("command"))
+        .or_else(|| word("query"));
+    let name = part["name"].as_str().unwrap_or_default();
+    let what = what
+        .and_then(|what| what.lines().next())
+        .unwrap_or_default();
+    let line = if what.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}: {what}")
+    };
+    format!("• {}", text(&line, 110))
 }
 
 struct Timer {
@@ -503,6 +606,28 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_tells_what_it_was_asked_did_and_said() {
+        let dir = folder();
+        let path = dir.join("s/subagents/agent-a.jsonl");
+        let said = |part: Value| json!({"type":"assistant","message":{"role":"assistant","content":[part]}});
+        let lines = [
+            json!({"type":"user","message":{"role":"user","content":"Sửa màn\nDự án"}}),
+            said(json!({"type":"tool_use","name":"Read","input":{"file_path":"D:/a/b.rs"}})),
+            json!({"type":"api-request","x":"\"role\":\"assistant\""}),
+            said(json!({"type":"text","text":"Đã đọc xong"})),
+            said(
+                json!({"type":"tool_use","name":"Bash","input":{"command":"ls","description":"Chạy thử"}}),
+            ),
+        ];
+        let lines = lines.map(|line| line.to_string() + "\n").concat();
+        std::fs::write(&path, lines).unwrap();
+        let running = "Vừa làm\n• Read: b.rs\n• Bash: Chạy thử\n\nNói gần nhất\nĐã đọc xong\n\nĐược giao\nSửa màn\nDự án";
+        assert_eq!(told(&path, 1, true), running);
+        assert!(told(&path, 2, false).starts_with("Báo cáo\nĐã đọc xong\n\nVừa làm\n"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_worker_runs_until_it_is_finished_silent_or_alone() {
         let dir = folder();
         let path = dir.join("s.jsonl");
@@ -543,6 +668,7 @@ mod tests {
         let shown = |page: Value| {
             for row in page["rows"].as_array().unwrap() {
                 println!("{} | {} | {}", row["title"], row["subtitle"], row["meta"]);
+                println!("{}", row["output"].as_str().unwrap_or_default());
             }
             println!("more={} {:?}\n", page["more"], at.elapsed());
         };

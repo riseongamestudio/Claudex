@@ -517,6 +517,7 @@ pub fn small(
     #[cfg(any(windows, target_os = "macos"))]
     desktop_media::bind(&app);
     slash::bind(&app);
+    crate::selection::bind(&app);
     tool_details::bind(
         &app,
         false,

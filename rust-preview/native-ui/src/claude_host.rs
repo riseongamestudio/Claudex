@@ -104,6 +104,11 @@ fn folder() -> Option<PathBuf> {
     Some(std::env::home_dir()?.join(".claudex").join("claude-relay"))
 }
 
+/// Where the pictures sent to Claude from here are kept.
+pub(crate) fn picture_folder() -> Option<PathBuf> {
+    Some(folder()?.join("images"))
+}
+
 /// Where Claude finds the plugin to install.
 pub(crate) fn plugin_folder() -> Option<PathBuf> {
     Some(folder()?.join("plugin"))
@@ -1065,7 +1070,7 @@ fn message(request: &Value) -> Result<String, String> {
     })
 }
 
-/// Pictures sent long ago are in Claude's own history by now.
+/// The history only names the pictures sent from here; they are shown from these files.
 fn sweep() {
     let Some(folder) = folder() else { return };
     for entry in std::fs::read_dir(folder.join("images"))
@@ -1075,7 +1080,7 @@ fn sweep() {
     {
         let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| {
             at.elapsed()
-                .is_ok_and(|age| age > Duration::from_secs(14 * 86_400))
+                .is_ok_and(|age| age > Duration::from_secs(90 * 86_400))
         });
         if old {
             let _ = std::fs::remove_dir_all(entry.path());

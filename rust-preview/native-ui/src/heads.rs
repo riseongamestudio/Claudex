@@ -52,6 +52,8 @@ struct Roll {
     seen: HashMap<String, (i32, bool)>,
     begun: bool,
     home_away: bool,
+    /// The head put in front of the others by having been open last.
+    first: String,
 }
 impl Roll {
     /// Takes in the list. `reading` is the chat already before the person.
@@ -87,6 +89,7 @@ impl Roll {
         self.ids.insert(0, id.to_owned());
         self.ids.truncate(MOST);
         self.home_away = false;
+        self.first.clear();
     }
     fn put_away(&mut self, id: &str) {
         if id == HOME {
@@ -108,6 +111,9 @@ impl Roll {
         };
         let mut all = self.ids.clone();
         all.extend(home.then(|| HOME.to_owned()));
+        if let Some(at) = all.iter().position(|id| *id == self.first) {
+            all[..=at].rotate_right(1);
+        }
         all
     }
 }
@@ -1015,7 +1021,13 @@ impl Heads {
     fn fold(&self) {
         self.close_panel();
         self.expanded.set(false);
-        self.open.borrow_mut().clear();
+        // It lies on top already, so it leads the others too.
+        self.roll.borrow_mut().first = self.open.take();
+        self.draw();
+        // Another may have been taken in hand since, which put it on top.
+        for seat in self.seats.borrow().iter().rev() {
+            window::stand(&seat.window, true);
+        }
         self.mark();
         self.wake();
     }
@@ -1363,6 +1375,13 @@ mod tests {
         let all = roll.standing(Show::WhenNew);
         assert_eq!(all, ["6", "5", "4", "3", "2", HOME]);
         assert!(roll.standing(Show::Never).is_empty());
+        roll.first = "4".into();
+        let all = roll.standing(Show::WhenNew);
+        assert_eq!(all, ["4", "6", "5", "3", "2", HOME], "the one open last");
+        roll.first = HOME.into();
+        assert_eq!(roll.standing(Show::WhenNew)[..2], [HOME, "6"]);
+        roll.bring("7");
+        assert_eq!(roll.standing(Show::WhenNew)[..2], ["7", "6"], "news");
         roll.put_all_away();
         assert!(roll.standing(Show::Always).is_empty());
         roll.bring("x");

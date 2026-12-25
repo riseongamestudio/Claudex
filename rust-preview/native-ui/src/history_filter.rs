@@ -77,9 +77,11 @@ fn matches_summary(compacted: &str, previous: &str) -> bool {
 /// user quoting its tags, an incomplete example, or extra prose stays literal.
 pub fn scheduled_instructions(input: &str) -> Option<String> {
     let input = input.trim();
-    let inner = input
-        .strip_prefix("<external_automation_run>")?
-        .strip_suffix("</external_automation_run>")?;
+    let within = |tag: &str| {
+        let inner = input.strip_prefix(&format!("<{tag}>"))?;
+        inner.strip_suffix(&format!("</{tag}>"))
+    };
+    let inner = within("external_automation_run").or_else(|| within("heartbeat"))?;
     let (before, rest) = inner.split_once("<instructions>")?;
     let (instructions, after) = rest.rsplit_once("</instructions>")?;
     if before.contains("<instructions>")
@@ -90,6 +92,7 @@ pub fn scheduled_instructions(input: &str) -> Option<String> {
     }
     Some(
         instructions
+            .trim()
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
@@ -169,19 +172,35 @@ fn is_directive(line: &str) -> bool {
         })
 }
 
+/// The envelope begins a line of its own, often after words written before it. One cut short
+/// is an envelope still.
 fn heartbeat_message(input: &str) -> Option<String> {
-    let inner = input
-        .trim()
-        .strip_prefix("<heartbeat>")?
-        .strip_suffix("</heartbeat>")?;
-    if !inner.contains("<decision>") {
-        return None;
-    }
-    let message = inner
-        .split_once("<message>")
-        .and_then(|(_, rest)| rest.rsplit_once("</message>"))
-        .map_or("", |(message, _)| message);
-    Some(message.trim().to_owned())
+    let (at, open) = input.match_indices("<heartbeat>").find(|(at, _)| {
+        let before = &input[..*at];
+        let fences = before.lines().filter(|line| {
+            let line = line.trim_start();
+            line.starts_with("```") || line.starts_with("~~~")
+        });
+        before
+            .rsplit('\n')
+            .next()
+            .is_none_or(|start| start.trim().is_empty())
+            && fences.count() % 2 == 0
+    })?;
+    let rest = &input[at + open.len()..];
+    let (inner, after) = match rest.rsplit_once("</heartbeat>") {
+        Some((inner, _)) if !inner.contains("<decision>") => return None,
+        Some(parts) => parts,
+        None if rest.trim_start().starts_with("<automation_id>") => (rest, ""),
+        None => return None,
+    };
+    let message = inner.split_once("<message>").map_or("", |(_, rest)| {
+        rest.rsplit_once("</message>")
+            .map_or(rest, |(message, _)| message)
+    });
+    let parts = [&input[..at], message, after].map(str::trim);
+    let parts = parts.into_iter().filter(|part| !part.is_empty());
+    Some(parts.collect::<Vec<_>>().join("\n\n"))
 }
 
 /// Strip only the runtime's own tokens from assistant prose: annotations and
@@ -312,6 +331,15 @@ mod tests {
             ),
             "Vẫn chạy."
         );
+        let beat = "<heartbeat>\n<automation_id>a</automation_id>\n<decision>NOTIFY</decision>\n<message>Bị dừng.</message>\n</heartbeat>";
+        assert_eq!(
+            assistant_prose(&format!("Chưa mở trang nào.\n\n{beat}")),
+            "Chưa mở trang nào.\n\nBị dừng."
+        );
+        assert_eq!(assistant_prose(&beat[..beat.len() - 23]), "Bị dừng.");
+        assert_eq!(assistant_prose(&beat[..40]), "");
+        let shown = format!("Mẫu:\n```xml\n{beat}\n```");
+        assert_eq!(assistant_prose(&shown), shown);
         for raw in [
             "~~~\n<oai-mem-citation>x</oai-mem-citation>\n::a{b}\n~~~\nEnd\n",
             "Dùng `<oai-mem-citation>` nhé",
@@ -327,6 +355,10 @@ mod tests {
         assert_eq!(
             scheduled_instructions(raw).unwrap(),
             "Việc thật\n<code> &lt;"
+        );
+        assert_eq!(
+            scheduled_instructions("<heartbeat>\r\n  <automation_id>a</automation_id>\r\n  <instructions>\r\nKiểm tra\r\n  </instructions>\r\n</heartbeat>").unwrap(),
+            "Kiểm tra"
         );
         assert!(scheduled_instructions(&format!("```xml\n{raw}\n```")).is_none());
         assert!(scheduled_instructions(&format!("{raw}\nExplain this example")).is_none());

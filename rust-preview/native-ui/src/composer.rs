@@ -16,6 +16,8 @@ struct Entry {
     files_only: bool,
     pending: String,
     sent_at_row: usize,
+    /// Sent while Claude was at work, which reads it only after its present step.
+    queued: bool,
     error: String,
     // A scoped empty entry is a tombstone over a legacy draft. Deleting it
     // would make the old draft reappear on the next app launch.
@@ -95,6 +97,7 @@ impl Store {
             };
             Entry {
                 sent_at_row: 0,
+                queued: false,
                 replies: serde_json::from_value(v["replies"].clone()).unwrap_or_default(),
                 pending_body: v["pending_body"].as_str().map(str::to_owned),
                 files: serde_json::from_value(v["files"].clone()).unwrap_or_default(),
@@ -209,6 +212,12 @@ impl Drop for Writer {
             let _ = h.join();
         }
     }
+}
+fn chat_is_claude(ui: &App, id: &str) -> bool {
+    let chats = ui.get_sessions();
+    chats
+        .iter()
+        .any(|chat| chat.id == id && chat.kind.starts_with("Claude"))
 }
 pub fn bind(ui: &App, root: PathBuf) -> Writer {
     #[cfg(not(target_os = "android"))]
@@ -481,6 +490,7 @@ fn attach(
             return false;
         }
         e.sent_at_row = ui.get_messages().row_count();
+        e.queued = ui.get_turn_active() && chat_is_claude(&ui, &id);
         e.files_only = text.trim().is_empty();
         e.pending = if e.files_only {
             e.files
@@ -551,6 +561,9 @@ fn attach(
                 #[cfg(target_os = "android")]
                 let _ = tiles;
                 msg.local_echo = true;
+                if e.queued {
+                    msg.status = "queued".into();
+                }
                 let _ = model.push_row(msg);
                 #[cfg(not(target_os = "android"))]
                 ui.invoke_refresh_tiles(true);

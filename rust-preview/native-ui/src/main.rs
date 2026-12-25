@@ -77,6 +77,7 @@ mod remote;
 #[cfg(not(target_os = "android"))]
 mod retry;
 mod scroll;
+mod selection;
 #[cfg(not(target_os = "android"))]
 mod session_index;
 mod session_list;
@@ -1607,6 +1608,7 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(any(windows, target_os = "macos"))]
     desktop_media::bind(&app);
     slash::bind(&app);
+    selection::bind(&app);
     let _updates = (!is_fixture()).then(|| updates::bind(&app, settings_root()));
     tool_details::bind(
         &app,

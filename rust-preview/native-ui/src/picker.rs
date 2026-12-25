@@ -434,6 +434,20 @@ fn bind_goal(ui: &App, rpc: Rpc) {
     });
 }
 
+const CHANGED: &str = "Trạng thái lượt đã thay đổi. Hãy kiểm tra lại.";
+
+/// The menu says what went wrong. A waiting message was handed over from outside it, and one
+/// whose turn ended meanwhile has got there by itself.
+fn turn_failed(ui: &App, action: &str, error: &str) {
+    if action == "now" {
+        if error == CHANGED {
+            return;
+        }
+        ui.set_turn_menu(true);
+    }
+    ui.set_turn_error(error.into());
+}
+
 fn validate_turn(state: &Value, action: &str, active: bool, resume: &str) -> Result<(), String> {
     if state["epoch"].as_str().is_none_or(str::is_empty) || !state["status"].is_string() {
         return Err("Chưa đọc được trạng thái phiên.".into());
@@ -443,7 +457,7 @@ fn validate_turn(state: &Value, action: &str, active: bool, resume: &str) -> Res
     }
     let now_active = state["status"] == "active";
     let valid = match action {
-        "stop" => active && now_active,
+        "stop" | "now" => active && now_active,
         "resume" => {
             !active
                 && !now_active
@@ -453,11 +467,7 @@ fn validate_turn(state: &Value, action: &str, active: bool, resume: &str) -> Res
         "compact" => !active && !now_active,
         _ => false,
     };
-    if valid {
-        Ok(())
-    } else {
-        Err("Trạng thái lượt đã thay đổi. Hãy kiểm tra lại.".into())
-    }
+    if valid { Ok(()) } else { Err(CHANGED.into()) }
 }
 
 fn submit_turn(
@@ -470,6 +480,7 @@ fn submit_turn(
     let operation = uuid::Uuid::new_v4().to_string();
     // Submit exactly once. A lost response only permits a read of this same
     // operation's receipt; it never creates another request or operation ID.
+    let action = if action == "now" { "stop" } else { action };
     let reply = rpc(&json!({
         "action":action,"thread":id,"operation":operation,
         "epoch":state["epoch"],"goal":state["goal"],"turn":resume
@@ -505,7 +516,7 @@ fn bind_turn(ui: &App, rpc: Rpc) {
         let Some(ui) = weak.upgrade() else { return };
         let action = action.to_string();
         let id = ui.get_selected_id().to_string();
-        if !matches!(action.as_str(), "stop" | "resume" | "compact")
+        if !matches!(action.as_str(), "stop" | "now" | "resume" | "compact")
             || id.is_empty()
             || ui.get_session_readonly()
             || ui.get_turn_busy()
@@ -520,7 +531,8 @@ fn bind_turn(ui: &App, rpc: Rpc) {
         let seq = ui.get_picker_generation();
         in_flight.store(true, Ordering::Release);
         ui.set_turn_busy(true);
-        ui.set_turn_menu(true);
+        // Handing a waiting message over is asked for beside it, not in the menu.
+        ui.set_turn_menu(action != "now");
         ui.set_turn_error("".into());
         let w = weak.clone();
         let r = rpc.clone();
@@ -546,7 +558,7 @@ fn bind_turn(ui: &App, rpc: Rpc) {
                     Err(error) => {
                         lock.store(false, Ordering::Release);
                         ui.set_turn_busy(false);
-                        ui.set_turn_error(error.into());
+                        turn_failed(&ui, &action, &error);
                         ui.invoke_refresh_goal();
                         return;
                     }
@@ -560,7 +572,7 @@ fn bind_turn(ui: &App, rpc: Rpc) {
                 {
                     lock.store(false, Ordering::Release);
                     ui.set_turn_busy(false);
-                    ui.set_turn_error("Trạng thái lượt đã thay đổi. Hãy kiểm tra lại.".into());
+                    turn_failed(&ui, &action, CHANGED);
                     ui.invoke_refresh_goal();
                     return;
                 }
@@ -581,7 +593,7 @@ fn bind_turn(ui: &App, rpc: Rpc) {
                                 ui.set_turn_menu(false);
                             }
                             Err(error) => {
-                                ui.set_turn_error(error.into());
+                                turn_failed(&ui, &action, &error);
                                 ui.invoke_refresh_goal();
                             }
                         }

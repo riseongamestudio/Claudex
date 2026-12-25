@@ -1658,7 +1658,12 @@ impl WindowInner {
                 // Reveal offscreen item when it gains focus
                 if result == crate::input::FocusEventResult::FocusAccepted {
                     self.track_focus_item(item);
-                    item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+                    // Claudex: what was touched is in view already, and coming back to the window
+                    // moves nothing. A long text would jump to its beginning under the finger.
+                    if !matches!(reason, FocusReason::PointerClick | FocusReason::WindowActivation)
+                    {
+                        item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
+                    }
                 }
 
                 result

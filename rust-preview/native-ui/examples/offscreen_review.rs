@@ -46,6 +46,8 @@ mod display;
 #[allow(dead_code)]
 #[path = "../src/read_state.rs"]
 mod read_state;
+#[path = "../src/selection.rs"]
+mod selection;
 #[path = "../src/session_list.rs"]
 mod session_list;
 fn settings_root() -> PathBuf {
@@ -1520,7 +1522,8 @@ fn reply_review(out: &Path) {
     });
     step_frames(&win, 1180, 780, 180);
     save(&win, out, "reply-selection", 1180, 780);
-    click(&win, 1095., 167.);
+    // The bar floats over the middle of what is selected.
+    click(&win, 458., 124.);
     step_frames(&win, 1180, 780, 220);
     assert_eq!(
         ui.get_draft_replies().row_count(),
