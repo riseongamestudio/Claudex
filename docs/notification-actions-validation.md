@@ -7,7 +7,6 @@ action callbacks. Older Android builds ignore the expired cancellation payload.
 The installed backend and dedicated Google Play emulator passed real delivery,
 PC-side resolution, automatic removal and original answer verification for both
 an owned MCP fixture (1406 ms) and an original Desktop async question (2984 ms).
-See `remaining-work.md` for evidence and runtime limits.
 
 Latest Android follow-up, 2026-12-11: 0.1.15/versionCode 16 was signed and
 installed in place on OPPO CPH2121. The notification small-icon resource now

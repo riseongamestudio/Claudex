@@ -882,8 +882,7 @@ fn lists(out: &Path, mobile: bool) {
         meta: meta.into(),
         active,
         failed,
-        output: "   Compiling claudex-native-ui v0.3.0\n    Finished `release` profile [optimized] target(s) in 1m 43s\n     Running unittests src/main.rs\ntest result: ok. 344 passed; 0 failed".into(),
-    }
+        output: "   Compiling claudex-native-ui v0.3.0\n    Finished `release` profile [optimized] target(s) in 1m 43s\n     Running unittests src/main.rs\ntest result: ok. 344 passed; 0 failed".into(), ..Default::default() }
     };
     s.ui.set_inspector_rows(model(vec![
         task(

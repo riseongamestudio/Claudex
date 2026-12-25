@@ -19,6 +19,9 @@ icon_height="$(sips -g pixelHeight "$icon_source" | awk '/pixelHeight:/ {print $
 mkdir -p "$target_dir"
 # Eight compilers at once leave a 16 GB Mac short of memory.
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+# The program is given to others: it does not carry where it was built.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build"
+version="$(tr -d '\r' < native-ui/Cargo.toml | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)"
 cargo fmt --manifest-path native-ui/Cargo.toml -- --check
 cargo test --manifest-path native-ui/Cargo.toml --locked
 # Carried inside the app, which puts it in place when asked to.
@@ -39,7 +42,6 @@ done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/Claudex.icns"
 cp "$target_dir/$target/release/claudex-native-ui" "$app/Contents/MacOS/Claudex"
 chmod 755 "$app/Contents/MacOS/Claudex"
-cp native-ui/README.md "$app/Contents/Resources/README.md"
 # Original synthesized tones, generated locally rather than redistributing OS sounds.
 # UserNotifications plays these through the user's normal notification sound settings.
 python3 - "$app/Contents/Resources" <<'PY'
@@ -78,11 +80,10 @@ def write_tone(name, duration, notes):
 write_tone('ClaudexComplete.aiff', 0.34, [(0, 0.22, 660, .18), (.085, .25, 880, .14)])
 write_tone('ClaudexQuestion.aiff', 0.64, [(0, .23, 1046.5, .22), (.29, .32, 1318.5, .22)])
 PY
-if [ -f LICENSE ]; then
-  cp LICENSE "$app/Contents/Resources/LICENSE.txt"
-elif [ -f ../LICENSE ]; then
-  cp ../LICENSE "$app/Contents/Resources/LICENSE.txt"
-fi
+# A source snapshot has the project's own files beside these, a checkout above.
+if [ -f LICENSE ]; then top=.; else top=..; fi
+cp "$top/LICENSE" "$app/Contents/Resources/LICENSE.txt"
+cp "$top/README.md" "$app/Contents/Resources/README.md"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -91,6 +92,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleDisplayName</key><string>Claudex</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIdentifier</key><string>com.riseon.cockdex</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$version</string>
 <key>CFBundleExecutable</key><string>Claudex</string>
 <key>CFBundleIconFile</key><string>Claudex.icns</string>
 <key>NSHighResolutionCapable</key><true/>

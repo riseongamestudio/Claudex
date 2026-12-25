@@ -156,14 +156,14 @@ cookie unchanged. Previous actual proof/auth following an injected discovery
 callback remains a separate narrower result (`work/mdns-020-runtime.json`).
 
 Older requirements, deleted-chat reconciliation and current bounded resource
-measurements are indexed in `older-request-audit-2026-12-12.md`.
+measurements are indexed in an audit no longer kept here.
 
 - All native security/approval categories are not independently proven in this
   root's Full-access/never policy. Original async reply proof is narrower.
 - Titled multi-select needs the staged020 owner helper. No supported method
   transfers a pending019 engine request to a separate020 engine.
 - Native Claude sender chip cannot be corrected/hidden through the installed
-  host API. See `sender-collaboration-review-2026-12-12.md`.
+  host API.
 - Original OPPO4G-hotspot physical topology has not been reproduced; the human
   authorized emulator validation instead. Do not ask repeatedly for the phone.
 - Older native receipt, paste, quote, grouping, history and completion evidence

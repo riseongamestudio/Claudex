@@ -28,7 +28,7 @@ service. It does not start or restart Codex Desktop, create a Desktop chat, or
 grant a standalone CLI worker a `codex_app` identity. The coordinator reports the
 reviewed worker-enabled owner is now loaded; this alone does not prove actual
 Main delivery or idle wake. See the current checkpoint and separate pilot gates
-in [worker-pilot-2026-12-12.md](worker-pilot-2026-12-12.md). Release packaging must
+in the notes of the pilot. Release packaging must
 not imply that the gateway is running or that the live pilot passed.
 
 The prerequisite is a reviewed Desktop-owned Relay advertising all of:

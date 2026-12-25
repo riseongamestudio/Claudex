@@ -128,14 +128,28 @@ fn watch(ui: &App, fetch: Fetch) {
             let count = |section: &str| {
                 let body = json!({"action":"session_inspector","thread":thread,"section":section,
                     "limit":40,"reverse":false,"only":true});
-                at_work(&fetch(&body).ok()?)
+                let reply = fetch(&body).ok()?;
+                Some((at_work(&reply)?, reply["at_work"].as_bool()))
             };
-            let (tasks, agents) = (count("tasks"), count("workers"));
+            let mut itself = None;
+            let tasks = count("tasks").map(|(found, _)| found);
+            let agents = count("workers").map(|(found, at_work)| {
+                itself = at_work;
+                found
+            });
             asking.store(false, std::sync::atomic::Ordering::Release);
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 if ui.get_selected_id() != thread.as_str() {
                     // Another chat was opened meanwhile and could not ask.
                     return ui.invoke_watch_running();
+                }
+                let mut worker = ui.get_worker();
+                if let Some(active) = itself
+                    && worker.id == thread.as_str()
+                    && worker.active != active
+                {
+                    worker.active = active;
+                    ui.set_worker(worker);
                 }
                 if let Some((many, name)) = tasks {
                     ui.set_running_tasks(many);
@@ -217,6 +231,9 @@ fn ask(ui: &App, fetch: Fetch, again: bool) {
                             active: r["active"] == true,
                             failed: r["failed"] == true,
                             output: field("output"),
+                            chat: r["chat"] == true,
+                            kind: field("kind"),
+                            updated: r["updated"].as_i64().unwrap_or(0).div_euclid(1000) as i32,
                         });
                     }
                     ui.set_inspector_more(reply["more"] == true);

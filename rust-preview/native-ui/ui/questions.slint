@@ -80,6 +80,7 @@ component QuestionItemPanel inherits VerticalLayout {
     callback select(int);
     callback edit(string);
     callback use-other;
+    callback submit;
     spacing: 7px;
     if item.header != "" : Text { text: item.header; color: Theme.text; font-size: 11px; font-weight: 600; }
     Text { text: item.title; color: Theme.text; font-size: 13px; wrap: word-wrap; }
@@ -110,6 +111,7 @@ component QuestionItemPanel inherits VerticalLayout {
             text: item.answer;
             input-type: item.is-secret ? InputType.password : InputType.text;
             edited => { root.edit(self.text); }
+            accepted => { root.submit(); }
             accessible-label: item.is-secret ? "Câu trả lời riêng tư" : "Câu trả lời";
         }
         clear := Rectangle {
@@ -151,6 +153,7 @@ component QuestionCardPanel inherits Rectangle {
             select(index) => { root.select(item.id, index); }
             edit(value) => { root.edit(item.id, value); }
             use-other => { root.use-other(item.id); }
+            submit => { if card.can-answer && card.answer-valid && !root.busy && card.delivery == "" { root.submit(); } }
         }
         if card.delivery == "" : HorizontalLayout { height: 46px; spacing: 7px;
             if !card.can-answer : Text { text: "Câu hỏi này cần được xử lý trên máy tính."; color: Theme.text-secondary; font-size: 11px; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }

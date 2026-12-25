@@ -39,15 +39,12 @@ def desktop(path, target, version, windows_exe):
         if len(names) != len(set(names)) or archive.testzip():
             raise ValueError('Corrupt ZIP or duplicate ZIP members')
         if target == 'windows-x64':
-            if set(names) != {'Claudex.exe', 'desktop-relay/CodexDesktopRelay.exe', 'LICENSE', 'README.md'}:
-                raise ValueError('Windows ZIP differs from package-windows.py layout')
+            if set(names) != {'Claudex.exe', 'LICENSE', 'README.md'}:
+                raise ValueError('Windows ZIP differs from package-native-windows.py layout')
             if windows_exe is None or not windows_exe.is_file():
                 raise ValueError('Windows requires --windows-exe from the matching release build')
             if archive.read('Claudex.exe') != windows_exe.read_bytes():
                 raise ValueError('Windows ZIP executable does not match --windows-exe')
-            relay=windows_exe.with_name('claudex-desktop-relay.exe')
-            if not relay.is_file() or archive.read('desktop-relay/CodexDesktopRelay.exe') != relay.read_bytes():
-                raise ValueError('Windows relay does not match the companion release build')
             binary = archive.read('Claudex.exe')
             # The product version string table is emitted by build.rs, not the ZIP name.
             for field in ('ProductVersion', 'FileVersion'):
@@ -65,16 +62,13 @@ def desktop(path, target, version, windows_exe):
                 raise ValueError('Windows executable is not x64 PE')
         else:
             info = plistlib.loads(archive.read('Claudex.app/Contents/Info.plist'))
-            if (info.get('CFBundleIdentifier') != 'com.riseon.cockdex.rust'
+            if (info.get('CFBundleIdentifier') != 'com.riseon.cockdex'
                     or info.get('CFBundleShortVersionString') != version
                     or info.get('CFBundleExecutable') != 'Claudex'):
                 raise ValueError('macOS bundle identity/version does not match release')
             # Native thin Mach-O headers emitted by the existing macOS packaging script.
             binary = archive.read('Claudex.app/Contents/MacOS/Claudex')
-            relay = archive.read('Claudex.app/Contents/Helpers/CodexDesktopRelay')
             cpu = 0x0100000C if target == 'macos-arm64' else 0x01000007
-            if len(relay) < 8 or relay[:8] != binary[:8]:
-                raise ValueError('macOS relay architecture does not match application')
             if len(binary) < 8 or binary[:4] != b'\xcf\xfa\xed\xfe' or int.from_bytes(binary[4:8], 'little') != cpu:
                 raise ValueError('macOS executable architecture does not match target')
 
@@ -93,6 +87,7 @@ def android(path, version, args):
         raise ValueError('Debuggable APK refused')
     signed = command([args.java, '-jar', args.apksigner_jar, 'verify', '--verbose', '--print-certs', path])
     certs = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]+)$', signed, re.M)
+    certs = certs or re.findall(r'certificate SHA-256 digest: ([a-fA-F0-9]+)$', signed, re.M)[:1]
     if len(certs) != 1 or certs[0].lower() != expected or re.search(r'CN\s*=\s*Android Debug', signed, re.I):
         raise ValueError('APK signer differs from the approved production certificate or is a debug key')
 
@@ -111,7 +106,7 @@ def main(argv=None):
     try:
         if not VERSION.fullmatch(args.version):
             raise ValueError('Combined desktop/Android releases require stable X.Y.Z (no prerelease/build suffix)')
-        cargo = tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))
+        cargo = tomllib.loads((ROOT / 'native-ui/Cargo.toml').read_text(encoding='utf-8'))
         if cargo['package']['version'] != args.version:
             raise ValueError('Requested release version differs from Cargo.toml')
         if args.output.name != 'Claudex-update.json' or args.output.exists():

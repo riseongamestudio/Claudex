@@ -16,7 +16,13 @@ Các phiên vẫn chạy trong Codex và Claude của bạn. Claudex không gi�
 
 ## Tải về
 
-Claudex chưa có bản phát hành mang tên mới. Bản gần nhất trong [Releases](https://github.com/riseongamestudio/Claudex/releases) là **0.2.27**, ra trước khi đổi tên: tệp tải về còn tên Cockdex và chưa hỗ trợ Claude. Muốn dùng bản hiện tại thì [build từ mã nguồn](rust-preview/NATIVE_BUILD.md).
+Vào [Releases](https://github.com/riseongamestudio/Claudex/releases) và lấy tệp hợp với máy:
+
+- **Windows 10/11 (x64):** `Claudex-windows-x64.zip`. Giải nén rồi mở `Claudex.exe`.
+- **macOS (Apple Silicon):** `Claudex-macos-arm64.zip`. App chưa được Apple công chứng, nên lần đầu mở phải cho phép trong Cài đặt hệ thống → Quyền riêng tư & bảo mật.
+- **Android 8 trở lên:** `Claudex-android.apk`.
+
+App tự hỏi bản mới mỗi 6 giờ; xem ở Cài đặt → Cập nhật. Các bản trước 0.3.0 còn mang tên Cockdex và chưa hỗ trợ Claude.
 
 ## Ghép điện thoại
 

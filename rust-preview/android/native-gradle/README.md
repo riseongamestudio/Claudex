@@ -20,7 +20,10 @@ references; AndroidX's unused legacy LinkifyCompat helper otherwise has one.
 
 Version comes from `app.gradle`, package `com.riseon.cockdex`. This is debug-signed
 using the same `~/.android/debug.keystore` as the prior native packager, so it
-must not be described as a production-signed update. Output and verified
+must not be described as a production-signed update. For the APK that is given
+to others add `--signing-config <signing.properties>`, a private file outside
+the project: the APK is then not debuggable, has the pinned production
+certificate and is named `Claudex-android.apk`. Output and verified
 provenance receipt are under `.generated/artifacts/`.
 
 Both ABI libraries must match the Cargo release outputs and be newer than all

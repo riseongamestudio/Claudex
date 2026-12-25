@@ -7,20 +7,19 @@ contact GitHub, sign, install, upload, or publish anything. Output matches
 `version`, `tag`, and packages containing target/name/SHA-256/byte size.
 
 Use a stable shared `X.Y.Z` version; numeric tags can also be marked as GitHub prereleases. A release installation follows the preview channel only when its own tag is a published prerelease. Stable or unrecognized numeric installations skip previews. Both channels require a newer version and a matching Rust manifest.
-The version must match `Cargo.toml`, every macOS bundle plist and the APK's
-compiled manifest. The current source Cargo/macOS package version is **0.2.6**;
-the default Android build is **0.2.6-preview**, package
-`com.riseon.cockdex.rust`, signed with the debug key. That default APK is **not**
-eligible. `android/build.py --release` produces `Claudex-android.apk` with
-package `com.riseon.cockdex`, explicit version/code and production signing.
+The version must match `native-ui/Cargo.toml`, the macOS bundle's plist and the
+APK's manifest (`android/native-gradle/app.gradle`). The packages come from
+`package-native-windows.py`, `package-native-macos.sh` and
+`android/package_native_fcm.py --signing-config <private file>`; the APK used
+for trying things out is debug-signed and refused here.
 
 Example (PowerShell; use actual paths and your approved certificate digest):
 
 ```powershell
-python -B package-update-manifest.py --version 0.2.6 `
-  --package windows-x64=target/packages/Claudex-windows-x64.zip `
-  --windows-exe target/release/claudex-preview.exe `
-  --package android=android/out/Claudex-android.apk `
+python -B package-update-manifest.py --version 0.3.0 `
+  --package windows-x64=native-ui/target/packages/Claudex-windows-x64.zip `
+  --windows-exe native-ui/target/release/claudex-native-ui.exe `
+  --package android=android/native-gradle/.generated/artifacts/Claudex-android.apk `
   --aapt C:/Android/Sdk/build-tools/36.1.0/aapt.exe `
   --apksigner-jar C:/Android/Sdk/build-tools/36.1.0/lib/apksigner.jar `
   --java C:/Java/bin/java.exe `
@@ -34,10 +33,10 @@ Filenames must exactly match the existing packaging scripts/updaters. Missing
 platforms are simply unavailable in that release. Add macOS assets via e.g.
 `--package macos-arm64=staging/Claudex-macos-arm64.zip`.
 
-Windows packaging embeds file and product versions. This tool checks both,
-the Cargo source version and byte-compares the ZIP's PE to the explicitly supplied
-release executable and its companion `claudex-desktop-relay.exe` from the same target directory. It cannot prove that executable was compiled from current
-Cargo source; keep the release build/provenance receipt alongside it. macOS CPU
+The Windows executable tells its version in its resources. This tool checks it
+against the requested one and byte-compares the ZIP's PE to the explicitly
+supplied release executable. It cannot prove that executable was compiled from
+the current source. macOS CPU
 and plist identity/version are inspected without extracting/executing the app.
 Android checks compiled package/versionCode/versionName, rejects debuggable and
 Android Debug certificates, and verifies APK signing against the operator's

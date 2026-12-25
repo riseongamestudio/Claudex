@@ -11,8 +11,8 @@ android {
         applicationId 'com.riseon.cockdex'
         minSdk 26
         targetSdk 35
-        versionCode 456
-        versionName '0.4.0-native'
+        versionCode 457
+        versionName '0.3.0'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
     signingConfigs {
@@ -22,6 +22,18 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        // Only for what is given to others. Its key stays outside the project.
+        def signing = System.getenv('CLAUDEX_SIGNING_PROPERTIES')
+        if (signing) {
+            def values = new Properties()
+            file(signing).withInputStream { values.load(it) }
+            release {
+                storeFile new File(file(signing).parentFile, '.').toPath().resolve(values['storeFile']).toFile()
+                storePassword values['storePassword']
+                keyAlias values['keyAlias']
+                keyPassword values['keyPassword']
+            }
+        }
     }
     buildTypes {
         debug {
@@ -29,6 +41,12 @@ android {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), rootProject.file('native-rules.pro')
             signingConfig signingConfigs.debug
+        }
+        release {
+            debuggable false
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), rootProject.file('native-rules.pro')
+            signingConfig signingConfigs.findByName('release')
         }
     }
     compileOptions {

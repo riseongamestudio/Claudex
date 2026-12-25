@@ -139,9 +139,10 @@ def prepare(output: Path, candidate: str) -> None:
         raise FileExistsError("choose a new output directory; snapshots are never overwritten")
     source = peerlink_source()
     collected = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in paths()}
-    license_path = ROOT.parent / "LICENSE"
-    if license_path.is_file():
-        collected["LICENSE"] = license_path.read_bytes()
+    # What the package carries from the top of the project.
+    top = {name: ROOT.parent / name for name in ("LICENSE", "README.md")}
+    assert not top.keys() & collected.keys()
+    collected.update((name, path.read_bytes()) for name, path in top.items())
     required = {"native-ui/spikes/stats-blur/Cargo.toml",
                 "native-ui/spikes/stats-blur/src/lib.rs", "native-ui/src/lib.rs",
                 "native-ui/tools/mac_candidate.sh"}
@@ -173,9 +174,9 @@ def prepare(output: Path, candidate: str) -> None:
             archive.addfile(info, io.BytesIO(data))
     # Catch concurrent writers before advertising the snapshot as ready.
     for name, data in collected.items():
-        source = license_path if name == "LICENSE" else ROOT / name
+        source = top.get(name, ROOT / name)
         assert source.read_bytes() == data, f"source changed during snapshot: {name}"
-    assert {p.relative_to(ROOT).as_posix() for p in paths()} == set(collected) - ({"LICENSE"} if license_path.is_file() else set()), "snapshot source file set changed"
+    assert {p.relative_to(ROOT).as_posix() for p in paths()} == set(collected) - top.keys(), "snapshot source file set changed"
     assert peerlink_source() == {k: v for k, v in manifest["peerlink_source"].items()
                                 if k not in {"files", "tree_sha256"}}, "PeerLink mode changed during snapshot"
     (output / "source-manifest.json").write_bytes(manifest_data)

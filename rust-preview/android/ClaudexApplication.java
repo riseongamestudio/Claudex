@@ -420,7 +420,7 @@ public final class ClaudexApplication extends Application {
             }
             @Override public void onActivityCreated(android.app.Activity a, android.os.Bundle b) {}
             @Override public void onActivityStarted(android.app.Activity a) {}
-            @Override public void onActivityResumed(android.app.Activity a) {}
+            @Override public void onActivityResumed(android.app.Activity a) { front = new java.lang.ref.WeakReference<>(a); }
             @Override public void onActivityStopped(android.app.Activity a) {}
             @Override public void onActivitySaveInstanceState(android.app.Activity a, android.os.Bundle b) {}
             @Override public void onActivityDestroyed(android.app.Activity a) {}
@@ -1003,6 +1003,12 @@ public final class ClaudexApplication extends Application {
         }
     }
 
+    private volatile java.lang.ref.WeakReference<Activity> front = new java.lang.ref.WeakReference<>(null);
+    /** The update of the app, for its settings; called from native code. */
+    public String appUpdate(String act) {
+        return com.riseon.cockdex.rust.AppUpdate.screen(this, front.get(), act);
+    }
+
     /** One request of a bubble; called from native code in its process. */
     public String bubblePeer(String body) { return BubbleGate.ask(this, body); }
 
@@ -1113,6 +1119,22 @@ public final class ClaudexApplication extends Application {
                 }
             }
         } catch (org.json.JSONException ignored) { /* Keep the last known state. */ }
+    }
+
+    /** ColorOS darkens the bubbles behind the first, and only looks again at
+     * which those are when one is added: one that comes to the front with news
+     * stays dark. It is added anew instead. */
+    private static boolean staysDark(NotificationManager manager, String tag) {
+        if (Build.VERSION.SDK_INT < 30
+                || !java.util.Arrays.asList("oppo", "oneplus", "realme").contains(Build.MANUFACTURER.toLowerCase(java.util.Locale.ROOT)))
+            return false;
+        long own = 0, others = 0;
+        for (android.service.notification.StatusBarNotification n : manager.getActiveNotifications()) {
+            if (n.getNotification().getBubbleMetadata() == null) continue;
+            if (tag.equals(n.getTag())) own = n.getPostTime();
+            else others = Math.max(others, n.getPostTime());
+        }
+        return own > 0 && others > own;
     }
 
     private void postNotice(String id,String title,String body,boolean question,String thread,String owner,String sourceKind) {
@@ -1231,6 +1253,7 @@ public final class ClaudexApplication extends Application {
             try {
                 NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
                 if (question && sessionId != null) manager.cancel("cockdex-completed-" + sessionId, 1);
+                else if (sessionId != null && staysDark(manager, tag)) manager.cancel(tag, 1);
                 manager.notify(tag, 1, builder.build());
                 if (question && sessionId != null)
                     QuestionActions.offer(this, tag, owner, sessionId, builder, say);

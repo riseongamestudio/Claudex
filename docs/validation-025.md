@@ -122,5 +122,5 @@ WM_PAINT12.50ms and icon absent1.56ms, before controlled2s cleanup. This does no
 measure a physical Explorer icon click or compositor presentation latency.
 
 Remaining original-request/type and real changed-network/OEM boundaries in
-[the full requirements audit](completion-audit-024.md) remain explicit; older
+the full requirements audit remain explicit; older
 fixtures or earlier-release observations are not relabelled as new native proof.

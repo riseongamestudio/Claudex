@@ -130,6 +130,26 @@ fn build_mac_notifications() {
     println!("cargo:rustc-link-lib=framework=ImageIO");
 }
 
+/// What Windows shows of the file in its properties, and updates are told by.
+fn version_resource(version: &str) -> String {
+    let numbers = version.replace('.', ",");
+    let text: String = [
+        ("CompanyName", "RiseOn"),
+        ("FileDescription", "Claudex"),
+        ("FileVersion", version),
+        ("OriginalFilename", "Claudex.exe"),
+        ("ProductName", "Claudex"),
+        ("ProductVersion", version),
+    ]
+    .map(|(name, value)| format!("VALUE \"{name}\", \"{value}\\0\"\n"))
+    .concat();
+    format!(
+        "1 VERSIONINFO\nFILEVERSION {numbers},0\nPRODUCTVERSION {numbers},0\nFILEOS 0x40004\n\
+         FILETYPE 1\nBEGIN\nBLOCK \"StringFileInfo\"\nBEGIN\nBLOCK \"040904B0\"\nBEGIN\n{text}END\nEND\n\
+         BLOCK \"VarFileInfo\"\nBEGIN\nVALUE \"Translation\", 0x409, 1200\nEND\nEND\n"
+    )
+}
+
 fn embed_windows_icon() {
     use std::{env, fs, path::PathBuf, process::Command};
 
@@ -153,7 +173,10 @@ fn embed_windows_icon() {
     let manifest = manifest.to_string_lossy().replace('\\', "/");
     fs::write(
         &resource,
-        format!("1 ICON \"{icon_path}\"\n1 24 \"{manifest}\"\n"),
+        format!(
+            "1 ICON \"{icon_path}\"\n1 24 \"{manifest}\"\n{}",
+            version_resource(&env::var("CARGO_PKG_VERSION").unwrap())
+        ),
     )
     .expect("write icon resource");
 

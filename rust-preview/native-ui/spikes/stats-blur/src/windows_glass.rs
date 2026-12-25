@@ -142,6 +142,7 @@ impl Glass {
                 update,
                 hidden: [front, back],
                 from: RECT::default(),
+                desk: RECT::default(),
                 layers: Layers {
                     device: device.clone(),
                     all: layers,
@@ -168,19 +169,20 @@ impl Glass {
     /// Shows what is behind this place. `again` after a window was shown: only
     /// those there are can be left out.
     pub fn show(&mut self, of: Request, again: bool) -> Result<()> {
-        if self.last == Some(of) && !again {
-            return Ok(());
-        }
         let blur = deviation(of.radius);
         let from = around(of.rect, (blur * 3.).ceil() as i32, screen(of.rect));
         let (wide, tall) = (
             (of.rect.right - of.rect.left) as f32,
             (of.rect.bottom - of.rect.top) as f32,
         );
+        let stands = self.last.is_none_or(|last| last == of);
+        if stands && !again && self.asked.lock().unwrap().desk == from {
+            return Ok(());
+        }
         let corner = CORNER * of.dpi as f32 / 96.;
         {
             let mut asked = self.asked.lock().unwrap();
-            asked.from = from;
+            asked.look(from, !stands)?;
             asked.ask()?;
             asked.place()?;
         }

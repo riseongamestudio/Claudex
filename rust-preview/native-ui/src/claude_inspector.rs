@@ -18,8 +18,14 @@ pub(super) fn page(row: &claude::Listed, args: &Args<'_>) -> Res<Value> {
     let Some(path) = claude::source(&row.id).filter(|path| path.is_file()) else {
         return Ok(finish(args, vec![], None, false));
     };
-    let live = claude::turns().contains_key(&row.id);
     let now = chrono::Utc::now().timestamp_millis();
+    if claude::of_worker(&path) {
+        // It is not in the list, so whoever has it open learns of it here.
+        let mut said = finish(args, vec![], None, false);
+        said["at_work"] = at_it(&path, now).into();
+        return Ok(said);
+    }
+    let live = claude::turns().contains_key(&row.id);
     match args.section {
         "workers" => Ok(workers(&path, live, now, args)),
         "schedules" => schedules(&path, live, now, args),
@@ -47,6 +53,23 @@ pub(super) fn at_work(id: &str) -> bool {
             .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
             .is_some_and(|meta| meta["finished"] != true)
     }) || super::claude_tasks::any(&path, claude::began(id))
+}
+
+/// Whether an agent is at work.
+fn at_it(path: &Path, now: i64) -> bool {
+    let written = || {
+        let at = path.metadata().ok()?.modified().ok()?;
+        Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
+    };
+    let meta = std::fs::read(path.with_extension("meta.json")).unwrap_or_default();
+    let meta: Value = serde_json::from_slice(&meta).unwrap_or_default();
+    let session = path
+        .ancestors()
+        .nth(2)
+        .and_then(|of| of.file_name()?.to_str());
+    meta["finished"] != true
+        && written().is_some_and(|at| now - at < SILENT)
+        && session.is_some_and(|of| claude::owner(of).is_some())
 }
 
 fn workers(path: &Path, live: bool, now: i64, args: &Args<'_>) -> Value {
@@ -103,7 +126,9 @@ fn workers(path: &Path, live: bool, now: i64, args: &Args<'_>) -> Value {
         } else {
             "Đã dừng"
         };
-        json!({"id":id,"title":title,"subtitle":subtitle,"meta":format!("{status} · {}",date(Some(at))),
+        let name = claude::worker_name(&id);
+        json!({"chat":name.is_some(),"kind":"Claude Agent","updated":at,
+            "id":name.unwrap_or(id),"title":title,"subtitle":subtitle,"meta":format!("{status} · {}",date(Some(at))),
             "active":active,"failed":false,
             // The count of what runs asks for `only`, often, and shows nothing of it.
             "output":if args.only && !active {String::new()} else {told(&said,at,active)}})

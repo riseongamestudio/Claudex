@@ -71,6 +71,67 @@ pub(crate) fn owner(history: &str) -> Option<String> {
     Some(rows.find(|(_, live)| live.history == history)?.0)
 }
 
+/// What the conversation of an agent is known by here: the name of its file,
+/// in the shape of a session's. No session has one that begins as these do.
+pub(crate) fn worker_name(file: &str) -> Option<String> {
+    let name = file.strip_prefix("agent-")?;
+    let plain = |b: u8| b.is_ascii_digit() || matches!(b, b'a'..=b'f');
+    if name.is_empty() || name.len() > 20 || name.starts_with('0') || !name.bytes().all(plain) {
+        return None;
+    }
+    let all = format!("{name:0>32}");
+    let parts = [
+        &all[..8],
+        &all[8..12],
+        &all[12..16],
+        &all[16..20],
+        &all[20..],
+    ];
+    Some(parts.join("-"))
+}
+fn worker_file(id: &str) -> Option<String> {
+    let rest = id.strip_prefix(WORKER).filter(|_| super::uuid(id))?;
+    let name = rest.replace('-', "");
+    Some(format!("agent-{}", name.trim_start_matches('0')))
+}
+const WORKER: &str = "00000000-0000-";
+/// Whether a history is an agent's.
+pub(crate) fn of_worker(path: &Path) -> bool {
+    let name = path.file_stem().and_then(|name| name.to_str());
+    name.is_some_and(|name| name.starts_with("agent-"))
+}
+/// An agent as a session. There are thousands, so none is in the list; one is
+/// looked for when it is opened, and then stays where it was found.
+fn worker(root: &Path, id: &str) -> Option<Listed> {
+    static FOUND: std::sync::LazyLock<std::sync::Mutex<HashMap<String, PathBuf>>> =
+        std::sync::LazyLock::new(Default::default);
+    let file = worker_file(id)?;
+    let known = || FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let had = known().get(id).cloned().filter(|path| path.is_file());
+    let path = had.or_else(|| {
+        let sessions = entries(&root.join("projects")).flat_map(|project| entries(&project));
+        let mut files = sessions.map(|at| at.join("subagents").join(format!("{file}.jsonl")));
+        files.find(|path| path.is_file())
+    })?;
+    known().insert(id.to_owned(), path.clone());
+    let about = read(&path.with_extension("meta.json")).unwrap_or_default();
+    Some(Listed {
+        id: id.to_owned(),
+        desktop_id: None,
+        title: text(&about, "description").into(),
+        cwd: String::new(),
+        updated: heard(&path, 0),
+        path,
+        host: Host::Desktop,
+        archived: false,
+        model: text(&about, "model").into(),
+        effort: text(&about, "effort").into(),
+        permission: String::new(),
+        since: None,
+        waiting: false,
+    })
+}
+
 /// Where Claude Desktop keeps its session cards on this machine.
 fn desktop_dirs() -> Vec<PathBuf> {
     const CARDS: &str = "claude-code-sessions";
@@ -398,6 +459,9 @@ pub(crate) fn asleep(id: &str) -> Option<String> {
 /// One listed session. Lists are made every few seconds, so the last one
 /// answers; only before the first is it worth making one.
 pub(crate) fn find(id: &str) -> Option<Listed> {
+    if id.starts_with(WORKER) {
+        return worker(&std::env::home_dir()?.join(".claude"), id);
+    }
     let known = || {
         let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
         last.as_ref().map(|rows| rows.get(id).cloned())
@@ -907,7 +971,7 @@ fn peers(at: &Value, origin: &Value, content: &Value) -> Vec<Value> {
     let desktop = ["fromSession", "from"]
         .iter()
         .map(|key| text(origin, key))
-        .find(|id| id.starts_with("local_"))
+        .find(|id| id.starts_with("local_") || super::uuid(id))
         .unwrap_or_default();
     let helper = origin["senderTaskId"].is_string();
     let mut rows = vec![];
@@ -1167,8 +1231,10 @@ fn call(name: &str, input: &Value) -> (String, &'static str, String) {
 
 /// One line of a Claude history as the records Codex would have written.
 pub(crate) fn records(line: &Value) -> Vec<Value> {
-    // A helper's own conversation is kept in the same file in older versions.
-    if line["isSidechain"] == true {
+    // Older versions kept an agent's conversation in the file of its session,
+    // without saying whose it was.
+    let agent = line["isSidechain"] == true;
+    if agent && !line["agentId"].is_string() {
         return vec![];
     }
     let at = &line["timestamp"];
@@ -1227,6 +1293,11 @@ pub(crate) fn records(line: &Value) -> Vec<Value> {
             }
             if peer {
                 return peers(at, &line["origin"], content);
+            }
+            // What an agent is given to do comes from the session it is of.
+            if agent && line["parentUuid"].is_null() {
+                let origin = json!({"from":line["sessionId"],"body":said});
+                return peers(at, &origin, content);
             }
             spoken(at, parts(&typed(&line["origin"], content)))
         }
@@ -1316,6 +1387,44 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(root.join(id)).unwrap();
+    }
+
+    #[test]
+    fn an_agent_opens_as_a_session_that_begins_with_what_it_was_given() {
+        let id = worker_name("agent-aa43f7833ef19cb59").unwrap();
+        assert_eq!(id, "00000000-0000-000a-a43f-7833ef19cb59");
+        assert_eq!(worker_file(&id).unwrap(), "agent-aa43f7833ef19cb59");
+        assert_eq!(worker_name("agent-../secret"), None);
+        assert_eq!(worker_name("aa43f7833ef19cb59"), None);
+        assert_eq!(worker_file("5f6d1f70-0000-4000-8000-000000000000"), None);
+
+        let root = std::env::temp_dir().join(format!("claudex-agent-{}", std::process::id()));
+        let folder = root.join("projects/p/s/subagents");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("agent-aa43f7833ef19cb59.jsonl");
+        std::fs::write(&file, "{}\n").unwrap();
+        std::fs::write(
+            file.with_extension("meta.json"),
+            r#"{"description":"Đọc nguồn"}"#,
+        )
+        .unwrap();
+        let row = worker(&root, &id).unwrap();
+        assert_eq!((row.title.as_str(), row.path), ("Đọc nguồn", file));
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let of = "5f6d1f70-1111-4000-8000-000000000000";
+        let line = json!({"type":"user","isSidechain":true,"agentId":"aa43f7833ef19cb59","parentUuid":null,
+            "sessionId":of,"timestamp":AT,"message":{"content":"Đọc hai trang này"}});
+        let given = &records(&line)[0]["payload"];
+        assert_eq!(
+            (&given["type"], &given["claude"]),
+            (&json!(PEER), &json!(of))
+        );
+        assert_eq!(given["content"], "Đọc hai trang này");
+        // Without a name it is another's, kept in the session's own file.
+        let mut old = line;
+        old["agentId"].take();
+        assert!(records(&old).is_empty());
     }
 
     #[test]

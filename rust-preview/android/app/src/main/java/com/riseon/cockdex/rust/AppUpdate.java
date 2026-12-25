@@ -28,14 +28,16 @@ import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
 
 /** Application-owned download survives Activity recreation; only Android's installer installs. */
-final class AppUpdate {
+public final class AppUpdate {
+ /** Everything given to others is signed with this; Android installs nothing else over it. */
+ private static final String OFFICIAL="7da537215de5e2af1bfbaa0f91708fd3baa464dc832af17fba90368e5ff2d2a5";
  static final int SOURCE_PERMISSION=75,INSTALL=76;
  interface Observer {void updateChanged(String message,boolean actionable,String state);void updateReady();}
  private static AppUpdate singleton;
  static synchronized AppUpdate get(Context context){if(singleton==null)singleton=new AppUpdate(context.getApplicationContext());return singleton;}
  private final Context context;
  private final SharedPreferences prefs;
- private final ExecutorService io=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"cockdex-update");t.setDaemon(true);return t;});
+ private final ExecutorService io=Executors.newSingleThreadExecutor(r->{Thread t=new Thread(r,"claudex-update");t.setDaemon(true);return t;});
  private final Handler main=new Handler(Looper.getMainLooper());
  private final AtomicBoolean busy=new AtomicBoolean();
  private WeakReference<Observer> observer=new WeakReference<>(null);
@@ -43,6 +45,29 @@ final class AppUpdate {
  private volatile boolean ready;
  private volatile boolean installerOpen;
  private volatile String state="idle",message="";
+ private volatile long askedAt;
+ /** What the settings show, after doing what was pressed there: "check", "go" or nothing. */
+ public static String screen(Context context,Activity activity,String act){
+  AppUpdate update=get(context);
+  update.settle(activity);
+  if("check".equals(act))update.check();
+  else if(!"go".equals(act))update.nextCheckDelay();
+  else if(!update.ready)update.download();
+  else if(activity!=null)update.main.post(()->update.install(activity));
+  try{
+   return new JSONObject().put("current",context.getPackageManager().getPackageInfo(context.getPackageName(),0).versionName)
+    .put("version",update.version()).put("message",update.message).put("ready",update.ready).put("busy",update.isBusy()).toString();
+  }catch(Exception unavailable){return null;}
+ }
+ /** A NativeActivity is not told how Android's own screens ended, only that it is in front again. */
+ private void settle(Activity activity){
+  if(activity==null||!activity.hasWindowFocus()||android.os.SystemClock.elapsedRealtime()-askedAt<2000)return;
+  if(installerOpen)activityResult(INSTALL,Activity.RESULT_CANCELED);
+  else if(ready&&prefs.getBoolean("permissionPending",false)){
+   activityResult(SOURCE_PERMISSION,Activity.RESULT_OK);
+   if(context.getPackageManager().canRequestPackageInstalls())main.post(()->install(activity));
+  }
+ }
  private AppUpdate(Context context){
   this.context=context;prefs=context.getSharedPreferences("verified-app-update",Context.MODE_PRIVATE);
   // A process-death-interrupted download is never resumed or offered as a complete APK.
@@ -86,6 +111,10 @@ final class AppUpdate {
    if(!"com.riseon.cockdex".equals(context.getPackageName())){
     status("idle","Bản kiểm thử riêng không cài đè được gói phát hành.");return;
    }
+   int flags=Build.VERSION.SDK_INT>=28?PackageManager.GET_SIGNING_CERTIFICATES:PackageManager.GET_SIGNATURES;
+   if(!signers(context.getPackageManager().getPackageInfo(context.getPackageName(),flags)).contains(OFFICIAL)){
+    discard();status("idle","Bản thử nghiệm, cài trực tiếp từ máy tính. Không nhận gói phát hành trên GitHub.");return;
+   }
    ReleaseCheck.Result result=ReleaseCheck.check(current);
    ReleaseCheck.Update found=result.update;
    ReleaseCheck.Update previous=candidate;
@@ -128,6 +157,7 @@ final class AppUpdate {
  /** Invoked only from the explicit native install confirmation. No automatic permission changes. */
  void install(Activity activity){
   if(!ready||busy.get()||installerOpen||activity.isFinishing()||activity.isDestroyed())return;
+  askedAt=android.os.SystemClock.elapsedRealtime();
   if(!context.getPackageManager().canRequestPackageInstalls()){
    prefs.edit().putBoolean("permissionPending",true).commit();
    try{activity.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+context.getPackageName())),SOURCE_PERMISSION);status("permission","Cho phép cài từ Claudex, rồi quay lại xác nhận cài đặt.");}
@@ -147,7 +177,7 @@ final class AppUpdate {
      Intent intent=new Intent(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(uri,"application/vnd.android.package-archive")
       .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(Intent.EXTRA_RETURN_RESULT,true);
      intent.setClipData(ClipData.newRawUri("Claudex update",uri));
-     installerOpen=true;current.startActivityForResult(intent,INSTALL);status("installer","Đang chờ bạn xác nhận trong trình cài đặt Android.");
+     askedAt=android.os.SystemClock.elapsedRealtime();installerOpen=true;current.startActivityForResult(intent,INSTALL);status("installer","Đang chờ bạn xác nhận trong trình cài đặt Android.");
     }catch(Exception failure){installerOpen=false;status("ready","Không mở được trình cài đặt Android. Nhấn để thử lại.");}
    });
   }catch(Exception failure){busy.set(false);discard();status("error","APK không còn hợp lệ hoặc khác chữ ký/phiên bản. Hãy kiểm tra và tải lại.");}});

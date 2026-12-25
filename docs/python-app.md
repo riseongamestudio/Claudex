@@ -55,7 +55,7 @@ Relay tự theo engine của Codex Desktop khi Codex cập nhật. Bản engine 
 
 Mở một chat để Claudex tự kiểm tra và kết nối nền; ô nhập hiện ngay khi chat hỗ trợ gửi. Không có bước bấm kết nối thủ công:
 
-- **Codex Desktop:** Relay chuyển tin người dùng trực tiếp và trả lời đúng yêu cầu gốc khi kết nối hoạt động. Nếu Relay đã cài nhưng mất kết nối, Claudex báo lý do; không chuyển tin người dùng qua một chat trung gian mang danh tính khác. Xem trạng thái kiểm chứng thực tế trong `docs/validation-018.md` và `docs/active-work-2026-12-12.md`.
+- **Codex Desktop:** Relay chuyển tin người dùng trực tiếp và trả lời đúng yêu cầu gốc khi kết nối hoạt động. Nếu Relay đã cài nhưng mất kết nối, Claudex báo lý do; không chuyển tin người dùng qua một chat trung gian mang danh tính khác. Xem trạng thái kiểm chứng thực tế trong `docs/validation-018.md`.
 - **CLI đang chạy dùng chung daemon:** mở chat là Claudex kết nối nền vào đúng phiên để nhận câu hỏi và yêu cầu duyệt. Không tự bật daemon hoặc bắt đầu lượt làm việc mới.
 - **CLI đã dừng:** nếu phiên không còn được ứng dụng khác giữ, Claudex mở lại đúng ngữ cảnh để bạn tiếp tục. Mở chat không tự gửi tin hoặc chạy model.
 - **CLI độc lập:** gửi tin nhắn thường vào hàng đợi; biên nhận chỉ xác nhận đã xếp hàng, không xác nhận phiên đã xử lý. Chưa có trả lời/Accept native trên đường hàng đợi.

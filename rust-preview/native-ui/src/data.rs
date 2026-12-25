@@ -1734,7 +1734,7 @@ impl Rollout {
     /// Whether a history is so long that only its recent part is read.
     pub(crate) fn only_recent(path: &Path) -> bool {
         let name = path.file_stem().and_then(|name| name.to_str());
-        name.is_some_and(uuid) && claude::start(path) > 0
+        (name.is_some_and(uuid) || claude::of_worker(path)) && claude::start(path) > 0
     }
     /// The file read here, when its session can come to write another.
     pub fn followed(&self) -> Option<&Path> {
@@ -1761,7 +1761,7 @@ impl Rollout {
     pub fn open(id: &str) -> Option<Self> {
         let path = Self::source_path(id)?;
         let name = path.file_stem().and_then(|name| name.to_str());
-        let claude = name.is_some_and(uuid);
+        let claude = name.is_some_and(uuid) || claude::of_worker(&path);
         let blank = claude::blank().is_some_and(|blank| blank == path);
         Some(Self {
             offset: if claude { claude::start(&path) } else { 0 },

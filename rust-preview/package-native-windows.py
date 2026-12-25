@@ -107,6 +107,8 @@ def smoke():
 
 
 def main():
+    # The program is given to others: it does not carry where it was built.
+    os.environ["CARGO_ENCODED_RUSTFLAGS"] = f"--remap-path-prefix={Path.home()}=/build"
     run("cargo", "fmt", "--manifest-path", NATIVE / "Cargo.toml", "--", "--check")
     run("cargo", "test", "--manifest-path", NATIVE / "Cargo.toml", "--locked")
     # Carried inside the app, which puts it in place when asked to.
@@ -117,12 +119,12 @@ def main():
     run("cargo", "build", "--release", "--manifest-path", NATIVE / "Cargo.toml", "--locked")
     smoke()
     DIST.mkdir(parents=True, exist_ok=True)
-    package_name = "Claudex-native-windows-x64.zip"
+    package_name = "Claudex-windows-x64.zip"
     with tempfile.TemporaryDirectory(dir=DIST) as tmp:
         path = Path(tmp) / package_name
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.write(EXE, "Claudex.exe")
-            archive.write(NATIVE / "README.md", "README.md")
+            archive.write(ROOT.parent / "README.md", "README.md")
             if (ROOT.parent / "LICENSE").is_file():
                 archive.write(ROOT.parent / "LICENSE", "LICENSE")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()

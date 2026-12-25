@@ -2,7 +2,7 @@
 
 Release0.1.23 is public and installed on PC. The overall goal remains
 active. This record separates component fixtures, native runtime and remaining
-checks; older dated audits are historical, and CURRENT-WORK.md is authoritative.
+checks; older dated audits are historical.
 
 ## Interface and performance
 

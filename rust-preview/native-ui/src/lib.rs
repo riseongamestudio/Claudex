@@ -8,6 +8,7 @@ mod android_gallery;
 mod android_media;
 mod android_notifications;
 mod android_qr;
+mod android_update;
 mod android_upgrade;
 mod apk_client;
 #[path = "avatar.rs"]
@@ -1006,6 +1007,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
     ui.on_open_bubble_settings(move || {
         android_notifications::open_bubble_settings(&bubble_app);
     });
+    let _update_timer = (!in_bubble).then(|| android_update::bind(&ui, &app));
     let feed_timer = slint::Timer::default();
     let feed_app = app.clone();
     let feed_ui = ui.as_weak();
@@ -2131,7 +2133,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let selection_target = pending_target.clone();
     ui.on_select_session(move |index| {
         let Some(ui_now) = weak.upgrade() else { return };
-        let Some(session) = ui_now.get_sessions().iter().find(|row| row.id == index) else {
+        let Some(session) = session_list::openable(&ui_now, &index) else {
             return;
         };
         selection_target.lock().unwrap().cancel();

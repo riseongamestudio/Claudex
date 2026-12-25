@@ -1154,6 +1154,22 @@ fn composer_review(out: &Path) {
             width,
             height,
         );
+        // Enter in the field sends the answer, as the button below it does.
+        let sent = Rc::new(std::cell::Cell::new(false));
+        let answered = sent.clone();
+        ui.on_question_submit(move |id| {
+            assert_eq!(id, "fixture-question");
+            answered.set(true);
+        });
+        let entered = (100..height - 120).rev().step_by(12).any(|y| {
+            click(&win, width as f32 / 2., y as f32);
+            step_frames(&win, width, height, 20);
+            sent.set(false);
+            press(&win, Key::Return, true);
+            press(&win, Key::Return, false);
+            sent.get()
+        });
+        assert!(entered, "Enter did not send the answer");
         ui.set_question_cards(ModelRc::default());
         ui.set_draft_files(ModelRc::default());
         ui.set_sidebar_collapsed(false);
@@ -1305,12 +1321,14 @@ fn navigation_review(out: &Path) {
         ui.set_inspector_open(true);
         ui.set_inspector_rows(
             Rc::new(VecModel::from(vec![InspectorRow {
-                id: "fixture-worker".into(),
+                id: "fixture-agent".into(),
                 title: "Orchid".into(),
                 subtitle: "Kiểm tra giao diện".into(),
                 meta: "10:12 · 21/12/2026".into(),
                 active: true,
                 failed: false,
+                chat: true,
+                kind: "Claude Agent".into(),
                 ..Default::default()
             }]))
             .into(),
@@ -1322,6 +1340,19 @@ fn navigation_review(out: &Path) {
     save(&win, out, "inspect-workers", 393, 852);
     back();
     assert!(!ui.get_inspector_open());
+    // A worker opens as the chat it is, and goes back to the one it is of.
+    let of = ui.get_selected_id();
+    ui.invoke_inspect_session(0);
+    step_frames(&win, 393, 852, 300);
+    click(&win, 150., 368.);
+    step_frames(&win, 393, 852, 300);
+    assert!(!ui.get_inspector_open());
+    assert_eq!(ui.get_worker().id, "fixture-agent");
+    ui.set_selected_id("fixture-agent".into());
+    step_frames(&win, 393, 852, 300);
+    save(&win, out, "worker-chat", 393, 852);
+    ui.set_selected_id(of);
+    step_frames(&win, 393, 852, 300);
     ui.set_sidebar_collapsed(false);
     step_frames(&win, 393, 852, 300);
     save(&win, out, "error-list", 393, 852);

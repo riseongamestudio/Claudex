@@ -116,6 +116,12 @@ pub fn bind(app: &App) -> slint::Timer {
     timer
 }
 
+/// A chat that can be opened: one of the list, or the worker just chosen.
+pub fn openable(ui: &App, id: &str) -> Option<Session> {
+    let listed = ui.get_sessions().iter().find(|row| row.id == id);
+    listed.or_else(|| Some(ui.get_worker()).filter(|row| !id.is_empty() && row.id == id))
+}
+
 /// Chats entered from a name inside another chat, as (from, to).
 #[derive(Default)]
 struct PeerTrail(Vec<(String, String)>);

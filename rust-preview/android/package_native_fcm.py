@@ -27,7 +27,8 @@ JAVA_SOURCES = [
     *['app/src/main/java/com/riseon/cockdex/rust/' + name + '.java' for name in (
         'NativeStatsWidgetV2', 'NativeDocumentPickerActivity',
         'NativeNotificationClickActivity', 'QrScannerActivity', 'NativeQrBridge',
-        'NoticeSounds', 'NativeStatsWidget', 'NativeGallery', 'NativeCameraActivity')],
+        'NoticeSounds', 'NativeStatsWidget', 'NativeGallery', 'NativeCameraActivity',
+        'AppUpdate', 'ReleaseCheck', 'UpdateIntegrity', 'UpdateApkProvider')],
 ]
 
 
@@ -105,6 +106,7 @@ def verify_apk_features(apk, manifest, libraries, require_fcm=True):
         'com.riseon.cockdex.rust.QrScannerActivity',
         'com.riseon.cockdex.NativeMediaActivity', 'com.riseon.cockdex.rust.NoticeSounds',
         'com.riseon.cockdex.rust.NativeCameraActivity', 'com.riseon.cockdex.rust.NativeGallery$Captures',
+        'com.riseon.cockdex.rust.UpdateApkProvider',
     ]
     if require_fcm:
         required.extend(['com.riseon.cockdex.NativePushService',
@@ -185,12 +187,19 @@ def merge_manifest():
     tree.write(target, encoding='utf-8', xml_declaration=True)
 
 
+# The certificate every APK given to others was signed with.
+RELEASE_CERT_SHA256 = '7da537215de5e2af1bfbaa0f91708fd3baa464dc832af17fba90368e5ff2d2a5'
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--online', action='store_true')
+    parser.add_argument('--signing-config', type=Path,
+                        help='private signing.properties: builds the APK that is given to others')
     parser.add_argument('--client-config', type=Path, default=REPO / 'android/app/google-services.json')
     parser.add_argument('--timeout', type=int, default=600)
     args = parser.parse_args()
+    kind = 'release' if args.signing_config else 'debug'
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     previous = [ARTIFACTS / name for name in ('receipt.json', 'assemble.log', 'merged-manifest.txt')]
     if any(path.is_file() for path in previous):
@@ -202,7 +211,7 @@ def main():
     version = int(re.search(r'(?m)^\s*versionCode\s+(\d+)$', (PROJECT / 'app.gradle').read_text('utf-8')).group(1))
     receipt = {'status': 'FAIL', 'version_code': version, 'renderer': 'Slint native', 'webview': False,
                'package': 'com.riseon.cockdex', 'token_requested': False, 'installed': False,
-               'signing_mode': 'existing_debug', 'inputs': [], 'started_at': time.time()}
+               'signing_mode': 'production' if args.signing_config else 'existing_debug', 'inputs': [], 'started_at': time.time()}
     receipt_path = ARTIFACTS / 'receipt.json'
     try:
         sdk = Path(os.environ.get('ANDROID_HOME') or Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk')
@@ -251,7 +260,9 @@ def main():
                    '--no-daemon', '--console=plain', '--stacktrace', '-p', str(PROJECT)]
         if not args.online:
             command.append('--offline')
-        command.append(':app:assembleDebug')
+        command.append(f':app:assemble{kind.capitalize()}')
+        if args.signing_config:
+            env['CLAUDEX_SIGNING_PROPERTIES'] = str(args.signing_config.resolve(strict=True))
         log = ARTIFACTS / 'assemble.log'
         with log.open('w', encoding='utf-8') as stream:
             result = subprocess.run(command, cwd=REPO, env=env, stdout=stream, stderr=subprocess.STDOUT,
@@ -260,18 +271,18 @@ def main():
         receipt['build_log'] = str(log)
         if result.returncode:
             raise RuntimeError(f'Gradle failed; inspect {log}')
-        apk = APP / 'build/outputs/apk/debug/app-debug.apk'
+        apk = APP / f'build/outputs/apk/{kind}/app-{kind}.apk'
         bt = sdk / 'build-tools/36.1.0'
         verified = subprocess.run([str(jdk / 'bin/java.exe'), '-jar', str(bt / 'lib/apksigner.jar'), 'verify', '--verbose', '--print-certs', str(apk)],
                                   env=env, capture_output=True, text=True, timeout=60, check=True)
         cert = re.search(r'certificate SHA-256 digest: ([0-9a-fA-F]+)', verified.stdout)
         if not cert:
             raise RuntimeError('Signed APK has no verified certificate')
-        debug_cert = subprocess.run([str(jdk / 'bin/keytool.exe'), '-exportcert', '-keystore',
+        expected = RELEASE_CERT_SHA256 if args.signing_config else hashlib.sha256(subprocess.run([str(jdk / 'bin/keytool.exe'), '-exportcert', '-keystore',
                                     str(Path.home() / '.android/debug.keystore'), '-alias', 'androiddebugkey',
-                                    '-storepass', 'android'], capture_output=True, timeout=30, check=True).stdout
-        if hashlib.sha256(debug_cert).hexdigest() != cert.group(1).lower():
-            raise RuntimeError('APK certificate differs from the existing native debug keystore')
+                                    '-storepass', 'android'], capture_output=True, timeout=30, check=True).stdout).hexdigest()
+        if expected != cert.group(1).lower():
+            raise RuntimeError('APK certificate differs from the one it has to have')
         manifest = subprocess.run([str(bt / 'aapt2.exe'), 'dump', 'xmltree', str(apk), '--file', 'AndroidManifest.xml'],
                                   capture_output=True, text=True, timeout=30, check=True).stdout
         (ARTIFACTS / 'merged-manifest.txt').write_text(manifest, 'utf-8')
@@ -280,7 +291,7 @@ def main():
         for source in receipt['inputs']:
             if sha(Path(source['path'])) != source['sha256']:
                 raise RuntimeError(f"Input changed during packaging: {source['path']}")
-        output = ARTIFACTS / f'Claudex-native-fcm-{version}-debug.apk'
+        output = ARTIFACTS / ('Claudex-android.apk' if args.signing_config else f'Claudex-native-fcm-{version}-debug.apk')
         shutil.copy2(apk, output)
         receipt.update(status='PASS', artifact=str(output), sha256=sha(output), bytes=output.stat().st_size,
                        signing_certificate_sha256=cert.group(1).lower(), fcm_manifest_verified=True,

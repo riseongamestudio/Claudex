@@ -240,7 +240,7 @@ fn workers(db: &Connection, root: &Path, args: &Args<'_>) -> Result<Value, &'sta
             "Chưa rõ trạng thái"
         };
         let meta = format!("{status} · {}", date(Some(updated)));
-        rows.push(json!({"id":id,"parent":args.thread,"title":title,"subtitle":subtitle,"meta":meta,"name":title,"kind":kind,"task":task,"updated":millis(updated),"since":since.map(millis),"active":active,"running":running,"failed":failed,"note":meta,"status_source":"rollout_lifecycle"}));
+        rows.push(json!({"chat":true,"id":id,"parent":args.thread,"title":title,"subtitle":subtitle,"meta":meta,"name":title,"kind":kind,"task":task,"updated":millis(updated),"since":since.map(millis),"active":active,"running":running,"failed":failed,"note":meta,"status_source":"rollout_lifecycle"}));
     }
     Ok(finish(args, rows, next, more))
 }

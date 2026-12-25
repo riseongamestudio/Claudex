@@ -18,7 +18,7 @@ export struct MediaTile {kind:string,ref-id:string,preview:image,label:string}
 export struct DraftFile { name:string, path:string, tile:MediaTile }
 export struct Session { id: string, title: string, kind: string, task: string, updated: string, active: bool, updated_epoch: int, since:int, pending:bool, unread:bool, compacting:bool, failure:string, control:bool, behind:bool }
 export struct ChatPlace {path:string,name:string,title:string}
-export struct InspectorRow {id:string,title:string,subtitle:string,meta:string,active:bool,failed:bool,output:string}
+export struct InspectorRow {id:string,title:string,subtitle:string,meta:string,active:bool,failed:bool,output:string,chat:bool,kind:string,updated:int}
 export struct ActionRow { id:string,kind:string,title:string,detail:string,elapsed:float,duration:string,status:string,images:int,image-pos:string,brief:string,source:string }
 export struct ToolBlock { kind:string,title:string,body:string,reference:string,picture:image }
 export struct ToolDetails { ready:bool,error:string,blocks:[ToolBlock] }
@@ -1367,10 +1367,22 @@ export component App inherits Window {
  changed query => { root.sidebar-position=0px; }
  pure callback selected-state([Session],string) -> Session;
  function open-peer(id:string) {
-    if id=="" || root.selected-state(root.sessions,id).id!=id {return;}
+    if id=="" || root.session-of(id).id!=id {return;}
     if root.current-view!="sessions" {root.switch-view("sessions");}
     if root.mobile-layout {root.peer-opened(root.selected-id,id);}
     root.select-session(id);
+ }
+ // The chat of a worker, which the list may not have.
+ in-out property <Session> worker;
+ private property <string> worker-of;
+ pure function session-of(id:string) -> Session {
+    return id!="" && id==root.worker.id && root.selected-state(root.sessions,id).id=="" ? root.worker : root.selected-state(root.sessions,id);
+ }
+ function open-worker(row:InspectorRow) {
+    root.worker={id:row.id,title:row.title,kind:row.kind,active:row.active,since:row.updated,updated_epoch:row.updated};
+    root.worker-of=root.selected-id;
+    root.inspector-open=false;
+    root.open-peer(row.id);
  }
  callback peer-opened(string,string);
  callback peer-back(string) -> string;
@@ -1378,7 +1390,7 @@ export component App inherits Window {
  public function leave-chat() {
     root.switch-view("sessions");
     root.peer-origin=root.peer-back(root.selected-id);
-    if root.peer-origin!="" && root.selected-state(root.sessions,root.peer-origin).id==root.peer-origin {root.select-session(root.peer-origin);}
+    if root.peer-origin!="" && root.session-of(root.peer-origin).id==root.peer-origin {root.select-session(root.peer-origin);}
     else {root.sidebar-collapsed=root.bubble;}
  }
  // One conversation, drawn in a chat bubble of the phone: there is no list
@@ -1386,7 +1398,7 @@ export component App inherits Window {
  in property <bool> bubble:false;
  callback open-in-app(string);
  private property <string> peer-origin;
- private property <Session> current-session:root.selected-state(root.sessions,root.selected-id);
+ private property <Session> current-session:root.session-of(root.selected-id);
  pure callback filtered-sessions([Session],string,ViewOptions,int) -> [SessionLine];
  // The monitor consumes this exact result, including grouping and search.
  callback sidebar-rows-changed([SessionLine]);
@@ -1410,10 +1422,10 @@ export component App inherits Window {
  private property <bool> session-running:root.current-session.active;
  changed session-running => {if root.selected-id!="" && !root.session-readonly {root.refresh-goal();}}
  // An agent belongs to the chat that sent it out.
- private property <bool> can-rename:root.current-session.id!="" && root.current-session.kind!="Agent" && (!root.session-claude || root.current-session.control);
+ private property <bool> can-rename:root.current-session.id!="" && root.current-session.kind!="Agent" && root.current-session.kind!="Claude Agent" && (!root.session-claude || root.current-session.control);
  private property <bool> can-remove:root.can-rename && root.current-session.kind!="Claude CLI";
- private property <bool> session-claude:root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI";
- private property <int> page-app:root.current-view!="sessions" || root.current-session.id=="" ? 0 : root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI" ? 2 : 1;
+ private property <bool> session-claude:root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI" || root.current-session.kind=="Claude Agent";
+ private property <int> page-app:root.current-view!="sessions" || root.current-session.id=="" ? 0 : root.session-claude ? 2 : 1;
  private property <string> page-heading: root.current-view=="stats" ? "Thống kê"
      : root.current-view=="accounts" ? "Tài khoản"
      : root.current-view=="settings" ? "Cài đặt"
@@ -1426,7 +1438,7 @@ export component App inherits Window {
  private property <string> page-caption: root.offline ? "Mất kết nối · đang kết nối lại" : root.session-readonly && root.selected-id!=""
      && (root.current-view=="sessions")
      ? (root.current-session.kind=="CLI" || root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI" ? root.current-session.kind + " · Chỉ đọc"
-        : root.current-session.kind=="Agent" || root.current-session.kind=="agent" ? "Agent · Chỉ đọc" : "Chỉ đọc")
+        : root.current-session.kind=="Agent" || root.current-session.kind=="Claude Agent" || root.current-session.kind=="agent" ? "Agent · Chỉ đọc" : "Chỉ đọc")
      : "";
  in-out property <string> selected_title:"Chọn một phiên"; in-out property <string> selected_id:""; in-out property <string> draft:"";
  in-out property <string> current_view:"sessions";
@@ -2222,6 +2234,7 @@ export component App inherits Window {
       if !root.mobile_layout : HorizontalLayout {
         property <bool> narrow:self.width<670px;
         padding-left:self.narrow ? 10px : 18px;padding-right:self.narrow ? 6px : 14px;spacing:self.narrow ? 3px : 6px;
+        if root.current-view=="sessions" && root.selected-id!="" && root.selected-id==root.worker.id && root.session-of(root.worker-of).id!="" : IconButton {y:(parent.height - self.height)/2;title:"Về chat đã giao việc";glyph:"←";clicked=>{root.select-session(root.worker-of);}}
         PageHeading {app:root.page-app;alert:root.offline;title:root.page-heading;caption:root.page-caption;mobile:root.mobile-layout;} if root.find-available : ToolButton {y:(parent.height - self.height)/2;kind:"find";title:"Tìm trong phiên";clicked=>{root.find-open=true;}} if root.goal-status!="" && !root.session-readonly && (root.current-view=="sessions") : GoalButton { y:(parent.height - self.height)/2;active:root.goal-status=="active"; clicked=>{root.goal-error="";root.goal-visible=true;root.refresh-goal();} } if root.selected-id!="" && (root.current-view=="sessions") : ToolButton {y:(parent.height - self.height)/2;kind:"menu";title:"Thao tác phiên";clicked=>{root.turn-error="";root.turn-menu=true;if !root.session-readonly {root.refresh-goal();}}} ToolButton {y:(parent.height - self.height)/2;kind:"monitor";title:root.monitor-visible ? "Đóng Stats Monitor" : "Mở Stats Monitor";clicked=>{root.toggle-monitor();}}
         if root.monitor-supported : ToolButton {y:(parent.height - self.height)/2;kind:root.monitor-input ? "pointer" : "locked";title:root.monitor-input ? "Cho phép nhấp xuyên qua" : "Bật lại điều khiển Stats Monitor";clicked=>{root.toggle-monitor-input();}} }
     }
@@ -2360,14 +2373,14 @@ export component App inherits Window {
       }
       if root.addons.length>0 && root.addon-notice!="" : Text {text:root.addon-notice;color:root.addon-failed ? Theme.danger : Theme.text-secondary;font-size:12px;wrap:word-wrap;}
       if !root.mobile-layout && root.addons.length>0 : Rectangle {height:1px;background:Theme.hover;}
-      if !root.mobile-layout : Text {text:"Cập nhật";font-size:14px;font-weight:600;color:Theme.text-secondary;}
-      if !root.mobile-layout : HorizontalLayout {height:42px;spacing:8px;padding-left:8px;
+      Text {text:"Cập nhật";font-size:14px;font-weight:600;color:Theme.text-secondary;}
+      HorizontalLayout {min-height:42px;spacing:8px;padding-left:8px;
         VerticalLayout {alignment:center;spacing:2px;horizontal-stretch:1;min-width:0px;
           Text {text:root.update-version!="" ? "Có bản "+root.update-version : "Phiên bản "+root.update-current;color:Theme.text;font-size:14px;overflow:elide;}
           Text {text:root.update-message;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
         }
         PillButton {y:(parent.height - self.height)/2;height:34px;width:92px;label-size:12px;enabled:!root.update-busy;
-          label:root.update-busy ? "Đang chạy…" : root.update-ready ? "Mở gói" : root.update-version!="" ? "Tải về" : "Kiểm tra";
+          label:root.update-busy ? "Đang chạy…" : root.update-ready ? (Platform.os==OperatingSystemType.android ? "Cài đặt" : "Mở gói") : root.update-version!="" ? "Tải về" : "Kiểm tra";
           clicked=>{if root.update-version!="" {root.take-update();} else {root.check-update();}}}
       }
       Rectangle {height:1px;background:Theme.hover;}
@@ -2751,7 +2764,7 @@ export component App inherits Window {
            inspector-list:=ListView {bleed:true;x:0px;y:6px*(1 - parent.reveal);width:parent.width;height:parent.height;opacity:parent.reveal;horizontal-scrollbar-policy:always-off;
              scrolled=>{if root.inspector-more && !root.inspector-busy && root.inspector-error=="" && self.content-height + self.content-y - self.visible-height<460px {root.next-inspector();}}
              for row in root.inspector-rows : Rectangle {
-               property <bool> opens:root.inspector-tab==0 && row.id!="" && root.selected-state(root.sessions,row.id).id!="";
+               property <bool> opens:root.inspector-tab==0 && row.id!="" && (row.chat || root.selected-state(root.sessions,row.id).id!="");
                property <bool> wide:(root.inspector-tab==3 || (root.inspector-tab==0 && !self.opens)) && row.id!="" && root.inspector-seen==row.id;
                height:self.wide ? told.preferred-height + 6px : root.inspector-compact ? 58px : 78px;
                Rectangle {width:parent.width;height:parent.height - 6px;border-radius:10px;background:detail-hit.has-hover && detail-hit.enabled ? Theme.hover : Theme.hover-overlay;
@@ -2770,7 +2783,7 @@ export component App inherits Window {
                    Text {text:row.meta;min-width:0px;overflow:elide;color:row.failed ? Theme.danger : Theme.text-secondary;font-size:11px;}
                  }
                  detail-hit:=ControlHit {enabled:root.inspector-tab==3 || opens || (root.inspector-tab==0 && row.output!="");label:row.title+" · "+row.subtitle+" · "+row.meta;
-                   activated=>{if !opens {root.inspector-seen=wide ? "" : row.id;} else {root.inspector-open=false;root.select-session(row.id);}}
+                   activated=>{if !opens {root.inspector-seen=wide ? "" : row.id;} else {root.open-worker(row);}}
                  }
                }
              }

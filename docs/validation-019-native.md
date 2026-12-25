@@ -99,7 +99,7 @@ records37330,37395,37458. Transport fixtures are not used as proof of these resu
   authorized the dedicated emulator for ongoing verification.
 - Claude host sender chip is a separate unresolved host API limitation.
   The installed schema/renderer and packaged bridge assessment were reviewed in
-  `sender-collaboration-review-2026-12-12.md`; no supported sender/hide parameter
+  a review no longer kept here; no supported sender/hide parameter
   exists in this host. This is not solved by the native human-input path.
 - An original orphan tool result could not be found in the inspected root rollout.
   The call-ID/sequence recovery has JSONL regression proof, not an invented original

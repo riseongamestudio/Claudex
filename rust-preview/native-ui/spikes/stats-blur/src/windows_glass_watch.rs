@@ -56,20 +56,62 @@ pub(super) struct Picture {
     pub id: isize,
     pub update: Update,
     pub hidden: [HWND; 2],
+    /// The part that is shown.
     pub from: RECT,
+    /// All that the picture was made of.
+    pub desk: RECT,
     pub layers: Layers,
     pub held: Option<Held>,
 }
 // The calls are made under one lock, and these objects belong to no thread.
 unsafe impl Send for Picture {}
 impl Picture {
+    /// Shows another part. Windows goes on showing the one it was asked for
+    /// first, whatever it is asked for later: another part takes a new picture.
+    /// On the way there it is one of everything, of which only our side moves.
+    /// That one is drawn anew for whatever changes anywhere, so it is not for
+    /// long. The caller asks, places and commits.
+    pub fn look(&mut self, from: RECT, on_the_way: bool) -> Result<()> {
+        let desk = if on_the_way { desk() } else { from };
+        if self.desk != desk {
+            if self.desk != RECT::default() {
+                self.anew()?;
+            }
+            self.desk = desk;
+        }
+        self.from = from;
+        unsafe {
+            let picture = &self.layers.picture;
+            picture.SetOffsetX2((desk.left - from.left) as f32)?;
+            picture.SetOffsetY2((desk.top - from.top) as f32)
+        }
+    }
+
+    fn anew(&mut self) -> Result<()> {
+        let (mut visual, mut id) = (std::ptr::null_mut(), 0);
+        unsafe {
+            let device = self.layers.device.as_raw();
+            (self.layers.create)(self.hidden[1], device, &mut visual, &mut id).ok()?;
+            if visual.is_null() {
+                return Err(Error::from(E_NOTIMPL));
+            }
+            let visual = IDCompositionVisual2::from_raw(visual);
+            self.held = None;
+            self.layers.all.RemoveVisual(&self.layers.picture)?;
+            self.layers.all.AddVisual(&visual, true, None)?;
+            self.layers.picture = visual;
+            let _ = DwmUnregisterThumbnail(std::mem::replace(&mut self.id, id));
+        }
+        Ok(())
+    }
+
     pub fn ask(&self) -> Result<()> {
         if self.id == 0 {
             return Ok(());
         }
         let size = SIZE {
-            cx: self.from.right - self.from.left,
-            cy: self.from.bottom - self.from.top,
+            cx: self.desk.right - self.desk.left,
+            cy: self.desk.bottom - self.desk.top,
         };
         let held = self.held.as_ref().map(|held| held.hwnd);
         let hidden: Vec<_> = self.hidden.into_iter().chain(held).collect();
@@ -80,7 +122,7 @@ impl Picture {
                 0,
                 hidden.as_ptr(),
                 hidden.len() as u32,
-                &self.from,
+                &self.desk,
                 &size,
                 1,
             )
@@ -226,6 +268,17 @@ impl Picture {
     }
 }
 
+/// All screens together.
+fn desk() -> RECT {
+    let of = |index| unsafe { GetSystemMetrics(index) };
+    let (left, top) = (of(SM_XVIRTUALSCREEN), of(SM_YVIRTUALSCREEN));
+    RECT {
+        left,
+        top,
+        right: left + of(SM_CXVIRTUALSCREEN),
+        bottom: top + of(SM_CYVIRTUALSCREEN),
+    }
+}
 /// Every window there is but this.
 fn others(than: HWND) -> Vec<HWND> {
     unsafe extern "system" fn each(hwnd: HWND, to: LPARAM) -> windows::core::BOOL {

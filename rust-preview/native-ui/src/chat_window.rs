@@ -96,7 +96,7 @@ pub fn conversation(app: &App) {
     let selection = Arc::new(std::sync::atomic::AtomicU64::new(0));
     app.on_select_session(move |i| {
         if let Some(a) = weak.upgrade() {
-            if let Some(s) = a.get_sessions().iter().find(|row| row.id == i) {
+            if let Some(s) = crate::session_list::openable(&a, &i) {
                 let restore_before = reading.select(&a, s.id.as_str(), a.get_notice_tail());
                 if a.get_media_viewer_visible() {
                     a.invoke_close_media();
