@@ -194,4 +194,34 @@ fn main() {
     println!(
         "PASS stationary hover survives new session models, changed fields, reorder and minute tick in list/table/cards; actual exit clears"
     );
+    say_is_one(&out);
+}
+
+/// What a chat just said lights up as one, with the point towards its head.
+fn say_is_one(out: &Path) {
+    let say = HeadSay::new().unwrap();
+    let w = WINDOW.with(|slot| slot.borrow().clone().unwrap());
+    say.set_name("Main".into());
+    say.set_words("Three lines of what was said, as long as they come to be.".into());
+    say.show().unwrap();
+    slint::platform::update_timers_and_animations();
+    let (width, height) = (say.get_wide() as u32, say.get_tall() as u32);
+    settle(&w, width, height, 200);
+    let middle = (height / 2 * width) as usize;
+    let (inside, point) = (middle + 7, middle + width as usize - 10);
+    let before = render(&w, width, height)[inside];
+    w.dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(40., 20.),
+    });
+    let mut shades = std::collections::BTreeSet::new();
+    for frame in 0..12 {
+        let pixels = render(&w, width, height);
+        assert_eq!(pixels[inside], pixels[point], "frame {frame}");
+        shades.insert(pixels[inside].r);
+        if frame == 3 {
+            save(out, "head-say-half-lit", &pixels, width, height);
+        }
+        settle(&w, width, height, 16);
+    }
+    assert!(shades.len() > 3, "{before:?} {shades:?}");
 }

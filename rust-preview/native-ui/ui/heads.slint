@@ -132,13 +132,13 @@ export component HeadSay inherits Window {
  words-size:=Text {visible:false;text:root.words;font-size:13px;}
  words-fit:=Text {visible:false;width:root.wide - 41px;text:root.words;font-size:13px;wrap:word-wrap;}
  line:=Text {visible:false;text:"Ag";font-size:13px;}
- Rectangle {x:root.right ? 0px : 13px;width:parent.width - 13px;height:parent.height;border-radius:14px;background:touch.has-hover ? Theme.hover : Theme.elevated;border-width:1px;border-color:#5e5a56;
+ box:=Rectangle {x:root.right ? 0px : 13px;width:parent.width - 13px;height:parent.height;border-radius:14px;background:touch.has-hover ? Theme.hover : Theme.elevated;border-width:1px;border-color:#5e5a56;
    animate background {duration:Theme.motion-hover;}
    OwnerMark {x:14px;y:12px;width:13px;height:13px;claude:root.claude;ink:root.claude ? Theme.accent : Theme.text-secondary;}
    Text {x:34px;y:10px;width:parent.width - 48px;text:root.name;font-size:13px;font-weight:700;color:Theme.text;overflow:elide;}
    Text {x:14px;y:29px;width:parent.width - 28px;height:root.tall - 39px;text:root.words;font-size:13px;color:Theme.text-secondary;wrap:word-wrap;overflow:elide;}
  }
- Tip {x:root.right ? parent.width - 14px : 0px;y:(parent.height - self.height)/2;width:14px;height:26px;right:root.right;foot:root.right ? 0.5px : 13.5px;fill:touch.has-hover ? Theme.hover : Theme.elevated;rim:#5e5a56;}
+ Tip {x:root.right ? parent.width - 14px : 0px;y:(parent.height - self.height)/2;width:14px;height:26px;right:root.right;foot:root.right ? 0.5px : 13.5px;fill:box.background;rim:#5e5a56;}
  touch:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}}
 }
 
