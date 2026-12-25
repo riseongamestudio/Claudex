@@ -72,8 +72,28 @@ pub extern "system" fn Java_com_riseon_cockdex_NativeBubbleBridge_peer(
     })
 }
 
+static SHOWN: std::sync::OnceLock<slint::Weak<crate::App>> = std::sync::OnceLock::new();
+
+/// The bubble is before the person again, perhaps asked for its list.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_riseon_cockdex_NativeBubbleBridge_shown(
+    _: jni::JNIEnv,
+    _: jni::objects::JClass,
+    list: jni::sys::jboolean,
+) {
+    if let Some(ui) = SHOWN.get() {
+        let _ = ui.upgrade_in_event_loop(move |ui| {
+            ui.invoke_reread_draft();
+            if list != 0 {
+                ui.set_sidebar_collapsed(false);
+            }
+        });
+    }
+}
+
 /// In a bubble's process, ask through the app's.
-pub fn connect(app: &slint::android::AndroidApp) {
+pub fn connect(ui: &crate::App, app: &slint::android::AndroidApp) {
+    let _ = SHOWN.set(slint::ComponentHandle::as_weak(ui));
     let app = app.clone();
     crate::remote::ask_through(move |body| {
         let reply =

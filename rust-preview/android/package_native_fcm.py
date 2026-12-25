@@ -97,6 +97,7 @@ def verify_apk_features(apk, manifest, libraries, require_fcm=True):
         'android.app.NativeActivity', 'com.riseon.cockdex.ClaudexApplication',
         'com.riseon.cockdex.NoticeService', 'com.riseon.cockdex.NoticeService$Restore',
         'com.riseon.cockdex.ClaudexApplication$NativeBubbleActivity',
+        'com.riseon.cockdex.ClaudexApplication$NativeListBubble',
         'com.riseon.cockdex.BubbleGate', 'com.riseon.cockdex.QuestionActions',
         'com.riseon.cockdex.rust.NativeStatsWidgetV2',
         'com.riseon.cockdex.rust.NativeStatsWidgetV2$SessionsService',

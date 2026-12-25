@@ -935,8 +935,22 @@ pub fn android_main(app: slint::android::AndroidApp) {
         let _ = android_upgrade::application_call(&reading_app, "bubbleReading", Some(id.as_str()));
     });
     if in_bubble {
-        android_bubble::connect(&app);
+        android_bubble::connect(&ui, &app);
     }
+    let list_app = app.clone();
+    let list_ui = ui.as_weak();
+    ui.on_open_list(move || {
+        let _ = android_upgrade::application_call(&list_app, "openBubbleList", Some(""));
+        // Where the phone does not bring that bubble up, the list opens here.
+        let (app, ui) = (list_app.clone(), list_ui.clone());
+        slint::Timer::single_shot(std::time::Duration::from_millis(900), move || {
+            if activity_focused(&app)
+                && let Some(ui) = ui.upgrade()
+            {
+                ui.set_sidebar_collapsed(false);
+            }
+        });
+    });
     let leave = app.clone();
     ui.on_open_in_app(move |id| {
         let _ = android_upgrade::application_call(&leave, "openInApp", Some(id.as_str()));
@@ -1026,11 +1040,18 @@ pub fn android_main(app: slint::android::AndroidApp) {
             let left = !activity_focused(&feed_app);
             let back = std::mem::replace(&mut away, left) && !left;
             if left {
+                // A chat's bubble holds that chat when it is opened again.
+                if one_chat && let Some(ui) = feed_ui.upgrade() {
+                    ui.set_sidebar_collapsed(true);
+                }
                 return;
             }
             // The list slows down while nobody looks; catch up on return.
             if back && let Some(ui) = feed_ui.upgrade() {
                 ui.invoke_catch_up();
+                if !in_bubble {
+                    ui.invoke_reread_draft();
+                }
             }
             if !in_bubble
                 && let Some(a) = feed_ui.upgrade()

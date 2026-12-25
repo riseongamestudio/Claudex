@@ -108,6 +108,61 @@
                 android:name="android.app.lib_name"
                 android:value="claudex_native_ui" />
         </activity>
+        <activity android:name=".ClaudexApplication$NativeBubble2"
+            android:taskAffinity="com.riseon.cockdex.bubbles" android:exported="false" android:allowEmbedded="true" android:resizeableActivity="true"
+            android:process=":bubble2" android:stateNotNeeded="true"
+            android:windowSoftInputMode="adjustResize"
+            android:screenOrientation="unspecified" android:documentLaunchMode="always"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:theme="@style/ClaudexNative">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="claudex_native_ui" />
+        </activity>
+        <activity android:name=".ClaudexApplication$NativeBubble3"
+            android:taskAffinity="com.riseon.cockdex.bubbles" android:exported="false" android:allowEmbedded="true" android:resizeableActivity="true"
+            android:process=":bubble3" android:stateNotNeeded="true"
+            android:windowSoftInputMode="adjustResize"
+            android:screenOrientation="unspecified" android:documentLaunchMode="always"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:theme="@style/ClaudexNative">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="claudex_native_ui" />
+        </activity>
+        <activity android:name=".ClaudexApplication$NativeBubble4"
+            android:taskAffinity="com.riseon.cockdex.bubbles" android:exported="false" android:allowEmbedded="true" android:resizeableActivity="true"
+            android:process=":bubble4" android:stateNotNeeded="true"
+            android:windowSoftInputMode="adjustResize"
+            android:screenOrientation="unspecified" android:documentLaunchMode="always"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:theme="@style/ClaudexNative">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="claudex_native_ui" />
+        </activity>
+        <activity android:name=".ClaudexApplication$NativeBubble5"
+            android:taskAffinity="com.riseon.cockdex.bubbles" android:exported="false" android:allowEmbedded="true" android:resizeableActivity="true"
+            android:process=":bubble5" android:stateNotNeeded="true"
+            android:windowSoftInputMode="adjustResize"
+            android:screenOrientation="unspecified" android:documentLaunchMode="always"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:theme="@style/ClaudexNative">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="claudex_native_ui" />
+        </activity>
+        <activity android:name=".ClaudexApplication$NativeListBubble"
+            android:taskAffinity="com.riseon.cockdex.bubbles" android:exported="false" android:allowEmbedded="true" android:resizeableActivity="true"
+            android:process=":bubbles" android:stateNotNeeded="true"
+            android:windowSoftInputMode="adjustResize"
+            android:screenOrientation="unspecified" android:documentLaunchMode="always"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
+            android:theme="@style/ClaudexNative">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="claudex_native_ui" />
+        </activity>
         <provider android:name=".BubbleGate" android:authorities="com.riseon.cockdex.bubble" android:exported="false" />
         <receiver android:name=".QuestionActions" android:exported="false" />
         <receiver

@@ -23,6 +23,15 @@ struct Entry {
     // would make the old draft reappear on the next app launch.
     scoped: bool,
 }
+impl Entry {
+    /// A message of it is on its way, or failed and is still told of.
+    fn busy(&self) -> bool {
+        !self.pending.is_empty() || !self.error.is_empty()
+    }
+    fn same_words(&self, other: &Self) -> bool {
+        self.draft == other.draft && self.replies == other.replies && self.files == other.files
+    }
+}
 struct Store {
     root: PathBuf,
     legacy_root: Option<PathBuf>,
@@ -377,6 +386,28 @@ fn attach(
         let mut s = store.borrow_mut();
         let e = s.get(&id);
         ui.set_attachment_notice("".into());
+        ui.set_reply_index(-1);
+        ui.set_draft(e.draft.clone().into());
+        render(&ui, e);
+    });
+    let store = shared.clone();
+    let weak = ui.as_weak();
+    ui.on_reread_draft(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let mut s = store.borrow_mut();
+        let id = ui.get_selected_id();
+        let before = s.entries.remove(id.as_str());
+        s.entries.retain(|_, e| e.busy());
+        if id.is_empty() {
+            return;
+        }
+        if let Some(before) = before {
+            if before.busy() || s.get(&id).same_words(&before) {
+                s.entries.insert(id.to_string(), before);
+                return;
+            }
+        }
+        let e = s.get(&id);
         ui.set_reply_index(-1);
         ui.set_draft(e.draft.clone().into());
         render(&ui, e);

@@ -1418,13 +1418,17 @@ export component App inherits Window {
     root.switch-view("sessions");
     root.peer-origin=root.peer-back(root.selected-id);
     if root.peer-origin!="" && root.session-of(root.peer-origin).id==root.peer-origin {root.select-session(root.peer-origin);}
-    else {root.sidebar-collapsed=root.bubble;}
+    else if root.bubble {root.open-list();}
+    else {root.sidebar-collapsed=false;}
  }
- // One conversation, drawn in a chat bubble of the phone: there is no list
- // to go back to.
+ // One conversation, drawn in a chat bubble of the phone: the list is in a
+ // bubble of its own.
  in property <bool> bubble:false;
  // The bubble of Claudex itself: the list, and the chats opened from it.
  in property <bool> bubble-list:false;
+ callback open-list();
+ // What another window wrote for this chat meanwhile.
+ callback reread-draft();
  callback open-in-app(string);
  private property <string> peer-origin;
  private property <Session> current-session:root.session-of(root.selected-id);
@@ -2050,7 +2054,7 @@ export component App inherits Window {
     padding-left:root.compact-sidebar ? 5px : 14px; padding-right:root.compact-sidebar ? 5px : 14px; padding-top:10px; padding-bottom:root.rail-list ? 0px : 10px; spacing:8px;
     // A list runs to the edge of the screen; the gap comes after its last row.
     // All four destinations stay visible in one row, including at 320dp.
-    if root.mobile-layout && !root.panel && !root.bubble-list : Rectangle {height:56px;
+    if root.mobile-layout && !root.panel && !root.bubble-list && !root.bubble : Rectangle {height:56px;
       Rectangle {
         property <float> slot:root.rail-view=="accounts" ? 1 : root.rail-view=="stats" ? 2 : root.rail-view=="settings" ? 3 : 0;
         animate slot {duration:Theme.motion-layout;easing:Theme.ease;}
@@ -2254,10 +2258,9 @@ export component App inherits Window {
      Rectangle { clip:root.cramped;height:root.cramped ? 0px : root.mobile_layout ? ((!root.session-readonly && (root.current_view=="sessions")) ? 52px : 48px) : Theme.header-height; background:Theme.panel;
        if root.mobile_layout : HorizontalLayout {padding-left:6px;padding-right:8px;spacing:Theme.space-xs;
         if root.split && !root.mobile-page && root.selected-id!="" : IconButton {width:48px;height:48px;y:(parent.height - self.height)/2;title:root.hide-landscape-rail ? "Mở danh sách phiên" : "Thu danh sách phiên";glyph:root.hide-landscape-rail ? "→" : "←";clicked=>{root.hide-landscape-rail=!root.hide-landscape-rail;}}
-        if root.bubble : IconButton {width:48px;height:48px;y:(parent.height - self.height)/2;title:"Mở trong Claudex";glyph:"↗";clicked=>{root.open-in-app(root.selected-id);}}
-        if !root.bubble && (!root.split || root.mobile-page) : IconButton {width:48px;height:48px;y:(parent.height - self.height)/2;title:root.mobile-page ? "Quay lại" : "Danh sách phiên"; glyph:"←"; clicked => { if root.mobile-page {root.close-mobile-page();} else {root.leave-chat();} } }
+        if !root.split || root.mobile-page : IconButton {width:48px;height:48px;y:(parent.height - self.height)/2;title:root.mobile-page ? "Quay lại" : "Danh sách phiên"; glyph:"←"; clicked => { if root.mobile-page {root.close-mobile-page();} else {root.leave-chat();} } }
         PageHeading {app:root.page-app;alert:root.offline;title:root.page-heading;caption:root.page-caption;mobile:root.mobile-layout;}
-        if (root.panel || root.bubble-list) && !root.mobile-page : IconButton {width:48px;height:48px;y:(parent.height - self.height)/2;title:"Mở trong Claudex";glyph:"↗";clicked=>{root.open-in-app(root.selected-id);}}
+        if (root.panel || root.bubble-list || root.bubble) && !root.mobile-page : IconButton {width:48px;height:48px;y:(parent.height - self.height)/2;title:"Mở trong Claudex";glyph:"↗";clicked=>{root.open-in-app(root.selected-id);}}
         if root.find-available : ToolButton {width:44px;height:44px;y:(parent.height - self.height)/2;kind:"find";title:"Tìm trong phiên";clicked=>{root.find-open=true;}}
         if !root.session-readonly && root.goal-status!="" && (root.current-view=="sessions") : GoalButton {width:48px;height:48px;y:(parent.height - self.height)/2;active:root.goal-status=="active"; clicked=>{root.goal-error="";root.goal-visible=true;root.refresh-goal();} }
         if root.selected-id!="" && (root.current-view=="sessions") : ToolButton {width:48px;height:48px;y:(parent.height - self.height)/2;kind:"menu";title:"Thao tác phiên";clicked=>{root.turn-error="";root.turn-menu=true;if !root.session-readonly {root.refresh-goal();}}}
