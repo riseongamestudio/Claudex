@@ -210,6 +210,11 @@ pub fn bind(app: &App, rpc: impl Fn(&Value) -> Result<Value, String> + Send + Sy
                         ui.set_turn_menu(false);
                         if action != "rename" {
                             ui.invoke_leave_chat();
+                            // A phone is back at its list. A computer shows both,
+                            // and had the chat that is gone still open.
+                            if !ui.get_mobile_layout() && ui.get_selected_id() == id.as_str() {
+                                show_none(&ui);
+                            }
                         }
                     }
                     Err(error) => ui.set_turn_error(error.into()),
@@ -217,6 +222,20 @@ pub fn bind(app: &App, rpc: impl Fn(&Value) -> Result<Value, String> + Send + Sy
             });
         });
     });
+}
+
+/// As before any chat was opened.
+fn show_none(ui: &App) {
+    ui.set_selected_id("".into());
+    ui.set_selected_title("".into());
+    ui.set_messages(Default::default());
+    ui.set_history_ready(false);
+    ui.set_history_more(false);
+    ui.set_history_error(false);
+    ui.set_older_error(false);
+    ui.set_session_readonly(true);
+    ui.set_picker_visible(false);
+    crate::context_window::clear(ui);
 }
 
 #[cfg(all(test, any(windows, target_os = "macos")))]

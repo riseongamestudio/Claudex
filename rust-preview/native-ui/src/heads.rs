@@ -347,7 +347,6 @@ pub struct Heads {
     /// Whose chat the small window shows.
     open: RefCell<String>,
     carry: RefCell<Option<Carry>>,
-    closed: Cell<Option<Instant>>,
     /// When a head was last pressed.
     touched: Cell<Option<Instant>>,
     moving: Cell<bool>,
@@ -370,6 +369,7 @@ impl Heads {
         let int = |key: &str| saved[key].as_i64().and_then(|n| i32::try_from(n).ok());
         let bin = window::quietly(HeadBin::new)?;
         let tip = window::quietly(HeadTip::new)?;
+        tip.set_system_rim(cfg!(windows));
         let say = window::quietly(HeadSay::new)?;
         let this = Rc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -398,7 +398,6 @@ impl Heads {
             expanded: Default::default(),
             open: Default::default(),
             carry: Default::default(),
-            closed: Default::default(),
             touched: Default::default(),
             moving: Default::default(),
             last: Default::default(),
@@ -668,12 +667,15 @@ impl Heads {
             }
         }
         if !same {
-            for seat in seats.iter().rev() {
-                window::stand(&seat.window, true);
-            }
+            self.stack(None);
         }
         self.mark();
         self.wake();
+    }
+    /// Lays the heads over one another, the first on top.
+    fn stack(&self, last: Option<&slint::Window>) {
+        let seats = self.seats.borrow();
+        window::stack(seats.iter().map(|seat| seat.window.window()).chain(last));
     }
     /// Which head is open, and which only show an edge.
     fn mark(&self) {
@@ -789,7 +791,7 @@ impl Heads {
         let bottom = at.y as f32 + (size.height - 42.) * screen.scale;
         let y = (slots[i].1 + WIDE / 2. * screen.scale - half).clamp(top, bottom);
         let x = if self.right.get() {
-            at.x + screen.px(size.width - 2.)
+            at.x + screen.px(size.width) - 2
         } else {
             at.x - screen.px(12.)
         };
@@ -871,9 +873,7 @@ impl Heads {
             window::stand(&self.bin, true);
             window.set_position(at);
             // What is carried passes over it.
-            for seat in self.seats.borrow().iter().rev() {
-                window::stand(&seat.window, true);
-            }
+            self.stack(Some(window));
             self.after(20, |this| this.bin.set_here(this.dragging()));
         }
         let Some(screen) = carry.screen else { return };
@@ -954,14 +954,8 @@ impl Heads {
 
     fn clicked(&self, id: &str) {
         self.hush();
-        // The click that took the focus from the small window also closed it.
-        let just = self
-            .closed
-            .take()
-            .is_some_and(|at| at.elapsed() < Duration::from_millis(350));
-        if self.expanded.get() && (just || self.out.get()) && *self.open.borrow() == id {
+        if self.expanded.get() && self.out.get() && *self.open.borrow() == id {
             self.fold();
-            self.draw();
             return;
         }
         self.expanded.set(true);
@@ -1025,9 +1019,7 @@ impl Heads {
         self.roll.borrow_mut().first = self.open.take();
         self.draw();
         // Another may have been taken in hand since, which put it on top.
-        for seat in self.seats.borrow().iter().rev() {
-            window::stand(&seat.window, true);
-        }
+        self.stack(None);
         self.mark();
         self.wake();
     }
@@ -1053,16 +1045,13 @@ impl Heads {
         {
             return;
         }
-        self.closed.set(Some(Instant::now()));
-        self.close_panel();
-        // Unless that was one of the heads, which will say what to do itself.
-        self.after(200, |this| this.rest());
+        // The heads go back together as the window goes, as when one is clicked.
+        self.fold();
     }
     /// Folds again once the small window has stayed closed.
-    pub fn rest(&self) {
+    fn rest(&self) {
         if !self.out.get() && self.carry.borrow().is_none() && self.expanded.get() {
             self.fold();
-            self.draw();
         }
     }
 

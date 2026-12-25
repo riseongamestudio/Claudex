@@ -224,7 +224,7 @@ component SessionState inherits HorizontalLayout {
  min-width:root.table ? 100px : 0px;
  horizontal-stretch:0; alignment:end; spacing:6px;
  if root.item.pending : GlassText {glass:root.on-glass;text:"Cần phản hồi";ink:Theme.accent;size:11px;}
- if !root.item.pending && root.item.active && root.item.compacting : GlassText {glass:root.on-glass;text:"Đang rút gọn";ink:Theme.text-secondary;size:11px;}
+ if !root.item.pending && root.item.active && root.item.compacting : GlassText {glass:root.on-glass;text:"Đang nén";ink:Theme.text-secondary;size:11px;}
  // A row is reused for another session, and Slint can then keep the width measured
  // for the previous text, which pushes the new one past the edge. Both columns of time
  // fit their longest text instead, so every row ends on the same line.
@@ -249,7 +249,7 @@ component TurnState inherits HorizontalLayout {
  private property <int> seconds:max(0,root.now - root.item.since);
  spacing:6px;horizontal-stretch:0;
  if root.item.pending : Text {text:"Cần phản hồi";color:Theme.accent;font-size:root.size;vertical-alignment:center;}
- if !root.item.pending && !root.brief : Text {text:root.item.compacting ? "Đang rút gọn" : "Đang phản hồi";color:Theme.text-secondary;font-size:root.size;vertical-alignment:center;min-width:0px;overflow:elide;}
+ if !root.item.pending && !root.brief : Text {text:root.item.compacting ? "Đang nén" : "Đang phản hồi";color:Theme.text-secondary;font-size:root.size;vertical-alignment:center;min-width:0px;overflow:elide;}
  // As wide as the longest time of its kind, so that nothing beside it moves
  // with the seconds.
  if !root.item.pending && root.item.active && root.item.since>0 : Text {
@@ -263,7 +263,7 @@ component SessionHit inherits ControlHit {
     in property <Session> item;
     in property <bool> selected;
     label: item.title + " · " + item.kind + (item.task != "" ? " · " + item.task : "")
-        + (item.pending ? " · Cần phản hồi" : item.active && item.compacting ? " · Đang rút gọn ngữ cảnh" : item.active ? " · Đang chạy" : item.failure!="" ? " · Gặp lỗi · "+item.failure+(item.unread ? " · Tin nhắn chưa đọc" : "") : item.unread ? " · Tin nhắn chưa đọc" : " · " + item.updated)
+        + (item.pending ? " · Cần phản hồi" : item.active && item.compacting ? " · Đang nén ngữ cảnh" : item.active ? " · Đang chạy" : item.failure!="" ? " · Gặp lỗi · "+item.failure+(item.unread ? " · Tin nhắn chưa đọc" : "") : item.unread ? " · Tin nhắn chưa đọc" : " · " + item.updated)
         + (item.behind && !item.active && !item.pending ? " · Còn việc chạy nền" : "")
         + (item.unread && !item.pending && !item.active && item.updated!="" ? " · " + item.updated : "")
         + (selected ? " · Đã chọn" : "");
@@ -475,9 +475,10 @@ component ChatComposerEdit inherits Rectangle {
             // An IME owns Enter during composition. Do not also insert a newline.
             if editor.preedit-text!="" {return accept;}
             if event.modifiers.shift {return reject;}
-            if event.modifiers.alt || event.modifiers.meta {return reject;}
+            // A Mac calls Command "control" here and its Control key "meta": both queue.
+            if event.modifiers.alt || (event.modifiers.meta && Platform.os!=OperatingSystemType.macos) {return reject;}
             if !event.repeat {
-                if event.modifiers.control {root.queue();}
+                if event.modifiers.control || event.modifiers.meta {root.queue();}
                 else {root.submit();}
             }
             return accept;
@@ -1296,7 +1297,6 @@ export component App inherits Window {
  // Floating heads: 0 never, 1 while there is something new, 2 always.
  in property <int> heads-show:-1;
  callback show-heads(int);
- callback rest-heads();
  callback fold-heads();
  // Has a chat's head say something; false if it could not.
  callback say-chat(string,string) -> bool;
@@ -1633,7 +1633,10 @@ export component App inherits Window {
  in-out property <string> retry-error;
  callback toggle-retry;
  callback read-retry-health;
- Timer {interval:2s;running:!root.mobile-layout && root.current-view=="settings";triggered=>{root.read-retry-health();}}
+ // The system itself holds notices back, whatever the switch here says.
+ in property <bool> notices-blocked;
+ callback read-notice-access; callback open-notice-access;
+ Timer {interval:2s;running:!root.mobile-layout && root.current-view=="settings";triggered=>{root.read-retry-health();root.read-notice-access();}}
  in-out property <int> notice-sources:1;
  callback toggle-notice-source(int);
  in-out property <bool> notifications_enabled:true; in-out property <bool> start_with_windows:true;
@@ -2368,6 +2371,10 @@ export component App inherits Window {
       Rectangle {height:1px;background:Theme.hover;}
       Text {text:"Thông báo";font-size:14px;font-weight:600;color:Theme.text-secondary;}
       PreferenceRow {label:"Báo cho tôi";checked:root.notifications-enabled;change=>{root.toggle-notifications();}}
+      if root.notices-blocked && root.notifications-enabled : HorizontalLayout {height:40px;padding-left:8px;spacing:8px;
+        Text {text:(Platform.os==OperatingSystemType.macos ? "macOS" : "Windows")+" đang chặn thông báo của Claudex";color:Theme.danger;font-size:14px;vertical-alignment:center;horizontal-stretch:1;overflow:elide;}
+        PillButton {y:(parent.height - self.height)/2;height:34px;width:92px;label-size:12px;label:"Mở cài đặt";clicked=>{root.open-notice-access();}}
+      }
       for line in [{lead:"Báo khi",bits:[8,16]},{lead:"Từ phiên",bits:[1,2,4]},{lead:"Báo cả",bits:[32,64]}] : HorizontalLayout {height:40px;padding-left:8px;spacing:2px;
         opacity:root.notifications-enabled ? 1 : 0.46;animate opacity {duration:Theme.motion-screen;}
         Text {text:line.lead;width:66px;color:Theme.text-secondary;font-size:14px;vertical-alignment:center;}

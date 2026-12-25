@@ -33,6 +33,9 @@ struct Host {
     access: Mutex<HashMap<String, Option<&'static str>>>,
     pending: Mutex<HashMap<String, mpsc::SyncSender<Reply>>>,
     questions: Mutex<questions::Questions>,
+    /// Threads shortening their context now. Codex writes a compaction down
+    /// only once it is over; this is where it is told of the start.
+    compacting: Mutex<std::collections::HashSet<String>>,
     initialize_id: Mutex<Option<Value>>,
     ready: AtomicBool,
     operations: std::path::PathBuf,
@@ -49,6 +52,7 @@ fn idle_preflight_capability_never_claims_atomic_admission() {
         access: Mutex::default(),
         pending: Mutex::default(),
         questions: Mutex::default(),
+        compacting: Mutex::default(),
         initialize_id: Mutex::new(None),
         ready: AtomicBool::new(false),
         operations: std::path::PathBuf::from("unused-fixture-ledger"),
@@ -61,6 +65,34 @@ fn idle_preflight_capability_never_claims_atomic_admission() {
         assert_eq!(status["idle_preflight_atomic"], false);
         assert!(status.get("idle_only_messages").is_none());
     }
+}
+
+#[test]
+fn a_compaction_shows_from_its_start_until_it_or_its_turn_ends() {
+    let host = Host {
+        epoch: "fixture-epoch".into(),
+        prefix: "fixture-".into(),
+        input: Mutex::new(None),
+        usage: Mutex::default(),
+        access: Mutex::default(),
+        pending: Mutex::default(),
+        questions: Mutex::default(),
+        compacting: Mutex::default(),
+        initialize_id: Mutex::new(None),
+        ready: AtomicBool::new(true),
+        operations: std::path::PathBuf::from("unused-fixture-ledger"),
+        writes: Mutex::new(()),
+    };
+    let tell = |method: &str, kind: &str| {
+        host.inbound(&json!({"method":method,"params":{"threadId":"t","turnId":"u","item":{"type":kind,"id":"i"}}}));
+        host.api("/v1/pending", None).unwrap()["compacting"].clone()
+    };
+    assert_eq!(tell("item/started", "agentMessage"), json!([]));
+    assert_eq!(tell("item/started", "contextCompaction"), json!(["t"]));
+    assert_eq!(tell("item/completed", "agentMessage"), json!(["t"]));
+    assert_eq!(tell("item/completed", "contextCompaction"), json!([]));
+    tell("item/started", "contextCompaction");
+    assert_eq!(tell("turn/completed", ""), json!([]));
 }
 
 impl Host {
@@ -154,8 +186,34 @@ impl Host {
                 controls::access(&v["params"]["threadSettings"]),
             );
         }
+        self.observe_compaction(v);
         self.questions.lock().unwrap().observe(v);
         true
+    }
+    fn observe_compaction(&self, v: &Value) {
+        let Some(id) = v["params"]["threadId"]
+            .as_str()
+            .filter(|id| id.len() <= 128)
+        else {
+            return;
+        };
+        let shortens = v["params"]["item"]["type"] == "contextCompaction";
+        match v["method"].as_str() {
+            Some("item/started") if shortens => {
+                let mut now = self.compacting.lock().unwrap();
+                if now.len() < 4096 {
+                    now.insert(id.to_owned());
+                }
+            }
+            Some("item/completed") if shortens => {
+                self.compacting.lock().unwrap().remove(id);
+            }
+            // A turn stopped or failed midway never completes the item.
+            Some("turn/started" | "turn/completed" | "thread/closed") => {
+                self.compacting.lock().unwrap().remove(id);
+            }
+            _ => {}
+        }
     }
     fn api(&self, path: &str, body: Option<Value>) -> Reply {
         let alive = self.ready.load(Ordering::Acquire);
@@ -169,6 +227,8 @@ impl Host {
                     v["epoch"] = json!(self.epoch);
                     v["alive"] = json!(alive);
                     v["async_questions"] = json!(alive);
+                    v["compacting"] =
+                        json!(self.compacting.lock().unwrap().iter().collect::<Vec<_>>());
                     v["supports_lossless_async_questions"] = json!(alive);
                     if let Some(rows) = v["pending"].as_array_mut() {
                         for row in rows {
@@ -473,6 +533,7 @@ fn run() -> io::Result<i32> {
         access: Mutex::default(),
         pending: Mutex::default(),
         questions: Mutex::default(),
+        compacting: Mutex::default(),
         initialize_id: Mutex::new(None),
         ready: AtomicBool::new(false),
         operations: plan
@@ -482,7 +543,10 @@ fn run() -> io::Result<i32> {
             .with_extension("rust-ops.sqlite"),
         writes: Mutex::new(()),
     });
-    let guard = http::listen(host.clone(), plan.registry.clone().unwrap(), child.id()).ok();
+    let engine = child.id();
+    let register = || http::listen(host.clone(), plan.registry.clone().unwrap(), engine).ok();
+    let mut guard = register();
+    let mut asked = std::time::Instant::now();
     let output = child.stdout.take().unwrap();
     let (end, rx) = mpsc::channel();
     let h = host.clone();
@@ -497,6 +561,12 @@ fn run() -> io::Result<i32> {
         let _ = end.send(());
     });
     loop {
+        // Desktop may start a helper that soon ends, and the one that stays
+        // finds the place taken by it.
+        if guard.is_none() && asked.elapsed() > Duration::from_secs(2) {
+            guard = register();
+            asked = std::time::Instant::now();
+        }
         if let Some(code) = child.try_wait()? {
             host.ready.store(false, Ordering::Release);
             drop(guard);

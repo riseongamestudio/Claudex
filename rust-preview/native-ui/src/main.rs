@@ -19,6 +19,7 @@ mod claude_accounts;
 mod claude_host;
 mod claude_trust;
 mod claude_usage;
+mod codex_relay;
 mod composer;
 #[cfg(not(target_os = "android"))]
 mod composition;
@@ -66,6 +67,7 @@ mod mobile_notices;
 mod mobile_push;
 #[cfg(any(windows, target_os = "macos"))]
 mod native_notify;
+mod notice_access;
 #[cfg(test)]
 mod notice_route;
 #[cfg(not(target_os = "android"))]
@@ -994,7 +996,17 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .with_winit_event_loop_builder(events)
-            .with_winit_window_attributes_hook(|window| window.with_active(!heads::quiet()))
+            .with_winit_window_attributes_hook(|window| {
+                use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
+                if heads::quiet() {
+                    // Read in `mac_notifications.m`: it never has the keyboard.
+                    window
+                        .with_active(false)
+                        .with_tabbing_identifier("claudex.quiet")
+                } else {
+                    window
+                }
+            })
             .select()?;
     }
     let app = App::new()?;
@@ -1016,6 +1028,7 @@ fn main() -> Result<(), slint::PlatformError> {
     );
     app.invoke_refresh_usage(false);
     account_list::bind_requests(&app, data::request_page);
+    notice_access::bind(&app);
     let _addons = addon_list::bind(&app, |body| {
         Ok(if is_fixture() {
             serde_json::Value::Null
@@ -1818,12 +1831,6 @@ fn main() -> Result<(), slint::PlatformError> {
                 .and_then(|heads| heads.reading())
                 .unwrap_or_default()
                 .into()
-        });
-        let on = Rc::downgrade(&heads);
-        app.on_rest_heads(move || {
-            if let Some(heads) = on.upgrade() {
-                heads.rest();
-            }
         });
         // A check has chats of its own, and one of them say something.
         if is_fixture() {

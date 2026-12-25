@@ -266,6 +266,30 @@ fn decode_response(bytes: &[u8], epoch: &str) -> Result<Value, String> {
     Ok(reply)
 }
 
+static COMPACTING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Whether Codex Desktop was shortening this session's context when last
+/// asked. Its own store tells of a compaction only once that is over.
+pub(crate) fn compacting(id: &str) -> bool {
+    COMPACTING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(id)
+}
+
+/// None from a relay that is gone, or too old to say.
+fn shortening(snapshot: &Value) -> std::collections::HashSet<String> {
+    let rows = snapshot["compacting"].as_array();
+    rows.filter(|_| snapshot["alive"] == true)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| valid_thread(id).is_ok())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Only project identifiers from the authenticated desktop. No request bodies
 /// or answers are exported with the session inventory.
 pub fn attention() -> (std::collections::HashSet<String>, bool) {
@@ -273,6 +297,7 @@ pub fn attention() -> (std::collections::HashSet<String>, bool) {
     let snapshot =
         Relay::open().and_then(|client| client.prepare_http("/v1/pending", None)?.submit());
     let snapshot = snapshot.unwrap_or_default();
+    *COMPACTING.lock().unwrap_or_else(|e| e.into_inner()) = shortening(&snapshot);
     if snapshot["alive"] != true {
         return (claude, false);
     }
@@ -1408,6 +1433,18 @@ mod tests {
     const OTHER_THREAD: &str = "00000000-0000-7000-8000-000000000002";
     const OP: &str = "00000000-0000-4000-8000-000000000003";
     const SECOND_OP: &str = "00000000-0000-4000-8000-000000000004";
+
+    #[test]
+    fn a_compaction_is_known_only_from_a_living_relay_that_tells() {
+        let told = |v: Value| shortening(&v).into_iter().collect::<Vec<_>>();
+        assert_eq!(
+            told(json!({"alive":true,"compacting":[THREAD,"not a thread",3]})),
+            [THREAD]
+        );
+        assert!(told(json!({"alive":false,"compacting":[THREAD]})).is_empty());
+        assert!(told(json!({"alive":true})).is_empty());
+        assert!(told(Value::Null).is_empty());
+    }
 
     #[test]
     fn probe_does_not_need_inventory_or_thread_context() {

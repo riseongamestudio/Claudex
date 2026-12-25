@@ -63,6 +63,12 @@ static ToastNotification make_toast(const wchar_t* title,const wchar_t* body,con
     t.ExpirationTime(winrt::box_value(winrt::clock::now()+std::chrono::minutes(30)).as<winrt::Windows::Foundation::IReference<winrt::Windows::Foundation::DateTime>>());
     return t;
 }
+extern "C" int claudex_toast_blocked() noexcept {
+    try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        return ToastNotificationManager::CreateToastNotifier(app_id).Setting()!=NotificationSetting::Enabled;
+    } catch (...) {return 0;}
+}
 extern "C" long claudex_toast_show(const wchar_t* title,const wchar_t* body,const wchar_t* token,HANDLE* handle) noexcept {
     try {
         static thread_local const bool ready=[](){

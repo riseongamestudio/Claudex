@@ -63,6 +63,32 @@ pub fn stand(component: &impl slint::ComponentHandle, up: bool) -> bool {
     true
 }
 
+/// Lays windows that are shown over one another, the first on top. Going down
+/// from that one, no other is seen over it on the way.
+pub fn stack<'a>(windows: impl Iterator<Item = &'a slint::Window>) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        let mut over = HWND_TOPMOST;
+        for hwnd in windows.filter_map(handle) {
+            unsafe { SetWindowPos(hwnd, over, 0, 0, 0, 0, how) };
+            over = hwnd;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut over = std::ptr::null_mut();
+        for view in windows.filter_map(handle) {
+            // Live Slint NSViews, borrowed only on this UI thread.
+            unsafe { crate::mac_notifications::lay_under(view, over) };
+            over = view;
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    windows.for_each(drop);
+}
+
 /// Keeps a window from being one of the open ones and from taking the keyboard.
 /// winit writes its own idea of this over it while a window is first shown.
 pub fn still(_window: &slint::Window) {
@@ -131,7 +157,12 @@ pub fn above(window: &slint::Window, under: &slint::Window) {
     #[cfg(windows)]
     if let (Some(hwnd), Some(under)) = (handle(window), handle(under)) {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
-        unsafe { SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, under as isize) };
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, under as isize);
+            // The new owner counts only from the next time it is raised.
+            let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, how);
+        }
     }
     #[cfg(not(windows))]
     let _ = (window, under);

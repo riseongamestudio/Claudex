@@ -21,6 +21,10 @@ mkdir -p "$target_dir"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 cargo fmt --manifest-path native-ui/Cargo.toml -- --check
 cargo test --manifest-path native-ui/Cargo.toml --locked
+# Carried inside the app, which puts it in place when asked to.
+cargo test --release --manifest-path relay-host/Cargo.toml --locked --target-dir "$target_dir/relay"
+cargo build --release --manifest-path relay-host/Cargo.toml --locked --target-dir "$target_dir/relay"
+export CLAUDEX_RELAY="$target_dir/relay/release/cockdex-desktop-relay"
 cargo build --release --manifest-path native-ui/Cargo.toml --locked --target "$target" --target-dir "$target_dir"
 stage="$(mktemp -d "$target_dir/claudex-native.XXXXXXXX")"
 app="$stage/Claudex.app"

@@ -26,6 +26,12 @@ unsafe extern "C" {
         handle: *mut HANDLE,
     ) -> i32;
     fn claudex_toast_click(uri: *const u16) -> i32;
+    fn claudex_toast_blocked() -> i32;
+}
+
+/// Whether Windows holds our notices back. Only on a thread of its own.
+pub fn blocked() -> bool {
+    unsafe { claudex_toast_blocked() != 0 }
 }
 
 fn wide(text: &str) -> Vec<u16> {

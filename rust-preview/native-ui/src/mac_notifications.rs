@@ -21,9 +21,11 @@ mod platform {
             silent: bool,
         ) -> *mut c_char;
         fn claudex_notifications_poll_click() -> *mut c_char;
+        fn claudex_notifications_blocked() -> i32;
         fn claudex_notifications_free(value: *mut c_char);
         fn claudex_present_window(view: *mut std::ffi::c_void) -> i32;
         fn claudex_float_window(view: *mut std::ffi::c_void, corner: f64);
+        fn claudex_lay_under(view: *mut std::ffi::c_void, over: *mut std::ffi::c_void);
         fn claudex_scale_window(
             view: *mut std::ffi::c_void,
             scale: f64,
@@ -88,6 +90,11 @@ mod platform {
         .map_or(Ok(()), Err)
     }
 
+    /// Whether macOS holds our notices back. Asks the system: not on the UI thread.
+    pub fn blocked() -> bool {
+        unsafe { claudex_notifications_blocked() != 0 }
+    }
+
     pub fn poll_click() -> Option<String> {
         take(unsafe { claudex_notifications_poll_click() })
     }
@@ -106,6 +113,13 @@ mod platform {
     /// `view` is the live NSView of a window, and this is the UI thread.
     pub unsafe fn float_window(view: *mut std::ffi::c_void, corner: f64) {
         unsafe { claudex_float_window(view, corner) }
+    }
+    /// Lays a window right under another, or on top where that is null.
+    ///
+    /// # Safety
+    /// Both are live NSViews of windows, or `over` null, and this is the UI thread.
+    pub unsafe fn lay_under(view: *mut std::ffi::c_void, over: *mut std::ffi::c_void) {
+        unsafe { claudex_lay_under(view, over) }
     }
     /// Draws a window at a part of its size, about a point given in pixels
     /// from its top left corner.
@@ -151,9 +165,10 @@ mod platform {
     }
 }
 
-pub use platform::{install, notify, poll_click};
+pub use platform::{blocked, install, notify, poll_click};
 
 #[cfg(target_os = "macos")]
 pub use platform::{
-    chime, float_window, pointer, present_window, scale_window, shell_install, take_reopen,
+    chime, float_window, lay_under, pointer, present_window, scale_window, shell_install,
+    take_reopen,
 };

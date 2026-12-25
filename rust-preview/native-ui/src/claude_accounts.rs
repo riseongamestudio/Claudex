@@ -16,13 +16,23 @@ const SILENT: &str = "Cockpit Tools không trả lời";
 
 /// Cockpit's command line, when it is installed.
 pub fn program() -> Option<PathBuf> {
-    let found = if cfg!(windows) {
-        PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-            .join("Cockpit Tools/cockpit-cli-bundled.exe")
+    let found = folder()?.join(if cfg!(windows) {
+        "cockpit-cli-bundled.exe"
     } else {
-        PathBuf::from("/Applications/Cockpit Tools.app/Contents/MacOS/cockpit-cli-bundled")
-    };
+        "cockpit-cli-bundled"
+    });
     found.is_file().then_some(found)
+}
+fn folder() -> Option<PathBuf> {
+    Some(if cfg!(windows) {
+        PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Cockpit Tools")
+    } else {
+        "/Applications/Cockpit Tools.app/Contents/MacOS".into()
+    })
+}
+/// Cockpit is there, from before it had anything to ask.
+pub fn outdated() -> bool {
+    program().is_none() && folder().is_some_and(|folder| folder.is_dir())
 }
 
 struct Cockpit {

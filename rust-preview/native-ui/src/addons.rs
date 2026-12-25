@@ -226,18 +226,51 @@ pub fn reply() -> Value {
     let ours = ours(&home).is_some();
     let bridge = bridged(&home);
     let cockpit = crate::claude_accounts::program().is_some();
+    let codex = crate::codex_relay::installed();
     let outcome = OUTCOME.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut addons = vec![
+        row(
+            0,
+            "Điều khiển phiên Claude",
+            "Nhắn tin, trả lời câu hỏi, dừng phiên Claude từ đây",
+            ours,
+            if ours { "Gỡ" } else { "Cài" },
+        ),
+        row(
+            1,
+            "Cầu nối Claude và Codex",
+            "Cho phiên Claude và phiên Codex nhắn cho nhau",
+            bridge,
+            if bridge { "" } else { "Cài" },
+        ),
+        row(
+            2,
+            "Cockpit Tools",
+            "Giữ tài khoản Codex và Claude, xem hạn mức, đổi tài khoản",
+            cockpit,
+            if cockpit {
+                ""
+            } else if crate::claude_accounts::outdated() {
+                "Cập nhật"
+            } else {
+                "Tải về"
+            },
+        ),
+    ];
+    // Last: a phone names a row by its place.
+    if crate::codex_relay::carried() || codex {
+        addons.push(row(
+            3,
+            "Điều khiển phiên Codex",
+            "Nhắn tin, trả lời câu hỏi, dừng phiên Codex từ đây",
+            codex,
+            if codex { "Gỡ" } else { "Cài" },
+        ));
+    }
     json!({"busy":busy >= 0,
     "failed":matches!(outcome, Some(Err(_))),
     "notice":outcome.map(|done| done.unwrap_or_else(|error| error)),
-    "addons":[
-        row(0, "Điều khiển phiên Claude", "Nhắn tin, trả lời câu hỏi, dừng phiên Claude từ đây",
-            ours, if ours { "Gỡ" } else { "Cài" }),
-        row(1, "Cầu nối Claude và Codex", "Cho phiên Claude và phiên Codex nhắn cho nhau",
-            bridge, if bridge { "" } else { "Cài" }),
-        row(2, "Cockpit Tools", "Giữ tài khoản Codex và Claude, xem hạn mức, đổi tài khoản",
-            cockpit, if cockpit { "" } else { "Tải về" }),
-    ]})
+    "addons":addons})
 }
 
 /// Does what the button said when it was pressed. `installed` is what the
@@ -262,6 +295,9 @@ pub fn press(request: &Value) -> Value {
             }));
             return reply();
         }
+        Some(3) if crate::codex_relay::installed() != there => return reply(),
+        Some(3) if there => crate::codex_relay::remove,
+        Some(3) => crate::codex_relay::install,
         _ => return json!({"error":"Bản Claudex trên máy tính cần cập nhật"}),
     };
     let at = request["addon"].as_i64().unwrap_or(0) as i32;
@@ -279,9 +315,11 @@ pub fn press(request: &Value) -> Value {
     reply()
 }
 
-/// Claude runs its own copy of the plugin. After Claudex is updated, so is that.
+/// Claude runs its own copy of the plugin, and Codex one of the relay. After
+/// Claudex is updated, so are they.
 pub fn refresh_ours() {
     std::thread::spawn(|| {
+        crate::codex_relay::refresh();
         let ours = crate::claude_host::plugin_version();
         if self::ours(&claude_home()).is_some_and(|there| there != ours) {
             let name = |text| std::ffi::OsStr::new(text);

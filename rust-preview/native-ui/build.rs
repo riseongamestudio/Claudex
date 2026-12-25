@@ -1,4 +1,5 @@
 fn main() {
+    carry_codex_relay();
     slint_build::compile("ui/app.slint").expect("compile Slint UI");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         build_mac_notifications();
@@ -55,6 +56,44 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         println!("cargo:rustc-link-lib=dylib=c++_shared");
     }
+}
+
+/// The relay for Codex is a program of its own, built first and named by
+/// CLAUDEX_RELAY. A build without it only lacks that one row in Settings.
+fn carry_codex_relay() {
+    use std::{env, fs, path::PathBuf};
+    println!("cargo:rerun-if-env-changed=CLAUDEX_RELAY");
+    let relay = env::var_os("CLAUDEX_RELAY").filter(|path| !path.is_empty());
+    let bytes = relay.map_or_else(Vec::new, |path| {
+        println!("cargo:rerun-if-changed={}", PathBuf::from(&path).display());
+        fs::read(path).expect("read CLAUDEX_RELAY")
+    });
+    fs::write(
+        PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("codex-relay"),
+        bytes,
+    )
+    .expect("write codex-relay");
+    // Named after its source (FNV-1a): compilers give the same source new bytes.
+    let source = PathBuf::from("../relay-host");
+    let mut files: Vec<_> = fs::read_dir(source.join("src"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .chain(["Cargo.toml", "Cargo.lock", "protocol.json"].map(|name| source.join(name)))
+        .filter(|path| path.is_file())
+        .collect();
+    files.sort();
+    let mut id = 0xcbf2_9ce4_8422_2325_u64;
+    for file in files {
+        println!("cargo:rerun-if-changed={}", file.display());
+        for byte in fs::read(file).expect("read relay source") {
+            if byte != b'\r' {
+                id = (id ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
+    println!("cargo:rustc-env=CLAUDEX_RELAY_ID={id:016x}");
 }
 
 fn build_mac_notifications() {

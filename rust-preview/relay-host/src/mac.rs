@@ -64,6 +64,29 @@ fn parent_path(pid: i32) -> io::Result<PathBuf> {
         &buf[..n as usize],
     )))
 }
+fn parent_of(pid: i32) -> Option<i32> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let got =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (got == size).then_some(info.pbi_ppid as i32)
+}
+/// Whether Desktop itself asks, or a process of its own from inside the same
+/// verified bundle: later versions leave the engine to one of those.
+fn from_desktop(pid: i32, bundle: &Path) -> bool {
+    let main = |pid: i32| {
+        pid > 1
+            && parent_path(pid).is_ok_and(|p| {
+                ["ChatGPT", "Codex"]
+                    .iter()
+                    .any(|name| p == bundle.join("Contents/MacOS").join(name))
+            })
+    };
+    let helper = |pid: i32| {
+        pid > 1 && parent_path(pid).is_ok_and(|p| p.starts_with(bundle.join("Contents/Frameworks")))
+    };
+    main(pid) || helper(pid) && parent_of(pid).is_some_and(main)
+}
 fn private_directory() -> io::Result<PathBuf> {
     let mut root = std::env::home_dir().ok_or_else(deny)?;
     for part in [".cockdex", "desktop-relay"] {
@@ -90,10 +113,7 @@ pub fn launch() -> io::Result<Plan> {
     let current = std::env::current_exe()?.canonicalize()?;
     let ours =
         std::env::var_os("CODEX_CLI_PATH").and_then(|p| fs::canonicalize(p).ok()) == Some(current);
-    let desktop = parent > 1
-        && parent_path(parent).is_ok_and(|p| {
-            p == bundle.join("Contents/MacOS/ChatGPT") || p == bundle.join("Contents/MacOS/Codex")
-        });
+    let desktop = from_desktop(parent, &bundle);
     // Leave the original engine usable even when only relay registration fails.
     let registry = if server && ours && desktop && unsafe { libc::getppid() } == parent {
         private_directory().ok().map(|dir| dir.join("active.json"))

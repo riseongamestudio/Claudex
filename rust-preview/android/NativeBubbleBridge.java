@@ -11,7 +11,12 @@ public final class NativeBubbleBridge {
     /** Use Rust's shared identity mapping; never derive a competing palette. */
     public static android.graphics.drawable.Icon avatarIcon(android.content.Context context, String session, String title) {
         android.graphics.Bitmap custom = customAvatar(context,session);
-        if(custom!=null)return android.graphics.drawable.Icon.createWithBitmap(custom);
+        if(custom!=null) {
+            android.graphics.Bitmap filled=bled(custom.getWidth());
+            android.graphics.Canvas canvas=new android.graphics.Canvas(filled);
+            canvas.drawColor(0xff262422);canvas.drawBitmap(custom,custom.getWidth()*.25f,custom.getHeight()*.25f,null);
+            return android.graphics.drawable.Icon.createWithAdaptiveBitmap(filled);
+        }
         try {
             System.loadLibrary("claudex_native_ui");
             String raw = avatar(session, title);
@@ -21,18 +26,16 @@ public final class NativeBubbleBridge {
             if (text.codePointCount(0,text.length()) < 1 || text.codePointCount(0,text.length()) > 2
                     || !color.matches("#[a-fA-F0-9]{6}") || text.indexOf('\0') >= 0) throw new IllegalArgumentException();
             int edge = 192;
-            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(edge,edge,android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Bitmap bitmap = bled(edge);
             android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap);
             android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-            android.graphics.Path clip = new android.graphics.Path();
-            clip.addCircle(edge*.5f,edge*.5f,edge*.5f,android.graphics.Path.Direction.CW);
-            canvas.save();canvas.clipPath(clip);
+            canvas.translate(edge*.25f,edge*.25f);
             // As Monogram in controls.slint draws it: lit from above as a ball is.
             int tint=android.graphics.Color.parseColor(color),r=android.graphics.Color.red(tint),g=android.graphics.Color.green(tint),b=android.graphics.Color.blue(tint);
             int top=android.graphics.Color.rgb(Math.min(255,(int)(r*1.28f)),Math.min(255,(int)(g*1.28f)),Math.min(255,(int)(b*1.28f)));
             int low=android.graphics.Color.rgb((int)(r/2.4f),(int)(g/2.4f),(int)(b/2.4f));
             paint.setShader(new android.graphics.RadialGradient(edge*.5f,edge*.26f,edge*.78f,top,low,android.graphics.Shader.TileMode.CLAMP));
-            canvas.drawRect(0,0,edge,edge,paint);paint.setShader(null);
+            canvas.drawPaint(paint);paint.setShader(null);
             paint.setColor(0x1cffffff);paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(.04f*edge);
             boolean flip=spec.optBoolean("flip");float x=(flip?.08f:.92f)*edge,y=(flip?.92f:.08f)*edge;
             canvas.drawCircle(x,y,.40f*edge,paint);canvas.drawCircle(x,y,.54f*edge,paint);
@@ -41,11 +44,16 @@ public final class NativeBubbleBridge {
             paint.setTextSize(.37f*edge);paint.setTextAlign(android.graphics.Paint.Align.CENTER);
             android.graphics.Paint.FontMetrics font=paint.getFontMetrics();
             canvas.drawText(text,edge*.5f,edge*.5f-(font.ascent+font.descent)*.5f,paint);
-            canvas.restore();
-            return android.graphics.drawable.Icon.createWithBitmap(bitmap);
+            return android.graphics.drawable.Icon.createWithAdaptiveBitmap(bitmap);
         } catch (Exception | LinkageError unavailable) {
             return android.graphics.drawable.Icon.createWithResource(context,context.getApplicationInfo().icon);
         }
+    }
+
+    /** Room for a quarter more on every side, which each phone cuts to its own
+     * shape. A round picture alone is set on a white tile by some. */
+    private static android.graphics.Bitmap bled(int edge) {
+        return android.graphics.Bitmap.createBitmap(edge*3/2,edge*3/2,android.graphics.Bitmap.Config.ARGB_8888);
     }
 
     /** Hash the exact UTF-8 thread id. No caller-controlled filesystem path. */

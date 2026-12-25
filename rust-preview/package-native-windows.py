@@ -1,6 +1,7 @@
 """Build and package the native Slint Claudex Windows application."""
 from pathlib import Path
 import hashlib
+import os
 import subprocess
 import tempfile
 import time
@@ -108,6 +109,11 @@ def smoke():
 def main():
     run("cargo", "fmt", "--manifest-path", NATIVE / "Cargo.toml", "--", "--check")
     run("cargo", "test", "--manifest-path", NATIVE / "Cargo.toml", "--locked")
+    # Carried inside the app, which puts it in place when asked to.
+    relay = NATIVE / "target" / "relay"
+    for step in ("test", "build"):
+        run("cargo", step, "--release", "--manifest-path", ROOT / "relay-host/Cargo.toml", "--locked", "--target-dir", relay)
+    os.environ["CLAUDEX_RELAY"] = str(relay / "release/cockdex-desktop-relay.exe")
     run("cargo", "build", "--release", "--manifest-path", NATIVE / "Cargo.toml", "--locked")
     smoke()
     DIST.mkdir(parents=True, exist_ok=True)

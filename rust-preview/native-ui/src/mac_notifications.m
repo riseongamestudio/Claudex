@@ -58,6 +58,23 @@ static void submit(UNNotificationRequest *request) {
 }
 @end
 
+int claudex_notifications_blocked(void) {
+    @autoreleasepool {
+        if (![NSBundle mainBundle].bundleIdentifier.length) return 0;
+        __block int blocked = 0;
+        dispatch_semaphore_t answered = dispatch_semaphore_create(0);
+        [[UNUserNotificationCenter currentNotificationCenter]
+            getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+                blocked = settings.authorizationStatus != UNAuthorizationStatusAuthorized &&
+                          settings.authorizationStatus != UNAuthorizationStatusProvisional;
+                dispatch_semaphore_signal(answered);
+            }];
+        if (dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)))
+            return 0;
+        return blocked;
+    }
+}
+
 char *claudex_notifications_install(void) {
     @autoreleasepool {
         if (![NSBundle mainBundle].bundleIdentifier.length)
@@ -246,6 +263,43 @@ int claudex_present_window(void *viewPtr) {
     return 1;
 }
 
+// Marked as it is made, see `main.rs`: a chat head and what goes with it.
+static BOOL quiet(NSWindow *window) {
+    return [window.tabbingIdentifier isEqualToString:@"claudex.quiet"];
+}
+static BOOL (*could_be_key)(id, SEL);
+static BOOL can_be_key(id window, SEL name) {
+    return !quiet(window) && could_be_key(window, name);
+}
+static BOOL (*could_be_main)(id, SEL);
+static BOOL can_be_main(id window, SEL name) {
+    return !quiet(window) && could_be_main(window, name);
+}
+static void (*make_key)(id, SEL, id);
+// winit shows every window by giving it the keyboard. A quiet one took it from
+// the small chat window, which then closed; and as it was hidden AppKit handed
+// the keyboard on to another head and laid that on top. Nor may it be the main
+// window: AppKit takes the topmost for that as the chat window goes, and lays it
+// under all the others.
+static void make_key_unless_quiet(id window, SEL name, id sender) {
+    if (!quiet(window)) { make_key(window, name, sender); return; }
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // winit answers for its own class, which exists only by now.
+        Method method = class_getInstanceMethod(object_getClass(window), @selector(canBecomeKeyWindow));
+        could_be_key = (BOOL (*)(id, SEL))method_setImplementation(method, (IMP)can_be_key);
+        method = class_getInstanceMethod(object_getClass(window), @selector(canBecomeMainWindow));
+        could_be_main = (BOOL (*)(id, SEL))method_setImplementation(method, (IMP)can_be_main);
+    });
+    // winit asks for tabs where a window carries such a mark.
+    ((NSWindow *)window).tabbingMode = NSWindowTabbingModeDisallowed;
+    [window orderFrontRegardless];
+}
+__attribute__((constructor)) static void keep_quiet_windows_quiet(void) {
+    Method method = class_getInstanceMethod(NSWindow.class, @selector(makeKeyAndOrderFront:));
+    make_key = (void (*)(id, SEL, id))method_setImplementation(method, (IMP)make_key_unless_quiet);
+}
+
 void claudex_float_window(void *viewPtr, double corner) {
     if (![NSThread isMainThread] || !viewPtr) return;
     NSView *view = (__bridge NSView *)viewPtr;
@@ -268,6 +322,17 @@ void claudex_float_window(void *viewPtr, double corner) {
     content.layer.masksToBounds = YES;
     window.hasShadow = YES;
     [window invalidateShadow];
+}
+
+// On top of its level where there is none to lie under.
+void claudex_lay_under(void *viewPtr, void *overPtr) {
+    if (![NSThread isMainThread] || !viewPtr) return;
+    NSWindow *window = ((__bridge NSView *)viewPtr).window;
+    // Over the small window, whichever was clicked last.
+    window.level = NSFloatingWindowLevel + 1;
+    NSWindow *over = overPtr ? ((__bridge NSView *)overPtr).window : nil;
+    if (over) [window orderWindow:NSWindowBelow relativeTo:over.windowNumber];
+    else [window orderFrontRegardless];
 }
 
 void claudex_scale_window(void *viewPtr, double scale, double x, double y, double alpha) {

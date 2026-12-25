@@ -229,7 +229,7 @@ fn workers(db: &Connection, root: &Path, args: &Args<'_>) -> Result<Value, &'sta
         let failed = !active
             && (!failure.is_empty() || matches!(edge.as_str(), "errored" | "failed" | "error"));
         let status = if compacting {
-            "Đang rút gọn"
+            "Đang nén"
         } else if active {
             "Đang chạy"
         } else if failed {

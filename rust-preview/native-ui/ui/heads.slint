@@ -68,16 +68,32 @@ export component ChatHead inherits Window {
  }
 }
 
-// The point of a speech bubble, towards the head that speaks. Its foot lies
-// over the rim of what it belongs to.
+// The point of a speech bubble, towards the head that speaks. It leaves the
+// rim of what it belongs to along that rim, so the two read as one line.
 component Tip inherits Rectangle {
  in property <bool> right:true;
  in property <color> fill;
  in property <color> rim;
+ in property <length> line:1px;
+ // The middle of the rim it grows from, and how far out it has come.
+ in property <length> foot;
+ in property <float> part:1;
+ // Its ends stay off the edge of its own window, whose height is rounded.
+ private property <float> f:root.foot/1px;
+ private property <float> end:root.f + ((root.right ? 13.4 : 0.6) - root.f)*root.part;
+ private property <float> bend:root.f + (root.end - root.f)*0.42;
+ private property <float> back:root.right ? 0 : 14;
  Path {width:100%;height:100%;viewbox-width:14;viewbox-height:26;fill:root.fill;stroke-width:0px;
-   commands:root.right ? "M0 1 C4 4 8 10 13.4 13 C8 16 4 22 0 25 Z" : "M14 1 C10 4 6 10 0.6 13 C6 16 10 22 14 25 Z";}
- Path {width:100%;height:100%;viewbox-width:14;viewbox-height:26;stroke:root.rim;stroke-width:1px;
-   commands:root.right ? "M1.4 1 C4 4 8 10 13.4 13 C8 16 4 22 1.4 25" : "M12.6 1 C10 4 6 10 0.6 13 C6 16 10 22 12.6 25";}
+  MoveTo {x:root.back;y:1;} LineTo {x:root.f;y:1;}
+  CubicTo {control-1-x:root.f;control-1-y:6;control-2-x:root.bend;control-2-y:9;x:root.end;y:13;}
+  CubicTo {control-1-x:root.bend;control-1-y:17;control-2-x:root.f;control-2-y:20;x:root.f;y:25;}
+  LineTo {x:root.back;y:25;} Close {}
+ }
+ Path {width:100%;height:100%;viewbox-width:14;viewbox-height:26;stroke:root.rim;stroke-width:root.line;
+  MoveTo {x:root.f;y:1;}
+  CubicTo {control-1-x:root.f;control-1-y:6;control-2-x:root.bend;control-2-y:9;x:root.end;y:13;}
+  CubicTo {control-1-x:root.bend;control-1-y:17;control-2-x:root.f;control-2-y:20;x:root.f;y:25;}
+ }
 }
 export component HeadTip inherits Window {
  title:"Claudex Heads";no-frame:true;always-on-top:true;background:transparent;width:14px;height:26px;
@@ -85,10 +101,15 @@ export component HeadTip inherits Window {
  in property <bool> here;
  // Beside the bar at the top of the window, rather than the chat.
  in property <bool> high;
+ // Windows draws the rim of a window one pixel wide and lets a third of what
+ // is behind through.
+ in property <bool> system-rim;
  private property <float> part:root.here ? 1 : 0;
  animate part {duration:root.here ? 160ms : 70ms;easing:Theme.ease;}
- if root.part>0.05 : Tip {x:root.right ? 0px : parent.width - self.width;width:14px*root.part;height:26px;right:root.right;
-   fill:root.high ? Theme.panel : Theme.canvas;rim:#5e5a56;animate fill {duration:Theme.motion-hover;}}
+ // As `Heads::point` places it: over two pixels of the window.
+ if root.part>0.05 : Tip {width:14px;height:26px;right:root.right;part:root.part;
+   foot:root.right ? 1.5phx : round(12px/1phx)*1phx + 0.5phx;line:root.system-rim ? 1.25phx : 1px;
+   fill:root.high ? Theme.panel : Theme.canvas;rim:root.system-rim ? #5e5a56ab : #5e5a56;animate fill {duration:Theme.motion-hover;}}
 }
 
 // What a chat has just said, put out beside its head for a moment.
@@ -113,7 +134,7 @@ export component HeadSay inherits Window {
    Text {x:34px;y:10px;width:parent.width - 48px;text:root.name;font-size:13px;font-weight:700;color:Theme.text;overflow:elide;}
    Text {x:14px;y:29px;width:parent.width - 28px;height:root.tall - 39px;text:root.words;font-size:13px;color:Theme.text-secondary;wrap:word-wrap;overflow:elide;}
  }
- Tip {x:root.right ? parent.width - 14px : 0px;y:(parent.height - self.height)/2;width:14px;height:26px;right:root.right;fill:touch.has-hover ? Theme.hover : Theme.elevated;rim:#5e5a56;}
+ Tip {x:root.right ? parent.width - 14px : 0px;y:(parent.height - self.height)/2;width:14px;height:26px;right:root.right;foot:root.right ? 0.5px : 13.5px;fill:touch.has-hover ? Theme.hover : Theme.elevated;rim:#5e5a56;}
  touch:=TouchArea {mouse-cursor:pointer;clicked=>{root.clicked();}}
 }
 

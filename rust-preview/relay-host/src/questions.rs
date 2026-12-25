@@ -1,4 +1,5 @@
-//! Explicit human answers to native requests. Unknown grants remain Desktop-only.
+//! Explicit human answers to native requests. An approval is answered as the
+//! question `approvals` makes of it; one it cannot tell in full stays Desktop-only.
 //!
 //! The host owns authentication/epoch checks and serializes access to `Questions`.
 //! Call `allow_desktop` before forwarding a Desktop response, under that same lock.
@@ -6,6 +7,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+#[path = "approvals.rs"]
+mod approvals;
 
 type Res<T> = Result<T, String>;
 const INPUT: &str = "item/tool/requestUserInput";
@@ -197,11 +201,11 @@ impl Questions {
             "supports_titled_multi_select":true, "supports_url_elicitation":false,
             "supports_extended_forms":false, "supports_strict_auto_review":false,
             "pending": self.pending.values().filter(|r| thread.is_none_or(|t| r["thread_id"] == t))
-                .cloned().collect::<Vec<_>>()
+                .map(|r| approvals::question(r).unwrap_or_else(|| r.clone())).collect::<Vec<_>>()
         })
     }
 
-    /// Only typed user answers are accepted. Approvals remain native Desktop-only.
+    /// Only typed user answers are accepted, each to the exact request it was shown for.
     /// The caller must not retry after an uncertain write.
     pub fn respond(
         &mut self,
@@ -228,10 +232,17 @@ impl Questions {
                 return Err("Wrong request, thread or turn".into());
             }
         }
-        if r["method"] != INPUT {
-            return Err("Approval or form requires Codex Desktop".into());
-        }
-        validate_answers(r, &body["response"], false)?;
+        let result = if r["method"] == INPUT {
+            validate_answers(r, &body["response"], false)?;
+            body["response"].clone()
+        } else {
+            let card = approvals::question(r).ok_or("Approval requires Codex Desktop")?;
+            validate_answers(&card, &body["response"], false)?;
+            body["response"]["answers"]["0"]["answers"][0]
+                .as_str()
+                .and_then(|label| approvals::result(r, label))
+                .ok_or("Decision not offered")?
+        };
         if self.external.len() >= 4096 {
             return Err("Response limit reached; use Codex Desktop".into());
         }
@@ -239,7 +250,7 @@ impl Questions {
         let instance = r["request_instance"].clone();
         self.external.insert(k.clone());
         self.pending.get_mut(&k).unwrap()["state"] = json!("sending");
-        if write(json!({"jsonrpc":"2.0","id":id,"result":body["response"]})).is_err() {
+        if write(json!({"jsonrpc":"2.0","id":id,"result":result})).is_err() {
             self.pending.get_mut(&k).unwrap()["state"] = json!("uncertain");
             return Err("uncertain".into());
         }
@@ -576,4 +587,38 @@ fn async_card_roundtrip() {
     };
     assert_eq!(respond_async(&body, &call).unwrap()["submitted"], true);
     assert!(respond_async(&body, &call).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn an_approval_goes_back_once_as_the_decision_chosen() {
+    let mut q = Questions::default();
+    q.observe(&json!({"id":7,"method":"item/commandExecution/requestApproval","params":{
+        "threadId":"t","turnId":"u","itemId":"i","command":"mkdir x","availableDecisions":["accept","cancel"]}}));
+    let shown = q.snapshot(None)["pending"][0].clone();
+    assert_eq!(shown["method"], INPUT);
+    let answer = |label: &str| {
+        json!({"thread_id":"t","turn_id":"u","request_id":7,"request_instance":shown["request_instance"],
+            "response":{"answers":{"0":{"answers":[label]}}}})
+    };
+    let sent = std::cell::RefCell::new(Vec::new());
+    let write = |v: Value| {
+        sent.borrow_mut().push(v);
+        Ok(())
+    };
+    // A decision Codex did not offer never leaves here.
+    assert!(
+        q.respond("/v1/respond", &answer("Cho phép trong phiên này"), &write)
+            .is_err()
+    );
+    q.respond("/v1/respond", &answer("Từ chối và dừng"), &write)
+        .unwrap();
+    assert!(
+        q.respond("/v1/respond", &answer("Cho phép một lần"), &write)
+            .is_err()
+    );
+    assert_eq!(
+        *sent.borrow(),
+        [json!({"jsonrpc":"2.0","id":7,"result":{"decision":"cancel"}})]
+    );
 }

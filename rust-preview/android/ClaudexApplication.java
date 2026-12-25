@@ -1163,21 +1163,25 @@ public final class ClaudexApplication extends Application {
                     .setContentText(safeBody)
                     .setContentIntent(tap)
                     .setAutoCancel(true)
-                    .setOnlyAlertOnce(true)
+                    // One notice, and so one bubble, stands for a session's last
+                    // answer. The next answer takes its place and is heard too.
+                    .setOnlyAlertOnce(question)
                     .setVisibility(Notification.VISIBILITY_PRIVATE)
                     .setCategory(question ? Notification.CATEGORY_MESSAGE : Notification.CATEGORY_STATUS);
             if (!question) builder.setStyle(new Notification.BigTextStyle().bigText(safeBody));
             // getShortcutId/setShortcutId are available on every supported API
             // (26+). Keep exact-session dismissal on Android 8-10 as well;
             // actual shortcut creation and bubble metadata remain Android 11+.
-            if (question && sessionId != null) builder.setShortcutId("cockdex-chat-" + sessionId);
+            if (sessionId != null) builder.setShortcutId("cockdex-chat-" + sessionId);
+            final String tag = "cockdex-" + kind + "-" + (question || sessionId == null ? keyId : sessionId);
+            // Before the bubble's own record is written: this forgets the old one.
+            if (!question && sessionId != null) clearQuestion(sessionId);
             // Omit bubble metadata if an exact session cannot be resolved.
             QuestionActions.Say say = answer -> builder.setContentText(answer)
                     .setStyle(new Notification.BigTextStyle().bigText(answer));
-            if (question && Build.VERSION.SDK_INT >= 30) {
+            if (sessionId != null && Build.VERSION.SDK_INT >= 30) {
               try {
                 String session = sessionId;
-                if (session == null) throw new IllegalArgumentException("No canonical session");
                 String shortcutId = "cockdex-chat-" + session;
                 Icon avatar = NativeBubbleBridge.avatarIcon(this, session, safeTitle);
                 android.app.Person sender = new android.app.Person.Builder()
@@ -1226,12 +1230,10 @@ public final class ClaudexApplication extends Application {
             }
             try {
                 NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-                if (!question && sessionId != null) {
-                    clearQuestion(sessionId);
-                }
-                manager.notify("cockdex-" + kind + "-" + keyId, 1, builder.build());
+                if (question && sessionId != null) manager.cancel("cockdex-completed-" + sessionId, 1);
+                manager.notify(tag, 1, builder.build());
                 if (question && sessionId != null)
-                    QuestionActions.offer(this, "cockdex-" + kind + "-" + keyId, owner, sessionId, builder, say);
+                    QuestionActions.offer(this, tag, owner, sessionId, builder, say);
                 matchOtherTransport(transition, thread != null, true);
                 if (lastAlerts.size() >= 256) lastAlerts.remove(lastAlerts.keySet().iterator().next());
                 lastAlerts.put(transition + (thread != null), said);

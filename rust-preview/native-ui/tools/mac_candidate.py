@@ -95,7 +95,7 @@ def paths() -> list[Path]:
                              capture_output=True, text=True, encoding="utf-8").stdout
     for name in sorted({"/".join(n.split("/")[:2]) for n in tracked.split("\0") if n}):
         add(ROOT / name)
-    for name in ["assets", "package-native-macos.sh",
+    for name in ["assets", "relay-host", "package-native-macos.sh",
                  "src/mobile_notices.rs", "src/watchdog.rs"]:
         add(ROOT / name)
     # Include every declared local dependency, including target-specific paths.

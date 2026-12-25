@@ -1334,7 +1334,9 @@ fn session_lifecycle(
         active = Some(false);
     }
     let failure = failures.failure(id, active, since);
-    let compacting = failure.is_empty() && failures.compacting(id, first);
+    let compacting = failure.is_empty()
+        && (failures.compacting(id, first)
+            || active == Some(true) && crate::transport::compacting(id));
     let running = if compacting {
         Some(true)
     } else if !failure.is_empty() {
@@ -1463,7 +1465,8 @@ pub fn session_compacting(id: &str) -> bool {
     if catalog_source(id).is_none() {
         return false;
     }
-    failure::Snapshot::open(&home()).compacting(id, oldest_engine())
+    crate::transport::compacting(id)
+        || failure::Snapshot::open(&home()).compacting(id, oldest_engine())
 }
 
 pub type Row = (String, String, String, String);
