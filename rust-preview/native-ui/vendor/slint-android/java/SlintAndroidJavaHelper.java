@@ -666,31 +666,11 @@ public class SlintAndroidJavaHelper {
                 keyboard.top, keyboard.left, keyboard.bottom, keyboard.right);
     }
 
-    // Claudex: where this window is. One given a size of its own, as a panel
-    // is, covers less than the bounds of its activity.
-    private Rect ownBounds(WindowMetrics metrics) {
-        View root = rootView();
-        if (root.getHeight() == 0 || mActivity.getWindow().getAttributes().height <= 0) {
-            return metrics.getBounds();
-        }
-        int[] where = new int[2];
-        root.getLocationOnScreen(where);
-        return new Rect(where[0], where[1], where[0] + root.getWidth(), where[1] + root.getHeight());
-    }
-
-    // Claudex: only what lies over this window.
-    private Rect safeArea(WindowMetrics metrics) {
-        WindowInsets insets = metrics.getWindowInsets();
+    private static Rect safeArea(WindowInsets insets) {
         Insets safeArea = Insets.max(
                 insets.getInsets(WindowInsets.Type.systemBars()),
                 insets.getInsets(WindowInsets.Type.displayCutout()));
-        Rect bounds = metrics.getBounds();
-        Rect own = ownBounds(metrics);
-        return new Rect(
-                Math.max(0, safeArea.left - (own.left - bounds.left)),
-                Math.max(0, safeArea.top - (own.top - bounds.top)),
-                Math.max(0, safeArea.right - (bounds.right - own.right)),
-                Math.max(0, safeArea.bottom - (bounds.bottom - own.bottom)));
+        return new Rect(safeArea.left, safeArea.top, safeArea.right, safeArea.bottom);
     }
 
     private WindowInsets dispatchInsets(WindowInsets insets) {
@@ -702,7 +682,7 @@ public class SlintAndroidJavaHelper {
         // keyboard show/hide animates.
         WindowMetrics metrics = mActivity.getWindowManager().getCurrentWindowMetrics();
         Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
-        sendInsets(ownBounds(metrics), safeArea(metrics),
+        sendInsets(metrics.getBounds(), safeArea(metrics.getWindowInsets()),
                 new Rect(keyboard.left, keyboard.top, keyboard.right, keyboard.bottom));
         return insets;
     }
@@ -861,7 +841,7 @@ public class SlintAndroidJavaHelper {
     public Rect get_view_rect() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // On Android 11 and above, we can get the window bounds directly
-            return ownBounds(mActivity.getWindowManager().getCurrentWindowMetrics());
+            return mActivity.getWindowManager().getCurrentWindowMetrics().getBounds();
         }
         View rootView = rootView();
         return new Rect(rootView.getLeft(), rootView.getTop(), rootView.getRight(), rootView.getBottom());
@@ -871,7 +851,7 @@ public class SlintAndroidJavaHelper {
     // On SDK level >= 30, returns the inset for the safe area only.
     public Rect get_safe_area() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return safeArea(mActivity.getWindowManager().getCurrentWindowMetrics());
+            return safeArea(mActivity.getWindowManager().getCurrentWindowMetrics().getWindowInsets());
         }
         // Note: `View.getRootWindowInsets` requires API level 23 or above
         WindowInsets insets = rootView().getRootWindowInsets();

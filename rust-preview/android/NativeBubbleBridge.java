@@ -6,9 +6,8 @@ public final class NativeBubbleBridge {
     public static native String request(String secret, String requestJson);
     /** Any request of a bubble, over the app's connection. See BubbleGate. */
     static native String peer(String secret, String requestJson);
-    /** A bubble is on screen again; `list` asks it for the list, `chat` for
-     * that chat unless it is empty. */
-    static native void shown(boolean list, String chat);
+    /** A bubble is on screen again; `list` asks it for the list. */
+    static native void shown(boolean list);
     public static native String avatar(String session, String title);
 
     /** Use Rust's shared identity mapping; never derive a competing palette. */
@@ -101,7 +100,6 @@ public final class NativeBubbleBridge {
         final String canonical=ClaudexApplication.canonicalSession(id);
         if(context==null||canonical==null)return;
         final android.content.Context application=context.getApplicationContext();
-        if(application instanceof ClaudexApplication)((ClaudexApplication)application).renewHead(canonical);
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
             if(application instanceof ClaudexApplication && android.os.Build.VERSION.SDK_INT>=30) {
                 ClaudexApplication app=(ClaudexApplication)application;

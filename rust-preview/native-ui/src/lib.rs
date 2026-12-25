@@ -930,7 +930,6 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let in_bubble = one_chat || intent_text(&app, "bubbleList").is_some();
     ui.set_bubble(one_chat);
     ui.set_bubble_list(in_bubble && !one_chat);
-    ui.set_sheet(intent_text(&app, "bubbleSheet").is_some());
     let reading_app = app.clone();
     ui.on_chat_shown(move |id| {
         let _ = android_upgrade::application_call(&reading_app, "bubbleReading", Some(id.as_str()));
@@ -1522,25 +1521,24 @@ pub fn android_main(app: slint::android::AndroidApp) {
                 ui.set_connection_status("Không tìm thấy phiên của thông báo".into());
             }
             // What was scanned or pressed is for the app itself.
-            let id = if in_bubble {
-                android_bubble::next()
-            } else {
-                if let Some(code) = android_qr::consume(&qr_poll) {
-                    ui.set_pairing_code(code.clone().into());
-                    ui.invoke_connect_remote(code.into());
-                }
-                let Some(mut state) = click_state.lock().ok() else {
-                    return;
-                };
-                if prompt && ui.get_paired() && ui.get_notifications_enabled() {
-                    prompt = false;
-                    state.request_permission();
-                }
-                state.consume_click(None)
-            };
-            let Some(id) = id else {
+            if in_bubble {
+                return;
+            }
+            if let Some(code) = android_qr::consume(&qr_poll) {
+                ui.set_pairing_code(code.clone().into());
+                ui.invoke_connect_remote(code.into());
+            }
+            let Some(mut state) = click_state.lock().ok() else {
                 return;
             };
+            if prompt && ui.get_paired() && ui.get_notifications_enabled() {
+                prompt = false;
+                state.request_permission();
+            }
+            let Some(id) = state.consume_click(None) else {
+                return;
+            };
+            drop(state);
             if ui.get_sessions().iter().any(|row| row.id.as_str() == id) {
                 ui.invoke_reveal_notice(id.into());
             } else {

@@ -296,7 +296,7 @@ pub fn bubble_preference(app: &AndroidApp) -> i32 {
     let mut preference = -3;
     let _ = with_application(app, |env, _, application| {
         preference = env
-            .call_method(application, "bubbleSetting", "()I", &[])
+            .call_method(application, "getBubblePreference", "()I", &[])
             .and_then(|value| value.i())
             .map_err(|e| e.to_string())?;
         Ok(())

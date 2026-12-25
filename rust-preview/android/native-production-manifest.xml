@@ -13,10 +13,6 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
-    <!-- The app's own chat heads, where those of the system are at fault. -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" android:maxSdkVersion="32" />
-    <permission android:name="com.riseon.cockdex.HEADS" android:protectionLevel="signature" />
-    <uses-permission android:name="com.riseon.cockdex.HEADS" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
@@ -38,6 +34,7 @@
         </receiver>
         <activity
             android:name="android.app.NativeActivity"
+            android:launchMode="singleTop"
             android:theme="@style/ClaudexNative"
             android:exported="true"
             android:label="Claudex"
@@ -163,16 +160,6 @@
             android:screenOrientation="unspecified" android:documentLaunchMode="always"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
             android:theme="@style/ClaudexNative">
-            <meta-data
-                android:name="android.app.lib_name"
-                android:value="claudex_native_ui" />
-        </activity>
-        <activity android:name=".ClaudexApplication$HeadsPanel"
-            android:taskAffinity="com.riseon.cockdex.heads" android:exported="false" android:resizeableActivity="true"
-            android:process=":bubbles" android:launchMode="singleTask" android:excludeFromRecents="true"
-            android:windowSoftInputMode="adjustResize" android:screenOrientation="unspecified"
-            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
-            android:theme="@style/ClaudexHeads">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="claudex_native_ui" />

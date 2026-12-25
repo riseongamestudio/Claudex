@@ -47,6 +47,11 @@ pub struct AndroidWindowAdapter {
     /// Whether the cursor handle should be shown.
     /// They are shown when taping, but hidden whenever keys are pressed
     pub(crate) show_cursor_handles: Cell<bool>,
+    /// Claudex: whether the keyboard is up, and whether it was when the window was left.
+    keyboard_shown: Cell<bool>,
+    keyboard_gone: Cell<Option<std::time::Instant>>,
+    keyboard_when_left: Cell<bool>,
+    returning_without_keyboard: Cell<bool>,
     /// Claudex: where the handles of a selection in read-only text were last put.
     reading_handles: Cell<Option<[i32; 4]>>,
 
@@ -120,9 +125,12 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
                         self.show_cursor_handles.get(),
                     )
                     .unwrap_or_else(|e| print_jni_error(&self.app, e));
-                self.java_helper
-                    .show_or_hide_soft_input(true)
-                    .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                // Claudex: a window that is back leaves the keyboard as it was.
+                if !self.returning_without_keyboard.get() {
+                    self.java_helper
+                        .show_or_hide_soft_input(true)
+                        .unwrap_or_else(|e| print_jni_error(&self.app, e));
+                }
 
                 if let Some(focus_item) =
                     WindowInner::from_pub(&self.window).focus_item.borrow().upgrade()
@@ -293,6 +301,10 @@ impl AndroidWindowAdapter {
             light_system_bars: Cell::new(None),
             offset: Default::default(),
             show_cursor_handles: Cell::new(false),
+            keyboard_shown: Cell::new(false),
+            keyboard_gone: Cell::new(None),
+            keyboard_when_left: Cell::new(false),
+            returning_without_keyboard: Cell::new(false),
             reading_handles: Cell::new(None),
             long_press: RefCell::default(),
             show_menu_on_release: Cell::new(false),
@@ -358,9 +370,21 @@ impl AndroidWindowAdapter {
             PollEvent::Main(MainEvent::GainedFocus) => {
                 self.java_helper
                     .set_motion_preference(WindowInner::from_pub(&self.window).context());
-                self.window.dispatch_event_with_result(WindowEvent::WindowActiveChanged(true))?;
+                self.returning_without_keyboard.set(!self.keyboard_when_left.get());
+                let active =
+                    self.window.dispatch_event_with_result(WindowEvent::WindowActiveChanged(true));
+                self.returning_without_keyboard.set(false);
+                active?;
             }
             PollEvent::Main(MainEvent::LostFocus) => {
+                // The system takes the keyboard down just before it tells of the focus.
+                self.keyboard_when_left.set(
+                    self.keyboard_shown.get()
+                        || self
+                            .keyboard_gone
+                            .get()
+                            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(600)),
+                );
                 self.window.dispatch_event_with_result(WindowEvent::WindowActiveChanged(false))?;
             }
             PollEvent::Main(MainEvent::ConfigChanged { .. }) => {
@@ -751,6 +775,10 @@ impl AndroidWindowAdapter {
         WindowInner::from_pub(&self.window)
             .set_window_item_safe_area(safe_area.to_logical(scale_factor));
 
+        let shown = keyboard.top + keyboard.left + keyboard.bottom + keyboard.right > 0;
+        if self.keyboard_shown.replace(shown) && !shown {
+            self.keyboard_gone.set(Some(std::time::Instant::now()));
+        }
         let window_size = window_size.to_logical(scale_factor);
         let keyboard = keyboard.to_logical(scale_factor);
 
