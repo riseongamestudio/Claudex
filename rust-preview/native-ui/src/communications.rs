@@ -67,8 +67,15 @@ impl EndpointNames {
 
 /// Replace the chat a bridge borrowed for transport with the real sender.
 pub fn resolve_origin(metadata: &mut Value, body: &str, current: &str) {
-    if metadata["direction"] == "inbound" && metadata["message_type"] == "codex_delegation" {
+    if metadata["direction"] != "inbound" {
+        return;
+    }
+    if metadata["message_type"] == "codex_delegation" {
         apply_origin(metadata, bridge_origin::origin(current, body), current);
+    } else if metadata["transport"] == "bridge" {
+        // A session of Claude has another name in the bridge's book than here.
+        let went_to = metadata["recipient"].as_str().unwrap_or_default();
+        apply_origin(metadata, bridge_origin::origin(went_to, body), current);
     }
 }
 
@@ -370,7 +377,9 @@ pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
         let (codex, claude) = (said("sender"), said("claude"));
         return Some(Communication {
             body: said("content"),
-            transport: if !codex.is_empty() {
+            transport: if p["bridged_to"].is_string() {
+                "bridge"
+            } else if !codex.is_empty() {
                 "desktop"
             } else if p["helper"] == true {
                 "agent"
@@ -379,7 +388,7 @@ pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
             },
             from: codex.is_empty().then(|| (said("name"), claude)),
             sender: codex,
-            recipient: current.into(),
+            recipient: p["bridged_to"].as_str().unwrap_or(current).into(),
             direction: "inbound",
             message_type: typ.into(),
             status: "received",

@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { verifiedClaudeSessions } from './claude-sessions.mjs';
+import { asChats } from './claude-desktop-chats.mjs';
 import { listBridgeContacts, validateHistoryOwner, validateClaudeHistoryId } from './bridge-history.mjs';
 import { throwIfAborted } from './call-time.mjs';
 
@@ -303,7 +304,7 @@ export async function listClaudeConversations({ registryDir, projectsDir = path.
     }
   }
   checkCancellation(signal);
-  for (const live of liveSessions) {
+  for (const live of asChats(liveSessions)) {
     const prior = conversations.get(live.sessionId);
     conversations.set(live.sessionId, { session_id: live.sessionId,
       title: safeText(live.name) || prior?.title || '', cwd: safeText(live.cwd, 32768) || prior?.cwd || '', live: true,

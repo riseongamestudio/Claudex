@@ -1195,6 +1195,29 @@ fn typed(origin: &Value, content: &Value) -> Value {
     }
 }
 
+/// What the bridge from Codex brought. Its plugin hands it in without a word of
+/// who sent it: the bridge's own book tells, by the session it went to.
+fn bridged(line: &Value, origin: &Value, content: &Value) -> Option<Vec<Value>> {
+    let named = ["bridge-claude-codex", "multi-agent-bridge"].contains(&text(origin, "name"));
+    if origin["kind"] != "plugin" || origin["asUser"] == true || !named {
+        return None;
+    }
+    let raw = parts(content);
+    let raw: Vec<_> = raw.iter().map(|part| text(part, "text")).collect();
+    let raw = raw.join("\n");
+    let framed = raw.split_once(" plugin sent a message:\n");
+    let framed = framed.filter(|(head, _)| head.starts_with("The ") && !head.contains('\n'));
+    let body = framed.map_or(raw.as_str(), |(_, said)| said).trim();
+    let row = json!({"type":PEER,"content":body,"sender":"","name":"Codex","claude":"",
+        "helper":false,"bridged_to":line["sessionId"]});
+    let some = !body.is_empty();
+    Some(
+        some.then(|| item(&line["timestamp"], row))
+            .into_iter()
+            .collect(),
+    )
+}
+
 /// Whether a prompt was written by someone, rather than by Claude Code itself.
 fn written(origin: &Value, content: &Value) -> bool {
     match origin["kind"].as_str() {
@@ -1355,6 +1378,9 @@ pub(crate) fn records(line: &Value) -> Vec<Value> {
             if !answers.is_empty() {
                 return answers;
             }
+            if let Some(rows) = bridged(line, &line["origin"], content) {
+                return rows;
+            }
             if line["isCompactSummary"] == true
                 || line["isMeta"] == true && !peer
                 || !written(&line["origin"], content)
@@ -1378,6 +1404,11 @@ pub(crate) fn records(line: &Value) -> Vec<Value> {
         // What was typed while a turn ran is kept as an attachment to it.
         Some("attachment") => {
             let queued = &line["attachment"];
+            if queued["type"] == "queued_command"
+                && let Some(rows) = bridged(line, &queued["origin"], &queued["prompt"])
+            {
+                return rows;
+            }
             if queued["type"] != "queued_command" || !written(&queued["origin"], &queued["prompt"])
             {
                 return vec![];
@@ -1616,6 +1647,26 @@ mod tests {
         );
         let codex = json!({"kind":"peer","from":"Codex task","name":"Codex task","body":codex});
         assert_eq!(peer(codex, ""), ["Xem giúp.\n\nCảm ơn.", "", "", TASK]);
+    }
+
+    #[test]
+    fn what_the_bridge_brings_is_shown_whether_it_began_a_turn_or_joined_one() {
+        let origin = json!({"kind":"plugin","name":"bridge-claude-codex"});
+        let mut began = user(json!(
+            "The bridge-claude-codex plugin sent a message:\nXong cả hai việc.\nHết."
+        ));
+        began["origin"] = origin.clone();
+        began["sessionId"] = json!("s");
+        let joined = json!({"type":"attachment","timestamp":AT,"sessionId":"s","attachment":{
+            "type":"queued_command","prompt":"Xong cả hai việc.\nHết.","origin":origin}});
+        for line in [began, joined] {
+            let rows = records(&line);
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0]["payload"];
+            assert_eq!(row["type"], PEER);
+            assert_eq!(row["content"], "Xong cả hai việc.\nHết.");
+            assert_eq!(row["bridged_to"], "s");
+        }
     }
 
     #[test]

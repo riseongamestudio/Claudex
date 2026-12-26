@@ -1,3 +1,4 @@
+import { asChats } from './claude-desktop-chats.mjs';
 import { listReceived } from './received-messages.mjs';
 import crypto from 'node:crypto';
 import { publicDelivery } from './delivery.mjs';
@@ -874,7 +875,7 @@ async function deliver(name, args, context, config, who, held) {
       const delivered = await sendToCodex({ ...ssh, threadId: route.to.id, message: peerText, messageId, signal });
       receipt = { ...delivered, host_id: route.to.host_id };
     } else {
-      const entrypoint = who.endpoint.entrypoint;
+      const [{ entrypoint }] = asChats([{ sessionId: route.from.id, entrypoint: who.endpoint.entrypoint }]);
       const client = ['claude-desktop', 'claude-desktop-3p'].includes(entrypoint)
         ? 'Claude Desktop' : entrypoint === 'claude-vscode' ? 'Claude Code VS Code' : 'Claude Code CLI';
       const notice = collaboratorNotice(`[From ${client} session ${quoted(route.from.id)}; bridge message ${quoted(messageId)}]`, args.message);
@@ -1021,7 +1022,7 @@ async function runBridgeTool(name, args, context) {
     const list = await verifiedClaudeSessions({ registryDir: config.registryDir, signal: context.signal, probe: context.processProbe });
     // Rows are verified inboxes only. A registration replaced by a restart is routine, not incompleteness.
     const issues = list.issues.filter(item => item.reason !== 'target_changed');
-    const sessions = list.sessions.map(({ sessionId, name: title, cwd, entrypoint, status }) => ({ session_id: sessionId, title, cwd, entrypoint, status }));
+    const sessions = asChats(list.sessions).map(({ sessionId, name: title, cwd, entrypoint, status }) => ({ session_id: sessionId, title, cwd, entrypoint, status }));
     return { sessions, ...(issues.length ? { issues } : {}) };
   }
   const publishesHost = name === 'panel_retry_notice';

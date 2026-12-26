@@ -342,11 +342,13 @@ pub fn conversation(app: &App) {
                                         for m in messages {
                                             added += i32::from(display::arrive(&model, m));
                                         }
+                                        composer::settle(&ui);
                                         ui.global::<Motion>().set_appending(added);
                                         reading_ui.model_changed(&ui);
                                         return;
                                     }
                                     ui.set_messages(history_model::new(messages));
+                                    composer::stand_again(&ui);
                                     ui.set_history_ready(true);
                                     reading_ui.model_changed(&ui);
                                     ui.set_connection_status(

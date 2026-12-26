@@ -67,7 +67,7 @@ fn routes(state: &Value) -> Routes {
         ) else {
             continue;
         };
-        if sent && to["kind"] == "codex" {
+        if sent {
             let claude = from["kind"] == "claude";
             add(
                 &mut found,

@@ -16,6 +16,7 @@ struct Entry {
     files_only: bool,
     pending: String,
     sent_at_row: usize,
+    sent_at: i64,
     /// Sent while Claude was at work, which reads it only after its present step.
     queued: bool,
     error: String,
@@ -32,6 +33,102 @@ impl Entry {
         self.draft == other.draft && self.replies == other.replies && self.files == other.files
     }
 }
+/// Handed over, but not in the history yet: Claude reads what is sent while it
+/// works only after its present step. The rows of a chat are read anew each time
+/// it is opened, so what still waits is kept here to stand below them again.
+struct Waiting {
+    row: crate::Message,
+    /// When it was sent, in minutes.
+    at: i64,
+}
+thread_local! {
+    static WAITING: RefCell<HashMap<String, Vec<Waiting>>> = RefCell::new(HashMap::new());
+}
+fn this_minute() -> i64 {
+    chrono::Local::now().naive_local().and_utc().timestamp() / 60
+}
+/// The minute a row of the history shows. It does not tell the year.
+fn minute(row: &crate::Message, now: i64) -> Option<i64> {
+    use chrono::Datelike;
+    let year = chrono::DateTime::from_timestamp(now * 60, 0)?.year();
+    let of = |year: i32| {
+        let said = format!("{year} {}", row.time);
+        let at = chrono::NaiveDateTime::parse_from_str(&said, "%Y %H:%M · %d/%m").ok()?;
+        Some(at.and_utc().timestamp() / 60)
+    };
+    let day = 24 * 60;
+    of(year)
+        .filter(|at| *at <= now + day)
+        .or_else(|| of(year - 1))
+}
+/// What of it these rows, the latest there are, do not show yet.
+fn unseen(waiting: Vec<Waiting>, rows: &[crate::Message], now: i64) -> Vec<Waiting> {
+    // The clocks of a phone and a computer are not quite the same.
+    const APART: i64 = 2;
+    let told: Vec<_> = rows.iter().map(|row| minute(row, now)).collect();
+    let since = told.iter().flatten().min().copied();
+    let mut taken = vec![false; rows.len()];
+    let mut left = waiting;
+    left.retain(|sent| {
+        let row = (0..rows.len()).find(|&i| {
+            !taken[i]
+                && told[i].is_some_and(|at| at + APART >= sent.at)
+                && crate::display::same_message(&sent.row, &rows[i])
+        });
+        if let Some(i) = row {
+            taken[i] = true;
+        }
+        // Where the rows begin later, it may well stand before them.
+        row.is_none() && since.is_none_or(|since| since <= sent.at + APART)
+    });
+    left
+}
+/// The history of a chat was just read: puts what still waits below it.
+pub fn stand_again(ui: &App) {
+    let id = ui.get_selected_id();
+    let Some(waiting) = WAITING.with_borrow_mut(|all| all.remove(id.as_str())) else {
+        return;
+    };
+    let model = ui.get_messages();
+    let rows: Vec<_> = model.iter().filter(|row| !row.local_echo).collect();
+    let left = unseen(waiting, &rows, this_minute());
+    for sent in &left {
+        let shown = (crate::display::settled(&model)..model.row_count()).any(|i| {
+            model
+                .row_data(i)
+                .is_some_and(|row| crate::display::same_message(&sent.row, &row))
+        });
+        if !shown {
+            model.push_row(sent.row.clone());
+        }
+    }
+    if !left.is_empty() {
+        WAITING.with_borrow_mut(|all| all.insert(id.to_string(), left));
+        #[cfg(not(target_os = "android"))]
+        ui.invoke_refresh_tiles(true);
+    }
+}
+/// New rows came to the open chat: what they took the place of waits no more.
+pub fn settle(ui: &App) {
+    let id = ui.get_selected_id();
+    WAITING.with_borrow_mut(|all| {
+        let Some(waiting) = all.get_mut(id.as_str()) else {
+            return;
+        };
+        let model = ui.get_messages();
+        let echoes = crate::display::settled(&model)..model.row_count();
+        let echoes: Vec<_> = echoes.filter_map(|i| model.row_data(i)).collect();
+        waiting.retain(|sent| {
+            echoes
+                .iter()
+                .any(|row| crate::display::same_message(&sent.row, row))
+        });
+        if waiting.is_empty() {
+            all.remove(id.as_str());
+        }
+    });
+}
+
 struct Store {
     root: PathBuf,
     legacy_root: Option<PathBuf>,
@@ -106,6 +203,7 @@ impl Store {
             };
             Entry {
                 sent_at_row: 0,
+                sent_at: 0,
                 queued: false,
                 replies: serde_json::from_value(v["replies"].clone()).unwrap_or_default(),
                 pending_body: v["pending_body"].as_str().map(str::to_owned),
@@ -370,6 +468,7 @@ fn attach(
         state.root = root;
         state.legacy_root = (Some(owner.as_str()) == legacy_owner.as_deref()).then(|| base.clone());
         state.entries.clear();
+        WAITING.take();
         if let Some(ui) = weak.upgrade() {
             ui.set_draft("".into());
             ui.set_reply_index(-1);
@@ -550,6 +649,7 @@ fn attach(
             return false;
         }
         e.sent_at_row = crate::display::settled(&ui.get_messages());
+        e.sent_at = this_minute();
         e.queued = ui.get_turn_active() && chat_is_claude(&ui, &id);
         e.files_only = text.trim().is_empty();
         e.pending = if e.files_only {
@@ -594,16 +694,24 @@ fn attach(
             e.files.clear();
             e.files_only = false;
             let model = ui.get_messages();
-            let already_visible = (e.sent_at_row..model.row_count()).rev().any(|i| {
-                model
-                    .row_data(i)
-                    .is_some_and(|m| !m.local_echo && crate::display::same_message(&msg, &m))
-            });
+            let already_visible = current
+                && (e.sent_at_row..model.row_count()).rev().any(|i| {
+                    model
+                        .row_data(i)
+                        .is_some_and(|m| !m.local_echo && crate::display::same_message(&msg, &m))
+                });
+            msg.local_echo = true;
+            if e.queued {
+                msg.status = "queued".into();
+            }
+            if !already_visible {
+                let waiting = Waiting {
+                    row: msg.clone(),
+                    at: e.sent_at,
+                };
+                WAITING.with_borrow_mut(|all| all.entry(id.to_string()).or_default().push(waiting));
+            }
             if current && ui.get_history_ready() && !already_visible {
-                msg.local_echo = true;
-                if e.queued {
-                    msg.status = "queued".into();
-                }
                 let _ = model.push_row(msg);
                 #[cfg(not(target_os = "android"))]
                 ui.invoke_refresh_tiles(true);
@@ -640,6 +748,46 @@ fn attach(
         render(&ui, e);
         s.persist(&id);
     });
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    use super::*;
+
+    #[test]
+    fn what_was_sent_stands_below_the_history_until_it_is_part_of_it() {
+        let now = 1_798_260_000 / 60;
+        let row = |said: &str, at: i64| {
+            let mut row = crate::display::sent(said);
+            let at = chrono::DateTime::from_timestamp(at * 60, 0).unwrap();
+            row.time = at.format("%H:%M · %d/%m").to_string().into();
+            row
+        };
+        let left = |rows: &[crate::Message]| {
+            let sent = ["tiếp tục", "tiếp tục", "xong chưa"].map(|said| Waiting {
+                row: crate::display::sent(said),
+                at: now - 3,
+            });
+            let left = unseen(sent.into(), rows, now);
+            left.iter()
+                .map(|w| w.row.wire_body.to_string())
+                .collect::<Vec<_>>()
+        };
+        // The same words of an hour ago are another message.
+        let before = row("tiếp tục", now - 60);
+        assert_eq!(left(&[before.clone()]).len(), 3);
+        let read = row("tiếp tục", now - 1);
+        assert_eq!(left(&[before, read]), ["tiếp tục", "xong chưa"]);
+        // So much has been said since that it is not among the rows read.
+        assert!(left(&[row("x", now)]).is_empty());
+        assert_eq!(left(&[]).len(), 3);
+        // Said last year.
+        let new_year = 1_767_225_600 / 60;
+        assert_eq!(
+            minute(&row("a", new_year - 5), new_year),
+            Some(new_year - 5)
+        );
+    }
 }
 
 #[cfg(test)]

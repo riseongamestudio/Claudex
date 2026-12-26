@@ -879,6 +879,9 @@ fn load_page(
             ui.set_older_error(false);
             ui.set_history_error(false);
             ui.set_history_more(cursor.is_some());
+            if before.is_none() {
+                composer::stand_again(&ui);
+            }
             ui.set_history_ready(true);
             reading.restore_ready(&ui);
             if before.is_none() {
@@ -2118,6 +2121,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
                         has_media |= m.media.row_count() > 0;
                         added += i32::from(display::arrive(&model, m));
                     }
+                    composer::settle(&ui);
                     if after.is_some() {
                         ui.global::<Motion>().set_appending(added);
                     }
@@ -2222,6 +2226,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
             drop(state);
             reading.loaded(page.before.unwrap_or(0));
             ui_now.set_messages(page.messages);
+            composer::stand_again(&ui_now);
             reading.model_changed(&ui_now);
             ui_now.set_history_more(page.before.is_some());
             ui_now.set_history_ready(true);
