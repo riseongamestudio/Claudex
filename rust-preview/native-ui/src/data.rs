@@ -916,8 +916,12 @@ impl Engines {
         if kind == "CLI" { self.cli } else { self.any }
     }
 }
+/// The server of the desktop app or an editor. A script may run a server of
+/// its own, to lead a worker; that one owns terminal turns.
 fn is_server(command: &str) -> bool {
-    command.split_whitespace().any(|word| word == "app-server")
+    let mut words = command.split_whitespace();
+    words.any(|word| word == "app-server")
+        && words.any(|word| word == "--analytics-default-enabled")
 }
 fn oldest_engine() -> Option<i64> {
     Engines::of(engines()).any
@@ -2475,7 +2479,10 @@ mod handoff_tests {
         let server = Engines::of(Some(vec![(100, true)]));
         assert_eq!(server.owning("CLI"), Some(i64::MAX));
         assert_eq!(Engines::of(None).owning("CLI"), None);
-        assert!(is_server(r#""C:\\x y\\codex.exe" -c a=b app-server"#));
+        assert!(is_server(
+            r#""C:\\x y\\codex.exe" -c a=b app-server --analytics-default-enabled -c d=e"#
+        ));
+        assert!(!is_server(r"C:\bin\codex.exe app-server"));
         assert!(!is_server("codex exec fix the app-server-test"));
     }
 

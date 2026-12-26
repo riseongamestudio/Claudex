@@ -91,26 +91,34 @@ fn refresh(
 
 fn select(db: &Connection, since: i64) -> rusqlite::Result<Vec<Arc<Row>>> {
     // Older databases have no source or parent column.
+    let known = |name: &str| {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name=?)",
+            [name],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(false)
+    };
     let column = |name: &str| {
-        let known = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name=?)",
-                [name],
-                |row| row.get::<_, bool>(0),
-            )
-            .unwrap_or(false);
-        if known {
+        if known(name) {
             format!("coalesce({name},'')")
         } else {
             "''".to_owned()
         }
+    };
+    // Every client of an app server counts as "vscode", also a script that runs
+    // a server of its own. Codex's apps and editors sign as Codex.
+    let source = if known("source") && known("originator") {
+        "CASE WHEN source='vscode' AND coalesce(originator,'')<>'' AND originator NOT LIKE 'codex%' THEN 'cli' ELSE coalesce(source,'') END".to_owned()
+    } else {
+        column("source")
     };
     // Left alone, SQLite picks the archived index and walks the whole table to
     // find a handful of new rows. The plus sign rules that index out.
     let recent = if since == i64::MIN { "" } else { "+" };
     let sql = format!(
         "SELECT id,coalesce(CASE WHEN thread_source='subagent' THEN nullif(agent_nickname,'') END,nullif(name,''),nullif(substr(title,1,90),''),'Phiên'),rollout_path,updated_at,coalesce(thread_source,''),{},{} FROM threads WHERE {recent}archived=0 AND updated_at>=?1 AND coalesce(thread_source,'') NOT IN ('guardian_review','realtime_voice','voice_chat') ORDER BY updated_at DESC,id",
-        column("source"),
+        source,
         column("attached_thread_parent_id")
     );
     let mut query = db.prepare(&sql)?;
@@ -132,6 +140,19 @@ fn select(db: &Connection, since: i64) -> rusqlite::Result<Vec<Arc<Row>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_with_a_server_of_its_own_is_no_desktop_chat() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE threads(id TEXT,thread_source TEXT,agent_nickname TEXT,name TEXT,title TEXT,rollout_path TEXT,updated_at INTEGER,archived INTEGER,source TEXT,originator TEXT);
+            INSERT INTO threads VALUES('a','','','A','','a',5,0,'vscode','Codex Desktop'),('b','','','B','','b',4,0,'vscode','codex_vscode'),('c','','','C','','c',3,0,'vscode','my-lead'),('d','','','D','','d',2,0,'vscode',NULL),('e','','','E','','e',1,0,'exec','codex_exec');").unwrap();
+        let sources: Vec<_> = select(&db, i64::MIN)
+            .unwrap()
+            .iter()
+            .map(|row| row.source.clone())
+            .collect();
+        assert_eq!(sources, ["vscode", "vscode", "cli", "vscode", "exec"]);
+    }
 
     #[test]
     fn partial_reads_always_equal_a_full_read() {
