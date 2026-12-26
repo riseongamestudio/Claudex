@@ -330,28 +330,66 @@ fn tail(path: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Why a resting session stopped; empty if its last turn ended well. Few files
-/// change between two lists, so only those are read again.
-pub(crate) fn failure(path: &Path) -> String {
+/// What the end of a history tells. Few files change between two lists, so only
+/// those are read again.
+#[derive(Clone, Default)]
+struct End {
+    failure: String,
+    /// When something was last said or done in it, in milliseconds.
+    spoke: Option<i64>,
+}
+fn end(path: &Path) -> End {
     use std::sync::{LazyLock, Mutex};
-    type Known = HashMap<PathBuf, (u64, std::time::SystemTime, String)>;
+    type Known = HashMap<PathBuf, (u64, std::time::SystemTime, End)>;
     static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Default::default);
     let Ok(meta) = path.metadata() else {
-        return String::new();
+        return End::default();
     };
     let Ok(at) = meta.modified() else {
-        return String::new();
+        return End::default();
     };
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((len, when, reason)) = known.get(path)
+    if let Some((len, when, end)) = known.get(path)
         && (*len, *when) == (meta.len(), at)
     {
-        return reason.clone();
+        return end.clone();
     }
-    let reason = tail(path).and_then(|bytes| failed_last(&bytes));
-    let reason = reason.unwrap_or_default();
-    known.insert(path.to_owned(), (meta.len(), at, reason.clone()));
-    reason
+    let bytes = tail(path).unwrap_or_default();
+    let end = End {
+        failure: failed_last(&bytes).unwrap_or_default(),
+        spoke: spoke_last(&bytes),
+    };
+    known.insert(path.to_owned(), (meta.len(), at, end.clone()));
+    end
+}
+/// Why a resting session stopped; empty if its last turn ended well.
+pub(crate) fn failure(path: &Path) -> String {
+    end(path).failure
+}
+/// When a session was last active. Its card knows only while Claude Desktop runs
+/// it, and the file is also written to when nothing is said.
+fn last_active(path: &Path, card: i64) -> i64 {
+    if heard(path, card) == card {
+        return card;
+    }
+    end(path).spoke.map_or(card, |at| at.max(card))
+}
+/// Shortening the context or logging in answers nobody.
+fn is_command(line: &Value) -> bool {
+    let typed = text(&line["message"], "content");
+    ["<command-", "<local-command-", "<bash-"]
+        .iter()
+        .any(|tag| typed.starts_with(tag))
+}
+fn spoke_last(tail: &[u8]) -> Option<i64> {
+    let lines = tail.split(|b| *b == b'\n').rev().filter(|l| shown(l));
+    lines
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .filter(|line| line["type"] == "assistant" || line["type"] == "user")
+        .filter(|line| line["isSidechain"] != true && line["isMeta"] != true)
+        .filter(|line| !is_command(line))
+        .find_map(|line| chrono::DateTime::parse_from_rfc3339(text(&line, "timestamp")).ok())
+        .map(|at| at.timestamp_millis())
 }
 pub(crate) fn failed_last(tail: &[u8]) -> Option<String> {
     for line in tail.split(|b| *b == b'\n').rev().filter(|l| shown(l)) {
@@ -365,10 +403,7 @@ pub(crate) fn failed_last(tail: &[u8]) -> Option<String> {
             let said = text(&line["message"]["content"][0], "text");
             return Some(reason(text(&line, "error"), said));
         }
-        // Shortening the context or logging in answers nobody.
-        let typed = text(&line["message"], "content");
-        let command = ["<command-", "<local-command-", "<bash-"];
-        if !command.iter().any(|tag| typed.starts_with(tag)) && !records(&line).is_empty() {
+        if !is_command(&line) && !records(&line).is_empty() {
             return None;
         }
     }
@@ -783,10 +818,6 @@ pub(crate) fn list(root: &Path, desktop: &[PathBuf], alive: &dyn Fn(i64) -> bool
     });
     adopt(&mut live, &names.collect::<Vec<_>>());
     let files = transcripts(root);
-    let modified = |path: &Path| {
-        let at = path.metadata().ok()?.modified().ok()?;
-        Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64)
-    };
     let since = |id: &str| live.get(id).filter(|l| l.busy).map(|l| l.since);
     let waiting = |id: &str| live.get(id).is_some_and(|l| l.waiting);
     let mut seen = HashSet::new();
@@ -807,7 +838,7 @@ pub(crate) fn list(root: &Path, desktop: &[PathBuf], alive: &dyn Fn(i64) -> bool
             title: text(&card, "title").into(),
             cwd: text(&card, "cwd").into(),
             path: path.clone(),
-            updated: card["lastActivityAt"].as_i64().unwrap_or(0),
+            updated: last_active(path, card["lastActivityAt"].as_i64().unwrap_or(0)),
             host: Host::Desktop,
             archived: card["isArchived"] == true,
             model: text(&card, "model").into(),
@@ -837,7 +868,7 @@ pub(crate) fn list(root: &Path, desktop: &[PathBuf], alive: &dyn Fn(i64) -> bool
                 .filter(|n| !n.is_empty())
                 .unwrap_or(title),
             cwd: named.map_or(cwd, |l| l.cwd.clone()),
-            updated: modified(&path).unwrap_or(0),
+            updated: end(&path).spoke.unwrap_or_else(|| heard(&path, 0)),
             path,
             host: Host::Cli,
             archived: false,
@@ -1632,6 +1663,22 @@ mod tests {
         let written = heard(&path, 7);
         assert!(written > 1_700_000_000_000);
         assert_eq!(heard(&path, written + 5), written + 5);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_session_was_last_active_when_something_was_said_whoever_ran_it() {
+        let path = std::env::temp_dir().join(format!("claudex-spoke-{}", uuid::Uuid::new_v4()));
+        let said = json!({"type":"assistant","timestamp":"2026-12-26T04:21:21.511Z",
+            "message":{"role":"assistant","content":[{"type":"text","text":"Xong."}]}});
+        let command = json!({"type":"user","timestamp":"2026-12-26T05:00:00Z",
+            "message":{"role":"user","content":"<command-name>/model</command-name>"}});
+        let note = json!({"type":"system","timestamp":"2026-12-26T06:00:00Z"});
+        std::fs::write(&path, format!("{said}\n{command}\n{note}\n")).unwrap();
+        // Its card is of days ago: Claude Desktop does not run it any more.
+        assert_eq!(last_active(&path, 1_797_916_248_971), 1_798_258_881_511);
+        std::fs::write(&path, format!("{note}\n")).unwrap();
+        assert_eq!(last_active(&path, 5), 5);
         std::fs::remove_file(path).unwrap();
     }
 
