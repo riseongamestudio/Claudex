@@ -257,6 +257,8 @@ mod tests {
             "Xong ab"
         );
         assert_eq!(public_preview("::git-commit{cwd=\"x\"}"), None);
+        let beat = "<heartbeat>\n  <automation_id>a</automation_id>\n  <decision>NOTIFY</decision>\n  <message>Bị dừng.</message>\n</heartbeat>";
+        assert_eq!(public_preview(beat).as_deref(), Some("Bị dừng."));
         for (said, shown) in [
             ("Phiên [Nháp: a](#local_1) trả lời", "Phiên Nháp: a trả lời"),
             ("## Xong\n> **Đủ** `a**b[0](c)`", "Xong Đủ a**b[0](c)"),
@@ -320,6 +322,22 @@ mod tests {
         assert_eq!(update["events"].as_array().unwrap().len(), 2);
         let again = shared::poll(&chats, update["cursor"].as_str().unwrap()).unwrap();
         assert!(again["events"].as_array().unwrap().is_empty());
+        // A scheduled check says itself whether it is news.
+        for (turn, decision) in [("quiet", "DONT_NOTIFY"), ("news", "NOTIFY")] {
+            let said = format!(
+                "<heartbeat>\n  <automation_id>a</automation_id>\n  <decision>{decision}</decision>\n  <message>Bị dừng.</message>\n</heartbeat>"
+            );
+            for payload in [
+                json!({"type":"task_started","turn_id":turn}),
+                json!({"type":"task_complete","turn_id":turn,"last_agent_message":said}),
+            ] {
+                writeln!(file, "{}", json!({"type":"event_msg","payload":payload})).unwrap();
+            }
+        }
+        file.flush().unwrap();
+        let beats = shared::poll(&chats, again["cursor"].as_str().unwrap()).unwrap();
+        assert_eq!(beats["events"].as_array().unwrap().len(), 1);
+        assert_eq!(beats["events"][0]["body"], "Kết quả: Bị dừng.");
         drop(file);
         drop(db);
         std::fs::remove_dir_all(folder).unwrap();

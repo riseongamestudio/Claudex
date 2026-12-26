@@ -115,7 +115,7 @@ fn matches_transition(session: &crate::Session, question: bool, epoch: i64) -> b
 }
 
 /// Whether a session came to rest without finishing a turn: it was stopped, it
-/// failed, or it only shortened its context. The phone sees the rest alone.
+/// failed, it only shortened its context, or it asked for silence. The phone sees the rest alone.
 #[cfg(not(target_os = "android"))]
 pub fn cut_short(id: &str) -> bool {
     let rows = crate::sessions_within(std::time::Duration::from_millis(250));
@@ -133,17 +133,22 @@ fn stopped(tail: &[u8]) -> bool {
     let last = tail.split(|byte| *byte == b'\n').rev().find_map(|line| {
         let record = serde_json::from_slice::<serde_json::Value>(line).ok()?;
         let kind = record["payload"]["type"].as_str()?;
-        (record["type"] == "event_msg"
-            && matches!(
-                kind,
-                "task_started" | "task_complete" | "turn_aborted" | "task_failed" | "error"
-            ))
-        .then(|| kind.to_owned())
+        if record["type"] != "event_msg" {
+            return None;
+        }
+        match kind {
+            "turn_aborted" | "task_failed" | "error" => Some(true),
+            // A scheduled check may say itself that it is no news.
+            "task_complete" => Some(
+                record["payload"]["last_agent_message"]
+                    .as_str()
+                    .is_some_and(crate::display::history_filter::asks_silence),
+            ),
+            "task_started" => Some(false),
+            _ => None,
+        }
     });
-    matches!(
-        last.as_deref(),
-        Some("turn_aborted" | "task_failed" | "error")
-    )
+    last == Some(true)
 }
 
 /// Read at most the current rollout's final 256 KiB, only after completion.
@@ -243,6 +248,12 @@ fn preview_from_tail(id: &str, bytes: &[u8]) -> Option<String> {
                     .as_str()
                     .or(payload["turnId"].as_str())
                     .map(str::to_owned);
+                if payload["last_agent_message"]
+                    .as_str()
+                    .is_some_and(crate::display::history_filter::asks_silence)
+                {
+                    break;
+                }
                 if let Some(value) = payload.get("last_agent_message") {
                     if let Some(preview) = message_preview(value) {
                         return Some(preview);
@@ -276,9 +287,7 @@ fn preview_from_tail(id: &str, bytes: &[u8]) -> Option<String> {
 #[cfg(not(target_os = "android"))]
 fn message_preview(value: &serde_json::Value) -> Option<String> {
     if let Some(text) = value.as_str().or_else(|| value["text"].as_str()) {
-        return crate::mobile_notices::public_preview(
-            &crate::display::history_filter::assistant_prose(text),
-        );
+        return crate::mobile_notices::public_preview(text);
     }
     let text = value["content"]
         .as_array()?
@@ -287,7 +296,7 @@ fn message_preview(value: &serde_json::Value) -> Option<String> {
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    crate::mobile_notices::public_preview(&crate::display::history_filter::assistant_prose(&text))
+    crate::mobile_notices::public_preview(&text)
 }
 
 #[derive(Clone, Debug)]
@@ -634,6 +643,11 @@ mod tests {
         };
         assert!(stops(&start, &cut));
         assert!(!stops(&cut, &start) && !stops(&start, &done) && !stopped(b""));
+        let quiet = serde_json::json!({"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"<heartbeat>\n<decision>DONT_NOTIFY</decision>\n<message>Yên.</message>\n</heartbeat>"}}).to_string();
+        assert!(
+            stopped(quiet.as_bytes())
+                && preview_from_tail("t", format!("{quiet}\n").as_bytes()).is_none()
+        );
     }
     #[test]
     fn exact_event_feed_retains_a_whole_turn_between_idle_snapshots_once() {

@@ -172,9 +172,29 @@ fn is_directive(line: &str) -> bool {
         })
 }
 
-/// The envelope begins a line of its own, often after words written before it. One cut short
-/// is an envelope still.
+/// A scheduled check that decided its outcome is no news: nothing is to announce it.
+pub fn asks_silence(input: &str) -> bool {
+    heartbeat(input).is_some_and(|(_, inner, _)| {
+        inner
+            .split_once("<decision>")
+            .is_some_and(|(_, said)| said.trim_start().starts_with("DONT_NOTIFY"))
+    })
+}
+
 fn heartbeat_message(input: &str) -> Option<String> {
+    let (before, inner, after) = heartbeat(input)?;
+    let message = inner.split_once("<message>").map_or("", |(_, rest)| {
+        rest.rsplit_once("</message>")
+            .map_or(rest, |(message, _)| message)
+    });
+    let parts = [before, message, after].map(str::trim);
+    let parts = parts.into_iter().filter(|part| !part.is_empty());
+    Some(parts.collect::<Vec<_>>().join("\n\n"))
+}
+
+/// The envelope with what stands before and after it. It begins a line of its own, often after words written before it. One cut short
+/// is an envelope still.
+fn heartbeat(input: &str) -> Option<(&str, &str, &str)> {
     let (at, open) = input.match_indices("<heartbeat>").find(|(at, _)| {
         let before = &input[..*at];
         let fences = before.lines().filter(|line| {
@@ -194,13 +214,7 @@ fn heartbeat_message(input: &str) -> Option<String> {
         None if rest.trim_start().starts_with("<automation_id>") => (rest, ""),
         None => return None,
     };
-    let message = inner.split_once("<message>").map_or("", |(_, rest)| {
-        rest.rsplit_once("</message>")
-            .map_or(rest, |(message, _)| message)
-    });
-    let parts = [&input[..at], message, after].map(str::trim);
-    let parts = parts.into_iter().filter(|part| !part.is_empty());
-    Some(parts.collect::<Vec<_>>().join("\n\n"))
+    Some((&input[..at], inner, after))
 }
 
 /// Strip only the runtime's own tokens from assistant prose: annotations and
@@ -337,6 +351,9 @@ mod tests {
             "Chưa mở trang nào.\n\nBị dừng."
         );
         assert_eq!(assistant_prose(&beat[..beat.len() - 23]), "Bị dừng.");
+        assert!(!asks_silence(beat));
+        assert!(asks_silence(&beat.replace("NOTIFY", "DONT_NOTIFY")));
+        assert!(!asks_silence("Dùng <decision>DONT_NOTIFY</decision> nhé"));
         assert_eq!(assistant_prose(&beat[..40]), "");
         let shown = format!("Mẫu:\n```xml\n{beat}\n```");
         assert_eq!(assistant_prose(&shown), shown);

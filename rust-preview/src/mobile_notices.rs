@@ -1,5 +1,6 @@
 //! Authenticated phone polling feed. In-memory cursors reset at host restart; no historical backfill.
 use super::history::Chat;
+use crate::display::history_filter::{asks_silence, assistant_prose};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -23,6 +24,8 @@ struct Turn {
     /// until the completion event is emitted; it is never read from tools or
     /// analysis records.
     final_message: Option<String>,
+    /// A scheduled check that decided it is no news.
+    silent: bool,
 }
 struct Cursor {
     path: PathBuf,
@@ -266,6 +269,7 @@ fn observe(v: &Value, t: &mut Turn, chat: &Chat, pos: u64) -> Option<Value> {
                 t.failed = false;
                 t.asking = false;
                 t.final_message = None;
+                t.silent = false;
             }
             "task_failed" | "turn_failed" | "task_aborted" | "turn_aborted" | "error" => {
                 if turn_id(p).is_none() || t.id.is_none() || turn_id(p) == t.id {
@@ -290,8 +294,10 @@ fn observe(v: &Value, t: &mut Turn, chat: &Chat, pos: u64) -> Option<Value> {
                                 | "canceled"
                         )
                     });
+                let silent = t.silent || completion_text(p).is_some_and(|raw| asks_silence(&raw));
                 if !t.failed
                     && !t.asking
+                    && !silent
                     && !error
                     && !failed
                     && !(t.id.is_some() && turn_id(p).is_some() && t.id != turn_id(p))
@@ -352,7 +358,9 @@ fn observe(v: &Value, t: &mut Turn, chat: &Chat, pos: u64) -> Option<Value> {
         && p["phase"] != "commentary"
         && record_matches_turn(v, t)
     {
-        t.final_message = assistant_text(p).and_then(|text| public_preview(&text));
+        let said = assistant_text(p);
+        t.silent = said.as_deref().is_some_and(asks_silence);
+        t.final_message = said.and_then(|text| public_preview(&text));
     }
     None
 }
@@ -377,13 +385,15 @@ fn assistant_text(payload: &Value) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 fn completion_message(payload: &Value) -> Option<String> {
+    public_preview(&completion_text(payload)?)
+}
+fn completion_text(payload: &Value) -> Option<String> {
     let value = payload.get("last_agent_message")?;
-    let raw = value
+    value
         .as_str()
         .map(str::to_owned)
         .or_else(|| assistant_text(value))
-        .or_else(|| value["text"].as_str().map(str::to_owned))?;
-    public_preview(&raw)
+        .or_else(|| value["text"].as_str().map(str::to_owned))
 }
 /// Drop what the assistant wrote for the desktop app, not for a person:
 /// `::directive{...}` lines and `:codex-annotation{...}` marks.
@@ -467,6 +477,7 @@ fn link_words(text: &str) -> String {
     kept
 }
 pub(super) fn public_preview(raw: &str) -> Option<String> {
+    let raw = assistant_prose(raw);
     let text = without_app_markup(raw.split("<oai-mem-citation>").next().unwrap_or_default());
     let text = without_marks(&text)
         .chars().filter(|&c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}' | '\u{feff}' | '\u{200e}' | '\u{200f}'))
