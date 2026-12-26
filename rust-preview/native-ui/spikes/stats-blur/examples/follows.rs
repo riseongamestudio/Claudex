@@ -181,6 +181,87 @@ fn main() {
         }
         println!("{bare} of {frames} frames without a picture");
         bad += i32::from(bare > 0);
+        configure_backdrop(front.0 as isize, 32.).unwrap();
+        // Windows that move by themselves, as chat heads do, first over the
+        // glass and then under it: what is far from them has to stay as it was.
+        go(red, 700, 400);
+        at = (380, 200);
+        go(front, at.0, at.1);
+        let head = |x| window(w!("cdxRed"), Default::default(), x, 260, 50, 50);
+        let x_of = |hwnd| {
+            let mut at = RECT::default();
+            GetWindowRect(hwnd, &mut at).unwrap();
+            at.left
+        };
+        let heads = [head(400), head(406), head(412)];
+        pump(400);
+        for over in [true, false] {
+            if !over {
+                let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                for head in heads {
+                    SetWindowPos(head, Some(front), 0, 0, 0, 0, still).unwrap();
+                }
+                pump(300);
+                let screen = GetDC(None);
+                let shown = GetPixel(screen, x_of(heads[0]) + 25, 285).0 & 255;
+                ReleaseDC(None, screen);
+                println!(
+                    "{} one put under it shows: {shown}",
+                    if shown > 200 { "ok" } else { "BAD" }
+                );
+                bad += i32::from(shown <= 200);
+            }
+            // The brightest and the darkest that the blue was, and how much red
+            // there was beside a head that lies over the glass.
+            let (mut least, mut most, mut stain) = (255, 0, 0);
+            let begun = Instant::now();
+            let mut frames = 0;
+            while begun.elapsed() < Duration::from_secs(3) {
+                let along = (begun.elapsed().as_secs_f32() * 4.).sin() * 90.;
+                let x = 500 + along as i32;
+                for (i, head) in heads.iter().enumerate() {
+                    go(*head, x + 6 * i as i32, 260);
+                }
+                pump(4);
+                let screen = GetDC(None);
+                let memory = CreateCompatibleDC(Some(screen));
+                let bitmap = CreateCompatibleBitmap(screen, 300, 250);
+                let old = SelectObject(memory, bitmap.into());
+                BitBlt(memory, 0, 0, 300, 250, Some(screen), at.0, at.1, SRCCOPY).unwrap();
+                for (px, py) in [(20, 20), (280, 20), (150, 140), (20, 230), (280, 230)] {
+                    let blue = GetPixel(memory, px, py).0 >> 16 & 255;
+                    least = least.min(blue);
+                    most = most.max(blue);
+                }
+                stain = stain.max(GetPixel(memory, x - 5 - at.0, 285 - at.1).0 & 255);
+                SelectObject(memory, old);
+                let _ = DeleteObject(bitmap.into());
+                let _ = DeleteDC(memory);
+                ReleaseDC(None, screen);
+                frames += 1;
+            }
+            let ok = most - least < 12 && (!over || stain < 40);
+            println!(
+                "{} heads {}: blue {least} to {most}, red beside {stain}, {frames} frames",
+                if ok { "ok" } else { "BAD" },
+                if over { "over it" } else { "under it" }
+            );
+            bad += i32::from(!ok);
+        }
+        // Back over it without a move: no more of it than itself.
+        let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        for head in heads {
+            SetWindowPos(head, Some(HWND_TOPMOST), 0, 0, 0, 0, still).unwrap();
+        }
+        pump(300);
+        let screen = GetDC(None);
+        let stain = GetPixel(screen, x_of(heads[0]) - 5, 285).0 & 255;
+        ReleaseDC(None, screen);
+        println!(
+            "{} one put over it again: red beside {stain}",
+            if stain < 40 { "ok" } else { "BAD" }
+        );
+        bad += i32::from(stain >= 40);
         configure_backdrop(front.0 as isize, 0.).unwrap();
         std::process::exit(bad);
     }

@@ -15,7 +15,7 @@ Slint, independent from blur.
 ## Drawn by the compositor
 
 On Windows 11 `windows_glass.rs` hands the whole job to DWM: its live picture of
-every window but the two of the monitor (`dwmapi` #163 and #164, undocumented),
+every window but the two of the monitor and those over them (`dwmapi` #163 and #164, undocumented),
 under a DirectComposition Gaussian. It runs at the pace of the screen, and no
 pixel or frame passes through this process. The picture holds the windows, and
 their places, as of the last call, so `windows_glass_watch.rs` sleeps on window

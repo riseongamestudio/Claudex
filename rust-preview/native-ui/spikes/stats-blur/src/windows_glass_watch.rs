@@ -7,6 +7,8 @@
 //! and a window that is dragged has gone on by then: it would tremble in the
 //! picture. So a window is taken out of the picture as it is taken hold of, and
 //! laid on it by itself: then only its place changes until it is let go.
+//!
+//! Windows over the monitor are not behind it, and are left out altogether.
 use super::*;
 use std::{
     collections::HashSet,
@@ -114,7 +116,8 @@ impl Picture {
             cy: self.desk.bottom - self.desk.top,
         };
         let held = self.held.as_ref().map(|held| held.hwnd);
-        let hidden: Vec<_> = self.hidden.into_iter().chain(held).collect();
+        let mut hidden: Vec<_> = self.hidden.into_iter().chain(held).collect();
+        hidden.extend(over_all(self.hidden[0]).filter(|hwnd| is_visible(*hwnd)));
         unsafe {
             (self.update)(
                 self.id,
@@ -223,17 +226,15 @@ impl Picture {
     }
 
     fn on_top(&self, hwnd: HWND) -> bool {
-        let mut above = hwnd;
-        // More than there are, should they change places meanwhile.
-        for _ in 0..2_000 {
-            match unsafe { GetWindow(above, GW_HWNDPREV) } {
-                Ok(next) if !next.0.is_null() => above = next,
-                _ => return true,
+        for above in over_all(hwnd) {
+            if above == self.hidden[0] {
+                return true;
             }
             if !self.hidden.contains(&above) && shows(above) && over(above, &self.from) {
                 return false;
             }
         }
+        // It is over the monitor itself.
         false
     }
 
@@ -266,6 +267,19 @@ impl Picture {
             && self.in_step()
             && unsafe { self.layers.device.Commit() }.is_ok()
     }
+}
+
+/// The windows over this one, from the nearest up.
+fn over_all(hwnd: HWND) -> impl Iterator<Item = HWND> {
+    let next = |hwnd: &HWND| {
+        let next = unsafe { GetWindow(*hwnd, GW_HWNDPREV) };
+        next.ok().filter(|next| !next.0.is_null())
+    };
+    // No more than there can be, should they change places meanwhile.
+    std::iter::successors(next(&hwnd), next).take(2_000)
+}
+fn is_visible(hwnd: HWND) -> bool {
+    unsafe { IsWindowVisible(hwnd) }.as_bool()
 }
 
 /// All screens together.
@@ -383,7 +397,8 @@ unsafe extern "system" fn told(
                 return;
             }
         }
-        let over = unsafe { IntersectRect(&mut RECT::default(), &at, &from) }.as_bool();
+        let over = unsafe { IntersectRect(&mut RECT::default(), &at, &from) }.as_bool()
+            && !over_all(hidden[0]).any(|above| above == hwnd);
         let was = if over {
             !seen.near.insert(hwnd.0 as isize)
         } else {
