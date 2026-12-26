@@ -99,12 +99,11 @@ pub fn stand_again(ui: &App) {
                 .is_some_and(|row| crate::display::same_message(&sent.row, &row))
         });
         if !shown {
-            model.push_row(sent.row.clone());
+            let _ = model.push_row(sent.row.clone());
         }
     }
     if !left.is_empty() {
         WAITING.with_borrow_mut(|all| all.insert(id.to_string(), left));
-        #[cfg(not(target_os = "android"))]
         ui.invoke_refresh_tiles(true);
     }
 }
@@ -247,7 +246,7 @@ fn render_replies(ui: &App, e: &Entry) {
 /// What is being sent, as it will stand in the chat: with its pictures, not their names.
 fn on_its_way(ui: &App, e: &Entry) -> crate::Message {
     let files = ui.get_draft_files();
-    let shown = |f: &crate::DraftFile| cfg!(not(target_os = "android")) && !f.tile.kind.is_empty();
+    let shown = |f: &crate::DraftFile| !f.tile.kind.is_empty();
     let all = files.row_count() > 0 && files.iter().all(|f| shown(&f));
     let mut msg = crate::display::sent(if e.files_only && all { "" } else { &e.pending });
     if e.files_only {
@@ -304,7 +303,6 @@ fn render(ui: &App, e: &Entry) {
     }
     ui.set_outgoing_message(on_its_way(ui, e));
     ui.set_outgoing(crate::display::preview_text(&e.pending).into());
-    #[cfg(not(target_os = "android"))]
     if !e.pending.is_empty() {
         ui.invoke_refresh_tiles(true);
     }
@@ -713,7 +711,6 @@ fn attach(
             }
             if current && ui.get_history_ready() && !already_visible {
                 let _ = model.push_row(msg);
-                #[cfg(not(target_os = "android"))]
                 ui.invoke_refresh_tiles(true);
             }
         } else {
@@ -901,10 +898,8 @@ pub fn bind_previews(ui: &App, app: &slint::android::AndroidApp) {
                     ui.invoke_preview_draft(index);
                     return;
                 }
-                if let Ok(image) = slint::Image::load_from_data(&data, Some("png")) {
-                    f.tile.preview = image;
-                    model.set_row_data(index as usize, f);
-                }
+                f.tile.preview = crate::android_media::picture(data);
+                model.set_row_data(index as usize, f);
             });
         });
     });
@@ -915,19 +910,8 @@ pub fn bind_previews(ui: &App, app: &slint::android::AndroidApp) {
         let Some(item) = ui.get_draft_files().row_data(index as usize) else {
             return;
         };
-        let path = std::path::Path::new(item.path.as_str());
-        if item.tile.kind == "video" {
-            if let Err(e) = crate::android_media::call_java_play(&app, path) {
-                ui.set_attachment_notice(e.into());
-            }
-        } else if item.tile.kind == "image" {
-            ui.set_media_viewer_kind("image".into());
-            ui.set_media_viewer_label(item.name);
-            ui.set_media_viewer_zoom(1.);
-            ui.set_media_viewer_image(
-                slint::Image::load_from_path(path).unwrap_or(item.tile.preview),
-            );
-            ui.set_media_viewer_visible(true);
+        if !item.tile.kind.is_empty() {
+            crate::android_media::open_own(&ui, &app, &item.tile.kind, &item.path);
         }
     });
 }

@@ -55,6 +55,65 @@ struct Live {
     cli: bool,
     name: String,
     cwd: String,
+    /// Where another session writes to it: its own pipe, as long as it runs.
+    pipe: String,
+}
+
+/// Which session was meant by an address one Claude session gave for another.
+/// A pipe ends with its process, but the message stays in the history, so what
+/// each stood for is written down while it is there.
+struct Addresses {
+    known: std::collections::BTreeMap<String, String>,
+    file: Option<PathBuf>,
+}
+impl Addresses {
+    fn open(file: Option<PathBuf>) -> Self {
+        let known = file.as_deref().and_then(|file| std::fs::read(file).ok());
+        let known = known.and_then(|raw| serde_json::from_slice(&raw).ok());
+        Self {
+            known: known.unwrap_or_default(),
+            file,
+        }
+    }
+    fn note<'a>(&mut self, rows: impl Iterator<Item = &'a Live>) {
+        let mut new = false;
+        for live in rows.filter(|live| super::uuid(&live.history)) {
+            for address in [&live.pipe, &live.name] {
+                if !address.is_empty() && self.known.get(address) != Some(&live.history) {
+                    self.known.insert(address.clone(), live.history.clone());
+                    new = true;
+                }
+            }
+        }
+        if let Some(file) = self.file.as_deref().filter(|_| new) {
+            let _ = file.parent().map(std::fs::create_dir_all);
+            let _ = serde_json::to_vec(&self.known).map(|raw| std::fs::write(file, raw));
+        }
+    }
+    fn find(&self, to: &str) -> Option<String> {
+        let to = to.strip_prefix("uds:").unwrap_or(to).trim();
+        if super::uuid(to) {
+            return Some(to.to_owned());
+        }
+        // `name [ref]`, where the name alone is not enough.
+        let plain = to.strip_suffix(']').and_then(|to| to.rsplit_once(" ["));
+        let plain = plain.map_or(to, |(name, _)| name);
+        self.known
+            .get(to)
+            .or_else(|| self.known.get(plain))
+            .cloned()
+    }
+}
+static ADDRESSES: std::sync::LazyLock<std::sync::Mutex<Addresses>> =
+    std::sync::LazyLock::new(|| {
+        let home = std::env::home_dir().filter(|_| !cfg!(test));
+        std::sync::Mutex::new(Addresses::open(
+            home.map(|home| home.join(".claudex/claude-addresses.json")),
+        ))
+    });
+fn addressed(to: &str) -> Option<String> {
+    let known = ADDRESSES.lock().unwrap_or_else(|e| e.into_inner());
+    known.find(to)
 }
 
 /// What a session is known by here. Clearing the context gives a session of
@@ -273,6 +332,9 @@ fn live_now() -> HashMap<String, Live> {
     let mut rows = std::env::home_dir()
         .map(|home| live(&home.join(".claude"), &alive))
         .unwrap_or_default();
+    let mut addresses = ADDRESSES.lock().unwrap_or_else(|e| e.into_inner());
+    addresses.note(rows.values());
+    drop(addresses);
     adopt(&mut rows, &carded());
     finish(&mut rows, &crate::claude_host::over());
     rows
@@ -652,6 +714,7 @@ fn live(root: &Path, alive: &dyn Fn(i64) -> bool) -> HashMap<String, Live> {
                 cli: text(&v, "entrypoint") == "cli" && super::uuid(&history),
                 name: text(&v, "name").into(),
                 cwd: text(&v, "cwd").into(),
+                pipe: text(&v, "messagingSocketPath").into(),
                 history,
             };
             (id, row)
@@ -1046,6 +1109,8 @@ fn peers(at: &Value, origin: &Value, content: &Value) -> Vec<Value> {
         .iter()
         .map(|key| text(origin, key))
         .find(|id| id.starts_with("local_") || super::uuid(id))
+        .map(str::to_owned)
+        .or_else(|| addressed(text(origin, "from")))
         .unwrap_or_default();
     let helper = origin["senderTaskId"].is_string();
     let mut rows = vec![];
@@ -1207,7 +1272,17 @@ fn bridged(line: &Value, origin: &Value, content: &Value) -> Option<Vec<Value>> 
     let raw = raw.join("\n");
     let framed = raw.split_once(" plugin sent a message:\n");
     let framed = framed.filter(|(head, _)| head.starts_with("The ") && !head.contains('\n'));
-    let body = framed.map_or(raw.as_str(), |(_, said)| said).trim();
+    let body = framed.map_or(raw.as_str(), |(_, said)| said);
+    // Claude Code adds a word of its own below. Where it does, it keeps what the
+    // plugin said by itself as well, which is what the bridge's book knows.
+    const NOTE: &str = "\n\nThis is how Claude Code surfaces ";
+    let own = line["pluginPrompt"]["text"].as_str();
+    let own = own.filter(|own| !own.is_empty() && body.starts_with(own));
+    let body = own.unwrap_or_else(|| match body.rsplit_once(NOTE) {
+        Some((said, note)) if framed.is_some() && !note.contains('\n') => said,
+        _ => body,
+    });
+    let body = body.trim();
     let row = json!({"type":PEER,"content":body,"sender":"","name":"Codex","claude":"",
         "helper":false,"bridged_to":line["sessionId"]});
     let some = !body.is_empty();
@@ -1311,11 +1386,13 @@ fn call(name: &str, input: &Value) -> (String, &'static str, String) {
                 .map(|key| text(input, key))
                 .find(|to| !to.is_empty());
             let to = to.unwrap_or_default();
-            let name = if to.starts_with("local_") {
+            let session = addressed(to);
+            let name = if to.starts_with("local_") || session.is_some() {
                 "send_to_claude"
             } else {
                 "send_message"
             };
+            let to = session.as_deref().unwrap_or(to);
             arguments(name, json!({"target":to,"message":input["message"]}))
         }
         "AskUserQuestion" => arguments(
@@ -1475,6 +1552,29 @@ mod tests {
         json!({"type":"user","timestamp":AT,"message":{"role":"user","content":content}})
     }
 
+    #[test]
+    fn an_address_keeps_its_session_after_the_process_has_ended() {
+        const ID: &str = "00000341-0000-4000-8000-000000000002";
+        let live = Live {
+            history: ID.into(),
+            busy: false,
+            waiting: false,
+            since: 0,
+            began: 0,
+            desktop: true,
+            cli: false,
+            name: "Lead".into(),
+            cwd: String::new(),
+            pipe: r"\\.\pipe\LOCAL\cc-msg-1".into(),
+        };
+        let mut all = Addresses::open(None);
+        all.note([live].iter());
+        all.note([].iter());
+        for to in [r"uds:\\.\pipe\LOCAL\cc-msg-1", "Lead", "Lead [3fa9c1]", ID] {
+            assert_eq!(all.find(to).as_deref(), Some(ID), "{to}");
+        }
+        assert_eq!(all.find("worker"), None);
+    }
     #[test]
     fn pictures_sent_from_here_are_shown_in_the_message() {
         use crate::transport::media_host;
@@ -1659,7 +1759,15 @@ mod tests {
         began["sessionId"] = json!("s");
         let joined = json!({"type":"attachment","timestamp":AT,"sessionId":"s","attachment":{
             "type":"queued_command","prompt":"Xong cả hai việc.\nHết.","origin":origin}});
-        for line in [began, joined] {
+        // Newer versions say below it what it is, and some keep it by itself too.
+        let mut noted = began.clone();
+        noted["message"]["content"] = json!(
+            "The bridge-claude-codex plugin sent a message:\nXong cả hai việc.\nHết.\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns. Address the message above."
+        );
+        let mut kept = noted.clone();
+        kept["pluginPrompt"] =
+            json!({"name":"bridge-claude-codex","text":"Xong cả hai việc.\nHết."});
+        for line in [began, joined, noted, kept] {
             let rows = records(&line);
             assert_eq!(rows.len(), 1);
             let row = &rows[0]["payload"];
@@ -1745,6 +1853,7 @@ mod tests {
             cli: false,
             name: String::new(),
             cwd: String::new(),
+            pipe: String::new(),
         };
         let mut rows = HashMap::from([
             ("ended".to_owned(), live(false, 10)),

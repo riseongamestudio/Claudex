@@ -1086,8 +1086,28 @@ pub fn send_message(thread: &str, text: &str) -> Result<String, String> {
     }
 }
 
+/// Where in its file the record with the pictures or files of a row begins.
+fn media_place(who: &str, kind: &str, label: &str) -> Option<u64> {
+    let (field, count) = match (who, kind) {
+        ("Bạn", "") => ("source_pos", "files"),
+        ("Codex", "action") => ("image_pos", "images"),
+        _ => return None,
+    };
+    let label: Value = serde_json::from_str(label).ok()?;
+    let any = label["images"].as_u64() > Some(0)
+        || label[count]
+            .as_array()
+            .is_some_and(|files| !files.is_empty());
+    label[field].as_u64().filter(|_| any)
+}
+
 fn history_row(pos: usize, who: &str, text: &str, kind: &str, label: &str) -> Value {
     let mut row = json!({"pos":pos,"who":who,"text":text,"images":0,"files":[]});
+    // The number of a row changes with how a history is read. What a phone keeps
+    // of a picture has to be known by the place of its record, which never does.
+    if let Some(at) = media_place(who, kind, label) {
+        row["media_at"] = json!(at);
+    }
     if matches!(kind, "communication" | "communication_update") {
         if let Ok(metadata) = serde_json::from_str::<Value>(label) {
             row["communication"] = metadata;

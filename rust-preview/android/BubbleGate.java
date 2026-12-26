@@ -53,11 +53,13 @@ public final class BubbleGate extends android.content.ContentProvider {
         return "1Mất kết nối với Claudex";
     }
 
-    /** Whether the list was asked for since this was last asked. */
-    static boolean listAsked(android.content.Context context) {
+    /** Bring up the bubble of a chat, or without one that of the list. */
+    static boolean open(android.content.Context context, String session, String title) {
         try {
-            Bundle answer = context.getContentResolver().call(HERE, "asked", null, new Bundle());
-            return answer != null && answer.getBoolean("list");
+            Bundle more = new Bundle();
+            more.putString("title", title);
+            Bundle answer = context.getContentResolver().call(HERE, "bubble", session, more);
+            return answer != null && answer.getBoolean("open");
         } catch (RuntimeException unavailable) { return false; }
     }
 
@@ -87,11 +89,9 @@ public final class BubbleGate extends android.content.ContentProvider {
                 out.writeInt(bytes.length);
                 out.write(bytes);
             } catch (IOException gone) { /* The bubble closed. */ }
-        } else if ("list".equals(method)) {
-            app.openList();
-        } else if ("asked".equals(method)) {
+        } else if ("bubble".equals(method)) {
             Bundle answer = new Bundle();
-            answer.putBoolean("list", app.listAsked());
+            answer.putBoolean("open", session == null ? app.openList() : app.openChat(session, more.getString("title")));
             return answer;
         } else if ("open".equals(method)) {
             app.setPendingNoticeThread("feed:" + session, app.nativePeerOwner());

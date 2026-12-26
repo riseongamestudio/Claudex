@@ -80,13 +80,17 @@ pub fn foreground_preview(id: &str, question: bool, epoch: i64) -> Option<String
         return None;
     }
     if let Some(row) = crate::data::claude::known(id) {
-        let (label, text) = if question {
-            ("Câu hỏi", crate::claude_host::asked(id))
+        let text = if question {
+            crate::claude_host::asked(id)
         } else {
-            ("Kết quả", crate::data::claude::ending(&row.path))
+            crate::data::claude::ending(&row.path)
         };
         let text = crate::mobile_notices::public_preview(&text?)?;
-        return Some(format!("{label}: {text}"));
+        return Some(if question {
+            format!("Câu hỏi: {text}")
+        } else {
+            text
+        });
     }
     if question {
         let cards = crate::data::async_cards(id).ok()?;
@@ -102,7 +106,7 @@ pub fn foreground_preview(id: &str, question: bool, epoch: i64) -> Option<String
         })?;
         Some(format!("Câu hỏi: {text}"))
     } else {
-        completion_preview(id).map(|text| format!("Kết quả: {text}"))
+        completion_preview(id)
     }
 }
 
@@ -516,7 +520,7 @@ impl NotificationRouter {
             .as_deref()
             .filter(|text| !text.trim().is_empty())
             .map(|text| match kind {
-                NoticeKind::TaskComplete => format!("Kết quả: {text}"),
+                NoticeKind::TaskComplete => text.to_owned(),
                 NoticeKind::Question => format!("Câu hỏi: {text}"),
             })
             .unwrap_or_else(|| body.to_owned());
@@ -653,7 +657,7 @@ mod tests {
     fn exact_event_feed_retains_a_whole_turn_between_idle_snapshots_once() {
         let thread = uuid::Uuid::new_v4().to_string();
         let batch = serde_json::json!({"reset":false,"events":[
-            {"id":"short-turn","session_name":"Nghiên cứu","thread":thread,"source_kind":"Desktop","kind":"completed","body":"Kết quả: Xong"},
+            {"id":"short-turn","session_name":"Nghiên cứu","thread":thread,"source_kind":"Desktop","kind":"completed","body":"Xong"},
             {"id":"hidden-cli","thread":thread,"source_kind":"CLI","kind":"completed"},
             {"id":"hidden-agent","thread":thread,"source_kind":"Agent","kind":"question"},
             {"id":"question","thread":thread,"source_kind":"Desktop","kind":"question","body":"Câu hỏi: Tiếp tục?"}
@@ -663,7 +667,7 @@ mod tests {
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[0].title, "Nghiên cứu");
         assert_eq!(requests[1].title, "Claudex");
-        assert_eq!(requests[0].body, "Kết quả: Xong");
+        assert_eq!(requests[0].body, "Xong");
         assert_eq!(requests[0].kind, NoticeKind::TaskComplete);
         assert_eq!(requests[1].kind, NoticeKind::Question);
         assert_eq!(router.click(&requests[0].token), Some(thread.clone()));

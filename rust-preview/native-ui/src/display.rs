@@ -593,7 +593,7 @@ pub fn wire(row: &Value) -> Option<(String, String, String, String, String)> {
         return Some((who, text, "communication".into(), metadata.to_string(), at));
     }
     if let Some(kind) = row["tool"].as_str().filter(|s| !s.is_empty()) {
-        let meta = serde_json::json!({"id":row["call_id"].as_str().map(str::to_owned).or_else(||row["pos"].as_u64().map(|n|format!("pos-{n}"))),"kind":kind,"seconds":row["seconds"],"status":row["status"],"detail":row["detail"],"images":row["shots"],"image_pos":row["shots"].as_u64().and(row["pos"].as_u64()),
+        let meta = serde_json::json!({"id":row["call_id"].as_str().map(str::to_owned).or_else(||row["pos"].as_u64().map(|n|format!("pos-{n}"))),"kind":kind,"seconds":row["seconds"],"status":row["status"],"detail":row["detail"],"images":row["shots"],"image_pos":row["shots"].as_u64().and(media_place(row)),
             "brief":row["brief"],"source":row["pos"].as_u64().filter(|_|row["inspect"]==true)});
         let title = if let Some((name, desc)) = text.split_once(" · ")
             && (name == "Chạy mã" || name == "Chạy lệnh")
@@ -734,11 +734,18 @@ pub fn message(row: (String, String, String, String, String)) -> Message {
     message_with_media(row, Vec::new())
 }
 
+/// What a phone asks for the pictures of a row by: the place of its record,
+/// or the number of the row where a computer does not tell more.
+fn media_place(row: &Value) -> Option<String> {
+    let fixed = row["media_at"].as_u64().map(|at| format!("@{at}"));
+    fixed.or_else(|| row["pos"].as_u64().map(|pos| pos.to_string()))
+}
+
 /// Build the attachment tiles advertised by the host's compact history wire.
 /// The host intentionally sends only counts/names; the opaque reference is
 /// resolved by `android_media` after the user opens a tile.
 pub fn media_tiles(row: &Value, thread: &str) -> Vec<MediaTile> {
-    let Some(pos) = row["pos"].as_u64() else {
+    let Some(pos) = media_place(row) else {
         return Vec::new();
     };
     if uuid::Uuid::parse_str(thread).is_err() {
@@ -1008,18 +1015,21 @@ pub fn formatted_message(
             elapsed: seconds as f32,
             duration: duration(seconds).into(),
             status: meta["status"].as_str().unwrap_or("unknown").into(),
-            images: meta["image_pos"]
-                .as_u64()
+            images: Some(&meta["image_pos"])
+                .filter(|place| !place.is_null())
                 .and(meta["images"].as_u64())
                 .unwrap_or(0)
                 .min(256) as i32,
             brief: brief(meta["brief"].as_str().unwrap_or_default(), text.trim()).into(),
             source: source(&meta).into(),
-            image_pos: meta["image_pos"]
-                .as_u64()
-                .map(|at| at.to_string())
-                .unwrap_or_default()
-                .into(),
+            image_pos: match &meta["image_pos"] {
+                Value::String(place) => place.into(),
+                place => place
+                    .as_u64()
+                    .map(|at| at.to_string())
+                    .unwrap_or_default()
+                    .into(),
+            },
         };
         let mut m = group(vec![row]);
         m.time = when.into();

@@ -519,11 +519,16 @@ fn event(chat: &Chat, kind: &str, id: String, preview: Option<&str>) -> Value {
         .collect::<String>();
     let body = match (kind, preview) {
         ("question", Some(text)) => format!("Câu hỏi: {text}"),
-        ("completed", Some(text)) => format!("Kết quả: {text}"),
         ("question", None) => "Mở hội thoại để trả lời câu hỏi đang chờ.".into(),
         ("completed", None) => "Phiên đã hoàn tất lượt xử lý.".into(),
         (_, Some(text)) => text.to_owned(),
         _ => "Có cập nhật mới trong phiên.".into(),
     };
-    json!({"id":id,"thread":chat.id,"kind":kind,"title":format!("{} · {}",title,if kind=="question"{"Cần trả lời"}else{"Đã hoàn thành"}),"body":body})
+    // An answer speaks for itself; only what waits for the person is told apart.
+    let title = if kind == "question" {
+        format!("{title} · Cần trả lời")
+    } else {
+        title
+    };
+    json!({"id":id,"thread":chat.id,"kind":kind,"title":title,"body":body})
 }

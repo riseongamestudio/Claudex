@@ -933,26 +933,17 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let in_bubble = one_chat || intent_text(&app, "bubbleList").is_some();
     ui.set_bubble(one_chat);
     ui.set_bubble_list(in_bubble && !one_chat);
-    let reading_app = app.clone();
-    ui.on_chat_shown(move |id| {
-        let _ = android_upgrade::application_call(&reading_app, "bubbleReading", Some(id.as_str()));
-    });
     if in_bubble {
         android_bubble::connect(&ui, &app);
     }
     let list_app = app.clone();
     let list_ui = ui.as_weak();
     ui.on_open_list(move || {
-        let _ = android_upgrade::application_call(&list_app, "openBubbleList", Some(""));
-        // Where the phone does not bring that bubble up, the list opens here.
-        let (app, ui) = (list_app.clone(), list_ui.clone());
-        slint::Timer::single_shot(std::time::Duration::from_millis(900), move || {
-            if activity_focused(&app)
-                && let Some(ui) = ui.upgrade()
-            {
-                ui.set_sidebar_collapsed(false);
-            }
-        });
+        if !android_bubble::open(&list_app, None)
+            && let Some(ui) = list_ui.upgrade()
+        {
+            ui.set_sidebar_collapsed(false);
+        }
     });
     let leave = app.clone();
     ui.on_open_in_app(move |id| {
@@ -2163,11 +2154,18 @@ pub fn android_main(app: slint::android::AndroidApp) {
         }
     });
     let selection_target = pending_target.clone();
+    let list_app = (in_bubble && !one_chat).then(|| app.clone());
     ui.on_select_session(move |index| {
         let Some(ui_now) = weak.upgrade() else { return };
         let Some(session) = session_list::openable(&ui_now, &index) else {
             return;
         };
+        // Every chat has a bubble of its own; that of the list keeps the list.
+        if let Some(app) = &list_app
+            && android_bubble::open(app, Some((session.id.as_str(), session.title.as_str())))
+        {
+            return;
+        }
         selection_target.lock().unwrap().cancel();
         ui_now.set_destination("".into());
         let code = key_for_select.lock().map(|v| v.clone()).unwrap_or_default();

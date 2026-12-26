@@ -313,10 +313,7 @@ mod tests {
         assert_eq!(update["events"][0]["kind"], "completed");
         assert_eq!(update["events"][0]["thread"], id);
         assert_eq!(update["events"][0]["session_name"], "Notices");
-        assert_eq!(
-            update["events"][0]["body"],
-            "Kết quả: Đã xong. Kiểm tra đủ."
-        );
+        assert_eq!(update["events"][0]["body"], "Đã xong. Kiểm tra đủ.");
         assert_eq!(update["events"][1]["kind"], "question");
         assert_eq!(update["events"][1]["body"], "Câu hỏi: Tiếp tục?");
         assert_eq!(update["events"].as_array().unwrap().len(), 2);
@@ -337,7 +334,7 @@ mod tests {
         file.flush().unwrap();
         let beats = shared::poll(&chats, again["cursor"].as_str().unwrap()).unwrap();
         assert_eq!(beats["events"].as_array().unwrap().len(), 1);
-        assert_eq!(beats["events"][0]["body"], "Kết quả: Bị dừng.");
+        assert_eq!(beats["events"][0]["body"], "Bị dừng.");
         drop(file);
         drop(db);
         std::fs::remove_dir_all(folder).unwrap();

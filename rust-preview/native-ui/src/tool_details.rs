@@ -97,10 +97,13 @@ fn blocks(thread: &str, reply: &Value, phone: bool) -> Vec<ToolBlock> {
                 title: text("title"),
                 body: text("text"),
                 reference: place
-                    .map(|(at, index)| {
-                        let scheme = if phone { "photo" } else { "inline" };
-                        format!("{scheme}:{thread}:{at}:{index}")
-                    })
+                    .map(
+                        |(at, index)| match block["media_at"].as_u64().filter(|_| phone) {
+                            Some(place) => format!("photo:{thread}:@{place}:{index}"),
+                            None if phone => format!("photo:{thread}:{at}:{index}"),
+                            None => format!("inline:{thread}:{at}:{index}"),
+                        },
+                    )
                     .unwrap_or_default()
                     .into(),
                 picture: Image::default(),
@@ -224,5 +227,7 @@ mod tests {
         let reply = serde_json::json!({"blocks":[{"kind":"image","at":7,"index":1}]});
         assert_eq!(blocks_refs("t", &reply, true), ["photo:t:7:1"]);
         assert_eq!(blocks_refs("t", &reply, false), ["inline:t:7:1"]);
+        let reply = serde_json::json!({"blocks":[{"kind":"image","at":7,"index":1,"media_at":90}]});
+        assert_eq!(blocks_refs("t", &reply, true), ["photo:t:@90:1"]);
     }
 }

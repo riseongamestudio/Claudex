@@ -1,8 +1,8 @@
 //! Android media transport for the native history surface.
 //!
 //! History deliberately contains only counts and attachment names.  A media
-//! tile carries an opaque reference (`photo:<thread>:<pos>:<index>` or
-//! `video:<thread>:<pos>:<index>`); previews are resolved off the UI thread for loaded pages.  Results are kept in the app-private cache and keyed by the
+//! tile carries an opaque reference (`photo:<thread>:@<place>:<index>` or
+//! `video:<thread>:@<place>:<index>`; without `@` it is only the number of a row); previews are resolved off the UI thread for loaded pages.  Results are kept in the app-private cache and keyed by the
 //! pairing owner as well as the complete reference, so a changed host can
 //! never display a stale attachment from another chat or account.
 
@@ -15,16 +15,24 @@ use std::{fs, path::PathBuf, time::Duration};
 const MAX_IMAGE: usize = 8 * 1024 * 1024;
 const MAX_VIDEO: usize = 32 * 1024 * 1024;
 
+/// Which message it is of. The number of a row means another message once the
+/// computer reads the history another way, so nothing is kept under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Record(u64),
+    Row(u64),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ref {
     Photo {
         thread: String,
-        pos: u64,
+        place: Place,
         index: usize,
     },
     Video {
         thread: String,
-        pos: u64,
+        place: Place,
         index: usize,
     },
 }
@@ -33,14 +41,26 @@ pub fn parse(value: &str) -> Option<Ref> {
     let mut parts = value.split(':');
     let kind = parts.next()?;
     let thread = parts.next()?.to_owned();
-    let pos = parts.next()?.parse::<u64>().ok()?;
+    let place = parts.next()?;
+    let place = match place.strip_prefix('@') {
+        Some(at) => Place::Record(at.parse().ok()?),
+        None => Place::Row(place.parse().ok()?),
+    };
     let index = parts.next()?.parse::<usize>().ok()?;
     if parts.next().is_some() || uuid::Uuid::parse_str(&thread).is_err() || index >= 256 {
         return None;
     }
     match kind {
-        "photo" => Some(Ref::Photo { thread, pos, index }),
-        "video" => Some(Ref::Video { thread, pos, index }),
+        "photo" => Some(Ref::Photo {
+            thread,
+            place,
+            index,
+        }),
+        "video" => Some(Ref::Video {
+            thread,
+            place,
+            index,
+        }),
         _ => None,
     }
 }
@@ -52,10 +72,23 @@ pub struct Client {
 
 impl Client {
     pub fn new(app: AndroidApp) -> Self {
-        let root = app
+        let kept = app
             .internal_data_path()
-            .map(|path| path.join("media-cache"))
-            .unwrap_or_else(|| PathBuf::from("media-cache"));
+            .unwrap_or_default()
+            .join("media-cache");
+        let root = kept.join("records");
+        // Those right in the folder were kept by the number of their row, which
+        // came to mean others. The rest go when nobody looked for long.
+        const LONG: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+        for (folder, all) in [(&kept, true), (&root, false)] {
+            for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+                let Ok(meta) = file.metadata() else { continue };
+                let age = meta.modified().ok().and_then(|at| at.elapsed().ok());
+                if meta.is_file() && (all || age.is_some_and(|age| age > LONG)) {
+                    let _ = fs::remove_file(file.path());
+                }
+            }
+        }
         let _ = fs::create_dir_all(&root);
         Self { app, root }
     }
@@ -65,16 +98,31 @@ impl Client {
     }
 
     fn request(&self, pairing: &str, reference: &Ref) -> Result<(Vec<u8>, bool, String), String> {
-        let (thread, pos, index, video) = match reference {
-            Ref::Photo { thread, pos, index } => (thread, *pos, *index, false),
-            Ref::Video { thread, pos, index } => (thread, *pos, *index, true),
+        let (thread, place, index, video) = match reference {
+            Ref::Photo {
+                thread,
+                place,
+                index,
+            } => (thread, *place, *index, false),
+            Ref::Video {
+                thread,
+                place,
+                index,
+            } => (thread, *place, *index, true),
         };
-        let request = if video {
+        let pos = match place {
+            Place::Record(_) => 0,
+            Place::Row(pos) => pos,
+        };
+        let mut request = if video {
             json!({"action":"video","thread":thread,"session":true,"pos":pos,"index":index})
         } else {
             // Without `single` the host sends every later picture as well.
             json!({"action":"photo","thread":thread,"session":true,"pos":pos,"first":index,"index":index,"single":true})
         };
+        if let Place::Record(at) = place {
+            request["media_at"] = json!(at);
+        }
         let reply =
             crate::remote::peer_request_bounded(pairing, &request, Duration::from_secs(25))?;
         if let Some(error) = reply["error"].as_str() {
@@ -126,10 +174,8 @@ impl Client {
         reference: &str,
     ) -> Option<crate::tool_details::Picture> {
         let (path, _) = self.media_path(pairing, reference).ok()?;
-        let png = call_java_thumbnail(&self.app, &path, false, 1080).ok()?;
-        Some(Box::new(move || {
-            slint::Image::load_from_data(&png, Some("png")).ok()
-        }))
+        let pixels = call_java_thumbnail(&self.app, &path, false, 1080).ok()?;
+        Some(Box::new(move || Some(picture(pixels))))
     }
 
     /// Fetch once and return a private cache path.  Existing complete cache
@@ -143,7 +189,10 @@ impl Client {
         let video = matches!(parsed, Ref::Video { .. });
         let ext = if video { "mp4" } else { "png" };
         let path = self.cache_path(pairing, reference_text, ext);
-        if let Ok(meta) = fs::metadata(&path) {
+        let (Ref::Photo { place, .. } | Ref::Video { place, .. }) = &parsed;
+        if matches!(place, Place::Record(_))
+            && let Ok(meta) = fs::metadata(&path)
+        {
             if meta.is_file()
                 && meta.len() > 0
                 && meta.len() <= (if video { MAX_VIDEO } else { MAX_IMAGE }) as u64
@@ -172,6 +221,67 @@ fn cache_path(root: &std::path::Path, pairing: &str, reference: &str, extension:
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     root.join(format!("{name}.{extension}"))
+}
+
+/// The side of a tile of a message with this many pictures.
+fn tile_edge(ui: &crate::App, tiles: usize) -> i32 {
+    use slint::ComponentHandle;
+    let side = if tiles == 1 { 186.0 } else { 116.0 };
+    tile_pixel_edge(side, ui.window().scale_factor())
+}
+
+/// The pictures of what is on its way: they are files of this phone still.
+fn hydrate_own(ui: &crate::App, app: &AndroidApp) {
+    use slint::Model;
+    let rows = ui.get_messages();
+    let rows = rows.iter().filter(|row| row.local_echo);
+    let tiles = rows.map(|row| row.media);
+    for tiles in tiles.chain([ui.get_outgoing_message().media]) {
+        let edge = tile_edge(ui, tiles.row_count());
+        let blank = |tile: &crate::MediaTile| tile.preview.size().width != edge as u32;
+        let all = tiles.iter().enumerate();
+        let wanted: Vec<_> = all
+            .filter(|(_, tile)| parse(&tile.ref_id).is_none() && blank(tile))
+            .map(|(at, tile)| (at, tile.ref_id.to_string(), tile.kind == "video"))
+            .collect();
+        if wanted.is_empty() {
+            continue;
+        }
+        let key = OWN.with_borrow_mut(|own| {
+            own.0 += 1;
+            let key = own.0;
+            own.1.insert(key, tiles);
+            key
+        });
+        let app = app.clone();
+        std::thread::spawn(move || {
+            for (at, file, video) in wanted {
+                let path = std::path::Path::new(&file);
+                let Ok(pixels) = call_java_tile_thumbnail(&app, path, video, edge) else {
+                    continue;
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    let tiles = OWN.with_borrow(|own| own.1.get(&key).cloned());
+                    if let Some(tiles) = tiles
+                        && let Some(mut tile) = tiles.row_data(at)
+                        && tile.ref_id == file.as_str()
+                    {
+                        tile.preview = picture(pixels);
+                        tiles.set_row_data(at, tile);
+                    }
+                });
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                OWN.with_borrow_mut(|own| own.1.remove(&key));
+            });
+        });
+    }
+}
+type Tiles = slint::ModelRc<crate::MediaTile>;
+thread_local! {
+    /// Those whose pictures are being made, which only the UI thread may hold.
+    static OWN: std::cell::RefCell<(u64, std::collections::HashMap<u64, Tiles>)> =
+        std::cell::RefCell::default();
 }
 
 pub fn bind(
@@ -226,10 +336,8 @@ pub fn bind(
                                 ui.invoke_hydrate_media();
                                 return;
                             }
-                            if let Ok(image) = slint::Image::load_from_data(&data, Some("png")) {
-                                tile.preview = image;
-                                row.media.set_row_data(i, tile);
-                            }
+                            tile.preview = picture(data);
+                            row.media.set_row_data(i, tile);
                             return;
                         }
                     }
@@ -254,7 +362,7 @@ pub fn bind(
                 },
                 scale,
             );
-            for t in m.media.iter() {
+            for t in m.media.iter().filter(|t| parse(&t.ref_id).is_some()) {
                 if t.preview.size().width != edge as u32 || t.preview.size().height != edge as u32 {
                     refs.push((t.ref_id.to_string(), edge));
                 }
@@ -265,9 +373,26 @@ pub fn bind(
         }
     });
     let weak = ui.as_weak();
+    let own_app = client.app.clone();
+    ui.on_refresh_tiles(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            hydrate_own(&ui, &own_app);
+        }
+    });
+    let weak = ui.as_weak();
     ui.on_open_media(move |kind, label| {
         let Some(ui) = weak.upgrade() else { return };
         let reference = label.to_string();
+        // Only what this phone is sending itself is known by the name of a file.
+        let own = |tile: crate::MediaTile| tile.ref_id == label;
+        let rows = ui.get_messages();
+        let mut sending = rows.iter().filter(|row| row.local_echo);
+        if sending.any(|row| row.media.iter().any(own))
+            || ui.get_outgoing_message().media.iter().any(own)
+        {
+            open_own(&ui, &client.app, &kind, &reference);
+            return;
+        }
         let key = pairing.lock().unwrap().clone();
         let Some(target) = parse(&reference) else {
             ui.set_attachment_notice("Tệp không có sẵn".into());
@@ -282,7 +407,18 @@ pub fn bind(
         ui.set_media_viewer_label(label.clone());
         ui.set_media_viewer_zoom(1.);
         ui.set_media_viewer_kind(kind.clone());
-        ui.set_attachment_notice("Đang mở…".into());
+        ui.set_attachment_notice("".into());
+        // What this phone has is there at once; only a long way is told of.
+        let came = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (late, weak) = (came.clone(), ui.as_weak());
+        slint::Timer::single_shot(Duration::from_millis(700), move || {
+            if !late.load(std::sync::atomic::Ordering::Relaxed)
+                && let Some(ui) = weak.upgrade()
+                && ui.get_media_viewer_label() == label
+            {
+                ui.set_attachment_notice("Đang tải từ máy tính…".into());
+            }
+        });
         let (client, owner, weak) = (client.clone(), pairing.clone(), ui.as_weak());
         std::thread::spawn(move || {
             let result = client
@@ -292,7 +428,7 @@ pub fn bind(
                         Ok((path, None))
                     } else {
                         call_java_thumbnail(&client.app, &path, false, 2048)
-                            .map(|png| (path, Some(png)))
+                            .map(|pixels| (path, Some(pixels)))
                     }
                 });
             let _ = slint::invoke_from_event_loop(move || {
@@ -303,15 +439,13 @@ pub fn bind(
                 {
                     return;
                 }
+                came.store(true, std::sync::atomic::Ordering::Relaxed);
                 ui.set_attachment_notice("".into());
                 match result {
-                    Ok((_, Some(png))) => match slint::Image::load_from_data(&png, Some("png")) {
-                        Ok(image) => {
-                            ui.set_media_viewer_image(image);
-                            ui.set_media_viewer_visible(true);
-                        }
-                        Err(_) => ui.set_attachment_notice("Không mở được ảnh".into()),
-                    },
+                    Ok((_, Some(pixels))) => {
+                        ui.set_media_viewer_image(picture(pixels));
+                        ui.set_media_viewer_visible(true);
+                    }
                     Ok((path, None)) => {
                         if let Err(e) = call_java_play(&client.app, &path) {
                             ui.set_attachment_notice(e.into());
@@ -320,6 +454,33 @@ pub fn bind(
                     Err(e) => ui.set_attachment_notice(e.into()),
                 }
             });
+        });
+    });
+}
+
+/// Shows a file of this phone that is yet to be sent.
+pub(crate) fn open_own(ui: &crate::App, app: &AndroidApp, kind: &str, file: &str) {
+    use slint::ComponentHandle;
+    let path = PathBuf::from(file);
+    if kind == "video" {
+        if let Err(e) = call_java_play(app, &path) {
+            ui.set_attachment_notice(e.into());
+        }
+        return;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    ui.set_media_viewer_kind("image".into());
+    ui.set_media_viewer_label(name.as_ref().into());
+    ui.set_media_viewer_zoom(1.);
+    let (app, weak) = (app.clone(), ui.as_weak());
+    std::thread::spawn(move || {
+        let pixels = call_java_thumbnail(&app, &path, false, 2048);
+        let _ = weak.upgrade_in_event_loop(move |ui| match pixels {
+            Ok(pixels) => {
+                ui.set_media_viewer_image(picture(pixels));
+                ui.set_media_viewer_visible(true);
+            }
+            Err(_) => ui.set_attachment_notice("Không mở được ảnh".into()),
         });
     });
 }
@@ -368,7 +529,7 @@ pub(crate) fn call_java_thumbnail(
     path: &std::path::Path,
     video: bool,
     edge: i32,
-) -> Result<Vec<u8>, String> {
+) -> Result<Pixels, String> {
     call_java_image(app, path, video, edge, "mediaThumbnail")
 }
 
@@ -387,8 +548,14 @@ pub(crate) fn call_java_tile_thumbnail(
     path: &std::path::Path,
     video: bool,
     edge: i32,
-) -> Result<Vec<u8>, String> {
+) -> Result<Pixels, String> {
     call_java_image(app, path, video, edge, "mediaTileThumbnail")
+}
+
+type Pixels = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
+/// Android keeps its pixels multiplied by how opaque they are.
+pub(crate) fn picture(pixels: Pixels) -> slint::Image {
+    slint::Image::from_rgba8_premultiplied(pixels)
 }
 
 fn call_java_image(
@@ -397,7 +564,7 @@ fn call_java_image(
     video: bool,
     edge: i32,
     method: &str,
-) -> Result<Vec<u8>, String> {
+) -> Result<Pixels, String> {
     use jni::{
         JavaVM,
         objects::{JByteArray, JObject, JValue},
@@ -440,6 +607,11 @@ fn call_java_image(
             let _ = env.exception_clear();
             return Err("Bộ giải mã media Android lỗi".into());
         }
-        Ok(bytes)
+        let side = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+        let (width, height) = side(0).zip(side(4)).ok_or("Ảnh xem trước không hợp lệ")?;
+        if width == 0 || height == 0 || bytes.len() != 8 + width as usize * height as usize * 4 {
+            return Err("Ảnh xem trước không hợp lệ".into());
+        }
+        Ok(Pixels::clone_from_slice(&bytes[8..], width, height))
     }
 }

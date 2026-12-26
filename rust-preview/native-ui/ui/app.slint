@@ -1304,7 +1304,7 @@ export component App inherits Window {
  in property <bool> panel:false;
  callback chat-shown(string);
  private property <string> shown-chat:root.sidebar-collapsed ? root.selected-id : "";
- changed shown-chat=>{if root.panel || root.bubble-list {root.chat-shown(root.shown-chat);}}
+ changed shown-chat=>{if root.panel {root.chat-shown(root.shown-chat);}}
  // Floating heads: 0 never, 1 while there is something new, 2 always.
  in property <int> heads-show:-1;
  callback show-heads(int);
@@ -1316,6 +1316,8 @@ export component App inherits Window {
  private property <float> turned:root.turning ? 0 : 1;
  animate turned {duration:root.turning ? 90ms : 180ms;easing:Theme.ease;}
  callback sessions-read();
+ // A chat in this window has just been noted as read.
+ callback chat-read();
  // The chat in front of the person in any window, or nothing.
  callback chat-in-front() -> string;
  no-frame:root.panel;always-on-top:root.panel;
@@ -1426,7 +1428,8 @@ export component App inherits Window {
  callback peer-back(string) -> string;
  // A chat opened from a name inside another chat returns to that chat.
  public function leave-chat() {
-    root.switch-view("sessions");
+    // It would bring the list in here, beside the bubble it has of its own.
+    if !root.bubble {root.switch-view("sessions");}
     root.peer-origin=root.peer-back(root.selected-id);
     if root.peer-origin!="" && root.session-of(root.peer-origin).id==root.peer-origin {root.select-session(root.peer-origin);}
     else if root.bubble {root.open-list();}
@@ -3047,7 +3050,7 @@ export component App inherits Window {
        background:stage.there ? transparent : stage.video ? #000000 : Theme.elevated;border-radius:stage.there ? 0px : 10px;
        if stage.there : Image {source:root.media-viewer-image;image-fit:fill;width:parent.width;height:parent.height;}
        if !stage.there && !stage.video : Text {
-          text:"Chưa đọc được ảnh";color:Theme.text-secondary;horizontal-alignment:center;vertical-alignment:center;
+          text:root.media-viewer-ready ? "Chưa đọc được ảnh" : "Đang mở…";color:Theme.text-secondary;horizontal-alignment:center;vertical-alignment:center;
        }
        TouchArea {
          enabled:!stage.video;

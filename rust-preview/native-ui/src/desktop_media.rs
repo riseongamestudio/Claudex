@@ -219,6 +219,8 @@ fn open_photo(ui: &App, label: &str) {
     let Some((thread, offset, index)) = inline(label) else {
         if local(Path::new(label)) {
             ui.set_media_viewer_image(Image::load_from_path(Path::new(label)).unwrap_or_default());
+            ui.set_media_viewer_ready(true);
+            ui.set_media_viewer_visible(true);
         }
         return;
     };
@@ -227,16 +229,27 @@ fn open_photo(ui: &App, label: &str) {
     }
     let weak = ui.as_weak();
     let label = label.to_owned();
+    let (late, slow) = (weak.clone(), label.clone());
+    slint::Timer::single_shot(Duration::from_millis(700), move || {
+        if let Some(ui) = late.upgrade()
+            && ui.get_media_viewer_label() == slow
+            && !ui.get_media_viewer_ready()
+        {
+            ui.set_media_viewer_visible(true);
+        }
+    });
     std::thread::spawn(move || {
         let result = crate::desktop_photos::decode(&thread, offset, index, 3072, false);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade()
-                && ui.get_media_viewer_visible()
                 && ui.get_media_viewer_label() == label
                 && ui.get_selected_id() == thread
-                && let Ok(p) = result
             {
-                ui.set_media_viewer_image(desktop_video::rgba(p));
+                if let Ok(p) = result {
+                    ui.set_media_viewer_image(desktop_video::rgba(p));
+                }
+                ui.set_media_viewer_ready(true);
+                ui.set_media_viewer_visible(true);
             }
         });
     });

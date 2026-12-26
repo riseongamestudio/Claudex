@@ -147,7 +147,7 @@ static UNMutableNotificationContent *notificationContent(const char *title, cons
     UNMutableNotificationContent *content = [UNMutableNotificationContent new];
     content.title = notificationText(title, 120);
     if (!content.title.length) content.title = @"Claudex";
-    content.subtitle = question ? @"Cần phản hồi" : @"Đã hoàn thành";
+    if (question) content.subtitle = @"Cần phản hồi";
     content.body = notificationText(body, 240);
     if (!content.body.length)
         content.body = question ? @"Cần bạn phản hồi." : @"Tác vụ đã hoàn thành.";

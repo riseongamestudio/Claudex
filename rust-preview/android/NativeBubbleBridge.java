@@ -6,8 +6,8 @@ public final class NativeBubbleBridge {
     public static native String request(String secret, String requestJson);
     /** Any request of a bubble, over the app's connection. See BubbleGate. */
     static native String peer(String secret, String requestJson);
-    /** A bubble is on screen again; `list` asks it for the list. */
-    static native void shown(boolean list);
+    /** A bubble is on screen again. */
+    static native void shown();
     public static native String avatar(String session, String title);
 
     /** Use Rust's shared identity mapping; never derive a competing palette. */

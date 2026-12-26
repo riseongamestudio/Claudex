@@ -106,6 +106,7 @@ pub fn acknowledged(ui: &crate::App, id: &str, revision: Value) {
     {
         row.unread = false;
         rows.set_row_data(index, row);
+        ui.invoke_chat_read();
     }
 }
 pub fn loaded(id: &str, evidence: Value) {
@@ -130,28 +131,37 @@ pub fn bind(
     let weak = app.as_weak();
     let timer = slint::Timer::default();
     let mut last = String::new();
+    // Opening a chat reads it, wherever in it one is put. What comes later is
+    // read once its end is in sight.
+    let mut settled = String::new();
     let mut last_at = std::time::Instant::now();
     timer.start(
         slint::TimerMode::Repeated,
         std::time::Duration::from_millis(400),
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            let id = ui.get_selected_id().to_string();
+            if !ui.window().is_visible() || !ui.get_chat_exposed() || settled != id {
+                settled.clear();
+            }
             if !ui.window().is_visible()
                 || !foreground()
                 || !ui.get_history_ready()
-                || (!ui.get_follow_end() && ui.get_chat_height() > ui.get_chat_visible())
+                || (settled == id
+                    && !ui.get_follow_end()
+                    && ui.get_chat_height() > ui.get_chat_visible())
                 || ui.get_history_error()
                 || !ui.get_chat_exposed()
                 || ui.get_chat_visible() <= 0.0
             {
                 return;
             }
-            let id = ui.get_selected_id().to_string();
             if !ui
                 .get_sessions()
                 .iter()
                 .any(|row| row.id == id && row.unread)
             {
+                settled = id;
                 return;
             }
             let evidence = LOADED.with(|rows| rows.borrow().get(&id).cloned());

@@ -470,6 +470,11 @@ impl Heads {
         })
     }
 
+    /// A chat has been noted as read, in either window.
+    pub fn noted(&self) {
+        self.draw();
+    }
+
     /// The list was read again.
     pub fn observe(&self, rows: &ModelRc<Session>) {
         let main = self.main.upgrade();
@@ -518,10 +523,14 @@ impl Heads {
         };
         let chats = ui.get_sessions();
         let standing = self.roll.borrow().standing(self.show.get());
+        // A chat is read as it is opened, though that is written down only once
+        // its history is there.
+        let open = self.open.borrow().clone();
+        let new = |row: &Session| row.unread && !(self.out.get() && row.id == open.as_str());
         let unread = chats
             .iter()
             .filter(|row| {
-                (row.unread || row.pending)
+                (new(row) || row.pending)
                     && !matches!(row.kind.as_str(), "Agent" | "CLI" | "Claude CLI")
             })
             .count();
@@ -537,6 +546,7 @@ impl Heads {
             }
             let row = chats.iter().find(|row| row.id == id.as_str())?;
             let line = ui.invoke_avatar_for(row.clone(), 0);
+            let count = i32::from(new(&row));
             Some(HeadRow {
                 id: row.id,
                 title: row.title,
@@ -549,7 +559,7 @@ impl Heads {
                 active: row.active,
                 behind: row.behind,
                 pending: row.pending,
-                count: i32::from(row.unread),
+                count,
             })
         };
         standing.iter().filter_map(head).collect()
@@ -1099,6 +1109,9 @@ impl Heads {
         self.turn.stop();
         if self.out.get() && !crate::read_state::foreground(app) {
             window::bring(app.window());
+        }
+        if self.out.get() {
+            self.draw();
         }
         if self.out.get() && id != HOME && last != HOME && last != id {
             self.turn_page(app, id);

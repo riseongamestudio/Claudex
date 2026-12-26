@@ -264,15 +264,18 @@ fn notice(chat: &Chat, kind: NotificationKind, id: String) -> Notice {
         .filter(|c| !c.is_control())
         .take(150)
         .collect::<String>();
-    let (label, body) = match kind {
-        NotificationKind::Question => ("Cần trả lời", "Mở hội thoại để trả lời câu hỏi đang chờ."),
-        NotificationKind::Completed => ("Đã hoàn thành", "Phiên đã hoàn tất lượt xử lý."),
+    let (title, body) = match kind {
+        NotificationKind::Question => (
+            format!("{name} · Cần trả lời"),
+            "Mở hội thoại để trả lời câu hỏi đang chờ.",
+        ),
+        NotificationKind::Completed => (name, "Phiên đã hoàn tất lượt xử lý."),
     };
     Notice {
         id,
         thread: chat.id.clone(),
         kind,
-        title: format!("{name} · {label}"),
+        title,
         body: body.into(),
     }
 }

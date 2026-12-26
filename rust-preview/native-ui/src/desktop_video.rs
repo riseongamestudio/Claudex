@@ -94,7 +94,8 @@ pub fn bind_with_photo(ui: &App, photo: impl Fn(&App, &str) + 'static) {
         a.set_media_viewer_duration(0.);
         a.set_media_viewer_ready(false);
         a.set_media_viewer_error("".into());
-        a.set_media_viewer_visible(true);
+        // A picture comes with its shape: nothing stands there before it.
+        a.set_media_viewer_visible(kind == "video");
         if kind != "video" {
             photo(&a, label.as_str());
             return;

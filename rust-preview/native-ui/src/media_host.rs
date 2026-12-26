@@ -98,7 +98,8 @@ pub(super) fn dispatch(request: &Value) -> Result<Value, String> {
         .as_u64()
         .and_then(|value| usize::try_from(value).ok())
         .ok_or("Thiếu vị trí tin")?;
-    let (path, offset) = super::remote_history::media_source(thread, pos)?;
+    let at = request["media_at"].as_u64();
+    let (path, offset) = super::remote_history::media_source(thread, pos, at)?;
     let mut input = reader(&path, offset)?;
     let mut spans = Spans::default();
     let mut line = Vec::new();

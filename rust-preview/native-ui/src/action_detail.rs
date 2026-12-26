@@ -476,6 +476,11 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
         Some((pos, label["image_pos"].as_u64())),
     )?;
     reply["pos"] = json!(pos);
+    for block in reply["blocks"].as_array_mut().into_iter().flatten() {
+        if block["kind"] == "image" {
+            block["media_at"] = label["image_pos"].clone();
+        }
+    }
     Ok(reply)
 }
 

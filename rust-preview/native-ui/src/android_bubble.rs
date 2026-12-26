@@ -74,21 +74,27 @@ pub extern "system" fn Java_com_riseon_cockdex_NativeBubbleBridge_peer(
 
 static SHOWN: std::sync::OnceLock<slint::Weak<crate::App>> = std::sync::OnceLock::new();
 
-/// The bubble is before the person again, perhaps asked for its list.
+/// The bubble is before the person again.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_riseon_cockdex_NativeBubbleBridge_shown(
     _: jni::JNIEnv,
     _: jni::objects::JClass,
-    list: jni::sys::jboolean,
 ) {
     if let Some(ui) = SHOWN.get() {
-        let _ = ui.upgrade_in_event_loop(move |ui| {
-            ui.invoke_reread_draft();
-            if list != 0 {
-                ui.set_sidebar_collapsed(false);
-            }
-        });
+        let _ = ui.upgrade_in_event_loop(|ui| ui.invoke_reread_draft());
     }
+}
+
+/// To the bubble of a chat, or without one to that of the list. This window
+/// stays as it is. False where the phone brings none up.
+pub fn open(app: &slint::android::AndroidApp, chat: Option<(&str, &str)>) -> bool {
+    let chat = chat.map_or(String::new(), |(id, title)| {
+        serde_json::json!({"id":id,"title":title}).to_string()
+    });
+    matches!(
+        crate::android_upgrade::application_call(app, "openBubble", Some(&chat)),
+        Ok(None)
+    )
 }
 
 /// In a bubble's process, ask through the app's.

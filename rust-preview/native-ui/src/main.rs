@@ -1176,10 +1176,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 // question keeps its buttons.
                                 if notice.kind == native_notify::NoticeKind::TaskComplete
                                     && let Some(id) = router.about(&notice.token)
-                                    && ui.invoke_say_chat(
-                                        id.into(),
-                                        notice.body.trim_start_matches("Kết quả: ").into(),
-                                    )
+                                    && ui.invoke_say_chat(id.into(), notice.body.as_str().into())
                                 {
                                     router.click(&notice.token);
                                     #[cfg(target_os = "macos")]
@@ -1798,6 +1795,13 @@ fn main() -> Result<(), slint::PlatformError> {
                     heads.opened(&id);
                 }
             });
+            let on = owner.clone();
+            panel.app.on_chat_read(move || {
+                let heads = on.borrow().upgrade();
+                if let Some(heads) = heads {
+                    heads.noted();
+                }
+            });
             use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
             let on = owner.clone();
             // A window being made is told it has no keyboard before it gets it.
@@ -1823,6 +1827,12 @@ fn main() -> Result<(), slint::PlatformError> {
         app.on_sessions_read(move || {
             if let (Some(heads), Some(ui)) = (on.upgrade(), weak.upgrade()) {
                 heads.observe(&ui.get_sessions());
+            }
+        });
+        let on = Rc::downgrade(&heads);
+        app.on_chat_read(move || {
+            if let Some(heads) = on.upgrade() {
+                heads.noted();
             }
         });
         let on = Rc::downgrade(&heads);

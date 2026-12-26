@@ -390,7 +390,7 @@ fn preview_messages(rows: &[Row], limit: usize) -> Vec<serde_json::Value> {
         {
             break;
         }
-        for field in ["pos", "images", "files", "shots"] {
+        for field in ["pos", "images", "files", "shots", "media_at"] {
             row.as_object_mut().unwrap().remove(field);
         }
         bytes += row.to_string().len();
@@ -513,9 +513,23 @@ pub(crate) fn action_source(id: &str, pos: usize) -> Result<(PathBuf, serde_json
     Ok((path, label))
 }
 
-pub(super) fn media_source(id: &str, pos: usize) -> Result<(PathBuf, u64), String> {
+/// `at` is the record itself, from a phone that was told of it: only one that a
+/// row shows is taken. Older phones know nothing but the number of the row.
+pub(super) fn media_source(
+    id: &str,
+    pos: usize,
+    at: Option<u64>,
+) -> Result<(PathBuf, u64), String> {
     let (path, rows) = snapshot(id)?;
-    let offset = media_offset(&rows, pos)?;
+    let offset = match at {
+        Some(at) => rows
+            .iter()
+            .rev()
+            .find(|(who, _, kind, label)| super::media_place(who, kind, label) == Some(at))
+            .map(|_| at)
+            .ok_or("Tin không có tệp đính kèm")?,
+        None => media_offset(&rows, pos)?,
+    };
     // The original record is still re-read and validated by media_host.
     if Rollout::source_path(id).as_ref() != Some(&path) {
         return Err("Nguồn lịch sử đã thay đổi".into());
@@ -549,6 +563,24 @@ mod tests {
                 started.elapsed().as_secs_f64() * 1000.0
             );
         }
+    }
+    #[test]
+    fn a_picture_is_known_by_its_record_whatever_the_number_of_its_row() {
+        let photo = r#"{"images":1,"source_pos":70}"#;
+        for pos in [3, 9] {
+            let wire = super::super::history_row(pos, "Bạn", "xem", "", photo);
+            assert_eq!(wire["media_at"], 70);
+            let tiles = crate::display::media_tiles(&wire, "00000341-0000-4000-8000-000000000002");
+            assert_eq!(
+                tiles[0].ref_id,
+                "photo:00000341-0000-4000-8000-000000000002:@70:0"
+            );
+        }
+        let shot = r#"{"images":2,"image_pos":90,"source_pos":80}"#;
+        let wire = super::super::history_row(4, "Codex", "Xem ảnh", "action", shot);
+        assert_eq!(wire["media_at"], 90);
+        let plain = super::super::history_row(4, "Bạn", "chữ", "", r#"{"source_pos":5}"#);
+        assert!(plain.get("media_at").is_none());
     }
     #[test]
     fn preview_has_no_usable_positions_and_stops_at_media_or_update() {
@@ -771,7 +803,7 @@ mod tests {
             .unwrap();
         let start = Instant::now();
         for _ in 0..3 {
-            let (path, at) = media_source(&id, pos).unwrap();
+            let (path, at) = media_source(&id, pos, None).unwrap();
             assert_eq!(at, expected);
             assert!(super::super::media_host::reader(&path, at).is_ok());
         }
