@@ -42,6 +42,17 @@ pub fn clear(ui: &App) {
     ui.set_context_ratio(-1.);
 }
 
+/// How the chat runs, as a chat that cannot be controlled from here shows it.
+fn tell(ui: &App, facts: &Value) {
+    let word = |key: &str| facts[key].as_str().unwrap_or_default();
+    ui.set_seen_model(crate::display::model_label(word("model")).into());
+    ui.set_seen_effort(crate::picker::title(word("effort")).into());
+    ui.set_seen_access(word("access").into());
+    ui.set_seen_goal(word("goal").into());
+    let used = facts["used"].as_u64().filter(|used| *used > 0);
+    ui.set_seen_used(used.map(count).unwrap_or_default().into());
+}
+
 fn matches_selection(current: (&str, i32), requested: (&str, i32), reply: &Value) -> bool {
     current == requested && reply["thread"].as_str() == Some(requested.0)
 }
@@ -70,6 +81,7 @@ pub fn bind(
                 selected = (id.clone(), generation);
                 polled = None;
                 clear(&ui);
+                tell(&ui, &Value::Null);
             }
             if id.is_empty()
                 || ui.get_current_view() != "sessions"
@@ -101,6 +113,7 @@ pub fn bind(
                             ) =>
                         {
                             publish(&ui, &value["context"]);
+                            tell(&ui, &value["facts"]);
                         }
                         _ => clear(&ui),
                     }

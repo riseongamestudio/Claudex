@@ -1176,7 +1176,8 @@ pub fn answer(request: &Value) -> Value {
             let state = Relay::of(id)
                 .and_then(|relay| relay.state(id))
                 .unwrap_or(Value::Null);
-            json!({"thread":id,"context":crate::context_host::read(id, &state)})
+            let (context, facts) = crate::context_host::seen(id, &state, &access(id, &state));
+            json!({"thread":id,"context":context,"facts":facts})
         }
         Some("search_history") => search_history(request),
         Some("session_inspector") => inspect(request),

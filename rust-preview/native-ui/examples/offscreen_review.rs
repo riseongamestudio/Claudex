@@ -1906,6 +1906,14 @@ fn video_review(out: &Path, sample: PathBuf) {
     assert!(!ui.get_media_viewer_playing(), "poster remains paused");
     let poster = ui.get_media_viewer_image();
     let duration = ui.get_media_viewer_duration();
+    // At 1180x780 the film may take 1132x608 from (24,40); what works it lies
+    // 12px below, between 360 and 760px wide.
+    let size = poster.size();
+    let aspect = size.width as f32 / size.height as f32;
+    let (wide, tall) = (1132f32.min(608. * aspect), 608f32.min(1132. / aspect));
+    let tools = wide.clamp(360., 760.);
+    let (left, top) = (590. - tools / 2., 40. + (608. + tall) / 2. + 12.);
+    let (play, play_y, line_y) = (left + 32., top + 66., top + 21.);
     save(&win, out, "video-poster-paused", 1180, 780);
 
     // Verify pixels in the actual screenshot, rather than only an image property.
@@ -1936,16 +1944,14 @@ fn video_review(out: &Path, sample: PathBuf) {
         "screenshot must contain decoded video pixels"
     );
 
-    // At 1180x780 the 90% viewer is (59,39)-(1121,741). The
-    // production play button is the first 44px control in its bottom row.
-    click(&win, 101., 689.);
+    click(&win, play, play_y);
     wait("play click", 4, &|| ui.get_media_viewer_playing());
     let start = ui.get_media_viewer_position();
     wait("playback advances", 4, &|| {
         ui.get_media_viewer_position() > start + 0.08
     });
     save(&win, out, "video-playing", 1180, 780);
-    click(&win, 101., 689.);
+    click(&win, play, play_y);
     wait("pause click", 4, &|| !ui.get_media_viewer_playing());
     let paused = ui.get_media_viewer_position();
     std::thread::sleep(Duration::from_millis(180));
@@ -1956,12 +1962,12 @@ fn video_review(out: &Path, sample: PathBuf) {
     // Choose the far quarter so a successful seek cannot land at the pause point.
     let paused_frame = ui.get_media_viewer_image();
     let (target, x) = if paused > duration * 0.5 {
-        (0.25, 335.)
+        (0.25, left + 10. + (tools - 20.) * 0.25)
     } else {
-        (0.75, 845.)
+        (0.75, left + 10. + (tools - 20.) * 0.75)
     };
     eprintln!("timeline paused={paused} duration={duration} target={target} x={x}");
-    click(&win, x, 644.);
+    click(&win, x, line_y);
     wait("timeline seek click", 4, &|| {
         (ui.get_media_viewer_position() - paused).abs() > 0.15
             && (ui.get_media_viewer_position() / duration - target).abs() < 0.05
@@ -1970,7 +1976,7 @@ fn video_review(out: &Path, sample: PathBuf) {
     assert!(!ui.get_media_viewer_playing(), "seek must preserve pause");
     save(&win, out, "video-seek-paused", 1180, 780);
     let sought = ui.get_media_viewer_position();
-    click(&win, 1079., 71.);
+    click(&win, 1150., 30.);
     assert!(
         !ui.get_media_viewer_visible(),
         "close button must close viewer"

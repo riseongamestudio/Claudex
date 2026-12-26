@@ -43,6 +43,36 @@ pub(crate) fn thread_access(id: &str) -> Option<(String, Value)> {
     Some((policy, serde_json::from_str(&sandbox).ok()?))
 }
 
+/// The model and effort Codex last wrote down for a chat.
+pub(crate) fn thread_model(id: &str) -> Option<(String, String)> {
+    let db = Connection::open_with_flags(
+        home().join("state_5.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    db.query_row(
+        "SELECT coalesce(model,''), coalesce(reasoning_effort,'') FROM threads WHERE id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .ok()
+}
+
+/// What a chat is to reach, unless it has been reached.
+pub(crate) fn thread_goal(id: &str) -> Option<String> {
+    let db = Connection::open_with_flags(
+        home().join("goals_1.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    db.query_row(
+        "SELECT objective FROM thread_goals WHERE thread_id=?1 AND status<>'complete'",
+        [id],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
 fn home() -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)

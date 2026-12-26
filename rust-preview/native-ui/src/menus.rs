@@ -19,8 +19,37 @@ fn history(menu: &Menu, order: &str, only: &str, state: (bool, bool, bool)) {
     menu.set_look(if compact { 2 } else { 0 });
 }
 
+/// "list:kind" was opened from a choice made, "list>kind" from the list's menu.
+fn one_kind(owner: &str) -> Option<(&str, &str, bool)> {
+    let at = owner.find([':', '>'])?;
+    Some((&owner[..at], &owner[at + 1..], owner[at..].starts_with('>')))
+}
+/// The choices of one kind, and nothing else of the menu.
+fn kind(ui: &App, menu: &Menu, from: &str, group: &str, within: bool) {
+    let chips = if from == "accounts" {
+        crate::account_list::choices()
+    } else {
+        crate::session_list::choices(ui)
+    };
+    menu.set_groups(ModelRc::default());
+    menu.set_orders(ModelRc::default());
+    menu.set_extras(ModelRc::default());
+    menu.set_looks(ModelRc::default());
+    menu.set_choices(list(crate::chips::of(chips, group, within)));
+    if within {
+        menu.set_choices_of(group.into());
+        menu.set_back(from.into());
+    }
+}
+
 fn fill(ui: &App, owner: &str) {
     let menu = ui.global::<Menu>();
+    menu.set_choices(ModelRc::default());
+    menu.set_choices_of(SharedString::new());
+    menu.set_back(SharedString::new());
+    if let Some((list, group, within)) = one_kind(owner) {
+        return kind(ui, &menu, list, group, within);
+    }
     match owner {
         "sessions" => crate::session_list::menu(ui, &menu),
         "accounts" => crate::account_list::menu(&menu),
@@ -81,12 +110,17 @@ pub fn bind(app: &App) {
     let weak = app.as_weak();
     menu.on_choose(move |owner, key| {
         let Some(ui) = weak.upgrade() else { return };
-        if owner == "accounts" {
+        let one = one_kind(&owner);
+        if one.map_or(owner.as_str(), |(list, ..)| list) == "accounts" {
             ui.global::<Fleet>().invoke_pick(key);
         } else {
             ui.invoke_pick_chip(key);
         }
-        fill(&ui, &owner);
+        match one {
+            None => fill(&ui, &owner),
+            Some((list, _, true)) => ui.global::<Menu>().invoke_open(list.into()),
+            Some(_) => ui.global::<Menu>().set_owner(SharedString::new()),
+        }
     });
     let weak = app.as_weak();
     menu.on_pick(move |owner, part, value| {

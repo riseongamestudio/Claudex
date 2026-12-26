@@ -22,6 +22,8 @@ their places, as of the last call, so `windows_glass_watch.rs` sleeps on window
 events and asks again when one over the monitor comes, goes or moves. Asking
 takes DWM 3 to 10 ms, so a window being dragged is laid on the picture as one of
 its own as it is taken hold of, and only its offset changes until it is let go.
+For the first 200 ms it stays in the picture as well: on a busy computer its own
+layer can take that long to show, and the window would vanish meanwhile.
 If any
 part of this is missing, the sampler described below takes over.
 

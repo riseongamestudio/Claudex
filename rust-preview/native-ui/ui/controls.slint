@@ -96,12 +96,15 @@ export component OwnerMark inherits Rectangle {
 // What the list can be narrowed to, taken from what is in it.
 export struct ChipItem {key:string,group:string,label:string,count:int,chosen:bool,tone:int}
 // One line of choices in a menu, under the name of their kind where it is the first.
-export struct ChipLine {title:string,items:[ChipItem]}
+// A kind with no end to its choices has none here: only what is chosen, and a
+// list of its own to choose from.
+export struct ChipLine {title:string,items:[ChipItem],listed:bool,value:string}
 component Chip inherits Rectangle {
  in property <ChipItem> item;
  // Shown over the list only while it narrows it, to be taken off again.
  in property <bool> closes;
  callback clicked;
+ callback closed;
  width:row.preferred-width;height:32px;border-radius:16px;
  background:root.item.chosen ? Theme.text : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.raised : Theme.hover;
  animate background {duration:Theme.motion-hover;}
@@ -109,17 +112,28 @@ component Chip inherits Rectangle {
    Text {text:root.item.label;font-size:13px;color:root.item.chosen ? Theme.canvas : Theme.text;vertical-alignment:center;}
    if root.item.count>0 : Text {text:root.item.count;font-size:13px;font-weight:600;vertical-alignment:center;
      color:root.item.chosen ? Theme.canvas : root.item.tone==1 ? Theme.accent : root.item.tone==2 ? Theme.success : root.item.tone==3 ? Theme.danger : Theme.text-secondary;}
-   if root.closes : Path {y:11px;width:9px;height:9px;viewbox-width:10;viewbox-height:10;stroke:Theme.canvas;stroke-width:1.5px;commands:"M1 1 L9 9 M9 1 L1 9";}
+   if root.closes : Rectangle {width:9px;}
  }
- hit:=ControlHit {label:root.item.label+(root.item.count>0 ? ", "+root.item.count : "")+(root.item.chosen ? " · Đã chọn" : "");accessible-role:checkbox;accessible-checked:root.item.chosen;activated=>{root.clicked();}}
+ hit:=ControlHit {width:parent.width - (root.closes ? 29px : 0px);x:0px;label:root.item.label+(root.item.count>0 ? ", "+root.item.count : "")+(root.item.chosen ? " · Đã chọn" : "");accessible-role:checkbox;accessible-checked:root.item.chosen;activated=>{root.clicked();}}
+ if root.closes : Rectangle {x:parent.width - 29px;width:29px;
+   Rectangle {width:22px;height:22px;border-radius:11px;background:close-hit.has-hover || close-hit.pressed ? Theme.canvas.with-alpha(0.14) : transparent;
+     animate background {duration:Theme.motion-hover;}
+     Path {width:9px;height:9px;viewbox-width:10;viewbox-height:10;stroke:Theme.canvas;stroke-width:1.5px;commands:"M1 1 L9 9 M9 1 L1 9";}
+   }
+   close-hit:=ControlHit {label:"Bỏ lọc "+root.item.label;activated=>{root.closed();}}
+ }
 }
 export component ChipRow inherits Rectangle {
  in property <[ChipItem]> items;
+ // The list it narrows, as its menu knows it.
+ in property <string> owner;
  callback pick(string);
+ callback opening;
  height:32px;clip:true;
  Flickable {width:parent.width;height:parent.height;content-width:max(self.width,strip.preferred-width);content-height:self.height;
    strip:=HorizontalLayout {x:0px;y:0px;height:32px;width:self.preferred-width;spacing:6px;
-     for item in root.items : Chip {item:item;closes:true;clicked=>{root.pick(item.key);}}
+     for item in root.items : Chip {item:item;closes:true;closed=>{root.pick(item.key);}clicked=>{
+       root.opening();Menu.right=self.absolute-position.x + 248px;Menu.top=self.absolute-position.y + self.height + 4px;Menu.open(root.owner+":"+item.group);}}
    }
  }
 }
@@ -138,26 +152,29 @@ export global Menu {
  in-out property <[string]> extras;
  in-out property <[bool]> extra-on;
  in-out property <[ChipLine]> groups;
+ // The choices of one kind alone, and the list to go back to from them.
+ in-out property <[ChipItem]> choices;
+ in-out property <string> choices-of;
+ in-out property <string> back;
  callback choose(string,string);
  callback open(string);
  callback pick(string,string,int);
 }
-// The words of the current order. They say what is chosen and open the menu.
-export component OrderWords inherits Rectangle {
- in property <string> text;
- callback opened;
- width:words.preferred-width + 34px;height:32px;border-radius:9px;
- background:hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover-overlay : transparent;
+// Opens the menu of a list: what is shown of it, in what order and how.
+export component ViewButton inherits Rectangle {
+ in property <string> owner;
+ in property <string> label:"Lọc, sắp xếp và cách xem";
+ callback opening;
+ width:36px;border-radius:10px;
+ background:hit.pressed || Menu.owner==root.owner ? Theme.pressed : hit.has-hover ? Theme.hover : transparent;
  animate background {duration:Theme.motion-hover;}
- words:=Text {x:9px;height:parent.height;text:root.text;font-size:13px;color:Theme.text-secondary;vertical-alignment:center;}
- Path {x:parent.width - 19px;y:14px;width:9px;height:5px;viewbox-width:10;viewbox-height:6;stroke:Theme.text-secondary;stroke-width:1.5px;commands:"M1 1 L5 5 L9 1";}
- hit:=ControlHit {label:"Cách xem: "+root.text;activated=>{
-   Menu.right=root.absolute-position.x + root.width;Menu.top=root.absolute-position.y + root.height + 2px;root.opened();}}
+ Image {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;width:20px;height:20px;source:@image-url("icons/list-filter.svg");image-fit:contain;colorize:Theme.text-secondary;}
+ hit:=ControlHit {label:root.label;activated=>{
+   root.opening();Menu.right=root.absolute-position.x + root.width;Menu.top=root.absolute-position.y + root.height + 2px;Menu.open(root.owner);}}
 }
 // Above every list: words to look for in it, and how it is arranged.
 export component ListTools inherits HorizontalLayout {
  in property <string> hint;
- in property <string> words;
  in property <string> owner;
  in-out property <string> query;
  callback search(string);
@@ -167,7 +184,7 @@ export component ListTools inherits HorizontalLayout {
    find:=TextInput {x:16px;width:parent.width - 28px;height:parent.height;single-line:true;font-size:14px;color:Theme.text;vertical-alignment:center;selection-background-color:Theme.selection;selection-foreground-color:Theme.text;accessible-label:root.hint;
      text<=>root.query;edited=>{root.search(self.text);}changed preedit-text=>{root.search(self.text+self.preedit-text);}}
  }
- OrderWords {y:4px;text:root.words;opened=>{Menu.open(root.owner);}}
+ ViewButton {width:40px;owner:root.owner;}
 }
 component Look inherits Rectangle {
  in property <int> kind;
@@ -194,17 +211,43 @@ export component MenuLayer inherits Rectangle {
  animate shown {duration:Theme.motion-hover;easing:Theme.ease;}
  if root.shown>0 : TouchArea {clicked=>{Menu.owner="";}scroll-event(e)=>{Menu.owner="";return accept;}}
  if root.shown>0 : Rectangle {
-   width:min(Menu.groups.length>0 ? 312px : 248px,root.width - 16px);height:min(box.preferred-height,root.height - root.top - root.bottom - 16px);
+   width:min(Menu.groups.length>0 ? 312px : 248px,root.width - 16px);height:min(box.preferred-height,min(Menu.choices.length>0 ? 380px : 100000px,root.height - root.top - root.bottom - 16px));
    x:clamp(Menu.right - self.width,8px,root.width - self.width - 8px);
    y:max(root.top + 8px,min(Menu.top,root.height - root.bottom - self.height - 8px)) - (1 - root.shown)*6px;opacity:root.shown;
    background:Theme.elevated;border-radius:14px;border-width:1px;border-color:Theme.border;
    drop-shadow-blur:18px;drop-shadow-color:#00000030;drop-shadow-offset-y:4px;
-   TouchArea {}
-   Flickable {width:parent.width;height:parent.height;content-width:self.width;content-height:box.preferred-height;interactive:self.content-height>self.height;
+   // Turning the wheel in it, also at its end, is no press beside it.
+   TouchArea {scroll-event(e)=>{return accept;}}
+   Flickable {property <string> shows:Menu.owner;changed shows=>{if self.shows!="" {self.content-y=0px;}}
+   width:parent.width;height:parent.height;content-width:self.width;content-height:box.preferred-height;interactive:self.content-height>self.height;
    box:=VerticalLayout {x:0px;y:0px;width:parent.width;height:self.preferred-height;padding:6px;
-     for line[i] in Menu.groups : VerticalLayout {padding-left:5px;padding-right:5px;padding-bottom:6px;alignment:start;
-       if line.title!="" : HorizontalLayout {padding-left:6px;height:28px;Text {text:line.title;font-size:12px;color:Theme.text-secondary;vertical-alignment:center;}}
-       HorizontalLayout {height:32px;padding-left:6px;spacing:6px;alignment:start;
+     if Menu.back!="" : Rectangle {height:42px;border-radius:9px;
+       background:back-hit.pressed ? Theme.pressed : back-hit.has-hover ? Theme.hover-overlay : transparent;
+       Path {x:13px;y:16px;width:5px;height:10px;viewbox-width:6;viewbox-height:10;stroke:Theme.text-secondary;stroke-width:1.5px;commands:"M5 1 L1 5 L5 9";}
+       Text {x:30px;width:parent.width - 41px;height:parent.height;text:Menu.choices-of;font-size:13px;color:Theme.text-secondary;vertical-alignment:center;overflow:elide;}
+       back-hit:=ControlHit {label:"Quay lại";activated=>{Menu.open(Menu.back);}}
+     }
+     for item in Menu.choices : Rectangle {height:42px;border-radius:9px;
+       background:choice-hit.pressed ? Theme.pressed : choice-hit.has-hover ? Theme.hover-overlay : transparent;
+       HorizontalLayout {padding-left:11px;padding-right:11px;spacing:8px;
+         Text {text:item.label;font-size:14px;font-weight:item.chosen ? 600 : 400;color:Theme.text;vertical-alignment:center;horizontal-stretch:1;min-width:0px;overflow:elide;}
+         if item.count>0 : Text {text:item.count;font-size:13px;color:item.tone==1 ? Theme.accent : item.tone==2 ? Theme.success : item.tone==3 ? Theme.danger : Theme.text-secondary;vertical-alignment:center;}
+         if item.chosen : Text {text:"✓";font-size:14px;color:Theme.accent;vertical-alignment:center;}
+       }
+       choice-hit:=ControlHit {label:item.label+(item.count>0 ? ", "+item.count : "")+(item.chosen ? " · Đã chọn" : "");activated=>{Menu.choose(Menu.owner,item.key);}}
+     }
+     for line[i] in Menu.groups : VerticalLayout {padding-left:line.listed ? 0px : 5px;padding-right:self.padding-left;padding-bottom:line.listed ? 0px : 6px;alignment:start;
+       if line.listed : Rectangle {height:42px;border-radius:9px;
+         background:list-hit.pressed ? Theme.pressed : list-hit.has-hover ? Theme.hover-overlay : transparent;
+         HorizontalLayout {padding-left:11px;padding-right:11px;spacing:10px;
+           Text {text:line.title;font-size:14px;color:Theme.text;vertical-alignment:center;}
+           Text {text:line.value;font-size:13px;color:Theme.text-secondary;horizontal-alignment:right;vertical-alignment:center;horizontal-stretch:1;min-width:0px;overflow:elide;}
+           Rectangle {width:6px;Path {width:5px;height:10px;viewbox-width:6;viewbox-height:10;stroke:Theme.text-secondary;stroke-width:1.5px;commands:"M1 1 L5 5 L1 9";}}
+         }
+         list-hit:=ControlHit {label:line.title+": "+line.value;activated=>{Menu.open(Menu.owner+">"+line.title);}}
+       }
+       if !line.listed && line.title!="" : HorizontalLayout {padding-left:6px;height:28px;Text {text:line.title;font-size:12px;color:Theme.text-secondary;vertical-alignment:center;}}
+       if !line.listed : HorizontalLayout {height:32px;padding-left:6px;spacing:6px;alignment:start;
          for item in line.items : Chip {item:item;clicked=>{Menu.choose(Menu.owner,item.key);}}
        }
      }

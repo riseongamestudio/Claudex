@@ -827,6 +827,47 @@ fn lists(out: &Path, mobile: bool) {
     menu.set_top(300.);
     menu.invoke_open("accounts".into());
     s.shot("accounts-menu");
+    // What it is narrowed to, each with its own list to choose another from.
+    let s = shot();
+    s.view("accounts");
+    let menu = s.ui.global::<crate::Menu>();
+    menu.set_right(360.);
+    menu.set_top(300.);
+    menu.invoke_open("accounts>Workspace".into());
+    s.shot("accounts-workspaces");
+    let s = shot();
+    s.ui.set_sidebar_collapsed(false);
+    s.ui.invoke_pick_chip("1:1".into());
+    let menu = s.ui.global::<crate::Menu>();
+    menu.set_right(260.);
+    menu.set_top(150.);
+    menu.invoke_open("sessions:Nơi chạy".into());
+    s.shot("list-choices");
+    for open in [false, true] {
+        let s = shot();
+        s.ui.set_session_readonly(true);
+        s.ui.set_seen_model("GPT 6.3 Astra".into());
+        s.ui.set_seen_effort("High".into());
+        s.ui.set_seen_access("Toàn quyền".into());
+        if open {
+            s.ui.set_seen_goal("Dò lại mọi chương đã dịch rồi báo chỗ thiếu".into());
+        }
+        s.ui.set_context_open(open);
+        s.shot(if open { "readonly-open" } else { "readonly" });
+    }
+    // A picture takes the room of its own shape, whatever that is.
+    for (name, wide, tall) in [("wide", 900, 200), ("tall", 300, 1200), ("small", 120, 90)] {
+        let s = shot();
+        let mut pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(wide, tall);
+        for (i, p) in pixels.make_mut_slice().iter_mut().enumerate() {
+            let on = (i as u32 % wide / 20 + i as u32 / wide / 20) % 2 == 0;
+            *p = if on { [90, 140, 200] } else { [230, 220, 200] }.into();
+        }
+        s.ui.set_media_viewer_kind("image".into());
+        s.ui.set_media_viewer_image(slint::Image::from_rgb8(pixels));
+        s.ui.set_media_viewer_visible(true);
+        s.shot(&format!("picture-{name}"));
+    }
     let s = shot();
     s.view("stats");
     s.shot("stats");

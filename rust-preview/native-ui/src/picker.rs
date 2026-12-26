@@ -31,7 +31,7 @@ fn state_model_label(state: &Value, id: &str) -> String {
         .filter(|name| !name.trim().is_empty());
     model_label(advertised.unwrap_or(id))
 }
-fn title(v: &str) -> String {
+pub(crate) fn title(v: &str) -> String {
     if v == "xhigh" {
         return "Extra High".into();
     }

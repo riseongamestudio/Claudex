@@ -78,9 +78,55 @@ fn tail_meter(bytes: &[u8], whole_file: bool, id: &str) -> Value {
     Value::Null
 }
 
+/// What the newest records of a Claude session say of how it runs.
+fn said(bytes: &[u8], whole_file: bool) -> Value {
+    let mut out = json!({});
+    let mut lines: Vec<_> = bytes.split(|byte| *byte == b'\n').collect();
+    // The last is unfinished or empty; the first can be cut.
+    lines.pop();
+    for line in lines.iter().skip(usize::from(!whole_file)).rev() {
+        let has = |word: &[u8]| memchr::memmem::find(line, word).is_some();
+        if !(out["mode"].is_null() && has(b"\"permissionMode\"")
+            || out["model"].is_null() && has(b"\"type\":\"assistant\""))
+        {
+            continue;
+        }
+        let Ok(record) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if out["mode"].is_null() && record["permissionMode"].is_string() {
+            out["mode"] = record["permissionMode"].clone();
+        }
+        let model = &record["message"]["model"];
+        if out["model"].is_null()
+            && record["type"] == "assistant"
+            && model.as_str().is_some_and(|name| !name.starts_with('<'))
+        {
+            out["model"] = model.clone();
+            out["effort"] = record["effort"].clone();
+            let usage = &record["message"]["usage"];
+            let used: u64 = [
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+                "output_tokens",
+            ]
+            .iter()
+            .filter_map(|key| usage[*key].as_u64())
+            .sum();
+            out["used"] = json!(used);
+        }
+        if !out["mode"].is_null() && !out["model"].is_null() {
+            break;
+        }
+    }
+    out
+}
+
 type Stamp = (PathBuf, u64, SystemTime, Option<SystemTime>);
 
-fn saved(path: &Path, id: &str) -> Value {
+/// The measure of a Codex chat, or what a Claude session says of itself.
+fn saved(path: &Path, id: &str, claude: bool) -> Value {
     use std::{
         collections::VecDeque,
         sync::{LazyLock, Mutex},
@@ -109,7 +155,11 @@ fn saved(path: &Path, id: &str) -> Value {
         {
             return None;
         }
-        let value = tail_meter(&bytes, start == 0, id);
+        let value = if claude {
+            said(&bytes, start == 0)
+        } else {
+            tail_meter(&bytes, start == 0, id)
+        };
         let mut cache = CACHE.lock().ok()?;
         cache.retain(|(old, _)| old.0 != path);
         cache.push_front((stamp, value.clone()));
@@ -125,7 +175,70 @@ pub fn read(id: &str, state: &Value) -> Value {
     let Some(path) = crate::data::Rollout::source_path(id) else {
         return Value::Null;
     };
-    prefer_live(state, || saved(&path, id))
+    let claude = crate::data::claude::find(id).is_some();
+    prefer_live(state, || {
+        if claude {
+            Value::Null
+        } else {
+            saved(&path, id, false)
+        }
+    })
+}
+
+/// The context, and how the chat runs. A chat that cannot be controlled from
+/// here has no live state, but its files say the same.
+pub fn seen(id: &str, state: &Value, access: &Value) -> (Value, Value) {
+    let context = read(id, state);
+    let word = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let (mut model, mut effort) = (word(&state["model"]), word(&state["effort"]));
+    let now = &access["now"];
+    let chosen = access["choices"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| !now.is_null() && row["id"] == *now));
+    let mut mode = chosen.map_or(String::new(), |row| word(&row["name"]));
+    let mut goal = word(&state["goal"]["objective"]);
+    let mut used = Value::Null;
+    if let Some(row) = crate::data::claude::find(id) {
+        let said = saved(&row.path, id, true);
+        let either = |old: String, new: &str| if old.is_empty() { new.to_owned() } else { old };
+        // The card is what was picked; the last reply is what it ran as.
+        model = either(either(model, &row.model), &word(&said["model"]));
+        effort = either(either(effort, &row.effort), &word(&said["effort"]));
+        let kept = either(either(word(now), &row.permission), &word(&said["mode"]));
+        if mode.is_empty() && !kept.is_empty() {
+            mode = crate::claude_host::access_name(&kept).to_owned();
+        }
+        used = said["used"].clone();
+    } else {
+        if model.is_empty() {
+            (model, effort) = crate::data::thread_model(id).unwrap_or_default();
+        }
+        if mode.is_empty() {
+            mode = crate::data::thread_access(id)
+                .map_or(String::new(), |(_, sandbox)| reach(&sandbox).to_owned());
+        }
+        if goal.is_empty() {
+            goal = crate::data::thread_goal(id).unwrap_or_default();
+        }
+    }
+    (
+        context,
+        json!({"model":model,"effort":effort,"access":mode,"goal":goal,"used":used}),
+    )
+}
+
+/// What a sandbox of Codex lets a chat change.
+fn reach(sandbox: &Value) -> &'static str {
+    let writes = sandbox["file_system"]["entries"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["access"] == "write"));
+    match sandbox["type"].as_str() {
+        Some("disabled" | "danger-full-access") => "Toàn quyền",
+        Some("workspace-write") => "Sửa trong thư mục",
+        Some("managed") if writes => "Sửa trong thư mục",
+        Some("managed" | "read-only") => "Không sửa tệp",
+        _ => "",
+    }
 }
 
 fn prefer_live(state: &Value, saved: impl FnOnce() -> Value) -> Value {
@@ -143,6 +256,26 @@ mod tests {
             .map(|value| format!("{value}\n"))
             .collect::<String>()
             .into_bytes()
+    }
+    #[test]
+    fn a_claude_session_says_how_it_runs() {
+        let bytes = rows(&[
+            json!({"type":"permission-mode","permissionMode":"bypassPermissions"}),
+            json!({"type":"assistant","effort":"high","message":{"model":"claude-opus-5-6",
+                "usage":{"input_tokens":2,"cache_read_input_tokens":90,"output_tokens":8}}}),
+            json!({"type":"assistant","message":{"model":"<synthetic>"}}),
+        ]);
+        assert_eq!(
+            said(&bytes, true),
+            json!({"mode":"bypassPermissions","model":"claude-opus-5-6","effort":"high","used":100})
+        );
+    }
+    #[test]
+    fn a_sandbox_is_named_by_what_it_lets_be_changed() {
+        let managed = |access: &str| json!({"type":"managed","file_system":{"entries":[{"access":"read"},{"access":access}]}});
+        assert_eq!(reach(&managed("read")), "Không sửa tệp");
+        assert_eq!(reach(&managed("write")), "Sửa trong thư mục");
+        assert_eq!(reach(&json!({"type":"disabled"})), "Toàn quyền");
     }
     fn event(input: u64, total: u64, window: u64) -> Value {
         json!({"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":input,"total_tokens":total},"total_token_usage":{"total_tokens":99999999},"model_context_window":window}}})
@@ -239,18 +372,18 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("claudex-context-{}.jsonl", uuid::Uuid::new_v4()));
         std::fs::write(&path, rows(&[event(10, 12, 100)])).unwrap();
-        assert_eq!(saved(&path, "one"), json!({"used":12,"window":100}));
+        assert_eq!(saved(&path, "one", false), json!({"used":12,"window":100}));
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .unwrap();
         file.write_all(&rows(&[event(20, 25, 100)])).unwrap();
         file.flush().unwrap();
-        assert_eq!(saved(&path, "one"), json!({"used":25,"window":100}));
+        assert_eq!(saved(&path, "one", false), json!({"used":25,"window":100}));
         file.write_all(&rows(&[json!({"type":"compacted"})]))
             .unwrap();
         file.flush().unwrap();
-        assert_eq!(saved(&path, "one"), Value::Null);
+        assert_eq!(saved(&path, "one", false), Value::Null);
         drop(file);
         std::fs::remove_file(path).unwrap();
     }

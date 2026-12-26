@@ -1059,7 +1059,9 @@ async function runBridgeTool(name, args, context) {
   if (context.manual) return sent;
   // The public projection is fresh: change no reserved row, transport body, or panel receipt.
   if (args.include_message === false) delete sent.delivery.message;
-  return { ...sent, summary: sent.delivery.accepted_into_queue
+  return { ...sent, summary: sent.delivery.read_when === 'next_turn'
+    ? 'Stored in the Codex CLI queue, not read yet: the session takes it when its present turn ends, or when it is next opened. No resend needed.'
+    : sent.delivery.accepted_into_queue
     ? 'Accepted into the recipient’s queue. No resend needed.'
     : 'Handed off; recipient outcome unknown.' };
 }

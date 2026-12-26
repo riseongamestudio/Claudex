@@ -25,6 +25,9 @@ use windows::Win32::{
 
 /// A window dragged and no longer told of has stood still for some frames.
 const STILL: Duration = Duration::from_millis(24);
+/// Windows says nothing of when what was laid on the picture is first seen. On
+/// a busy computer it took a tenth of a second.
+const SEEN_BY: Duration = Duration::from_millis(200);
 
 /// What the window on the move is laid on.
 pub(super) struct Layers {
@@ -43,6 +46,8 @@ pub(super) struct Held {
     /// Its shadow lies around it, by no more than this.
     margin: i32,
     all: IDCompositionVisual2,
+    /// Until then it may not show yet, and stays in the picture below as well.
+    until: Option<Instant>,
 }
 impl Drop for Held {
     fn drop(&mut self) {
@@ -115,7 +120,8 @@ impl Picture {
             cx: self.desk.right - self.desk.left,
             cy: self.desk.bottom - self.desk.top,
         };
-        let held = self.held.as_ref().map(|held| held.hwnd);
+        let apart = self.held.as_ref().filter(|held| held.until.is_none());
+        let held = apart.map(|held| held.hwnd);
         let mut hidden: Vec<_> = self.hidden.into_iter().chain(held).collect();
         hidden.extend(over_all(self.hidden[0]).filter(|hwnd| is_visible(*hwnd)));
         unsafe {
@@ -177,6 +183,7 @@ impl Picture {
                 size,
                 margin,
                 all: self.layers.all.clone(),
+                until: Some(Instant::now() + SEEN_BY),
             };
             let from = RECT {
                 left: at.left - margin,
@@ -209,11 +216,23 @@ impl Picture {
                 .all
                 .AddVisual(&held.visual, true, &self.layers.picture)?;
             self.held = Some(held);
-            // Laid on first, then taken out: it is never missing.
+            // It is taken out of the picture only later: it is never missing.
             self.place()?;
-            self.layers.device.Commit()?;
+            self.layers.device.Commit()
         }
-        self.ask()
+    }
+
+    /// Whether what is laid on the picture is in it as well.
+    fn twice(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.until.is_some())
+    }
+    fn settle(&mut self) {
+        let due = |at: &mut Instant| *at <= Instant::now();
+        if let Some(held) = &mut self.held {
+            if held.until.take_if(due).is_some() {
+                let _ = self.ask();
+            }
+        }
     }
 
     /// Makes it part of the picture again, before it is taken off.
@@ -266,6 +285,7 @@ impl Picture {
             .is_some_and(|held| held.hwnd == hwnd && size(hwnd).ok() == Some(held.size))
             && self.in_step()
             && unsafe { self.layers.device.Commit() }.is_ok()
+            && (!self.twice() || self.ask().is_ok())
     }
 }
 
@@ -468,8 +488,11 @@ fn run(picture: Arc<Mutex<Picture>>, ready: mpsc::Sender<u32>) {
         'life: loop {
             // One that could not be taken out at once, as it moved already, is
             // when it next stands still.
-            let apart = picture.lock().unwrap().held.is_some();
-            let wait = if again || (dragged.is_some() && !apart) {
+            let (apart, twice) = {
+                let picture = picture.lock().unwrap();
+                (picture.held.is_some(), picture.twice())
+            };
+            let wait = if again || twice || (dragged.is_some() && !apart) {
                 STILL.as_millis() as u32
             } else {
                 INFINITE
@@ -495,7 +518,7 @@ fn run(picture: Arc<Mutex<Picture>>, ready: mpsc::Sender<u32>) {
                 picture.release();
                 let _ = picture.hold(hwnd);
                 dragged = Some(hwnd);
-            } else if let Some(hwnd) = dragged.filter(|_| idle) {
+            } else if let Some(hwnd) = dragged.filter(|_| idle && !apart) {
                 // Standing still for good, it needs nothing until it moves.
                 if picture.hold(hwnd).is_err() {
                     dragged = None;
@@ -507,6 +530,7 @@ fn run(picture: Arc<Mutex<Picture>>, ready: mpsc::Sender<u32>) {
             } else if idle && std::mem::take(&mut again) {
                 let _ = picture.ask();
             }
+            picture.settle();
             if let_go {
                 dragged = None;
                 let _ = DwmFlush();

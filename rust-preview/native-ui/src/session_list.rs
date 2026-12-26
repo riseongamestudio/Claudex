@@ -484,6 +484,10 @@ const ORDERS: [&str; 4] = [
     "Hoạt động gần nhất",
     "Tin mới nhất",
 ];
+pub fn choices(app: &App) -> Vec<crate::ChipItem> {
+    let opts = app.get_session_options();
+    chips(app.get_sessions(), opts, now() / 60)
+}
 /// What the menu shows for this list.
 pub fn menu(app: &App, menu: &crate::Menu) {
     let words = |list: &[&str]| -> ModelRc<slint::SharedString> {
@@ -502,11 +506,7 @@ pub fn menu(app: &App, menu: &crate::Menu) {
         now.density == 2,
     ]))));
     menu.set_looks(ModelRc::from(Rc::new(VecModel::from(vec![0, 1, 2]))));
-    menu.set_groups(crate::chips::grouped(chips(
-        app.get_sessions(),
-        now.clone(),
-        self::now() / 60,
-    )));
+    menu.set_groups(crate::chips::grouped(choices(app)));
     menu.set_look(now.layout);
 }
 pub fn menu_pick(app: &App, part: &str, value: i32) {

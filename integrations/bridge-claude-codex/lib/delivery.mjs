@@ -9,6 +9,8 @@ export function publicDelivery(record) {
     message_id: record.id, from: endpoint(record.route.from), to: endpoint(record.route.to),
     message: record.message, status: record.status,
     ...(acceptedIntoQueue ? { accepted_into_queue: true } : {}),
+    // `codex queue` only stores it: no one has read it, and a working turn does not.
+    ...(acceptedIntoQueue && receipt.method === 'queue' ? { read_when: 'next_turn' } : {}),
     ...(typeof record.manual === 'boolean' ? { manual: record.manual } : {}),
     created_at: record.createdAt,
     ...(record.updatedAt !== undefined ? { updated_at: record.updatedAt } : {}),

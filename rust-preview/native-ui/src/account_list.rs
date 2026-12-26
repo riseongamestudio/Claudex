@@ -97,8 +97,6 @@ const ORDERS: [&str; 5] = [
     "Email A–Z",
     "Workspace",
 ];
-/// The same, as the words beside the search field.
-const WORDS: [&str; 5] = ["Dùng được", "Tuần còn", "Về sớm", "Email", "Workspace"];
 
 #[derive(Default)]
 struct State {
@@ -451,7 +449,6 @@ fn render(ui: &App) {
         screen.set_notice(notes.join("\n").into());
         screen.set_ready(state.known);
         screen.set_compact(state.compact);
-        screen.set_order_words(WORDS[state.order].into());
         let mut all: Vec<_> = state.codex.iter().chain(&state.claude).collect();
         all.sort_by(|a, b| {
             a.state()
@@ -628,6 +625,9 @@ fn save(state: &State) {
     }
 }
 
+pub fn choices() -> Vec<ChipItem> {
+    STATE.with_borrow(chips)
+}
 /// What the menu shows for this list.
 pub fn menu(menu: &Menu) {
     STATE.with_borrow(|state| {

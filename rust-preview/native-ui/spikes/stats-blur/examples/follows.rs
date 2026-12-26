@@ -4,6 +4,83 @@
 #[cfg(not(windows))]
 fn main() {}
 
+/// Fills the window with red from the graphics card, frame after frame, as most
+/// programs do.
+#[cfg(windows)]
+fn painted(hwnd: windows::Win32::Foundation::HWND) -> std::thread::JoinHandle<()> {
+    use windows::{
+        core::Interface,
+        Win32::Graphics::{
+            Direct3D::D3D_DRIVER_TYPE_HARDWARE,
+            Direct3D11::*,
+            Dxgi::{Common::*, *},
+        },
+    };
+    let hwnd = hwnd.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut _);
+        let (mut device, mut context) = (None, None);
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            Default::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )
+        .unwrap();
+        let (device, context) = (device.unwrap(), context.unwrap());
+        let factory: IDXGIFactory2 = CreateDXGIFactory1().unwrap();
+        let of = DXGI_SWAP_CHAIN_DESC1 {
+            Width: 2300,
+            Height: 1700,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            ..Default::default()
+        };
+        let chain = factory
+            .CreateSwapChainForHwnd(&device, hwnd, &of, None, None)
+            .unwrap();
+        let mut drawn = 0;
+        loop {
+            let buffer: ID3D11Texture2D = chain.GetBuffer(0).unwrap();
+            let mut view = None;
+            device
+                .CreateRenderTargetView(
+                    &buffer.cast::<ID3D11Resource>().unwrap(),
+                    None,
+                    Some(&mut view),
+                )
+                .unwrap();
+            context.ClearRenderTargetView(view.as_ref(), &[1., 0., 0., 1.]);
+            // As busy as a card can be made, when asked.
+            let every = u32::from(std::env::var_os("FOLLOWS_BUSY").is_none());
+            for _ in 0..if every == 0 { 400 } else { 0 } {
+                context.ClearRenderTargetView(view.as_ref(), &[1., 0., 0., 1.]);
+            }
+            if chain.Present(every, DXGI_PRESENT(0)).is_err() {
+                return;
+            }
+            // Or it draws only when it has something new, like most.
+            if std::env::var_os("FOLLOWS_REST").is_some() {
+                drawn += 1;
+                if drawn > 3 {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                }
+            }
+        }
+    })
+}
+
 #[cfg(windows)]
 fn main() {
     use claudex_stats_blur_spike::windows_integration::configure_backdrop;
@@ -14,7 +91,7 @@ fn main() {
             Foundation::*,
             Graphics::Gdi::*,
             System::LibraryLoader::GetModuleHandleW,
-            UI::{HiDpi::*, WindowsAndMessaging::*},
+            UI::{Accessibility::NotifyWinEvent, HiDpi::*, WindowsAndMessaging::*},
         },
     };
     unsafe extern "system" fn proc(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
@@ -195,11 +272,15 @@ fn main() {
         };
         let heads = [head(400), head(406), head(412)];
         pump(400);
+        // The glass is a window of its own right under the front one.
+        let glass = || GetWindow(front, GW_HWNDNEXT).unwrap();
         for over in [true, false] {
             if !over {
                 let still = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
                 for head in heads {
-                    SetWindowPos(head, Some(front), 0, 0, 0, 0, still).unwrap();
+                    SetWindowPos(head, Some(glass()), 0, 0, 0, 0, still).unwrap();
+                    // Of the order alone Windows tells nobody.
+                    go(head, x_of(head) + 1, 260);
                 }
                 pump(300);
                 let screen = GetDC(None);
@@ -262,6 +343,52 @@ fn main() {
             if stain < 40 { "ok" } else { "BAD" }
         );
         bad += i32::from(stain >= 40);
+        // A large window is taken hold of, dragged and let go, again and again. It
+        // lies behind all of the glass, and may not be missing from it for a frame.
+        for head in heads {
+            DestroyWindow(head).unwrap();
+        }
+        let large = window(w!("cdxRed"), Default::default(), 60, 60, 2300, 1700);
+        let _painted = std::env::var_os("FOLLOWS_GPU").map(|_| painted(large));
+        SetWindowPos(large, Some(glass()), 0, 0, 0, 0, still).unwrap();
+        pump(400);
+        let (mut frames, mut gone, mut longest) = (0, 0, 0);
+        for turn in 0..12 {
+            NotifyWinEvent(EVENT_SYSTEM_MOVESIZESTART, large, OBJID_WINDOW.0, 0);
+            let mut run = 0;
+            let begun = Instant::now();
+            let mut last = begun;
+            while begun.elapsed() < Duration::from_millis(400) {
+                // Every other time it is held still before it goes.
+                let still = if turn % 4 < 2 { 0 } else { 200 };
+                let along = (begun.elapsed().as_millis().saturating_sub(still) / 8) as i32;
+                go(
+                    large,
+                    60 + if turn % 2 == 0 { along } else { 50 - along },
+                    60,
+                );
+                pump(3);
+                let screen = GetDC(None);
+                let red = GetPixel(screen, at.0 + 150, at.1 + 120).0 & 255;
+                ReleaseDC(None, screen);
+                frames += 1;
+                if red < 200 {
+                    gone += 1;
+                    run += last.elapsed().as_millis();
+                    longest = longest.max(run);
+                } else {
+                    run = 0;
+                }
+                last = Instant::now();
+            }
+            NotifyWinEvent(EVENT_SYSTEM_MOVESIZEEND, large, OBJID_WINDOW.0, 0);
+            pump(150);
+        }
+        println!(
+            "{} taken hold of: missing in {gone} of {frames} frames, up to {longest} ms",
+            if gone == 0 { "ok" } else { "BAD" }
+        );
+        bad += i32::from(gone > 0);
         configure_backdrop(front.0 as isize, 0.).unwrap();
         std::process::exit(bad);
     }

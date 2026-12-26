@@ -962,7 +962,7 @@ const MODES: &[(&str, &str)] = &[
 fn mode_level(mode: &str) -> Option<usize> {
     MODES.iter().position(|(id, _)| *id == mode)
 }
-fn access_name(mode: &str) -> &str {
+pub(crate) fn access_name(mode: &str) -> &str {
     let known = MODES.iter().find(|(id, _)| *id == mode);
     known.map_or("Theo cài đặt của Claude", |(_, name)| name)
 }

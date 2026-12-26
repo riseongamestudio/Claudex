@@ -1,5 +1,5 @@
 import { Theme, Spinner } from "theme.slint";
-import { ActionButton, ChipItem, ChipRow, ClipSize, ControlHit, GlassText, Menu, OrderWords, OwnerMark, PillButton } from "controls.slint";
+import { ActionButton, ChipItem, ChipRow, ClipSize, ControlHit, GlassText, Menu, ViewButton, OwnerMark, PillButton } from "controls.slint";
 import { ListView, ScrollView } from "scroll.slint";
 
 // What is left for Codex and for Claude, one row each, everywhere the same.
@@ -159,7 +159,6 @@ export global Fleet {
  in-out property <[FleetLine]> lines;
  in-out property <length> lines-height;
  in-out property <[ChipItem]> chips;
- in-out property <string> order-words;
  in-out property <bool> compact;
  in-out property <string> query;
  in-out property <string> notice;
@@ -258,9 +257,9 @@ export component FleetBoard inherits Rectangle {
         find:=TextInput {x:16px;width:parent.width - 28px;height:parent.height;single-line:true;font-size:14px;color:Theme.text;vertical-alignment:center;selection-background-color:Theme.selection;selection-foreground-color:Theme.text;accessible-label:"Tìm tài khoản";
           text:Fleet.query;edited=>{Fleet.search(self.text);}changed preedit-text=>{Fleet.search(self.text+self.preedit-text);}}
       }
-      OrderWords {y:4px;text:Fleet.order-words;opened=>{Menu.open("accounts");}}
+      ViewButton {width:40px;owner:"accounts";}
     }
-    if Fleet.chips.length>0 : VerticalLayout {padding-top:8px;ChipRow {items:Fleet.chips;pick(key)=>{Fleet.pick(key);}}}
+    if Fleet.chips.length>0 : VerticalLayout {padding-top:8px;ChipRow {items:Fleet.chips;owner:"accounts";pick(key)=>{Fleet.pick(key);}}}
    }
    for line in Fleet.lines : Rectangle {
      // Only what is near the screen is built.
