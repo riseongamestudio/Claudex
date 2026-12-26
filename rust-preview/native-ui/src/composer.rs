@@ -34,15 +34,101 @@ impl Entry {
     }
 }
 /// Handed over, but not in the history yet: Claude reads what is sent while it
-/// works only after its present step. The rows of a chat are read anew each time
-/// it is opened, so what still waits is kept here to stand below them again.
+/// works only after its present step. It belongs to its chat, not to the screen
+/// that shows it: it is kept here to stand below the history each time that is
+/// read, and in a file until it is part of it, for when the app is closed.
 struct Waiting {
     row: crate::Message,
     /// When it was sent, in minutes.
     at: i64,
+    said: String,
+    files_only: bool,
+    files: Vec<PathBuf>,
+    /// Sent while Claude was at work.
+    queued: bool,
+    /// When it was asked to be handed over at once, in seconds.
+    handed: Option<i64>,
 }
+impl Waiting {
+    fn new(said: String, files_only: bool, files: Vec<PathBuf>, queued: bool, at: i64) -> Self {
+        let mut row = as_sent(&said, files_only, &files, tiles(&files));
+        row.local_echo = true;
+        let mut this = Self {
+            row,
+            at,
+            said,
+            files_only,
+            files,
+            queued,
+            handed: None,
+        };
+        this.tell();
+        this
+    }
+    /// Says in the row how it stands.
+    fn tell(&mut self) {
+        let asked = |at: i64| chrono::Utc::now().timestamp() - at < HANDING.as_secs() as i64;
+        self.row.status = match (self.queued, self.handed) {
+            (false, _) => "",
+            (true, Some(at)) if asked(at) => "handed",
+            (true, _) => "queued",
+        }
+        .into();
+    }
+    fn read(v: &serde_json::Value) -> Option<Self> {
+        let mut this = Self::new(
+            v["said"].as_str()?.to_owned(),
+            v["files_only"] == true,
+            serde_json::from_value(v["files"].clone()).ok()?,
+            v["queued"] == true,
+            v["at"].as_i64()?,
+        );
+        this.handed = v["handed"].as_i64();
+        this.tell();
+        Some(this)
+    }
+    fn written(&self) -> serde_json::Value {
+        serde_json::json!({"said":self.said,"files_only":self.files_only,"files":self.files,
+            "queued":self.queued,"at":self.at,"handed":self.handed})
+    }
+}
+/// How long Claude may take to read what it was told to read at once.
+pub const HANDING: std::time::Duration = std::time::Duration::from_secs(30);
 thread_local! {
     static WAITING: RefCell<HashMap<String, Vec<Waiting>>> = RefCell::new(HashMap::new());
+    /// Where what waits is written down.
+    static KEPT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+fn kept_at(id: &str) -> Option<PathBuf> {
+    KEPT.with_borrow(|root| Some(root.as_ref()?.join(file_name(id))))
+}
+/// What waits in a chat, as last known here or else as written down.
+fn kept(id: &str) -> Vec<Waiting> {
+    if let Some(known) = WAITING.with_borrow_mut(|all| all.remove(id)) {
+        return known;
+    }
+    let read = || -> Option<Vec<Waiting>> {
+        let bytes = std::fs::read(kept_at(id)?).ok()?;
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&bytes).ok()?;
+        Some(rows.iter().filter_map(Waiting::read).collect())
+    };
+    let mut rows = read().unwrap_or_default();
+    // Nobody waits for longer than that: it was lost with its session.
+    rows.retain(|sent| this_minute() - sent.at < 24 * 60);
+    rows
+}
+fn keep(id: &str, waiting: Vec<Waiting>) {
+    if let Some(path) = kept_at(id) {
+        let _ = if waiting.is_empty() {
+            std::fs::remove_file(&path)
+        } else {
+            let rows: Vec<_> = waiting.iter().map(Waiting::written).collect();
+            write_private(&path, serde_json::json!(rows).to_string().as_bytes())
+        };
+    }
+    if !waiting.is_empty() {
+        WAITING.with_borrow_mut(|all| all.insert(id.to_owned(), waiting));
+    }
 }
 fn this_minute() -> i64 {
     chrono::Local::now().naive_local().and_utc().timestamp() / 60
@@ -62,7 +148,7 @@ fn minute(row: &crate::Message, now: i64) -> Option<i64> {
         .or_else(|| of(year - 1))
 }
 /// What of it these rows, the latest there are, do not show yet.
-fn unseen(waiting: Vec<Waiting>, rows: &[crate::Message], now: i64) -> Vec<Waiting> {
+fn unseen(waiting: Vec<Waiting>, rows: &[crate::Message], now: i64, at_work: bool) -> Vec<Waiting> {
     // The clocks of a phone and a computer are not quite the same.
     const APART: i64 = 2;
     let told: Vec<_> = rows.iter().map(|row| minute(row, now)).collect();
@@ -78,20 +164,31 @@ fn unseen(waiting: Vec<Waiting>, rows: &[crate::Message], now: i64) -> Vec<Waiti
         if let Some(i) = row {
             taken[i] = true;
         }
-        // Where the rows begin later, it may well stand before them.
-        row.is_none() && since.is_none_or(|since| since <= sent.at + APART)
+        // Where the rows begin later, it may well stand before them; but not while the
+        // work goes on that it waits for, which can fill all these rows by itself.
+        let waits = at_work && sent.queued;
+        row.is_none() && (waits || since.is_none_or(|since| since <= sent.at + APART))
     });
     left
 }
 /// The history of a chat was just read: puts what still waits below it.
 pub fn stand_again(ui: &App) {
     let id = ui.get_selected_id();
-    let Some(waiting) = WAITING.with_borrow_mut(|all| all.remove(id.as_str())) else {
+    let mut waiting = kept(&id);
+    if waiting.is_empty() {
         return;
-    };
+    }
+    waiting.iter_mut().for_each(Waiting::tell);
+    let before = waiting.len();
+    let chats = ui.get_sessions();
+    // Not listed yet, it may well be at work.
+    let at_work = chats
+        .iter()
+        .find(|chat| chat.id == id)
+        .is_none_or(|chat| chat.active);
     let model = ui.get_messages();
     let rows: Vec<_> = model.iter().filter(|row| !row.local_echo).collect();
-    let left = unseen(waiting, &rows, this_minute());
+    let left = unseen(waiting, &rows, this_minute(), at_work);
     for sent in &left {
         let shown = (crate::display::settled(&model)..model.row_count()).any(|i| {
             model
@@ -102,8 +199,13 @@ pub fn stand_again(ui: &App) {
             let _ = model.push_row(sent.row.clone());
         }
     }
-    if !left.is_empty() {
+    let any = !left.is_empty();
+    if left.len() == before {
         WAITING.with_borrow_mut(|all| all.insert(id.to_string(), left));
+    } else {
+        keep(&id, left);
+    }
+    if any {
         ui.invoke_refresh_tiles(true);
     }
 }
@@ -115,13 +217,14 @@ pub fn handing(ui: &App, id: &str, on: bool) {
     } else {
         ("handed", "queued")
     };
-    WAITING.with_borrow_mut(|all| {
-        for sent in all.get_mut(id).into_iter().flatten() {
-            if sent.row.status == from {
-                sent.row.status = to.into();
-            }
-        }
-    });
+    let mut waiting = kept(id);
+    for sent in waiting.iter_mut().filter(|sent| sent.queued) {
+        sent.handed = on.then(|| chrono::Utc::now().timestamp());
+        sent.tell();
+    }
+    if !waiting.is_empty() {
+        keep(id, waiting);
+    }
     if ui.get_selected_id() != id {
         return;
     }
@@ -139,22 +242,23 @@ pub fn handing(ui: &App, id: &str, on: bool) {
 /// New rows came to the open chat: what they took the place of waits no more.
 pub fn settle(ui: &App) {
     let id = ui.get_selected_id();
-    WAITING.with_borrow_mut(|all| {
-        let Some(waiting) = all.get_mut(id.as_str()) else {
-            return;
-        };
-        let model = ui.get_messages();
-        let echoes = crate::display::settled(&model)..model.row_count();
-        let echoes: Vec<_> = echoes.filter_map(|i| model.row_data(i)).collect();
-        waiting.retain(|sent| {
-            echoes
-                .iter()
-                .any(|row| crate::display::same_message(&sent.row, row))
-        });
-        if waiting.is_empty() {
-            all.remove(id.as_str());
-        }
+    let Some(mut waiting) = WAITING.with_borrow_mut(|all| all.remove(id.as_str())) else {
+        return;
+    };
+    let model = ui.get_messages();
+    let echoes = crate::display::settled(&model)..model.row_count();
+    let echoes: Vec<_> = echoes.filter_map(|i| model.row_data(i)).collect();
+    let before = waiting.len();
+    waiting.retain(|sent| {
+        echoes
+            .iter()
+            .any(|row| crate::display::same_message(&sent.row, row))
     });
+    if waiting.len() == before {
+        WAITING.with_borrow_mut(|all| all.insert(id.to_string(), waiting));
+    } else {
+        keep(&id, waiting);
+    }
 }
 
 struct Store {
@@ -176,6 +280,11 @@ fn save(path: &PathBuf, entry: &Entry) -> std::io::Result<()> {
             r => r,
         };
     }
+    let entry = serde_json::json!({"draft":entry.draft,"replies":entry.replies,"pending_body":entry.pending_body,"unconfirmed":entry.pending,"files":entry.files,"files_only":entry.files_only});
+    write_private(path, entry.to_string().as_bytes())
+}
+/// Replaced in one step, and readable by its owner alone.
+fn write_private(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(path.parent().unwrap())?;
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let mut opt = std::fs::OpenOptions::new();
@@ -186,23 +295,18 @@ fn save(path: &PathBuf, entry: &Entry) -> std::io::Result<()> {
         opt.mode(0o600);
     }
     let mut f = opt.open(&temp)?;
-    f.write_all(
-        serde_json::json!({"draft":entry.draft,"replies":entry.replies,"pending_body":entry.pending_body,"unconfirmed":entry.pending,"files":entry.files,"files_only":entry.files_only})
-            .to_string()
-            .as_bytes(),
-    )?;
+    f.write_all(bytes)?;
     drop(f);
     std::fs::rename(temp, path)
 }
+fn file_name(id: &str) -> String {
+    let hash = Sha256::digest(id.as_bytes());
+    let hash: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+    hash + ".json"
+}
 impl Store {
     fn path(&self, id: &str) -> PathBuf {
-        self.root.join(
-            Sha256::digest(id.as_bytes())
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-                + ".json",
-        )
+        self.root.join(file_name(id))
     }
     fn get(&mut self, id: &str) -> &mut Entry {
         let path = self.path(id);
@@ -272,60 +376,72 @@ fn render_replies(ui: &App, e: &Entry) {
     };
     ui.set_draft_replies(slint::ModelRc::new(slint::VecModel::from(rows)));
 }
-/// What is being sent, as it will stand in the chat: with its pictures, not their names.
-fn on_its_way(ui: &App, e: &Entry) -> crate::Message {
-    let files = ui.get_draft_files();
-    let shown = |f: &crate::DraftFile| !f.tile.kind.is_empty();
-    let all = files.row_count() > 0 && files.iter().all(|f| shown(&f));
-    let mut msg = crate::display::sent(if e.files_only && all { "" } else { &e.pending });
-    if e.files_only {
+/// Files as the composer shows them, and pictures by themselves.
+fn drafts(files: &[PathBuf]) -> Vec<crate::DraftFile> {
+    let kind = |path: &PathBuf| {
+        let end = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+        match end.to_ascii_lowercase().as_str() {
+            "jpg" | "jpeg" | "png" | "bmp" | "webp" | "gif" => "image",
+            "mp4" | "m4v" | "webm" | "mov" | "ogv" => "video",
+            _ => "",
+        }
+    };
+    let name = |path: &PathBuf| {
+        path.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let shown = files.iter().map(|path| crate::DraftFile {
+        tile: crate::MediaTile {
+            kind: kind(path).into(),
+            ..Default::default()
+        },
+        name: name(path).into(),
+        path: path.to_string_lossy().into_owned().into(),
+    });
+    shown.collect()
+}
+fn pictures(files: impl Iterator<Item = crate::DraftFile>) -> Vec<crate::MediaTile> {
+    let shown = files.filter(|f| !f.tile.kind.is_empty());
+    let tile = |mut f: crate::DraftFile| {
+        f.tile.ref_id = f.path;
+        f.tile.label = f.name;
+        f.tile
+    };
+    shown.map(tile).collect()
+}
+fn tiles(files: &[PathBuf]) -> Vec<crate::MediaTile> {
+    pictures(drafts(files).into_iter())
+}
+/// What was sent, as it will stand in the chat: with its pictures, not their names.
+fn as_sent(
+    said: &str,
+    files_only: bool,
+    files: &[PathBuf],
+    tiles: Vec<crate::MediaTile>,
+) -> crate::Message {
+    let all = !files.is_empty() && tiles.len() == files.len();
+    let mut msg = crate::display::sent(if files_only && all { "" } else { said });
+    if files_only {
         // The names shown for it are no part of the message.
         msg.wire_body = "".into();
     }
-    if !e.pending.is_empty() {
-        let tiles: Vec<_> = files
-            .iter()
-            .filter(shown)
-            .map(|mut f| {
-                f.tile.ref_id = f.path;
-                f.tile.label = f.name;
-                f.tile
-            })
-            .collect();
-        msg.media = slint::ModelRc::new(slint::VecModel::from(tiles));
-    }
+    msg.media = slint::ModelRc::new(slint::VecModel::from(tiles));
     msg
+}
+/// What is being sent from this chat, with the pictures already read for it.
+fn on_its_way(ui: &App, e: &Entry) -> crate::Message {
+    let tiles = if e.pending.is_empty() {
+        Vec::new()
+    } else {
+        pictures(ui.get_draft_files().iter())
+    };
+    as_sent(&e.pending, e.files_only, &e.files, tiles)
 }
 fn render(ui: &App, e: &Entry) {
     render_replies(ui, e);
-    let items = e
-        .files
-        .iter()
-        .map(|path| crate::DraftFile {
-            tile: crate::MediaTile {
-                kind: match path
-                    .extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "jpg" | "jpeg" | "png" | "bmp" | "webp" | "gif" => "image",
-                    "mp4" | "m4v" | "webm" | "mov" | "ogv" => "video",
-                    _ => "",
-                }
-                .into(),
-                ..Default::default()
-            },
-            name: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-                .into(),
-            path: path.to_string_lossy().into_owned().into(),
-        })
-        .collect::<Vec<_>>();
+    let items = drafts(&e.files);
     ui.set_draft_files(slint::ModelRc::new(slint::VecModel::from(items)));
     for i in 0..ui.get_draft_files().row_count() {
         ui.invoke_preview_draft(i as i32);
@@ -466,6 +582,7 @@ fn bind_inner(ui: &App, base: PathBuf, owner: Option<String>) -> Writer {
         entries: HashMap::new(),
         writer,
     }));
+    KEPT.set(Some(shared.borrow().root.join("waiting")));
     let guard = Writer(Some(h), shared.borrow().writer.clone(), shared.clone());
     attach(ui, shared, base, owner, legacy_owner);
     guard
@@ -496,6 +613,7 @@ fn attach(
         state.legacy_root = (Some(owner.as_str()) == legacy_owner.as_deref()).then(|| base.clone());
         state.entries.clear();
         WAITING.take();
+        KEPT.set(Some(state.root.join("waiting")));
         if let Some(ui) = weak.upgrade() {
             ui.set_draft("".into());
             ui.set_reply_index(-1);
@@ -709,12 +827,18 @@ fn attach(
         }
         let current = ui.get_selected_id() == id;
         if error.is_empty() {
-            // The rows of another chat show nothing of this one.
-            let mut msg = if current {
-                ui.get_outgoing_message()
-            } else {
-                crate::display::sent(&e.pending)
-            };
+            let mut waiting = Waiting::new(
+                e.pending.clone(),
+                e.files_only,
+                e.files.clone(),
+                e.queued,
+                e.sent_at,
+            );
+            if current {
+                // Its pictures were read already.
+                waiting.row.media = ui.get_outgoing_message().media;
+            }
+            let msg = waiting.row.clone();
             e.pending.clear();
             e.replies.clear();
             e.pending_body = None;
@@ -727,16 +851,10 @@ fn attach(
                         .row_data(i)
                         .is_some_and(|m| !m.local_echo && crate::display::same_message(&msg, &m))
                 });
-            msg.local_echo = true;
-            if e.queued {
-                msg.status = "queued".into();
-            }
             if !already_visible {
-                let waiting = Waiting {
-                    row: msg.clone(),
-                    at: e.sent_at,
-                };
-                WAITING.with_borrow_mut(|all| all.entry(id.to_string()).or_default().push(waiting));
+                let mut all = kept(&id);
+                all.push(waiting);
+                keep(&id, all);
             }
             if current && ui.get_history_ready() && !already_visible {
                 let _ = model.push_row(msg);
@@ -790,11 +908,9 @@ mod waiting_tests {
             row
         };
         let left = |rows: &[crate::Message]| {
-            let sent = ["tiếp tục", "tiếp tục", "xong chưa"].map(|said| Waiting {
-                row: crate::display::sent(said),
-                at: now - 3,
-            });
-            let left = unseen(sent.into(), rows, now);
+            let sent = ["tiếp tục", "tiếp tục", "xong chưa"]
+                .map(|said| Waiting::new(said.into(), false, vec![], true, now - 3));
+            let left = unseen(sent.into(), rows, now, false);
             left.iter()
                 .map(|w| w.row.wire_body.to_string())
                 .collect::<Vec<_>>()
@@ -807,12 +923,57 @@ mod waiting_tests {
         // So much has been said since that it is not among the rows read.
         assert!(left(&[row("x", now)]).is_empty());
         assert_eq!(left(&[]).len(), 3);
+        // Unless all of that is the work it still waits for.
+        let sent = |queued| {
+            vec![Waiting::new(
+                "chen vào".into(),
+                false,
+                vec![],
+                queued,
+                now - 3,
+            )]
+        };
+        assert_eq!(unseen(sent(true), &[row("x", now)], now, true).len(), 1);
+        assert!(unseen(sent(false), &[row("x", now)], now, true).is_empty());
         // Said last year.
         let new_year = 1_767_225_600 / 60;
         assert_eq!(
             minute(&row("a", new_year - 5), new_year),
             Some(new_year - 5)
         );
+    }
+}
+
+#[cfg(test)]
+mod keeping_tests {
+    use super::*;
+
+    #[test]
+    fn what_waits_outlives_the_app_and_ends_with_its_arrival() {
+        let root = std::env::temp_dir().join(format!("claudex-waiting-{}", uuid::Uuid::new_v4()));
+        KEPT.set(Some(root.clone()));
+        let files = vec![PathBuf::from("/a/hình.png"), PathBuf::from("/a/b.txt")];
+        let mut sent = Waiting::new("xem đi".into(), false, files, true, this_minute());
+        sent.handed = Some(chrono::Utc::now().timestamp());
+        keep("chat", vec![sent]);
+        // Another start of the app remembers nothing by itself.
+        WAITING.take();
+        let read = kept("chat");
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].row.wire_body, "xem đi");
+        assert_eq!(read[0].row.status, "handed");
+        assert!(read[0].row.local_echo);
+        assert_eq!(read[0].row.media.row_count(), 1);
+        assert!(kept("another").is_empty());
+        // What was asked long ago can be asked for again.
+        let mut read = read;
+        read[0].handed = Some(chrono::Utc::now().timestamp() - 60);
+        read[0].tell();
+        assert_eq!(read[0].row.status, "queued");
+        keep("chat", vec![]);
+        assert!(kept("chat").is_empty());
+        KEPT.set(None);
+        std::fs::remove_dir(root).unwrap();
     }
 }
 

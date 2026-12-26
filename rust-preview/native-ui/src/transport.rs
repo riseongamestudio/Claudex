@@ -161,8 +161,8 @@ impl Relay {
             TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|_| OFF)?;
         stream
             .set_read_timeout(Some(Duration::from_secs(match (&body, self.claude) {
-                // Claude may have to start the session first.
-                (Some(_), true) => 22,
+                // Claude Desktop may have to start first, and then the session.
+                (Some(_), true) => 60,
                 (Some(_), false) => 16,
                 (None, _) => 3,
             })))
@@ -440,6 +440,42 @@ fn pending(db: &Connection, thread: &str) -> Result<Option<String>, String> {
     .map_err(|e| e.to_string())
 }
 
+/// The chats something is being done to right now. Only that holds up what is
+/// asked next: an answer that never came must not close a chat for good. Each
+/// operation has its own number, by which it is never done twice.
+static AT_WORK: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+struct Turn(String);
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut all = AT_WORK.lock().unwrap_or_else(|e| e.into_inner());
+        all.remove(&self.0);
+    }
+}
+
+fn at_work(thread: &str) -> bool {
+    let all = AT_WORK.lock().unwrap_or_else(|e| e.into_inner());
+    all.contains(thread)
+}
+
+/// Waits for what is being done to this chat, but not for ever.
+fn take_turn(thread: &str, patience: Duration) -> Result<Turn, String> {
+    let end = std::time::Instant::now() + patience;
+    loop {
+        {
+            let mut all = AT_WORK.lock().unwrap_or_else(|e| e.into_inner());
+            if all.insert(thread.to_owned()) {
+                return Ok(Turn(thread.to_owned()));
+            }
+        }
+        if std::time::Instant::now() >= end {
+            return Err("Thao tác trước đó còn đang chạy. Thử lại sau giây lát.".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn receipt(db: &Connection, thread: &str, operation: &str) -> Result<Option<String>, String> {
     let row: Option<(String, String)> = db
         .query_row(
@@ -529,6 +565,13 @@ fn reserve_action(
     if let Some(state) = existing_action(&transaction, thread, operation, epoch, kind, payload)? {
         return Ok(Some(state));
     }
+    // Whoever asks for the next thing has been told that the last is not known.
+    transaction
+        .execute(
+            "UPDATE ops SET state='inspected' WHERE thread=? AND state='uncertain'",
+            [thread],
+        )
+        .map_err(|e| e.to_string())?;
     transaction
         .execute(
             "INSERT INTO ops(id,thread,kind,state) VALUES(?,?,?,'uncertain')",
@@ -625,10 +668,7 @@ pub fn send_message_with_files(
     if reply["receipt"] == "accepted" {
         Ok(operation)
     } else {
-        Err(format!(
-            "{} Mã thao tác: {operation}",
-            reply["error"].as_str().unwrap_or(UNKNOWN)
-        ))
+        Err(reply["error"].as_str().unwrap_or(UNKNOWN).to_owned())
     }
 }
 
@@ -976,9 +1016,7 @@ fn perform_inner(
     if let Some(state) = existing_action(&db, thread, operation, epoch, path, payload)? {
         return Ok(receipt_reply(thread, operation, Some(&state)));
     }
-    if let Some(prior) = pending(&db, thread)? {
-        return Err(format!("{UNKNOWN} Mã thao tác: {prior}"));
-    }
+    let _turn = take_turn(thread, Duration::from_secs(10))?;
     let relay = Relay::of(thread)?;
     if relay.epoch != epoch {
         return Err("Kết nối đã thay đổi. Thao tác chưa gửi.".into());
@@ -1046,7 +1084,7 @@ fn perform_inner(
         "UPDATE ops SET state=? WHERE id=? AND thread=? AND state='uncertain'",
         [state, operation, thread],
     )
-    .map_err(|_| format!("{UNKNOWN} Mã thao tác: {operation}"))?;
+    .map_err(|_| UNKNOWN)?;
     let mut settled = receipt_reply(thread, operation, Some(state));
     if relay.claude && state == "rejected" && reply["reason"].is_string() {
         settled["error"] = reply["reason"].clone();
@@ -1079,10 +1117,7 @@ pub fn send_message(thread: &str, text: &str) -> Result<String, String> {
     if reply["receipt"] == "accepted" {
         Ok(operation)
     } else {
-        Err(format!(
-            "{} Mã thao tác: {operation}",
-            reply["error"].as_str().unwrap_or(UNKNOWN)
-        ))
+        Err(reply["error"].as_str().unwrap_or(UNKNOWN).to_owned())
     }
 }
 
@@ -1237,7 +1272,11 @@ pub fn answer(request: &Value) -> Value {
                 match request["action"].as_str().unwrap_or_default() {
                     "state" => {
                         let state = Relay::of(id)?.state(id)?;
-                        let pending = pending(&ledger()?, id)?;
+                        let pending = if at_work(id) {
+                            pending(&ledger()?, id)?
+                        } else {
+                            None
+                        };
                         let context = crate::context_host::read(id, &state);
                         Ok(
                             json!({"thread":id,"epoch":state["epoch"],"status":state["status"]["type"],
@@ -1616,7 +1655,18 @@ mod tests {
         );
         assert!(existing_action(&db, THREAD, OP, "epoch", "/v1/interrupt", payload).is_err());
         assert!(existing_action(&db, THREAD, OP, "epoch", path, "different-turn").is_err());
-        assert!(reserve_action(&mut db, THREAD, SECOND_OP, "epoch", path, payload).is_err());
+        // To ask once more is another operation; the first is still not repeated.
+        assert!(
+            reserve_action(&mut db, THREAD, SECOND_OP, "epoch", path, payload)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            reserve_action(&mut db, THREAD, OP, "epoch", path, payload)
+                .unwrap()
+                .as_deref(),
+            Some("inspected")
+        );
     }
 
     #[test]
@@ -1667,7 +1717,6 @@ mod tests {
                 .as_deref(),
             Some("uncertain")
         );
-        assert!(reserve_send(&mut db, THREAD, SECOND_OP, "epoch", "hello").is_err());
         assert!(existing_send(&db, THREAD, OP, "other-epoch", "hello").is_err());
         assert!(existing_send(&db, THREAD, OP, "epoch", "other-text").is_err());
         assert!(receipt(&db, OTHER_THREAD, OP).is_err());
@@ -1692,11 +1741,31 @@ mod tests {
             [OP, THREAD, "/v1/message"],
         )
         .unwrap();
-        assert!(reserve_send(&mut db, THREAD, SECOND_OP, "epoch", "hello").is_err());
         assert!(existing_send(&db, THREAD, OP, "epoch", "hello").is_err());
-        assert_eq!(
-            receipt(&db, THREAD, OP).unwrap().as_deref(),
-            Some("uncertain")
-        );
+    }
+
+    #[test]
+    fn an_answer_that_never_came_closes_no_chat_and_is_not_done_again() {
+        let mut db = database();
+        let mut reserve = |op| reserve_send(&mut db, THREAD, op, "epoch", "hello").unwrap();
+        assert_eq!(reserve(OP), None);
+        assert_eq!(reserve(SECOND_OP), None);
+        // The first stays what it was: known, and never sent once more.
+        assert_eq!(reserve(OP).as_deref(), Some("inspected"));
+        assert_eq!(pending(&db, THREAD).unwrap().as_deref(), Some(SECOND_OP));
+        assert!(receipt_reply(THREAD, OP, Some("inspected"))["error"].is_string());
+    }
+
+    #[test]
+    fn what_is_asked_of_one_chat_at_once_is_done_in_turn() {
+        let first = take_turn("in-turn", Duration::ZERO).unwrap();
+        assert!(at_work("in-turn"));
+        assert!(take_turn("in-turn", Duration::ZERO).is_err());
+        drop(take_turn("in-turn-other", Duration::ZERO).unwrap());
+        let next = std::thread::spawn(|| take_turn("in-turn", Duration::from_secs(5)).is_ok());
+        std::thread::sleep(Duration::from_millis(120));
+        drop(first);
+        assert!(next.join().unwrap());
+        assert!(!at_work("in-turn"));
     }
 }

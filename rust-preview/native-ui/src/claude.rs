@@ -31,6 +31,8 @@ pub(crate) struct Listed {
     pub cwd: String,
     pub path: PathBuf,
     pub updated: i64,
+    /// When Claude Desktop last turned to it, in milliseconds.
+    pub shown: i64,
     pub host: Host,
     pub archived: bool,
     pub model: String,
@@ -53,6 +55,8 @@ struct Live {
     began: i64,
     desktop: bool,
     cli: bool,
+    /// Claude Code keeps it going by itself, with no window.
+    background: bool,
     name: String,
     cwd: String,
     /// Where another session writes to it: its own pipe, as long as it runs.
@@ -191,6 +195,7 @@ fn worker(root: &Path, id: &str) -> Option<Listed> {
         cwd: String::new(),
         updated: heard(&path, 0),
         path,
+        shown: 0,
         host: Host::Desktop,
         archived: false,
         model: text(&about, "model").into(),
@@ -581,6 +586,24 @@ pub(crate) fn busy(id: &str) -> bool {
     live_now().get(id).is_some_and(|live| live.busy)
 }
 
+/// The history of a session of Claude Desktop that Claude Code keeps going in
+/// the background instead.
+pub(crate) fn astray(id: &str) -> Option<String> {
+    find(id)?.desktop_id?;
+    let live = live_now().remove(id)?;
+    (live.background && !live.desktop).then_some(live.history)
+}
+
+/// The session Claude Desktop shows, or showed last, other than `id`, and
+/// Desktop's own name for it.
+pub(crate) fn on_screen(id: &str) -> Option<(String, String)> {
+    let last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let rows = last.as_ref()?.values();
+    let rows = rows.filter(|row| row.id != id && !row.archived && row.host == Host::Desktop);
+    let row = rows.max_by_key(|row| (row.shown, row.updated))?;
+    Some((row.id.clone(), row.desktop_id.clone()?))
+}
+
 /// Claude Desktop's own name for a session of its that no process runs now.
 pub(crate) fn asleep(id: &str) -> Option<String> {
     let name = find(id)?.desktop_id?;
@@ -712,6 +735,7 @@ fn live(root: &Path, alive: &dyn Fn(i64) -> bool) -> HashMap<String, Live> {
                 began: v["startedAt"].as_i64().unwrap_or(0),
                 desktop: text(&v, "entrypoint").starts_with("claude-desktop"),
                 cli: text(&v, "entrypoint") == "cli" && super::uuid(&history),
+                background: text(&v, "kind") == "bg",
                 name: text(&v, "name").into(),
                 cwd: text(&v, "cwd").into(),
                 pipe: text(&v, "messagingSocketPath").into(),
@@ -728,6 +752,7 @@ fn live(root: &Path, alive: &dyn Fn(i64) -> bool) -> HashMap<String, Live> {
 fn cards(root: &Path) -> Vec<Value> {
     let mut best = HashMap::<String, Value>::new();
     let mut deleted = HashMap::<String, i64>::new();
+    let mut shown = HashMap::<String, i64>::new();
     let files = entries(root)
         .flat_map(|account| entries(&account))
         .filter(|org| {
@@ -754,12 +779,17 @@ fn cards(root: &Path) -> Vec<Value> {
         }
         let Some(card) = card(&file) else { continue };
         let id = text(&card, "sessionId").to_owned();
+        let seen = shown.entry(id.clone()).or_default();
+        *seen = card["lastFocusedAt"].as_i64().unwrap_or(0).max(*seen);
         // Each account has its own copy. Naming a session or putting it away is
         // no activity, so of two alike the one written last knows.
         let at = |v: &Value| (v["lastActivityAt"].as_i64(), v["written"].as_u64());
         if best.get(&id).is_none_or(|old| at(old) < at(&card)) {
             best.insert(id, card);
         }
+    }
+    for (id, card) in &mut best {
+        card["lastFocusedAt"] = shown[id].into();
     }
     // One used since then was brought back.
     best.retain(|id, card| {
@@ -788,6 +818,7 @@ fn card(file: &std::fs::DirEntry) -> Option<Value> {
     card.as_object_mut()?.retain(|key, _| {
         [
             "sessionId",
+            "lastFocusedAt",
             "cliSessionId",
             "title",
             "cwd",
@@ -902,7 +933,12 @@ pub(crate) fn list(root: &Path, desktop: &[PathBuf], alive: &dyn Fn(i64) -> bool
             cwd: text(&card, "cwd").into(),
             path: path.clone(),
             updated: last_active(path, card["lastActivityAt"].as_i64().unwrap_or(0)),
-            host: Host::Desktop,
+            shown: card["lastFocusedAt"].as_i64().unwrap_or(0),
+            // What runs it now, whoever began it.
+            host: match live.get(&id) {
+                Some(l) if l.cli => Host::Cli,
+                _ => Host::Desktop,
+            },
             archived: card["isArchived"] == true,
             model: text(&card, "model").into(),
             effort: text(&card, "effort").into(),
@@ -933,6 +969,7 @@ pub(crate) fn list(root: &Path, desktop: &[PathBuf], alive: &dyn Fn(i64) -> bool
             cwd: named.map_or(cwd, |l| l.cwd.clone()),
             updated: end(&path).spoke.unwrap_or_else(|| heard(&path, 0)),
             path,
+            shown: 0,
             host: Host::Cli,
             archived: false,
             model: String::new(),
@@ -960,6 +997,7 @@ pub(crate) fn list(root: &Path, desktop: &[PathBuf], alive: &dyn Fn(i64) -> bool
             cwd: l.cwd.clone(),
             path: root.join("projects").join(format!("{id}.jsonl")),
             updated: l.since,
+            shown: 0,
             host: Host::Cli,
             archived: false,
             model: String::new(),
@@ -1413,6 +1451,13 @@ pub(crate) fn records(line: &Value) -> Vec<Value> {
     }
     let at = &line["timestamp"];
     let content = &line["message"]["content"];
+    let said = |words: &Value| {
+        item(
+            at,
+            json!({"type":"message","role":"assistant",
+            "content":[{"type":"output_text","text":linked(words,text(line,"cwd"))}]}),
+        )
+    };
     match line["type"].as_str() {
         // The session's state tells of it for as long as it matters.
         Some("assistant") if line["isApiErrorMessage"] == true => vec![edge(at)],
@@ -1421,11 +1466,15 @@ pub(crate) fn records(line: &Value) -> Vec<Value> {
             .into_iter()
             .flatten()
             .filter_map(|part| match part["type"].as_str()? {
-                "text" => Some(item(
-                    at,
-                    json!({"type":"message","role":"assistant",
-                    "content":[{"type":"output_text","text":linked(&part["text"],text(line,"cwd"))}]}),
-                )),
+                "text" => Some(said(&part["text"])),
+                // What Claude tells of its work on the way is written down as a
+                // thought, but shown as said. A thought of its own is not.
+                "thinking"
+                    if line["staysIfReplyIsCut"] == true
+                        && !text(part, "thinking").trim().is_empty() =>
+                {
+                    Some(said(&json!(text(part, "thinking").trim())))
+                }
                 "tool_use" => {
                     let (name, key, input) = call(text(part, "name"), &part["input"]);
                     let id = &part["id"];
@@ -1508,6 +1557,7 @@ pub(crate) fn sample(id: &str, cwd: &str) -> Listed {
         cwd: cwd.into(),
         path: PathBuf::new(),
         updated: 0,
+        shown: 0,
         host: Host::Desktop,
         archived: false,
         model: String::new(),
@@ -1563,6 +1613,7 @@ mod tests {
             began: 0,
             desktop: true,
             cli: false,
+            background: false,
             name: "Lead".into(),
             cwd: String::new(),
             pipe: r"\\.\pipe\LOCAL\cc-msg-1".into(),
@@ -1715,7 +1766,15 @@ mod tests {
             said(&assistant(json!({"type":"text","text":"xong"}))),
             Some(json!("xong"))
         );
-        assert!(records(&assistant(json!({"type":"thinking","thinking":"x"}))).is_empty());
+        let mut thought = assistant(json!({"type":"thinking","thinking":"Đang xem.\n\n"}));
+        assert!(records(&thought).is_empty());
+        thought["staysIfReplyIsCut"] = json!(true);
+        assert_eq!(
+            said(&thought),
+            said(&assistant(json!({"type":"text","text":"Đang xem."})))
+        );
+        thought["message"]["content"][0]["thinking"] = json!("");
+        assert!(records(&thought).is_empty());
     }
 
     #[test]
@@ -1851,6 +1910,7 @@ mod tests {
             began: 0,
             desktop: true,
             cli: false,
+            background: false,
             name: String::new(),
             cwd: String::new(),
             pipe: String::new(),
@@ -1996,7 +2056,7 @@ mod tests {
         // Two accounts hold a card for the first; the newer one was renamed.
         for (account, at, title) in [(11, 5, "cũ"), (12, 9, "mới")] {
             let card = json!({"sessionId":format!("local_{}", id(30)),"cliSessionId":id(1),"title":title,
-                "cwd":"/w","lastActivityAt":at,"isArchived":false,"model":"m"});
+                "cwd":"/w","lastActivityAt":at,"lastFocusedAt":100-at,"isArchived":false,"model":"m"});
             put(
                 base.join(format!("desktop/{}/{}/local_a.json", id(account), id(20))),
                 card.to_string(),
@@ -2044,7 +2104,7 @@ mod tests {
         assert!(deleted.iter().all(|r| r.id != id(30)), "{deleted:?}");
         assert_eq!(without.len(), 3, "{without:?}");
         let without = without.iter().find(|r| r.id == id(30)).unwrap();
-        assert_eq!((without.host, without.since), (Host::Desktop, Some(6)));
+        assert_eq!((without.host, without.since), (Host::Cli, Some(6)));
         assert_eq!(cleared.len(), 3, "{cleared:?}");
         let cleared = cleared.iter().find(|r| r.id == id(30)).unwrap();
         assert!(cleared.path.ends_with(format!("{}.jsonl", id(3))));
@@ -2055,6 +2115,8 @@ mod tests {
         let desktop = rows.iter().find(|r| r.host == Host::Desktop).unwrap();
         assert_eq!((desktop.title.as_str(), desktop.since), ("mới", Some(3)));
         assert_eq!(desktop.id, id(30));
+        // Seen last under the account used before.
+        assert_eq!(desktop.shown, 95);
         let cli = rows.iter().find(|r| r.id == id(2)).unwrap();
         // Its process is gone, so what the file says about a turn is stale.
         assert_eq!((cli.title.as_str(), cli.since), ("việc 2", None));

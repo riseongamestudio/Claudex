@@ -157,101 +157,51 @@ fn desktop_folders() -> Vec<PathBuf> {
     }
 }
 
-/// Claude Code goes on with a session in the background, as it was set.
-pub(crate) fn go_on(history: &str, row: &crate::data::claude::Listed) -> Result<(), String> {
-    let program = bundled(&desktop_folders())
-        .or_else(|| find("claude", &usual()))
-        .ok_or("Không thấy Claude Code trên máy này.")?;
-    let folder = Path::new(&row.cwd);
-    if !folder.is_dir() {
-        return Err("Thư mục của phiên không còn trên máy này.".into());
-    }
-    let known = run(
-        &program,
-        &["agents", "--json", "--all"].map(std::ffi::OsStr::new),
-        folder,
-    )?;
-    let mut words = vec!["--bg".to_owned(), "--resume".into(), history.into()];
-    let wanted = options(row);
-    let job = history.split('-').next().unwrap_or_default();
-    match again(&wanted, went_on(history, &known).then(|| kept(job))) {
-        Again::Fresh => words.extend(wanted),
-        Again::AsBefore => {}
-        // Claude Code removes the folder of a background session with it, and
-        // this one may work in a folder of that kind.
-        Again::Anew if apart(folder) => return Err(CHANGED.into()),
-        Again::Anew => {
-            run(&program, &["rm", job].map(std::ffi::OsStr::new), folder)?;
-            words.extend(wanted);
-        }
-    }
-    let words: Vec<_> = words.iter().map(std::ffi::OsStr::new).collect();
-    run(&program, &words, folder).map(drop).map_err(|error| {
-        if error.contains("disclaimer") {
-            BYPASS.into()
-        } else {
-            error
-        }
-    })
-}
-/// Only the person can agree to this, once for each computer.
-const BYPASS: &str = "Phiên đặt chế độ bỏ qua hỏi quyền, và Claude Code cần bạn đồng ý một lần trên máy tính: mở terminal, chạy claude --dangerously-skip-permissions rồi gửi lại.";
-
-const CHANGED: &str = "Phiên đã đổi model hoặc chế độ quyền từ lần chạy trước. Mở phiên trong Claude một lần rồi gửi lại.";
-
-fn options(row: &crate::data::claude::Listed) -> Vec<String> {
-    let mode = match row.permission.as_str() {
-        "default" => "manual",
-        mode => mode,
+/// Has Claude Desktop turn to one of its sessions, or to none, without coming
+/// to the front: its own link, given the way Windows starts it at sign-in.
+pub(crate) fn show_in_claude(session: &str) -> Result<(), String> {
+    let link = session_link(session).ok_or("Mã phiên Claude không đúng")?;
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new(desktop_program().ok_or("Chưa cài Claude Desktop")?);
+        command.arg("--startup");
+        command
+    } else {
+        let mut command = Command::new("/usr/bin/open");
+        command.arg("-g");
+        command
     };
-    [
-        ("--model", row.model.as_str()),
-        ("--effort", row.effort.as_str()),
-        ("--permission-mode", mode),
-    ]
-    .into_iter()
-    .filter(|(_, value)| !value.is_empty())
-    .flat_map(|(flag, value)| [flag.to_owned(), value.to_owned()])
-    .collect()
+    let mut child = command
+        .arg(link)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    // Where Claude was closed, this is Claude itself, and stays.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
-/// Whether Claude Code lists it among those that went on in the background.
-fn went_on(history: &str, known: &str) -> bool {
-    let known: Value = serde_json::from_str(known).unwrap_or_default();
-    let mut jobs = known.as_array().into_iter().flatten();
-    jobs.any(|job| job["kind"] == "background" && job["sessionId"] == history)
-}
-/// How it was set when it did.
-fn kept(job: &str) -> Option<Vec<String>> {
-    let file = claude_home().join("jobs").join(job).join("state.json");
-    let state: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-    let flags = state["respawnFlags"].as_array()?.iter();
-    flags.map(|flag| Some(flag.as_str()?.to_owned())).collect()
-}
-#[derive(Debug, PartialEq)]
-enum Again {
-    Fresh,
-    AsBefore,
-    Anew,
-}
-/// One that went on before keeps how it was set, and saying it again would begin
-/// a copy. It must not go on with more than it is allowed by now.
-fn again(wanted: &[String], before: Option<Option<Vec<String>>>) -> Again {
-    let sorted = |flags: &[String]| {
-        let mut pairs: Vec<_> = flags.chunks(2).map(<[String]>::to_vec).collect();
-        pairs.sort();
-        pairs
-    };
-    match before {
-        None => Again::Fresh,
-        Some(Some(kept)) if sorted(&kept) == sorted(wanted) => Again::AsBefore,
-        Some(_) => Again::Anew,
+fn session_link(session: &str) -> Option<String> {
+    let home = "claude://claude.ai/epitaxy";
+    if session.is_empty() {
+        return Some(home.into());
     }
+    uuid::Uuid::parse_str(session.strip_prefix("local_")?).ok()?;
+    Some(format!("{home}/{session}"))
 }
-/// Whether a folder is a worktree of its own.
-fn apart(folder: &Path) -> bool {
-    folder.ancestors().any(|path| path.join(".git").is_file())
+fn desktop_program() -> Option<PathBuf> {
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    let apps = std::fs::read_dir(local.join("Microsoft/WindowsApps"));
+    let stores = apps.into_iter().flatten().flatten();
+    let stores = stores.filter(|entry| entry.file_name().to_string_lossy().starts_with("Claude_"));
+    stores
+        .map(|entry| entry.path().join("claude-desktop.exe"))
+        .chain([local.join("AnthropicClaude/claude.exe")])
+        // The Store's own kind of link cannot be followed, only started.
+        .find(|program| program.symlink_metadata().is_ok())
 }
-/// Ends it again. The conversation stays.
+
+/// Ends a session that Claude Code runs in the background. The conversation stays.
 pub(crate) fn leave(history: &str) -> Result<(), String> {
     let job = history.split('-').next().unwrap_or_default();
     claude(&["stop", job].map(std::ffi::OsStr::new))
@@ -439,26 +389,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_session_goes_on_as_it_was_set_and_never_as_a_copy() {
-        let mut row = crate::data::claude::sample("id", "D:/work");
-        row.model = "claude-opus-5-6".into();
-        row.permission = "default".into();
-        let wanted = options(&row);
-        assert_eq!(
-            wanted.join(" "),
-            "--model claude-opus-5-6 --permission-mode manual"
-        );
-        let open = r#"[{"kind":"interactive","sessionId":"h"}]"#;
-        let before = r#"[{"kind":"background","sessionId":"h"}]"#;
-        assert!(!went_on("h", "[]") && !went_on("h", open) && went_on("h", before));
-        assert_eq!(again(&wanted, None), Again::Fresh);
-        let flags = |all: &str| Some(Some(all.split(' ').map(str::to_owned).collect()));
-        let same = flags("--permission-mode manual --model claude-opus-5-6");
-        assert_eq!(again(&wanted, same), Again::AsBefore);
-        // Allowed less since, or nobody knows how much.
-        let more = flags("--model claude-opus-5-6 --permission-mode bypassPermissions");
-        assert_eq!(again(&wanted, more), Again::Anew);
-        assert_eq!(again(&wanted, Some(None)), Again::Anew);
+    fn a_link_to_claude_names_a_session_and_nothing_else() {
+        let id = "local_11111111-2222-4333-8444-555555555555";
+        assert!(session_link(id).unwrap().ends_with(id));
+        assert_eq!(session_link("").unwrap(), "claude://claude.ai/epitaxy");
+        assert_eq!(session_link("local_x?q=a"), None);
+        assert_eq!(session_link("11111111-2222-4333-8444-555555555555"), None);
     }
 
     #[test]

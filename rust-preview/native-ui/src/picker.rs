@@ -434,7 +434,6 @@ fn bind_goal(ui: &App, rpc: Rpc) {
     });
 }
 
-const HANDING: std::time::Duration = std::time::Duration::from_secs(30);
 const CHANGED: &str = "Trạng thái lượt đã thay đổi. Hãy kiểm tra lại.";
 
 /// The menu says what went wrong. A waiting message was handed over from outside it, and one
@@ -445,6 +444,12 @@ fn turn_failed(ui: &App, id: &str, action: &str, error: &str) {
             return;
         }
         crate::composer::handing(ui, id, false);
+    }
+    // Another chat is open by now, and has nothing to do with it.
+    if ui.get_selected_id() != id {
+        return;
+    }
+    if action == "now" {
         ui.set_turn_menu(true);
     }
     ui.set_turn_error(error.into());
@@ -512,11 +517,10 @@ fn submit_turn(
             .and_then(|v| v["error"].as_str())
             .or_else(|| reply.as_ref().ok().and_then(|v| v["error"].as_str()))
             .unwrap_or("Chưa rõ kết quả. Kiểm tra trong Codex trước khi thử lại.");
-        return Err(format!("{error} Mã thao tác: {operation}"));
+        return Err(error.to_owned());
     }
-    inspect(rpc, id, "state").map_err(|e| {
-        format!("Đã nhận thao tác, chưa đọc được trạng thái mới: {e} Mã thao tác: {operation}")
-    })
+    inspect(rpc, id, "state")
+        .map_err(|e| format!("Đã nhận thao tác, chưa đọc được trạng thái mới: {e}"))
 }
 
 fn bind_turn(ui: &App, rpc: Rpc) {
@@ -549,7 +553,7 @@ fn bind_turn(ui: &App, rpc: Rpc) {
             crate::composer::handing(&ui, &id, true);
             // Should it never get there, it can be asked for again.
             let (weak, id) = (weak.clone(), id.clone());
-            slint::Timer::single_shot(HANDING, move || {
+            slint::Timer::single_shot(crate::composer::HANDING, move || {
                 if let Some(ui) = weak.upgrade() {
                     crate::composer::handing(&ui, &id, false);
                 }
@@ -566,16 +570,9 @@ fn bind_turn(ui: &App, rpc: Rpc) {
             });
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = w.upgrade() else { return };
-                if ui.get_selected_id() != id
-                    || ui.get_picker_generation() != seq
-                    || ui.get_session_readonly()
-                {
-                    lock.store(false, Ordering::Release);
-                    ui.set_turn_busy(false);
-                    crate::composer::handing(&ui, &id, false);
-                    ui.invoke_read_settings();
-                    return;
-                }
+                // What was asked for in a chat is done there, whichever is open by then;
+                // its own state, just read, says whether it still can be.
+                let here = ui.get_selected_id() == id && ui.get_picker_generation() == seq;
                 let state = match state {
                     Ok(state) => state,
                     Err(error) => {
@@ -587,11 +584,12 @@ fn bind_turn(ui: &App, rpc: Rpc) {
                     }
                 };
                 // Validate on the UI thread after the read, immediately before
-                // dispatch, so navigation cannot submit a stale preflight.
-                if ui.get_turn_active() != active
-                    || (action == "resume" && ui.get_resume_turn() != resume)
-                    || ui.get_goal_busy()
-                    || ui.get_picker_busy()
+                // dispatch: what the open chat shows may have moved on.
+                if here
+                    && (ui.get_turn_active() != active
+                        || (action == "resume" && ui.get_resume_turn() != resume)
+                        || ui.get_goal_busy()
+                        || ui.get_picker_busy())
                 {
                     lock.store(false, Ordering::Release);
                     ui.set_turn_busy(false);
@@ -607,6 +605,9 @@ fn bind_turn(ui: &App, rpc: Rpc) {
                         let Some(ui) = w.upgrade() else { return };
                         ui.set_turn_busy(false);
                         if ui.get_selected_id() != id || ui.get_picker_generation() != seq {
+                            if let Err(error) = result {
+                                turn_failed(&ui, &id, &action, &error);
+                            }
                             ui.invoke_read_settings();
                             return;
                         }
@@ -718,7 +719,7 @@ mod turn_tests {
     }
 
     #[test]
-    fn uncertain_receipt_never_resends_and_reports_operation() {
+    fn uncertain_receipt_never_resends_and_says_so_plainly() {
         let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
         let recorded = calls.clone();
         let rpc: Rpc = Arc::new(move |request| {
@@ -741,6 +742,7 @@ mod turn_tests {
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0]["operation"], calls[1]["operation"]);
-        assert!(error.contains(calls[0]["operation"].as_str().unwrap()));
+        assert!(error.starts_with("Chưa rõ kết quả"));
+        assert!(!error.contains(calls[0]["operation"].as_str().unwrap()));
     }
 }

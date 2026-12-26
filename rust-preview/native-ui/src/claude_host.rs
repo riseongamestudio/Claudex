@@ -16,14 +16,44 @@ const POLL: Duration = Duration::from_secs(20);
 /// A session or a question is there while its plugin keeps asking about it.
 const SILENCE: Duration = Duration::from_secs(4);
 const REPLY: Duration = Duration::from_secs(12);
+/// How long one that changes its model in the middle of a turn may take to refuse.
+const SETTLING: Duration = Duration::from_secs(3);
 /// How long the plugin of a session just started may take to come.
 const STARTING: Duration = Duration::from_secs(8);
-/// How long a session started from here rests before it ends again.
-const RESTED: Duration = Duration::from_secs(60);
+/// How long a session that Claude Desktop turns to takes to start, at most.
+const TURNING: Duration = Duration::from_secs(5);
+/// Claude Desktop may itself be starting, as after a change of account.
+const ROUSING: Duration = Duration::from_secs(25);
 /// Starting Claude for a sleeping session takes a few seconds; the plugin asks
 /// about what it finds waiting only this soon after.
 const WAKING: Duration = Duration::from_secs(60);
 const MAX_BODY: usize = 12 * 1024 * 1024;
+
+/// A model and an effort that the person picked here.
+#[derive(Clone)]
+struct Picked {
+    model: Value,
+    effort: Value,
+    at: Instant,
+    /// Claude is in the middle of a turn, and takes them up after it.
+    waits: bool,
+}
+
+/// Why Claude would not, for the person to read.
+fn plainly(error: &str) -> &str {
+    if error.contains("own model or effort") {
+        return "Phiên này do một phiên khác mở, nên Claude Desktop chỉ cho đổi model và mức suy luận trong chính Claude Desktop.";
+    }
+    // Where it was refused is of no use to them.
+    error
+        .rsplit_once(" hook error: ")
+        .map_or(error, |(_, why)| why)
+}
+
+/// Handed to a session that has not said what became of it.
+fn unknown(done: &Value) -> bool {
+    done["unknown"] == true
+}
 
 #[derive(Default)]
 struct Session {
@@ -45,7 +75,7 @@ struct Session {
     given: Option<i64>,
     usage: Value,
     /// What was just picked here: the session's own card says so a little later.
-    picked: Option<(Value, Instant)>,
+    picked: Option<Picked>,
 }
 struct Ask {
     session: String,
@@ -60,6 +90,8 @@ struct Ask {
 }
 #[derive(Default)]
 struct State {
+    /// The models Claude Desktop offered last.
+    models: Value,
     sessions: HashMap<String, Session>,
     results: HashMap<u64, Option<Value>>,
     asks: HashMap<String, Ask>,
@@ -433,7 +465,11 @@ impl Host {
     }
 
     /// Gives one command to the session's plugin and waits for its result.
-    fn run(&self, id: &str, mut command: Value) -> Reply {
+    fn run(&self, id: &str, command: Value) -> Reply {
+        self.run_for(id, command, REPLY)
+    }
+
+    fn run_for(&self, id: &str, mut command: Value, patience: Duration) -> Reply {
         let slot = {
             let mut state = self.lock();
             state.last += 1;
@@ -452,7 +488,7 @@ impl Host {
             slot
         };
         self.news.notify_all();
-        let done = self.wait(REPLY, |state| state.results.get_mut(&slot)?.take());
+        let done = self.wait(patience, |state| state.results.get_mut(&slot)?.take());
         let mut state = self.lock();
         state.results.remove(&slot);
         let Some(done) = done else {
@@ -497,49 +533,64 @@ impl Host {
         Some((open.into_iter().find(desktop)?, name))
     }
 
-    /// Starts a session of Claude Desktop that no other can wake, as after a
-    /// change of account: Claude Code goes on with it in the background, under
-    /// the same name. Nothing opens on the screen.
-    fn revive(&self, id: &str) -> Result<(), String> {
+    /// A session of Claude Desktop runs in Claude Desktop, signed in as that is,
+    /// and nowhere else: Claude Code by itself has a sign-in of its own. One left
+    /// in the background by an earlier Claudex ends here once it rests.
+    fn bring_home(&self, id: &str) -> Result<(), String> {
+        let Some(history) = claude::astray(id) else {
+            return Ok(());
+        };
+        if self.active(id, claude::busy(id)) || crate::behind::at_work(id) {
+            return Err(ASTRAY.into());
+        }
+        crate::addons::leave(&history)?;
+        if let Some(session) = self.lock().sessions.get_mut(id) {
+            session.seen = None;
+        }
+        self.wait(STARTING, |_| claude::astray(id).is_none().then_some(()))
+            .ok_or(ASTRAY.into())
+    }
+
+    /// Has Claude Desktop start this session by itself, for when none is open to
+    /// wake it. Nothing comes to the front; only the page inside turns to it.
+    fn rouse(&self, id: &str, name: &str) -> Result<(), String> {
         static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         if linked(id) {
             return Ok(());
         }
-        let row = claude::find(id).ok_or(UNLINKED)?;
-        let history = row.path.file_stem().and_then(|name| name.to_str());
-        let history = history.unwrap_or_default().to_owned();
-        if claude::asleep(id).is_none() || !crate::addons::in_claude() || history.is_empty() {
-            return Err(UNLINKED.into());
+        let comes = |time: Duration| {
+            let end = Instant::now() + time;
+            while !linked(id) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            linked(id)
+        };
+        crate::addons::show_in_claude(name)?;
+        if comes(TURNING) {
+            return Ok(());
         }
-        let calls = |state: &State| state.sessions.get(id).map_or(0, |s| s.calls);
-        let before = calls(&self.lock());
-        crate::addons::go_on(&history, &row)?;
-        self.wait(STARTING, |state| (calls(state) > before).then_some(()))
-            .ok_or("Phiên chưa kịp chạy lại. Thử gửi lại sau vài giây.")?;
-        let id = id.to_owned();
-        std::thread::spawn(move || HOST.get().map(|host| host.hand_back(&id, &history)));
-        Ok(())
+        // It was shown already, and its process had died: Claude Desktop starts
+        // it again only when it is turned to anew.
+        crate::addons::show_in_claude("")?;
+        std::thread::sleep(Duration::from_secs(1));
+        crate::addons::show_in_claude(name)?;
+        if comes(ROUSING) {
+            return Ok(());
+        }
+        Err(ALONE.into())
     }
 
-    /// Claude Desktop does not touch a session that runs elsewhere, so this one
-    /// ends once it has rested a while and nothing works behind it.
-    fn hand_back(&self, id: &str, history: &str) {
-        let mut rested = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_secs(5));
-            if claude::asleep(id).is_some() || claude::in_desktop(id) {
-                return;
-            }
-            let waits = |s: &Session| !s.commands.is_empty() || s.given.is_some();
-            let given = self.lock().sessions.get(id).is_some_and(waits);
-            if given || self.active(id, claude::busy(id)) || crate::behind::at_work(id) {
-                rested = Instant::now();
-            } else if rested.elapsed() > RESTED {
-                let _ = crate::addons::leave(history);
-                return;
-            }
+    /// The others that are open, or else one that is started for it.
+    fn hands(&self, id: &str, folder: &str) -> Vec<String> {
+        let open = self.others(id, folder);
+        if !open.is_empty() || !crate::addons::in_claude() {
+            return open;
         }
+        if let Some((own, name)) = claude::on_screen(id) {
+            let _ = self.rouse(&own, &name);
+        }
+        self.others(id, folder)
     }
 
     /// Wakes a session with a message. Its plugin then takes the message as the
@@ -591,24 +642,31 @@ impl Host {
                 "effort":row.effort,"goal":null,"observed":{},"access":self.access(&row, &Value::Null)}),
             );
         }
+        let active = self.active(id, claude::busy(id));
         let (usage, picked) = {
-            let state = self.lock();
-            let session = &state.sessions[id];
+            let mut state = self.lock();
+            let session = state.sessions.get_mut(id).ok_or(UNLINKED)?;
+            if let Some(picked) = &mut session.picked
+                && picked.waits
+                && active
+            {
+                picked.at = Instant::now();
+            }
             let picked = session.picked.clone();
             // Nothing else tells the effort of a session on the command line.
             let fresh = |at: &Instant| at.elapsed() < POLL || row.effort.is_empty();
-            let picked = picked.filter(|(_, at)| fresh(at)).map(|(effort, _)| effort);
+            let picked = picked.filter(|picked| fresh(&picked.at));
             (session.usage.clone(), picked)
         };
-        let kind = if self.active(id, claude::busy(id)) {
-            "active"
-        } else {
-            "idle"
-        };
-        let model = usage["model"].as_str().unwrap_or(&row.model);
+        let kind = if active { "active" } else { "idle" };
+        let waits = picked.as_ref().filter(|picked| picked.waits);
+        let model = waits
+            .and_then(|picked| picked.model.as_str())
+            .or(usage["model"].as_str())
+            .unwrap_or(&row.model);
         let effort = picked
             .as_ref()
-            .and_then(Value::as_str)
+            .and_then(|picked| picked.effort.as_str())
             .unwrap_or(&row.effort);
         Ok(
             json!({"thread_id":id,"status":{"type":kind},"model":model,"effort":effort,"goal":null,
@@ -643,14 +701,18 @@ impl Host {
     fn models(&self, id: &str) -> Reply {
         let asked = match self.helper(id) {
             Some((helper, _)) if !linked(id) => helper,
-            _ => {
-                if !linked(id) {
-                    self.revive(id)?;
-                }
-                id.to_owned()
+            // They are the same for all; to look is no reason to start Claude.
+            _ if !linked(id) => {
+                let known = self.lock().models.clone();
+                return match known {
+                    Value::Null => Err(ASLEEP.into()),
+                    known => Ok(json!({"thread_id":id,"models":known})),
+                };
             }
+            _ => id.to_owned(),
         };
         let listed = self.run(&asked, json!({"do":"models"}))?;
+        self.lock().models = listed["models"].clone();
         Ok(json!({"thread_id":id,"models":listed["models"]}))
     }
 
@@ -693,7 +755,7 @@ impl Host {
             let title: String = said.split_whitespace().collect::<Vec<_>>().join(" ");
             let title: String = title.chars().take(56).collect();
             let command = json!({"do":"create","folder":folder,"text":said,"title":title});
-            return self.through(self.others(id, &folder), &command);
+            return self.through(self.hands(id, &folder), &command);
         }
         let row = claude::find(id).ok_or("Không thấy phiên Claude này")?;
         let mut command = json!({"do":action,"name":request["name"]});
@@ -703,7 +765,7 @@ impl Host {
         // Claude Desktop never deletes the session that asks for it.
         let name = row.desktop_id.ok_or(NO_CARD)?;
         command["session"] = json!(name);
-        self.through(self.others(id, &row.cwd), &command)
+        self.through(self.hands(id, &row.cwd), &command)
     }
 
     fn act(&self, path: &str, id: &str, request: &Value) -> Reply {
@@ -760,19 +822,25 @@ impl Host {
             }
             _ => return Ok(settled("rejected")),
         };
-        let effort = command["effort"].clone();
+        let (model, effort) = (command["model"].clone(), command["effort"].clone());
         // Claude Desktop started again, say for another account, and none of its
-        // sessions with it: then this one goes on without it.
-        let alone = !linked(id) && self.helper(id).is_none();
-        if alone && command["do"] != "stop" {
-            if let Err(error) = self.revive(id) {
+        // sessions with it: nobody is there to wake this one.
+        if command["do"] != "stop" {
+            let home = self.bring_home(id);
+            let ready = home.and_then(|()| match claude::asleep(id) {
+                Some(name) if self.helper(id).is_none() => self.rouse(id, &name),
+                _ => Ok(()),
+            });
+            if let Err(error) = ready {
                 let mut reply = settled("rejected");
                 reply["reason"] = json!(error);
                 return Ok(reply);
             }
         }
         let done = if linked(id) {
-            self.run(id, command)
+            // A refusal comes at once; the change itself waits for the end of the turn.
+            let later = busy && effort.is_string();
+            self.run_for(id, command, if later { SETTLING } else { REPLY })
         } else {
             match command["do"].as_str() {
                 Some("send") => self.wake(id, text(&command, "text")),
@@ -789,18 +857,25 @@ impl Host {
                 _ => Err(UNLINKED.into()),
             }
         };
-        if done.as_ref().is_ok_and(|done| done["unknown"] != true)
+        // Claude has it, and changes over when the turn it is in has ended.
+        let waits = busy && effort.is_string() && done.as_ref().is_ok_and(unknown);
+        if done.as_ref().is_ok_and(|done| waits || !unknown(done))
             && effort.is_string()
             && let Some(session) = self.lock().sessions.get_mut(id)
         {
-            session.picked = Some((effort, Instant::now()));
+            session.picked = Some(Picked {
+                model,
+                effort,
+                at: Instant::now(),
+                waits,
+            });
         }
         Ok(match done {
-            Ok(done) if done["unknown"] == true => settled("uncertain"),
+            Ok(done) if !waits && unknown(&done) => settled("uncertain"),
             Ok(_) => settled("accepted"),
             Err(error) => {
                 let mut reply = settled("rejected");
-                reply["reason"] = json!(error);
+                reply["reason"] = json!(plainly(&error));
                 reply
             }
         })
@@ -936,6 +1011,10 @@ pub(crate) fn asked(id: &str) -> Option<String> {
 
 const UNLINKED: &str =
     "Phiên Claude này chưa nối với Claudex. Mở lại phiên trong Claude rồi thử lại.";
+/// It never goes on outside Claude Desktop: that could be another account.
+const ALONE: &str =
+    "Claude Desktop không mở được phiên này. Xem Claude Desktop đã đăng nhập chưa rồi gửi lại.";
+const ASTRAY: &str = "Phiên này còn chạy dở ngoài Claude Desktop, có thể bằng tài khoản khác, nên tin chưa được gửi. Chờ nó xong hoặc bấm dừng rồi gửi lại.";
 /// A message wakes it, from here or from a phone.
 const ASLEEP: &str = "Phiên đang nghỉ. Nhắn phiên một tin rồi thử lại.";
 const NOBODY: &str = "Chưa có phiên Claude Desktop nào đang mở làm được việc này. Mở một phiên khác trong Claude rồi thử lại.";
@@ -1274,7 +1353,7 @@ mod tests {
         ] {
             assert_eq!(reached(id), expected, "{id}");
         }
-        // None is open, as after a change of account: a message opens one.
+        // None is open, as after a change of account: Claude Desktop starts it.
         let alone = reach(set(&["c1"]), set(&["c1"]), desktop, true);
         assert!(alone("c1") && alone("d1") && !alone("c-closed"));
         // Without the plugin a session that starts still does not listen.
@@ -1282,34 +1361,14 @@ mod tests {
         assert!(!bare("d1"));
     }
 
-    /// `CLAUDEX_TRY_SESSION=<id> cargo test … -- --ignored`: a Claudex that is open keeps its sessions.
     #[test]
-    #[ignore = "speaks to a real session"]
-    fn a_session_goes_on_without_claude_desktop() {
-        let id = std::env::var("CLAUDEX_TRY_SESSION").unwrap();
-        claude::sessions();
-        let place = folder().unwrap().join("active.json");
-        let open = std::fs::read(&place).unwrap();
-        start().unwrap();
-        let host = HOST.get().unwrap();
-        // The others have yet to find this relay, as if none were open.
-        let began = Instant::now();
-        let said = |words: &str| json!({"thread_id":id,"text":words,"operation_id":uuid::Uuid::new_v4().to_string()});
-        for words in ["Trả lời đúng một chữ: một", "Trả lời đúng một chữ: hai"]
-        {
-            let reply = host.act("/v1/message", &id, &said(words)).unwrap();
-            println!("{:?} {reply}", began.elapsed());
-            assert_eq!(reply["accepted"], true);
-            std::thread::sleep(Duration::from_secs(7));
-        }
-        assert!(linked(&id) && !claude::in_desktop(&id));
-        let rows = claude::sessions();
-        let row = rows.iter().find(|row| row.id == id).unwrap();
-        let history = row.path.file_stem().unwrap();
-        assert_eq!(rows.iter().filter(|r| r.path == row.path).count(), 1);
-        println!("{:?}", claude::ending(&row.path));
-        crate::addons::leave(history.to_str().unwrap()).unwrap();
-        write_private(&place, &open).unwrap();
+    fn a_refusal_of_claude_is_told_plainly() {
+        let said = "claudex: $.mcp.call(ccd_session_mgmt, set_session_effort) refused: PreToolUse:mcp__ccd_session_mgmt__set_session_effort hook error: ";
+        let own =
+            format!("{said}Refusing to change this session's own model or effort; ask the user");
+        assert!(plainly(&own).starts_with("Phiên này do một phiên khác mở"));
+        assert_eq!(plainly(&format!("{said}No.")), "No.");
+        assert_eq!(plainly(NOBODY), NOBODY);
     }
 
     #[test]

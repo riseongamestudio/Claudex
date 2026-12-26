@@ -209,9 +209,6 @@ fn deliver(item: &Item, epoch: &str) -> Result<bool, String> {
             _ => Err("Chưa rõ kết quả, hãy kiểm tra lịch sử".into()),
         };
     }
-    if pending(&db, &item.thread)?.is_some() {
-        return Ok(false);
-    }
     let local = host::local_files(&item.files)?;
     let mut body = host::local_body(&item.text, &local)?;
     let Ok(relay) = Relay::of(&item.thread) else {

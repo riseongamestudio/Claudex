@@ -2422,9 +2422,19 @@ pub fn android_main(app: slint::android::AndroidApp) {
                     if let Ok(receipt) = peer_request(
                         &code,
                         &json!({"action":"receipt","thread":thread,"operation":operation}),
-                    ) && let Some(r) = result(&receipt)
-                    {
-                        return r;
+                    ) {
+                        if let Some(r) = result(&receipt) {
+                            return r;
+                        }
+                        // The computer answered with why, and knows of no such
+                        // message: it was never given to anybody.
+                        if receipt["operation"] == operation
+                            && receipt["receipt"].is_null()
+                            && let Ok(reply) = &reply
+                            && let Some(why) = reply["error"].as_str()
+                        {
+                            return Err(why.to_owned());
+                        }
                     }
                 }
                 let detail = reply
@@ -2432,9 +2442,11 @@ pub fn android_main(app: slint::android::AndroidApp) {
                     .ok()
                     .and_then(|v| v["error"].as_str())
                     .unwrap_or("Chưa xác nhận được tin nhắn.");
-                Err(format!(
-                    "{detail} Kiểm tra lịch sử trước khi gửi lại. Mã {operation}"
-                ))
+                Err(if detail.contains("Kiểm tra") {
+                    detail.to_owned()
+                } else {
+                    format!("{detail} Kiểm tra lịch sử trước khi gửi lại.")
+                })
             })();
             let _ = slint::invoke_from_event_loop(move || {
                 sending.store(false, Ordering::Release);
