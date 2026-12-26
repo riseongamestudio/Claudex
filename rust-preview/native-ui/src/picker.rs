@@ -434,15 +434,17 @@ fn bind_goal(ui: &App, rpc: Rpc) {
     });
 }
 
+const HANDING: std::time::Duration = std::time::Duration::from_secs(30);
 const CHANGED: &str = "Trạng thái lượt đã thay đổi. Hãy kiểm tra lại.";
 
 /// The menu says what went wrong. A waiting message was handed over from outside it, and one
 /// whose turn ended meanwhile has got there by itself.
-fn turn_failed(ui: &App, action: &str, error: &str) {
+fn turn_failed(ui: &App, id: &str, action: &str, error: &str) {
     if action == "now" {
         if error == CHANGED {
             return;
         }
+        crate::composer::handing(ui, id, false);
         ui.set_turn_menu(true);
     }
     ui.set_turn_error(error.into());
@@ -543,6 +545,16 @@ fn bind_turn(ui: &App, rpc: Rpc) {
         ui.set_turn_busy(true);
         // Handing a waiting message over is asked for beside it, not in the menu.
         ui.set_turn_menu(action != "now");
+        if action == "now" {
+            crate::composer::handing(&ui, &id, true);
+            // Should it never get there, it can be asked for again.
+            let (weak, id) = (weak.clone(), id.clone());
+            slint::Timer::single_shot(HANDING, move || {
+                if let Some(ui) = weak.upgrade() {
+                    crate::composer::handing(&ui, &id, false);
+                }
+            });
+        }
         ui.set_turn_error("".into());
         let w = weak.clone();
         let r = rpc.clone();
@@ -560,6 +572,7 @@ fn bind_turn(ui: &App, rpc: Rpc) {
                 {
                     lock.store(false, Ordering::Release);
                     ui.set_turn_busy(false);
+                    crate::composer::handing(&ui, &id, false);
                     ui.invoke_read_settings();
                     return;
                 }
@@ -568,7 +581,7 @@ fn bind_turn(ui: &App, rpc: Rpc) {
                     Err(error) => {
                         lock.store(false, Ordering::Release);
                         ui.set_turn_busy(false);
-                        turn_failed(&ui, &action, &error);
+                        turn_failed(&ui, &id, &action, &error);
                         ui.invoke_refresh_goal();
                         return;
                     }
@@ -582,7 +595,7 @@ fn bind_turn(ui: &App, rpc: Rpc) {
                 {
                     lock.store(false, Ordering::Release);
                     ui.set_turn_busy(false);
-                    turn_failed(&ui, &action, CHANGED);
+                    turn_failed(&ui, &id, &action, CHANGED);
                     ui.invoke_refresh_goal();
                     return;
                 }
@@ -603,7 +616,7 @@ fn bind_turn(ui: &App, rpc: Rpc) {
                                 ui.set_turn_menu(false);
                             }
                             Err(error) => {
-                                turn_failed(&ui, &action, &error);
+                                turn_failed(&ui, &id, &action, &error);
                                 ui.invoke_refresh_goal();
                             }
                         }

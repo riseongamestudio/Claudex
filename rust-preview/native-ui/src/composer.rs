@@ -107,6 +107,35 @@ pub fn stand_again(ui: &App) {
         ui.invoke_refresh_tiles(true);
     }
 }
+/// Marks what waits in a chat as being handed over at once, or as waiting again.
+/// Claude has the order long before the words are part of its history.
+pub fn handing(ui: &App, id: &str, on: bool) {
+    let (from, to) = if on {
+        ("queued", "handed")
+    } else {
+        ("handed", "queued")
+    };
+    WAITING.with_borrow_mut(|all| {
+        for sent in all.get_mut(id).into_iter().flatten() {
+            if sent.row.status == from {
+                sent.row.status = to.into();
+            }
+        }
+    });
+    if ui.get_selected_id() != id {
+        return;
+    }
+    let model = ui.get_messages();
+    for i in crate::display::settled(&model)..model.row_count() {
+        if let Some(mut row) = model.row_data(i)
+            && row.local_echo
+            && row.status == from
+        {
+            row.status = to.into();
+            model.set_row_data(i, row);
+        }
+    }
+}
 /// New rows came to the open chat: what they took the place of waits no more.
 pub fn settle(ui: &App) {
     let id = ui.get_selected_id();

@@ -37,6 +37,8 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
       new java.util.concurrent.atomic.AtomicBoolean();
   private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
   private static Runnable expiry;
+  private static final String TICK = "com.riseon.cockdex.TICK_WIDGET";
+  private static boolean ticking;
   private static final String REFRESH = "com.riseon.cockdex.REFRESH_WIDGET";
   private static final java.util.concurrent.atomic.AtomicBoolean fetching =
       new java.util.concurrent.atomic.AtomicBoolean();
@@ -184,10 +186,29 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
       requestSnapshot(context);
       return;
     }
+    if (TICK.equals(intent.getAction())) {
+      publish(context, AppWidgetManager.getInstance(context));
+      return;
+    }
     super.onReceive(context, intent);
     if (ACTION_UPDATE.equals(intent.getAction()) || LEGACY_ACTION_UPDATE.equals(intent.getAction())) {
       publish(context, AppWidgetManager.getInstance(context));
     }
+  }
+
+  private static PendingIntent tick(Context context) {
+    return PendingIntent.getBroadcast(context, 903, new Intent(context, NativeStatsWidgetV2.class).setAction(TICK), FLAGS);
+  }
+
+  /** "5 minutes ago" goes on without news. It never wakes the phone: a tick due
+   * while it slept comes as it is woken. */
+  private static void keepTicking(Context app) {
+    if (ticking) return;
+    android.app.AlarmManager alarms = app.getSystemService(android.app.AlarmManager.class);
+    if (alarms == null) return;
+    alarms.setInexactRepeating(android.app.AlarmManager.ELAPSED_REALTIME,
+        android.os.SystemClock.elapsedRealtime() + 60_000L, 60_000L, tick(app));
+    ticking = true;
   }
 
   private static void publish(Context context, AppWidgetManager manager) {
@@ -202,6 +223,7 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
     }
     int[] ids = manager.getAppWidgetIds(new ComponentName(context, NativeStatsWidgetV2.class));
     if (ids.length == 0) return;
+    keepTicking(app);
     JSONObject snapshot = readSnapshot(context);
     scheduleExpiryRefresh(app, snapshot);
     RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_monitor);
@@ -283,6 +305,22 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
     }
     manager.updateAppWidget(ids, views);
     manager.notifyAppWidgetViewDataChanged(ids, R.id.session_scroll);
+    MAIN.removeCallbacksAndMessages(CLOCKS);
+    JSONArray running = snapshot == null ? null : snapshot.optJSONArray("active_ids");
+    if (hasSnapshot && running != null && running.length() > 0)
+      for (long wait : new long[] {1_200L, 5_000L})
+        MAIN.postAtTime(() -> startClocks(app, manager, ids), CLOCKS, android.os.SystemClock.uptimeMillis() + wait);
+  }
+
+  private static final Object CLOCKS = new Object();
+
+  /** A clock in a row made off screen waits to be told that it is seen. Both
+   * changes reach the launcher as one, so nothing blinks. */
+  private static void startClocks(Context app, AppWidgetManager manager, int[] ids) {
+    RemoteViews views = new RemoteViews(app.getPackageName(), R.layout.widget_monitor);
+    views.setViewVisibility(R.id.session_scroll, View.INVISIBLE);
+    views.setViewVisibility(R.id.session_scroll, View.VISIBLE);
+    manager.partiallyUpdateAppWidget(ids, views);
   }
 
   private static final long PROVIDER_RUN = android.os.SystemClock.elapsedRealtimeNanos();
@@ -291,6 +329,9 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
     ((com.riseon.cockdex.ClaudexApplication)context.getApplicationContext()).maintainWidget();
     if (expiry != null) MAIN.removeCallbacks(expiry);
     expiry = null;
+    android.app.AlarmManager alarms = context.getSystemService(android.app.AlarmManager.class);
+    if (alarms != null) alarms.cancel(tick(context));
+    ticking = false;
     android.app.job.JobScheduler jobs = context.getSystemService(android.app.job.JobScheduler.class);
     if (jobs != null) jobs.cancel(EXPIRY_JOB);
   }
@@ -456,6 +497,11 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
       else if (!row.active && delta >= 60) time += " trước";
       boolean unread = row.unread && !row.active && !row.pending;
       v.setTextViewText(R.id.session_status, row.pending ? "Cần trả lời" : time);
+      // The launcher counts on by itself; nothing of ours runs for it.
+      boolean counts = row.active && !row.pending && row.at > 0;
+      v.setViewVisibility(R.id.session_status, counts ? View.GONE : View.VISIBLE);
+      v.setViewVisibility(R.id.session_clock, counts ? View.VISIBLE : View.GONE);
+      v.setChronometer(R.id.session_clock, android.os.SystemClock.elapsedRealtime() - delta * 1000L, null, counts);
       v.setTextColor(R.id.session_status, app.getColor(row.pending ? R.color.widget_accent : R.color.widget_muted));
       boolean behind = row.behind && !row.active && !row.pending;
       v.setViewVisibility(R.id.session_dot, unread || row.atWork() && !row.pending ? View.VISIBLE : View.GONE);

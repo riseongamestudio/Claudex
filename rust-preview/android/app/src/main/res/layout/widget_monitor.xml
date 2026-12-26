@@ -22,7 +22,7 @@
     <TextView android:id="@+id/widget_claude_auth" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:maxLines="1" android:autoSizeTextType="uniform" android:autoSizeMinTextSize="11sp" android:autoSizeMaxTextSize="15sp" android:autoSizeStepGranularity="1sp" android:text="—" android:textSize="15sp" android:textColor="@color/widget_text" android:paddingHorizontal="4dp" android:includeFontPadding="false" />
   </LinearLayout>
   <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginTop="6dp" android:layout_marginBottom="5dp">
-    <ListView android:id="@+id/session_scroll" android:layout_width="match_parent" android:layout_height="match_parent" android:divider="@null" android:scrollbars="vertical" android:clipToPadding="true" />
+    <ListView android:id="@+id/session_scroll" android:layout_width="match_parent" android:layout_height="match_parent" android:divider="@null" android:scrollbars="none" android:clipToPadding="true" />
     <TextView android:id="@+id/session_empty" android:layout_width="match_parent" android:layout_height="match_parent" android:gravity="center" android:textSize="12sp" android:textColor="@color/widget_muted" />
   </FrameLayout>
   <TextView android:id="@+id/widget_updated" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="end|center_vertical" android:textSize="10sp" android:textColor="@color/widget_muted" android:minHeight="16dp" android:includeFontPadding="false" android:maxLines="1" android:ellipsize="end" />

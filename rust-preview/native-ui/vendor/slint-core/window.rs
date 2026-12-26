@@ -1439,6 +1439,16 @@ impl WindowInner {
             item = None;
         }
 
+        // Claudex: what held the focus may be gone, such as a button in a row made anew.
+        // Back is still meant for the app, or the system takes it as leaving.
+        if item.is_none()
+            && internal_key_event.event_type == KeyEventType::KeyPressed
+            && internal_key_event.key_event.text == SharedString::from(crate::platform::Key::Back)
+        {
+            self.focus_next_item();
+            item = self.focus_item.borrow().clone().upgrade();
+        }
+
         let item_list = {
             let mut tmp = Vec::new();
             let mut item = item.clone();

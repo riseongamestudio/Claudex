@@ -805,6 +805,14 @@ component ApkAttachment inherits Rectangle {
  }
 
 }
+// Opens to the height of what it holds, and closes over it.
+component Fold inherits Rectangle {
+ in property <bool> open;in property <length> spacing;
+ private property <float> shown:root.open ? 1 : 0;
+ animate shown {duration:Theme.motion-screen;easing:Theme.ease;}
+ clip:true;min-width:0px;height:body.preferred-height * root.shown;opacity:root.shown;
+ body:=VerticalLayout {visible:root.shown>0;x:0px;y:0px;width:parent.width;height:self.preferred-height;spacing:root.spacing;@children}
+}
 component ProseBubble inherits Rectangle {
  in property <string> thread;
  in property <bool> can-reply; callback quote(string,int,int);
@@ -881,14 +889,18 @@ component ProseBubble inherits Rectangle {
    }
    // Sent while a step runs, it is read only after that step. Stopping the turn
    // hands it over at once, and Claude moves a running command to the background.
-   if root.m.local-echo && root.m.status=="queued" && root.at-work : HorizontalLayout {height:ApkActions.mobile ? 38px : 30px;alignment:end;spacing:9px;
-     Text {text:"Chờ xong bước đang chạy";color:Theme.text-secondary;font-size:12px;vertical-alignment:center;overflow:elide;min-width:0px;}
-     PillButton {width:82px;height:parent.height;label-size:12px;label:root.handing-over ? "Đang gửi…" : "Gửi ngay";enabled:!root.handing-over;clicked=>{root.hand-over();}}
-   }
+   if root.m.local-echo && (root.m.status=="queued" || root.m.status=="handed") : Fold {open:root.at-work || root.m.status=="handed";HorizontalLayout {height:ApkActions.mobile ? 38px : 30px;alignment:end;spacing:9px;
+     Text {text:"Chờ xong bước đang chạy";opacity:root.m.status=="handed" ? 0 : 1;animate opacity {duration:Theme.motion-screen;}color:Theme.text-secondary;font-size:12px;vertical-alignment:center;overflow:elide;min-width:0px;}
+     PillButton {width:82px;height:parent.height;label-size:12px;label:root.m.status=="handed" ? "Đang gửi…" : "Gửi ngay";enabled:!root.handing-over && root.m.status!="handed";clicked=>{root.hand-over();}}
+   }}
    if root.m.apks.length>0 : Rectangle {
-     min-width:0px;height:root.file-count * 56px - 6px + (root.m.apks.length>3 ? 40px : 0px);
-     for file[i] in root.m.apks : ApkAttachment {x:root.gutter;y:i * 56px;width:parent.width - root.gutter * 2;visible:i<root.file-count;file:file;thread:root.thread;}
-     if root.m.apks.length>3 : PillButton {x:root.gutter;y:root.file-count * 56px;height:34px;width:120px;
+     property <length> files:root.file-count * 56px;
+     animate files {duration:Theme.motion-screen;easing:Theme.ease;}
+     min-width:0px;height:self.files - 6px + (root.m.apks.length>3 ? 40px : 0px);
+     Rectangle {x:0px;y:0px;width:parent.width;height:parent.files - 6px;clip:true;
+     for file[i] in root.m.apks : ApkAttachment {x:root.gutter;y:i * 56px;width:parent.width - root.gutter * 2;visible:i * 56px<files;file:file;thread:root.thread;}
+     }
+     if root.m.apks.length>3 : PillButton {x:root.gutter;y:parent.files;height:34px;width:120px;
        label:root.all-files ? "Thu gọn" : "Xem thêm " + (root.m.apks.length - 3);clicked=>{root.all-files=!root.all-files;}}
    }
    if !root.m.communication && root.m.time!="" && root.m.author!="Hẹn giờ" : Rectangle {height:15px;
@@ -948,15 +960,19 @@ component ActionLine inherits Rectangle {
  in property <string> brief;
  in property <bool> can-open;
  in property <bool> expanded;
+ // Said in place of the label while open.
+ in property <string> open-label;
+ private property <float> fold:root.expanded ? 1 : 0;
+ animate fold {duration:Theme.motion-screen;easing:Theme.ease;}
  callback toggle();
  height:root.width < 550px ? 48px : 36px;min-width:0px;border-radius:root.corner;
  background:hit.has-hover && can-open ? Theme.hover : transparent;
  animate background {duration:Theme.motion-hover;}
  HorizontalLayout {padding-left:10px;padding-right:12px;spacing:7px;
    Rectangle {width:18px;ActionIcon {x:0px;y:(parent.height - self.height)/2;kind:root.kind;}}
-   title:=Text {text:root.label;min-width:0px;max-width:root.brief=="" || root.expanded ? 100000px : max(120px,root.width*0.6);horizontal-stretch:root.brief=="" || root.expanded ? 1 : 0;vertical-alignment:center;overflow:elide;color:Theme.text;font-size:12px;}
+   title:=Text {text:root.open-label!="" && root.fold>0.5 ? root.open-label : root.label;opacity:root.open-label=="" ? 1 : abs(2*root.fold - 1);min-width:0px;max-width:root.brief=="" || root.fold>=1 ? 100000px : max(120px,root.width*0.6);horizontal-stretch:root.brief=="" || root.fold>=1 ? 1 : 0;vertical-alignment:center;overflow:elide;color:Theme.text;font-size:12px;}
    // The code font sits higher in its line than the label's.
-   if root.brief!="" && !root.expanded : Rectangle {min-width:0px;preferred-width:0px;horizontal-stretch:1;
+   if root.brief!="" && root.fold<1 : Rectangle {opacity:1 - root.fold;min-width:0px;preferred-width:0px;horizontal-stretch:1;
      Text {x:0px;y:1.5px;width:parent.width;height:parent.height;text:root.brief;vertical-alignment:center;overflow:elide;color:Theme.text-muted;font-family:ToolDetail.family;font-size:11px;}}
    if root.duration!="" : Text {text:root.duration;vertical-alignment:center;color:Theme.text-secondary;font-size:11px;}
    if root.status=="running" && root.kind=="question" : Text {text:"Chờ trả lời";font-size:11px;vertical-alignment:center;color:Theme.accent;}
@@ -984,8 +1000,13 @@ component ActionItem inherits Rectangle {
  private property <bool> show-detail:false;
  private property <string> operation-id:root.operation.id;
  changed operation-id=>{root.show-detail=false;}
+ // What was open is still there to be seen while its box closes.
+ private property <float> showing:root.show-detail ? 1 : 0;
+ animate showing {duration:Theme.motion-screen;easing:Theme.ease;}
+ // Read first, so that it has been 1 by the time it goes to 0.
+ private property <bool> held:root.showing>0 || root.show-detail;
  private property <bool> readable:root.operation.source!="" && root.thread!="";
- private property <ToolDetails> opened:root.show-detail && root.readable ? ToolDetail.lookup(root.thread,root.operation.source,root.operation.status,ToolDetail.serial) : { };
+ private property <ToolDetails> opened:root.held && root.readable ? ToolDetail.lookup(root.thread,root.operation.source,root.operation.status,ToolDetail.serial) : { };
  // Older rows, and rows whose source is gone, still have their short summary.
  private property <bool> plain:!root.readable || root.opened.error!="" || (root.opened.ready && root.opened.blocks.length==0);
  // The opened box keeps the same 8px margin below it as at its sides.
@@ -994,12 +1015,12 @@ component ActionItem inherits Rectangle {
  detail:=Rectangle {x:8px;y:line.height;width:parent.width - 16px;clip:true;ClipSize {}background:Theme.panel;border-radius:7px;
   height:!root.show-detail ? 0px : root.plain ? description.height + gallery.height + 16px : root.opened.ready ? min(420px,blocks.preferred-height) : 34px;
   animate height {duration:Theme.motion-screen;easing:Theme.ease;}
-  if root.show-detail && !root.plain && !root.opened.ready : Text {x:10px;y:0px;height:34px;text:"Đang đọc…";vertical-alignment:center;color:Theme.text-muted;font-size:12px;}
+  if root.held && !root.plain && !root.opened.ready : Text {x:10px;y:0px;height:34px;text:"Đang đọc…";vertical-alignment:center;color:Theme.text-muted;font-size:12px;}
   description:=Text {visible:root.plain;x:8px;y:8px;width:parent.width - 16px;height:self.text=="" ? 0px : self.preferred-height;text:root.operation.detail!="" ? root.operation.detail : root.opened.error;wrap:word-wrap;color:Theme.text-secondary;font-size:12px;}
   gallery:=Rectangle {visible:root.plain;x:8px;y:description.y + description.height + (description.height>0px ? 8px : 0px);width:parent.width - 16px;
    private property <int> columns:max(1,floor((self.width + 8px)/104px));
    height:root.pictures==0 ? 0px : ceil(root.pictures/self.columns) * 44px + (description.height>0px ? 4px : -4px);
-   for i in root.show-detail && root.plain ? root.pictures : 0 : PillButton {x:mod(i,gallery.columns) * 104px;y:floor(i/gallery.columns) * 44px;width:96px;height:36px;label-size:12px;
+   for i in root.held && root.plain ? root.pictures : 0 : PillButton {x:mod(i,gallery.columns) * 104px;y:floor(i/gallery.columns) * 44px;width:96px;height:36px;label-size:12px;
      label:root.pictures==1 ? "Mở ảnh" : "Mở ảnh " + (i + 1);
      clicked=>{root.open("image",(ApkActions.mobile ? "photo:" : "inline:") + root.thread + ":" + root.operation.image-pos + ":" + i);}}
   }
@@ -1192,11 +1213,13 @@ component MessageBubble inherits Rectangle {
     can-reply:root.can-reply;quote(t,a,b)=>{root.quote(t,a,b);}
     anchor=>{root.anchor();}open(kind,label)=>{root.open(kind,label);}
   }
-  if root.grouped : ActionLine {corner:13px;label:root.expanded ? root.m.actions.length + " thao tác" : root.m.body;kind:"group";duration:root.m.duration;status:root.m.status;can-open:true;expanded:root.expanded;toggle=>{root.anchor();root.expanded=!root.expanded;if root.expanded {Motion.unfolded+="|"+root.first-id;}}}
+  if root.grouped : ActionLine {corner:13px;label:root.m.body;open-label:root.m.actions.length + " thao tác";kind:"group";duration:root.m.duration;status:root.m.status;can-open:true;expanded:root.expanded;toggle=>{root.anchor();root.expanded=!root.expanded;if root.expanded {Motion.unfolded+="|"+root.first-id;}}}
   if root.m.actions.length==1 : ActionItem {corner:13px;thread:root.thread;can-view:root.can-view;open(kind,label)=>{root.open(kind,label);}anchor=>{root.anchor();}operation:root.m.actions[0];session-pending:root.session-pending;}
   if root.grouped : Rectangle {clip:true;min-width:0px;
-   height:root.expanded ? entries.preferred-height + 6px : 0px;
-   animate height {duration:Theme.motion-screen;easing:Theme.ease;}
+   // Only the opening is eased here: what opens inside moves by itself.
+   property <float> unfold:root.expanded ? 1 : 0;
+   animate unfold {duration:Theme.motion-screen;easing:Theme.ease;}
+   height:(entries.preferred-height + 6px) * self.unfold;
    entries:=VerticalLayout {x:6px;y:0px;width:parent.width - 12px;height:self.preferred-height;
     for action in root.m.actions : ActionItem {thread:root.thread;can-view:root.can-view;open(kind,label)=>{root.open(kind,label);}anchor=>{root.anchor();}operation:action;session-pending:root.session-pending;}
    }
@@ -1750,12 +1773,7 @@ export component App inherits Window {
  private property <bool> calm:root.mobile-layout;
  changed calm => {Motion.calm=root.calm;}
  init=>{Motion.calm=root.mobile-layout;}
- // A phone repaints everything for each step, so there the dots only change
- // together with the seconds beside them.
- Timer {interval:root.mobile-layout ? 1s : 80ms;running:Motion.breathing>0;triggered=>{
-   Motion.breathing -= root.mobile-layout ? 9 : 1;
-   Motion.beat=root.mobile-layout ? (Motion.beat==6 ? 19 : 6) : mod(Motion.beat+1,25);
- }}
+ Timer {interval:80ms;running:Motion.breathing>0;triggered=>{Motion.breathing -= 1;Motion.beat=mod(Motion.beat+1,25);}}
  Timer {interval:20ms;running:Motion.appending>0;triggered=>{Motion.appending=0;}}
  changed history-ready => {
    if root.history-ready && root.follow-end && root.anchor-height==0px {
@@ -1948,6 +1966,7 @@ export component App inherits Window {
  private property <bool> access-confirm:false;
  private property <int> access-rows:ceil(root.access-choices.length/3);
  private property <length> access-room:root.access-choices.length>0 ? 34px + root.access-rows*44px + (root.access-confirm || root.access-note!="" ? 44px : 0px) : root.access-note!="" ? 60px : 0px;
+ animate access-room {duration:Theme.motion-screen;easing:Theme.ease;}
  callback read-settings; callback open-picker; callback pick-model(int); callback pick-effort(int); callback set-catalog(string);
  private property <float> picker-progress:root.picker-visible ? 1 : 0;
  animate picker-progress {duration:Theme.motion-layout;easing:Theme.ease;}
@@ -2408,13 +2427,15 @@ export component App inherits Window {
         }
         addons-hit:=ControlHit {label:"Đã cài đủ cả "+root.addons.length+" phần"+(root.addons-shown ? " · Đang mở" : "");activated=>{root.addons-shown=!root.addons-shown;}}
       }
-      for addon[i] in !root.addons-ready || root.addons-shown ? root.addons : [] : HorizontalLayout {height:46px;spacing:8px;padding-left:8px;
+      if root.addons.length>0 : Fold {open:!root.addons-ready || root.addons-shown;spacing:10px;
+      for addon[i] in root.addons : HorizontalLayout {height:46px;spacing:8px;padding-left:8px;
         VerticalLayout {alignment:center;spacing:2px;horizontal-stretch:1;min-width:0px;
           Text {text:addon.title;color:Theme.text;font-size:14px;overflow:elide;}
           Text {text:addon.detail;color:Theme.text-secondary;font-size:12px;overflow:elide;}
         }
         if addon.installed : Text {text:"Đã cài";color:Theme.success;font-size:12px;vertical-alignment:center;}
         if addon.action!="" : PillButton {y:(parent.height - self.height)/2;height:34px;width:92px;label-size:12px;enabled:addon.enabled;label:addon.action;clicked=>{root.use-addon(i);}}
+      }
       }
       if root.addons.length>0 && root.addon-notice!="" : Text {text:root.addon-notice;color:root.addon-failed ? Theme.danger : Theme.text-secondary;font-size:12px;wrap:word-wrap;}
       if !root.mobile-layout && root.addons.length>0 : Rectangle {height:1px;background:Theme.hover;}
@@ -2833,19 +2854,25 @@ export component App inherits Window {
              for row in root.inspector-rows : Rectangle {
                property <bool> opens:root.inspector-tab==0 && row.id!="" && (row.chat || root.selected-state(root.sessions,row.id).id!="");
                property <bool> wide:(root.inspector-tab==3 || (root.inspector-tab==0 && !self.opens)) && row.id!="" && root.inspector-seen==row.id;
-               height:self.wide ? told.preferred-height + 6px : root.inspector-compact ? 58px : 78px;
-               Rectangle {width:parent.width;height:parent.height - 6px;border-radius:10px;background:detail-hit.has-hover && detail-hit.enabled ? Theme.hover : Theme.hover-overlay;
+               property <float> fold:self.wide ? 1 : 0;
+               animate fold {duration:Theme.motion-screen;easing:Theme.ease;}
+               height:(root.inspector-compact ? 58px : 78px) * (1 - self.fold) + (told.preferred-height + 6px) * self.fold;
+               Rectangle {width:parent.width;height:parent.height - 6px;border-radius:10px;clip:true;background:detail-hit.has-hover && detail-hit.enabled ? Theme.hover : Theme.hover-overlay;
                  animate background {duration:Theme.motion-hover;}
-                 told:=VerticalLayout {padding-left:11px;padding-right:10px;padding-top:8px;padding-bottom:8px;spacing:2px;
+                 told:=VerticalLayout {x:0px;y:0px;width:parent.width;height:self.preferred-height;padding-left:11px;padding-right:10px;padding-top:root.inspector-compact ? 8px : 8px + 1.5px*(1 - fold);padding-bottom:8px;spacing:2px;
                    HorizontalLayout {spacing:6px;
                      Text {text:row.title;min-width:0px;horizontal-stretch:1;overflow:elide;color:Theme.text;font-size:14px;font-weight:600;}
                      if row.failed : FailureIcon {}
                      if row.active && !row.failed : ActiveDot {}
-                     if detail-hit.enabled : Rectangle {width:10px;Path {x:0px;y:(parent.height - self.height)/2;width:10px;height:14px;viewbox-width:10;viewbox-height:14;stroke:Theme.text;stroke-width:1.5px;commands:wide ? "M0.5 5 L5 9.5 L9.5 5" : "M2.5 2 L7.5 7 L2.5 12";}}
+                     if detail-hit.enabled : Rectangle {width:10px;Path {x:0px;y:(parent.height - self.height)/2;width:10px;height:14px;viewbox-width:10;viewbox-height:14;stroke:Theme.text;stroke-width:1.5px;commands:"M2.5 2 L7.5 7 L2.5 12";transform-rotation:90deg*fold;}}
                    }
-                   if !root.inspector-compact || wide : Text {text:wide && row.subtitle==row.title ? "" : row.subtitle;min-width:0px;overflow:elide;wrap:wide ? word-wrap : no-wrap;color:Theme.text-secondary;font-size:12px;}
-                   if wide && row.output!="" : Rectangle {background:Theme.input;border-radius:8px;
-                     VerticalLayout {padding:9px;Text {text:row.output;wrap:word-wrap;min-width:0px;color:Theme.text;font-size:12px;}}
+                   if !root.inspector-compact || fold>0 : Rectangle {min-width:0px;clip:true;
+                     height:(root.inspector-compact ? 0px : brief-line.preferred-height)*(1 - fold) + (row.subtitle==row.title ? 0px : whole.preferred-height)*fold;
+                     brief-line:=Text {x:0px;y:0px;width:parent.width;text:row.subtitle;opacity:1 - fold;overflow:elide;color:Theme.text-secondary;font-size:12px;}
+                     whole:=Text {x:0px;y:0px;width:parent.width;height:self.preferred-height;text:fold>0 && row.subtitle!=row.title ? row.subtitle : "";opacity:fold;wrap:word-wrap;color:Theme.text-secondary;font-size:12px;}
+                   }
+                   if fold>0 && row.output!="" : Rectangle {min-width:0px;height:printed.preferred-height*fold;opacity:fold;clip:true;background:Theme.input;border-radius:8px;
+                     printed:=VerticalLayout {x:0px;y:0px;width:parent.width;height:self.preferred-height;padding:9px;Text {text:row.output;wrap:word-wrap;min-width:0px;color:Theme.text;font-size:12px;}}
                    }
                    Text {text:row.meta;min-width:0px;overflow:elide;color:row.failed ? Theme.danger : Theme.text-secondary;font-size:11px;}
                  }
@@ -3013,7 +3040,7 @@ export component App inherits Window {
                }}
              }
            }
-           if root.access-confirm : Text {text:"Phiên sẽ chạy lệnh và sửa tệp mà không hỏi bạn. Bấm Toàn quyền lần nữa để đổi.";font-size:12px;color:Theme.danger;wrap:word-wrap;}
+           Fold {open:root.access-confirm;Text {text:"Phiên sẽ chạy lệnh và sửa tệp mà không hỏi bạn. Bấm Toàn quyền lần nữa để đổi.";font-size:12px;color:Theme.danger;wrap:word-wrap;}}
          }
        }
      }

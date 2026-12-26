@@ -1702,6 +1702,36 @@ fn reply_review(out: &Path) {
     let rows = ui.get_messages();
     let echo = rows.row_data(rows.row_count() - 1).unwrap();
     assert!(echo.local_echo && echo.media == going.media);
+    // Asked for at once, a waiting message stays "on its way" until it arrives.
+    let chats = ui.get_sessions();
+    let at = (0..chats.row_count())
+        .find(|&i| {
+            chats
+                .row_data(i)
+                .is_some_and(|c| c.id == ui.get_selected_id())
+        })
+        .unwrap();
+    let mut chat = chats.row_data(at).unwrap();
+    chat.kind = "Claude".into();
+    chats.set_row_data(at, chat);
+    ui.set_turn_active(true);
+    let id = ui.get_selected_id();
+    assert!(ui.invoke_begin_send(id.clone(), "Dừng lại, làm cách khác".into()));
+    ui.invoke_finish_send(id.clone(), "".into());
+    let status = || {
+        let rows = ui.get_messages();
+        rows.row_data(rows.row_count() - 1).unwrap().status
+    };
+    assert_eq!(status(), "queued");
+    step_frames(&win, 360, 720, 400);
+    save(&win, out, "send-now-waiting", 360, 720);
+    composer::handing(&ui, &id, true);
+    assert_eq!(status(), "handed");
+    ui.set_turn_active(false);
+    step_frames(&win, 360, 720, 400);
+    save(&win, out, "send-now-going", 360, 720);
+    composer::handing(&ui, &id, false);
+    assert_eq!(status(), "queued");
     println!(
         "PASS reply pairs, UTF-8, editor input, independent draft, failed send, restart, echo"
     );
