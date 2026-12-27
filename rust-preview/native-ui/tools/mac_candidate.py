@@ -249,18 +249,21 @@ def execute(output: Path, confirmed: bool) -> None:
     started = remote_run(shell, start)
     if started.returncode != 0:
         raise RuntimeError(started.stderr.decode(errors="replace"))
-    ask = (b'if [ -f "$1.exit" ]; then cat "$1.exit"; elif [ -f "$1.pid" ] && ! kill -0 "$(cat "$1.pid")" 2>/dev/null; '
-           b'then sleep 1; cat "$1.exit" 2>/dev/null || echo gone; else echo running; fi\n')
+    # Only a live process counts as running: with its files cleared away there is
+    # nothing left to wait for, and waiting would never end.
+    ask = (b'[ -f "$1.exit" ] || [ -f "$1.pid" ] || sleep 3\n'
+           b'if [ -f "$1.exit" ]; then cat "$1.exit"; elif kill -0 "$(cat "$1.pid" 2>/dev/null)" 2>/dev/null; '
+           b'then echo running; else sleep 1; cat "$1.exit" 2>/dev/null || echo gone; fi\n')
     while True:
         answer = remote_run(shell, ask).stdout.decode().strip()
         if answer != "running":
             break
         time.sleep(10)
     code = int(answer) if answer.isdigit() else 1
-    fetch(f"{base}.out", output / "mac-build.stdout.log")
-    fetch(f"{base}.err", output / "mac-build.stderr.log")
     state.update(status="TERMINAL" if answer.isdigit() else "BUILD_VANISHED", exit_code=code)
     write_json(journal, state)
+    fetch(f"{base}.out", output / "mac-build.stdout.log")
+    fetch(f"{base}.err", output / "mac-build.stderr.log")
     if code == 0:
         fetch(f"{base}-result.tgz", output / "mac-result.tgz")
         state["result_archive_sha256"] = digest((output / "mac-result.tgz").read_bytes())
