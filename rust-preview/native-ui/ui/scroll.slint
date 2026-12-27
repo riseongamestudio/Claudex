@@ -74,6 +74,11 @@ export component ScrollView inherits Rectangle {
     property <length> right-gap: vertical-scrollbar-policy==always-off || !root.reserve-scrollbar-space || root.bleed ? 0px : 10px;
     property <length> bottom-gap: horizontal-scrollbar-policy==always-off ? 0px : 8px;
     vertical-stretch:1;horizontal-stretch:1;min-width:0px;min-height:0px;clip:!root.bleed;
+    // Writing content-y moves the content and leaves a fling running, which
+    // then carries it off again. This ends the fling.
+    public function go-end() {
+        area.scroll-to({x:-area.content-x,y:max(0px,area.content-height - area.height)},ScrollBehavior.instant);
+    }
     area:=Flickable {x:0px;y:0px;width:max(0px,parent.width - root.right-gap);height:max(0px,parent.height - root.bottom-gap);
         mouse-drag-pan-enabled:false;
         @children

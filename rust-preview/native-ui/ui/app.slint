@@ -819,6 +819,18 @@ component Fold inherits Rectangle {
  clip:true;min-width:0px;height:body.preferred-height * root.shown;opacity:root.shown;
  body:=VerticalLayout {visible:root.shown>0;x:0px;y:0px;width:parent.width;height:self.preferred-height;spacing:root.spacing;@children}
 }
+// An action that belongs to a line of small print: no box of its own until the
+// pointer or a finger is on it.
+component QuietAction inherits Rectangle {
+ in property <string> kind;in property <string> label;in property <bool> enabled:true;callback clicked();
+ width:words.preferred-width + 34px;border-radius:self.height/2;
+ opacity:root.enabled ? 1 : 0.35;animate opacity {duration:Theme.motion-screen;}
+ background:hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : transparent;animate background {duration:Theme.motion-hover;}
+ Path {x:9px;y:(parent.height - self.height)/2;width:13px;height:13px;viewbox-width:13;viewbox-height:13;stroke:Theme.text;stroke-width:1.4px;stroke-line-cap:round;stroke-line-join:round;
+   commands:root.kind=="up" ? "M6.5 11.5 V1.8 M2.4 5.8 L6.5 1.7 L10.6 5.8" : "M4.6 1.8 L1.6 4.8 L4.6 7.8 M1.8 4.8 H8 A3.2 3.2 0 0 1 8 11.2 H5";}
+ words:=Text {x:26px;height:parent.height;text:root.label;color:Theme.text;font-size:12px;font-weight:500;vertical-alignment:center;}
+ hit:=ControlHit {label:root.label;enabled:root.enabled;activated=>{root.clicked();}}
+}
 component ProseBubble inherits Rectangle {
  in property <string> thread;
  in property <bool> can-reply; callback quote(string,int,int);
@@ -829,6 +841,7 @@ component ProseBubble inherits Rectangle {
  private property <int> file-count:root.all-files ? root.m.apks.length : min(3,root.m.apks.length);
  in property <Message> m; callback open(string,string);
  in property <bool> at-work;in property <bool> handing-over;callback hand-over();callback unsend();
+ private property <bool> waiting:root.m.status=="queued" || root.m.status=="handed";
  private property <bool> mine:m.author=="Bạn" || m.author=="user";
  private property <bool> assistant:m.author=="Codex" || m.author=="assistant";
  private property <length> gutter:min(10px, self.width * 0.025);
@@ -879,6 +892,8 @@ component ProseBubble inherits Rectangle {
    }
    if root.m.body!="" && (root.m.parts.length==0 || root.select-text) : Rectangle {
      height:root.mine ? max(40px,prose.preferred-height + 20px) : prose.preferred-height + 8px;min-width:0px;
+     // Paler until it has been read.
+     opacity:root.m.local-echo && root.waiting && root.at-work ? 0.6 : 1;animate opacity {duration:Theme.motion-screen;easing:Theme.ease;}
      Rectangle {x:root.mine ? parent.width - self.width : root.gutter;y:0px;
        width:root.body-width;height:parent.height;
        background:root.mine ? Theme.input : transparent;border-radius:17px;
@@ -893,12 +908,15 @@ component ProseBubble inherits Rectangle {
 
      }
    }
-   // Sent while a step runs, it is read only after that step. Stopping the turn
-   // hands it over at once, and Claude moves a running command to the background.
-   if root.m.local-echo && (root.m.status=="queued" || root.m.status=="handed" || root.m.status=="leaving" || root.m.status=="gone") : Fold {open:root.at-work || root.m.status!="queued";HorizontalLayout {height:ApkActions.mobile ? 38px : 30px;alignment:end;spacing:9px;
-     Text {text:"Chờ xong bước";opacity:root.m.status=="queued" ? 1 : 0;animate opacity {duration:Theme.motion-screen;}color:Theme.text-secondary;font-size:12px;vertical-alignment:center;overflow:elide;min-width:0px;}
-     PillButton {width:82px;height:parent.height;label-size:12px;label:root.m.status=="leaving" ? "Đang huỷ…" : "Huỷ gửi";enabled:root.m.status=="queued";clicked=>{root.unsend();}}
-     PillButton {width:82px;height:parent.height;label-size:12px;label:root.m.status=="handed" ? "Đang gửi…" : "Gửi ngay";enabled:!root.handing-over && root.m.status=="queued";clicked=>{root.hand-over();}}
+   // Sent while a step runs, it is read once Claude gets to it. One quiet line
+   // under the words, where the time stands later: how it is, and what can be done.
+   if root.m.local-echo && (root.waiting || root.m.status=="leaving" || root.m.status=="gone") : Fold {open:root.at-work || root.m.status!="queued";HorizontalLayout {height:ApkActions.mobile ? 40px : 28px;alignment:end;spacing:ApkActions.mobile ? 6px : 2px;
+     Rectangle {width:max(rests.preferred-width,goes.preferred-width) + 6px;
+       rests:=Text {x:parent.width - self.width - 6px;height:parent.height;text:"Đang chờ đọc";opacity:root.m.status=="queued" ? 1 : 0;animate opacity {duration:Theme.motion-screen;}color:Theme.text-secondary;font-size:11px;vertical-alignment:center;}
+       goes:=Text {x:parent.width - self.width - 6px;height:parent.height;text:root.m.status=="handed" ? "Đang gửi…" : "Đang rút lại…";opacity:root.m.status=="queued" ? 0 : 1;animate opacity {duration:Theme.motion-screen;}color:Theme.text-secondary;font-size:11px;vertical-alignment:center;}
+     }
+     QuietAction {height:parent.height;kind:"back";label:"Sửa lại";enabled:root.m.status=="queued";clicked=>{root.unsend();}}
+     QuietAction {height:parent.height;kind:"up";label:"Gửi ngay";enabled:!root.handing-over && root.m.status=="queued";clicked=>{root.hand-over();}}
    }}
    if root.m.apks.length>0 : Rectangle {
      property <length> files:root.file-count * 56px;
@@ -910,7 +928,9 @@ component ProseBubble inherits Rectangle {
      if root.m.apks.length>3 : PillButton {x:root.gutter;y:parent.files;height:34px;width:120px;
        label:root.all-files ? "Thu gọn" : "Xem thêm " + (root.m.apks.length - 3);clicked=>{root.all-files=!root.all-files;}}
    }
-   if !root.m.communication && root.m.time!="" && root.m.author!="Hẹn giờ" : Rectangle {height:15px;
+   if !root.m.communication && root.m.time!="" && root.m.author!="Hẹn giờ" : Rectangle {
+     property <float> told:root.m.local-echo && root.waiting && root.at-work ? 0 : 1;animate told {duration:Theme.motion-screen;easing:Theme.ease;}
+     height:15px*self.told;opacity:self.told;clip:true;
      Text {x:root.gutter;width:parent.width - root.gutter * 2;height:parent.height;
        text:root.m.time;color:Theme.text-secondary;font-size:10px;
        horizontal-alignment:root.mine ? right : left;vertical-alignment:center;overflow:elide;}
@@ -1297,7 +1317,7 @@ component CardHistory inherits Rectangle {
  if !root.page.ready && !root.page.error : Spinner {indeterminate:true;width:22px;height:22px;x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;}
  if root.page.ready && root.page.messages.length==0 && !root.item.active && root.item.failure=="" : Text {text:"Chưa có tin nhắn";color:Theme.text-secondary;horizontal-alignment:center;font-size:12px;}
  if root.page.error : PillButton {width:92px;x:(parent.width - self.width)/2;y:50px;label:"Thử lại";clicked=>{root.fetch(root.page.ready && !root.follow);}}
- if !root.follow : JumpToLatest {x:(parent.width - self.width)/2;y:parent.height - self.height - 6px;clicked=>{root.follow=true;history.content-y=min(0px,history.visible-height - history.content-height);}}
+ if !root.follow : JumpToLatest {x:(parent.width - self.width)/2;y:parent.height - self.height - 6px;clicked=>{root.follow=true;history.go-end();}}
 }
 export component App inherits Window {
     out property <string> question-thread-id: root.current-session.pending ? root.selected-id : "";
@@ -1736,6 +1756,13 @@ export component App inherits Window {
  in-out property <bool> notifications_enabled:true; in-out property <bool> start_with_windows:true;
  in-out property <float> monitor_alpha:20; in-out property <float> monitor_blur:100; in-out property <bool> monitor_input:true; in-out property <length> sidebar_position:0px; in-out property <length> chat_position:0px;
  in-out property <bool> follow-end:true;
+ // Goes to the newest message, whatever fling is under way.
+ private property <int> end-asked:0;
+ public function go-end() {
+   root.follow-end=true;root.anchor-height=0px;
+   root.chat-position=min(0px,root.chat-visible - root.chat-height);
+   root.end-asked+=1;
+ }
  // Both desktop and Android opt into the same transcript anchor tracker.
  in-out property <bool> desktop-reading-enabled:false;
  in-out property <int> desktop-reading-index:-1;
@@ -1961,7 +1988,7 @@ export component App inherits Window {
  private property <string> text-owner:root.selected-id;
  // The bubble that held the focus is gone with its chat.
  changed text-owner=>{TextFocus.serial+=1;if TextFocus.held {TextFocus.held=false;focus-sink.focus();}}
- changed picker-visible=>{root.access-confirm=false;root.access-open=false;if root.picker-visible && root.mobile-layout {focus-sink.focus();}}
+ changed picker-visible=>{root.access-open=false;if root.picker-visible && root.mobile-layout {focus-sink.focus();}}
  changed goal-visible=>{if root.goal-visible && root.mobile-layout {focus-sink.focus();}}
  callback goal-read-finished;
  private property <float> goal-progress:root.goal-visible ? 1 : 0;
@@ -1990,7 +2017,6 @@ export component App inherits Window {
  in-out property <int> effort-index;
  in-out property <[string]> access-choices;
  in-out property <int> access-index:-1;
- in-out property <int> access-full:-1;
  in-out property <string> access-note;
  in-out property <[string]> access-about;
  in-out property <bool> access-open;
@@ -1998,8 +2024,6 @@ export component App inherits Window {
  in-out property <string> access-now;
  in-out property <string> access-snapshot;
  callback pick-access(int);
- // Full access takes a second press.
- private property <bool> access-confirm:false;
  callback read-settings; callback open-picker; callback pick-model(int); callback pick-effort(int); callback set-catalog(string);
  private property <float> picker-progress:root.picker-visible ? 1 : 0;
  animate picker-progress {duration:Theme.motion-layout;easing:Theme.ease;}
@@ -2342,6 +2366,7 @@ export component App inherits Window {
         if root.monitor-supported : ToolButton {y:(parent.height - self.height)/2;kind:root.monitor-input ? "pointer" : "locked";title:root.monitor-input ? "Cho phép nhấp xuyên qua" : "Bật lại điều khiển Stats Monitor";clicked=>{root.toggle-monitor-input();}} }
     }
     if root.current_view=="sessions" : Rectangle { vertical-stretch:1; history := ScrollView { opacity:root.history-shown;content-width:self.visible-width; content-height:stack.preferred-height; content-y <=> root.chat_position;  horizontal-scrollbar-policy:always-off;
+ property <int> end-asked:root.end-asked; changed end-asked=>{self.go-end();}
  changed content-height => {root.chat-visible=self.visible-height; root.chat-height=self.content-height;}
  // Slint leaves a position that is linked to another past its end. When the view
  // grows, as when the keyboard goes, the end stays at the bottom; on a phone
@@ -2404,7 +2429,7 @@ export component App inherits Window {
         clicked=>{root.older-error=false;root.history-more=true;root.chat-scrolled(root.chat-position);}
       }
     }
-    if root.chat-height + root.chat-position>root.chat-visible + 6px : JumpToLatest {x:(parent.width - self.width)/2;y:parent.height - self.height - 10px;clicked=>{root.follow-end=true;root.anchor-height=0px;root.chat-position=min(0px,root.chat-visible - root.chat-height);}}
+    if root.chat-height + root.chat-position>root.chat-visible + 6px : JumpToLatest {x:(parent.width - self.width)/2;y:parent.height - self.height - 10px;clicked=>{root.go-end();}}
    }
    if root.current-view=="accounts" : FleetBoard {vertical-stretch:1;}
    if root.current_view=="settings" : Rectangle { vertical-stretch:1;
@@ -2681,7 +2706,7 @@ export component App inherits Window {
          private property <bool> inline-tools:root.mobile-layout && root.width>root.height && self.width + root.pane-growth>=560px;
          private property <length> toolbar-y:self.height - self.slot - 5px;
          private property <length> model-available:max(0px,self.width - self.slot*4 - 16px);
-         private property <length> model-width:min(self.inline-tools ? 158px : 244px,self.model-available,max(model-size.preferred-width,access-size.preferred-width) + 18px);
+         private property <length> model-width:min(self.inline-tools ? 158px : 244px,self.model-available,(model-pick.tight ? max(name-size.preferred-width,rest-size.preferred-width) : max(model-size.preferred-width,access-size.preferred-width)) + 18px);
          height:self.inline-tools ? max(self.slot,editor-box.height) + 10px : 8px + editor-box.height + self.slot;
          // The gaps around the text and the buttons belong to the text. A phone
          // keeps the focus after its keyboard is put away, so take it anew.
@@ -2718,8 +2743,19 @@ export component App inherits Window {
            changed access=>{if self.access!="" {self.access-told=self.access;}}
            private property <float> told:self.access!="" ? 1 : 0;
            animate told {duration:Theme.motion-layout;easing:Theme.ease;}
-           Text {x:8px;y:-7px*parent.told;width:max(1px,parent.width - 16px);height:parent.height;text:parent.caption;font-size:model-size.font-size;color:Theme.text;vertical-alignment:center;overflow:elide;}
-           Text {x:8px;y:9px*parent.told;width:max(1px,parent.width - 16px);height:parent.height;opacity:parent.told;text:parent.access-told;font-size:access-size.font-size;color:Theme.text-secondary;vertical-alignment:center;overflow:elide;}
+           // With no room for all of it on one line, the effort goes down to
+           // stand before what may be done without asking.
+           out property <bool> tight:root.effort-name!="Effort" && model-size.preferred-width + 18px>compose.model-available;
+           // Whole words or none: the rest is told where this opens.
+           private property <string> rest:self.access=="" || rest-size.preferred-width + 18px>compose.model-available ? root.effort-name : root.effort-name+" · "+self.access;
+           private property <float> folded:self.tight ? 1 : 0;
+           animate folded {duration:Theme.motion-layout;easing:Theme.ease;}
+           Text {x:8px;y:-7px*parent.told;width:max(1px,parent.width - 16px);height:parent.height;opacity:1 - parent.folded;text:parent.caption;font-size:model-size.font-size;color:Theme.text;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+           Text {x:8px;y:9px*parent.told;width:max(1px,parent.width - 16px);height:parent.height;opacity:parent.told*(1 - parent.folded);text:parent.access-told;font-size:access-size.font-size;color:Theme.text-secondary;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+           Text {x:8px;y:-7px;width:max(1px,parent.width - 16px);height:parent.height;opacity:parent.folded;text:root.model-name;font-size:model-size.font-size;color:Theme.text;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+           Text {x:8px;y:9px;width:max(1px,parent.width - 16px);height:parent.height;opacity:parent.folded;text:parent.rest;font-size:access-size.font-size;color:Theme.text-secondary;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+           name-size:=Text {visible:false;text:root.model-name;font-size:model-size.font-size;}
+           rest-size:=Text {visible:false;text:root.effort-name+(parent.access=="" ? "" : " · "+parent.access);font-size:11px;}
            access-size:=Text {visible:false;text:parent.access;font-size:11px;}
            model-size:=Text {visible:false;text:parent.caption;font-size:compose.model-available<150px ? 12px : 13px;}
            model-tap:=ControlHit {label:"Model, mức suy luận và quyền · "+parent.caption+(parent.access=="" ? "" : " · "+parent.access);activated=>{root.open-picker();}}
@@ -3113,16 +3149,14 @@ export component App inherits Window {
                }
                if root.access-choices.length>1 : Chevron {y:(parent.height - self.height)/2;property <float> turn:root.access-open ? 1 : 0;animate turn {duration:Theme.motion-screen;easing:Theme.ease;}turned:self.turn;}
              }
-             access-hit:=ControlHit {enabled:root.access-choices.length>1;label:"Quyền: "+root.access-now;activated=>{root.access-confirm=false;root.access-open=!root.access-open;}}
+             access-hit:=ControlHit {enabled:root.access-choices.length>1;label:"Quyền: "+root.access-now;activated=>{root.access-open=!root.access-open;}}
            }
            Fold {open:root.access-open;
-             for name[i] in root.access-choices : AccessRow {label:name;about:root.access-about[i];chosen:root.access-index==i;warned:root.access-confirm && i==root.access-full;
+             for name[i] in root.access-choices : AccessRow {label:name;about:root.access-about[i];chosen:root.access-index==i;
                clicked=>{
                  if i==root.access-index {root.access-open=false;}
-                 else if i==root.access-full && !root.access-confirm {root.access-confirm=true;}
-                 else {root.access-confirm=false;root.pick-access(i);}
+                 else {root.pick-access(i);}
                }}
-             Fold {open:root.access-confirm;Text {text:"Phiên sẽ chạy lệnh và sửa tệp mà không hỏi bạn. Bấm Toàn quyền lần nữa để đổi.";font-size:12px;color:Theme.danger;wrap:word-wrap;}}
              if root.access-note!="" : Text {text:root.access-note;font-size:12px;color:Theme.text-muted;wrap:word-wrap;}
            }
          }

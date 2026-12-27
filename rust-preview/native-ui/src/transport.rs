@@ -760,7 +760,7 @@ fn access(thread: &str, state: &Value) -> Value {
     json!({"now":now,"choices":[
         {"id":"ask","name":"Hỏi khi cần"},
         {"id":"review","name":"Tự xét duyệt"},
-        {"id":"full","name":"Toàn quyền","full":true}]})
+        {"id":"full","name":"Toàn quyền"}]})
 }
 
 /// Takes back a message that Claude has not read yet.
@@ -956,7 +956,13 @@ fn turn_action(thread: &str, request: &Value) -> Result<Value, String> {
         .filter(|epoch| !epoch.is_empty())
         .ok_or("Cần tải lại phiên")?;
     let (path, body) = match request["action"].as_str() {
-        Some("stop") => ("/v1/interrupt", json!({})),
+        // Claude moves what runs to the background and reads what waits.
+        Some("now") if crate::data::claude::find(thread).is_some() => (
+            "/v1/chat-controls/action",
+            json!({"action":"now","user_action":true}),
+        ),
+        // Codex reads it once the turn has ended.
+        Some("stop" | "now") => ("/v1/interrupt", json!({})),
         Some("resume") => {
             let turn = request["turn"]
                 .as_str()
@@ -999,6 +1005,7 @@ fn validate_turn_action(path: &str, body: &Value, fresh: &Value) -> Result<(), S
             Some("resume_interrupted") => resume_turn(fresh)
                 .is_some_and(|turn| body["expected_turn_id"].as_str() == Some(turn)),
             Some("compact" | "archive" | "delete") => !active,
+            Some("now") => active,
             _ => true,
         }
     };
@@ -1280,8 +1287,8 @@ pub fn answer(request: &Value) -> Value {
         Some("notices") => crate::mobile_notices::poll(request["cursor"].as_str().unwrap_or(""))
             .unwrap_or_else(|error| json!({"error":error})),
         Some(
-            "state" | "models" | "send" | "stop" | "resume" | "compact" | "configure" | "access"
-            | "unsend" | "goal" | "receipt" | "upload" | "upload_status" | "chat_rename"
+            "state" | "models" | "send" | "stop" | "now" | "resume" | "compact" | "configure"
+            | "access" | "unsend" | "goal" | "receipt" | "upload" | "upload_status" | "chat_rename"
             | "chat_archive" | "chat_delete",
         ) => {
             let result = (|| -> Result<Value, String> {
@@ -1302,7 +1309,7 @@ pub fn answer(request: &Value) -> Value {
                         )
                     }
                     "send" => send(id, request),
-                    "stop" | "resume" | "compact" => turn_action(id, request),
+                    "stop" | "now" | "resume" | "compact" => turn_action(id, request),
                     "upload" => host::upload(&base()?, id, request),
                     "upload_status" => host::upload_status(&base()?, id, request),
                     "models" => {

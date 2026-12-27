@@ -845,7 +845,7 @@ fn attach(
         ui.set_reply_index(-1);
         e.draft.clear();
         ui.set_draft("".into());
-        ui.set_follow_end(true);
+        ui.invoke_go_end();
         render(&ui, e);
         s.persist(&id);
         true

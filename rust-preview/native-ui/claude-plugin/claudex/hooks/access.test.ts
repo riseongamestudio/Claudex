@@ -25,7 +25,7 @@ test('a change of access goes to Claude Desktop as asked, and the mode is told',
     return { value: { ok: true, status: 200, text: JSON.stringify(reply) } }
   })
   await $.session.start({ source: 'startup', cwd: '/w' } as any)
-  for (let i = 0; i < 20 && !seen.result; i++) await clock.advance(1)
+  for (let i = 0; i < 20 && !seen.result; i++) await clock.advance(100)
   expect(seen.usage.mode).toBe('bypassPermissions')
   expect(seen.calls.length).toBe(1)
   expect(JSON.stringify(seen.calls[0])).toMatch(/set_session_permission_mode.*plan/)

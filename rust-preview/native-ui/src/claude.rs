@@ -1357,7 +1357,14 @@ fn written(origin: &Value, content: &Value) -> bool {
 fn result(part: &Value) -> Value {
     let content = parts(&part["content"]);
     let failed = part["is_error"] == true;
-    let output = if content.iter().any(|p| p["type"] == "input_image") {
+    // Not run, and nothing went wrong: a message sent now went ahead of it.
+    let put_off = failed
+        && content[0]["text"].as_str().is_some_and(|text| {
+            text.starts_with("[Tool call did not complete: the turn was ended to deliver")
+        });
+    let output = if put_off {
+        json!("Chưa chạy. Claude đọc tin của bạn trước, rồi gọi lại nếu còn cần.")
+    } else if content.iter().any(|p| p["type"] == "input_image") {
         Value::Array(content)
     } else {
         let body = content
@@ -1990,6 +1997,12 @@ mod tests {
             (&p["call_id"], &p["output"]["exit_code"]),
             (&json!("t1"), &json!(2))
         );
+        let put_off = user(
+            json!([{"type":"tool_result","tool_use_id":"t3","is_error":true,
+            "content":"[Tool call did not complete: the turn was ended to deliver the message that follows. Nothing refused it; re-run it if still needed.]"}]),
+        );
+        let p = records(&put_off)[0]["payload"].clone();
+        assert!(text(&p, "output").starts_with("Chưa chạy"));
         let seen = user(json!([{"type":"tool_result","tool_use_id":"t2",
             "content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA"}}]}]));
         assert_eq!(

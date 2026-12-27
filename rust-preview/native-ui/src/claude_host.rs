@@ -682,20 +682,26 @@ impl Host {
             return json!({"now":now,"name":access_name(now),"choices":[],
                 "note":format!("{} · đổi trong cửa sổ dòng lệnh bằng Shift+Tab", access_name(now))});
         }
-        // Only the person, in Claude Desktop itself, can give a session more:
-        // asked to do it, Claude refuses. So nothing above the mode is offered.
+        // More than it has now is for the person to allow, on the card that
+        // Claude Desktop shows. Nothing here answers it.
         let known = usage["mode"].as_str().filter(|_| linked(&row.id));
         let at = known.and_then(mode_level);
-        let choices: Vec<_> = MODES[..at.map_or(0, |at| at + 1)]
+        let choices: Vec<_> = MODES[..at.map_or(0, |_| MODES.len())]
             .iter()
             .map(|(id, name)| json!({"id":id,"name":name}))
             .collect();
-        let note = if at.is_some() {
-            "Ở đây chỉ hạ được. Muốn nâng lại, đổi trong Claude Desktop.".to_owned()
+        let asking = &usage["asking"];
+        let note = if let Some(mode) = asking.as_str().filter(|_| at.is_some()) {
+            format!(
+                "Đang chờ bạn đồng ý cho lên {}. Bấm trên thẻ hỏi trong chat này.",
+                access_name(mode)
+            )
+        } else if at.is_some() {
+            String::new()
         } else {
             format!("{} · đổi trong Claude Desktop", access_name(now))
         };
-        json!({"now":now,"name":access_name(now),"choices":choices,"note":note})
+        json!({"now":now,"name":access_name(now),"choices":choices,"note":note,"asking":asking})
     }
 
     fn models(&self, id: &str) -> Reply {
@@ -798,6 +804,7 @@ impl Host {
             }
             ("/v1/interrupt", _) => json!({"do":"stop"}),
             (_, Some("unsend")) => json!({"do":"unsend","text":text(request, "text")}),
+            (_, Some("now")) => json!({"do":"now"}),
             (_, Some("compact")) => json!({"do":"compact"}),
             (_, Some("configure")) => {
                 json!({"do":"configure","model":request["model"],"effort":request["effort"]})
@@ -808,15 +815,7 @@ impl Host {
                 if row.host != claude::Host::Desktop || !linked(id) {
                     return Ok(settled("rejected"));
                 }
-                let now = {
-                    let state = self.lock();
-                    let usage = state.sessions.get(id).map(|session| &session.usage);
-                    usage
-                        .and_then(|usage| usage["mode"].as_str())
-                        .and_then(mode_level)
-                };
-                // Never more than it has: that is for Claude Desktop to ask.
-                if mode_level(&wanted).is_none() || mode_level(&wanted) > now {
+                if mode_level(&wanted).is_none() {
                     return Ok(settled("rejected"));
                 }
                 json!({"do":"access","mode":wanted})
@@ -826,7 +825,7 @@ impl Host {
         let (model, effort) = (command["model"].clone(), command["effort"].clone());
         // Claude Desktop started again, say for another account, and none of its
         // sessions with it: nobody is there to wake this one.
-        if command["do"] != "stop" && command["do"] != "unsend" {
+        if !matches!(command["do"].as_str(), Some("stop" | "now" | "unsend")) {
             let home = self.bring_home(id);
             let ready = home.and_then(|()| match claude::asleep(id) {
                 Some(name) if self.helper(id).is_none() => self.rouse(id, &name),
@@ -1068,6 +1067,8 @@ pub(crate) fn access_name(mode: &str) -> &str {
     known.map_or("Theo cài đặt của Claude", |(_, name)| name)
 }
 const TRUST: &str = "Tin cậy thư mục này";
+/// The tool by which a session is given more to do without asking.
+const RAISE: &str = "mcp__ccd_session_mgmt__set_session_permission_mode";
 const DISTRUST: &str = "Không tin cậy";
 
 fn text(value: &Value, key: &str) -> String {
@@ -1100,7 +1101,9 @@ fn card(key: &str, epoch: &str, request: &Value) -> Value {
     } else {
         let plan = tool == "ExitPlanMode";
         let mut options = vec![json!({"label":if plan {PLAN} else {ONCE}})];
+        // More access is a yes for this once, never one for good.
         if !plan
+            && tool != RAISE
             && request["suggestions"]
                 .as_array()
                 .is_some_and(|v| !v.is_empty())
@@ -1120,6 +1123,13 @@ fn card(key: &str, epoch: &str, request: &Value) -> Value {
 
 /// What a permission is for, in the words that matter to the person.
 fn subject(tool: &str, input: &Value) -> String {
+    if tool == RAISE {
+        let mode = access_name(input["mode"].as_str().unwrap_or_default());
+        return match input["session_id"].as_str() {
+            Some("self") | None => format!("Đổi quyền của phiên này thành {mode}"),
+            Some(other) => format!("Đổi quyền của phiên {other} thành {mode}"),
+        };
+    }
     let said = [
         "command",
         "plan",
@@ -1405,6 +1415,22 @@ mod tests {
         assert!(plainly(&own).starts_with("Phiên này do một phiên khác mở"));
         assert_eq!(plainly(&format!("{said}No.")), "No.");
         assert_eq!(plainly(NOBODY), NOBODY);
+    }
+
+    #[test]
+    fn more_access_is_asked_for_once_and_in_plain_words() {
+        let request = json!({"id":"s","tool":RAISE,
+            "input":{"session_id":"self","mode":"bypassPermissions"},
+            "suggestions":[{"rules":[{"toolName":RAISE}]}]});
+        let card = card("k", "e", &request);
+        let question = &card["params"]["questions"][0];
+        assert_eq!(
+            question["question"],
+            "Đổi quyền của phiên này thành Toàn quyền"
+        );
+        let options = question["options"].as_array().unwrap();
+        assert_eq!(options.len(), 2);
+        assert!(options.iter().all(|option| option["label"] != ALWAYS));
     }
 
     #[test]

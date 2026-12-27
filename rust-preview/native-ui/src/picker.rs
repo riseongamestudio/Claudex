@@ -106,7 +106,6 @@ fn show_access(ui: &App, access: &Value) {
     let place =
         |test: &dyn Fn(&Value) -> bool| choices.iter().position(test).map_or(-1, |at| at as i32);
     ui.set_access_index(place(&|row| row["id"] == access["now"]));
-    ui.set_access_full(place(&|row| row["full"] == true));
     let now = choices
         .iter()
         .find(|row| row["id"] == access["now"])
@@ -133,7 +132,8 @@ fn change_access(rpc: &Rpc, id: &str, mode: &str) -> Result<Value, String> {
         return Err(error.to_owned());
     }
     let after = inspect(rpc, id, "state")?;
-    if after["access"]["now"] != mode {
+    // Claude Desktop asks the person before a session may do more.
+    if after["access"]["now"] != mode && after["access"]["asking"] != mode {
         return Err("Chưa xác nhận được chế độ quyền mới".into());
     }
     Ok(after)
@@ -349,7 +349,7 @@ pub fn bind(ui: &App, call: impl Fn(&Value) -> Result<Value, String> + Send + Sy
                 match result {
                     Ok(state) => {
                         set_state(&ui, &state);
-                        ui.set_picker_visible(false);
+                        ui.set_picker_visible(state["access"]["asking"].is_string());
                     }
                     Err(error) => ui.set_picker_error(error.into()),
                 }
@@ -518,7 +518,6 @@ fn submit_turn(
     let operation = uuid::Uuid::new_v4().to_string();
     // Submit exactly once. A lost response only permits a read of this same
     // operation's receipt; it never creates another request or operation ID.
-    let action = if action == "now" { "stop" } else { action };
     let reply = rpc(&json!({
         "action":action,"thread":id,"operation":operation,
         "epoch":state["epoch"],"goal":state["goal"],"turn":resume
@@ -744,12 +743,18 @@ mod turn_tests {
 
     #[test]
     fn access_is_sent_once_and_read_back() {
-        for (now, changed) in [("full", true), ("ask", false)] {
+        for (now, asking, changed) in [
+            ("full", Value::Null, true),
+            ("ask", Value::Null, false),
+            ("ask", json!("full"), true),
+        ] {
             let sent = Arc::new(Mutex::new(0));
             let count = sent.clone();
             let rpc: Rpc = Arc::new(move |request| {
                 Ok(match request["action"].as_str().unwrap() {
-                    "state" => json!({"thread":"t","epoch":"e","access":{"now":now}}),
+                    "state" => {
+                        json!({"thread":"t","epoch":"e","access":{"now":now,"asking":asking}})
+                    }
                     "access" => {
                         *count.lock().unwrap() += 1;
                         assert_eq!(request["mode"], "full");

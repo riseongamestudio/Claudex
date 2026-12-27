@@ -890,6 +890,9 @@ const MOBILE_ROWS: [f32; 3] = [140., 249., 636.];
 /// CLAUDEX_GALLERY_REVIEW picks a part (`pages`, `desktop`, `mobile`), so the
 /// parts can run as separate processes. Any other value draws all of them.
 pub fn run(out: &Path) {
+    if std::env::var("CLAUDEX_GALLERY_REVIEW").is_ok_and(|only| only == "narrow") {
+        return narrow(out);
+    }
     match std::env::var("CLAUDEX_GALLERY_REVIEW").as_deref() {
         Ok("pages") => pages(out),
         Ok("lists") => {
@@ -911,6 +914,29 @@ pub fn run(out: &Path) {
 }
 
 /// The screens that arrange things, in the states people see most.
+/// The composer where there is little room: a bubble, a small phone.
+fn narrow(out: &Path) {
+    let s = Shot::new(out, true);
+    s.ui.set_access_now("Toàn quyền".into());
+    for (name, effort) in [("Opus 5.6", "Medium"), ("GPT 5.1 Codex Max", "Extra High")] {
+        s.ui.set_model_name(name.into());
+        s.ui.set_effort_name(effort.into());
+        for wide in [400u32, 340, 290] {
+            let (width, height) = (wide * 2, 1000);
+            s.w.set_size(PhysicalSize::new(width, height));
+            step_frames(&s.w, width, height, 900);
+            save(
+                &s.w,
+                out,
+                &format!("n-{}-{wide}", name.len()),
+                width,
+                height,
+            );
+        }
+    }
+    s.ui.hide().unwrap();
+}
+
 fn lists(out: &Path, mobile: bool) {
     let shot = || Shot::new(out, mobile);
     let s = shot();
@@ -1130,6 +1156,7 @@ fn lists(out: &Path, mobile: bool) {
         String::new(),
     ));
     waiting.local_echo = true;
+    waiting.time = "15:42 · 27/12".into();
     waiting.status = "queued".into();
     let rows = s.ui.get_messages();
     rows.as_any()

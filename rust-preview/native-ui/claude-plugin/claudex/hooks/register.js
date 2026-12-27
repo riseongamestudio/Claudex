@@ -1,6 +1,6 @@
 // Lets the Claudex app on this computer act on this session, for the person
 // who runs both. Claudex says where it listens in a file only they can read.
-const state = { run: null, turn: null, place: null, sent: new Map(), held: [], open: null, asked: 0, born: null };
+const state = { run: null, turn: null, place: null, sent: new Map(), held: [], open: null, asked: 0, born: null, asking: null, room: null };
 
 async function place($, again) {
   if (state.place && !again) return state.place;
@@ -28,11 +28,24 @@ async function post($, path, body) {
   throw new Error("Claudex refused");
 }
 
+// The person may give a session less room than its model has. Only the fuller
+// account tells, and that one takes work, so it is asked for once a minute.
+async function room($, model) {
+  const now = await $.clock.now();
+  if (state.room?.model !== model || now - state.room.at > 60000) {
+    const { context } = await $.session.usage({ breakdown: "summary" });
+    state.room = { model, at: now, window: context.breakdown?.rawMaxTokens };
+  }
+  return state.room.window;
+}
+
 async function usage($) {
   try {
     const { context } = await $.session.usage();
+    const model = await $.session.model();
+    const window = await room($, model);
     const mode = await $.state.get({ plugin: "engine", key: "mode" }).catch(() => undefined);
-    return { context, model: await $.session.model(), mode: mode?.value ?? null };
+    return { context: { ...context, window: window ?? context.window }, model, mode: mode?.value ?? null, asking: state.asking };
   } catch {
     return null;
   }
@@ -98,10 +111,10 @@ async function desktop($, tool, args) {
 
 // Claude Desktop may ask the person before it does this. Waiting for them would
 // hold up everything else here; a refusal without asking comes at once.
-function soon($, work) {
+function soon($, work, patience = 6000) {
   return new Promise((done, failed) => {
     work.then(() => done({}), failed);
-    $.clock.after(6000, () => done({ asking: true }));
+    $.clock.after(patience, () => done({ asking: true }));
   });
 }
 
@@ -117,6 +130,19 @@ async function create($, { folder, text, title }) {
   const [id] = /local_[0-9a-f-]{36}/.exec(said) ?? [];
   if (id) await desktop($, "detach_session", { session_id: id }).catch(() => {});
   return { created: id ?? null };
+}
+
+// Pressed by the person in Claudex. Claude Desktop may still put a card of its
+// own to them; only they answer it, and until then Claudex says what it waits
+// for. The session knows its new mode a moment after the change.
+function access($, mode) {
+  state.asking = mode;
+  const work = desktop($, "set_session_permission_mode", { mode }).then(async () => {
+    for (let i = 0; i < 10 && (await usage($))?.mode !== mode; i++) {
+      await new Promise((done) => $.clock.after(100, done));
+    }
+  });
+  return soon($, work.finally(() => (state.asking = null)), 2500);
 }
 
 async function rename($, { session, name }) {
@@ -200,12 +226,14 @@ async function run($, command) {
     case "send": await send($, command); return {};
     case "wake": await wake($, command); return {};
     case "unsend": unsend(command); return {};
+    // What Claude does itself when a message is sent now: the command under way
+    // goes on in the background, one that had not begun is put off, and the
+    // message is read at once. The message goes first, so that it is next.
+    case "now": await release($); if (state.turn) await $.turn.abort({ turnId: state.turn }); return {};
     case "stop": await release($); await $.turn.abort({ turnId: state.turn }); return {};
     case "compact": void $.command.run({ command: "compact" }).catch(() => {}); return {};
     case "configure": await configure($, command); return {};
-    // Claude Desktop lets a session have less of its own accord, and asks the
-    // person before it has more; that question goes the ordinary way.
-    case "access": await desktop($, "set_session_permission_mode", { mode: command.mode }); return {};
+    case "access": return access($, command.mode);
     case "create": return create($, command);
     case "rename": return rename($, command);
     case "archive": return soon($, desktop($, "archive_session", { session_id: command.session, reason: "Người dùng bấm Lưu trữ trong Claudex" }));

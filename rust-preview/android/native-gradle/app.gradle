@@ -11,8 +11,8 @@ android {
         applicationId 'com.riseon.cockdex'
         minSdk 26
         targetSdk 35
-        versionCode 463
-        versionName '0.3.6'
+        versionCode 464
+        versionName '0.3.7'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
     signingConfigs {
