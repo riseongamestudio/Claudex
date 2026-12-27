@@ -10,6 +10,9 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.content.res.TypedArray;
 import android.graphics.Insets;
@@ -59,6 +62,10 @@ class InputHandle extends ImageView {
     private int mCursorY;
     private float mPressedX;
     private float mPressedY;
+    // Claudex: where the finger went down, and whether it has left that place.
+    private float mDownX;
+    private float mDownY;
+    private boolean mDragged;
 
     public InputHandle(SlintInputView rootView, int id) {
         super(rootView.getContext());
@@ -101,8 +108,30 @@ class InputHandle extends ImageView {
             case MotionEvent.ACTION_DOWN:
                 mPressedX = ev.getRawX() - mCursorX;
                 mPressedY = ev.getRawY() - mCursorY;
+                mDownX = ev.getRawX();
+                mDownY = ev.getRawY();
+                mDragged = false;
+                break;
+            case MotionEvent.ACTION_UP:
+                // Claudex: a tap on the handle of the cursor brings up what can be done
+                // there, such as pasting, and another one puts it away.
+                if (!mDragged && mId == CURSOR) {
+                    mRootView.toggleActionMenu();
+                }
+                mRootView.dragHandle(false);
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                mRootView.dragHandle(false);
                 break;
             case MotionEvent.ACTION_MOVE:
+                if (!mDragged) {
+                    int slop = android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                    if (Math.hypot(ev.getRawX() - mDownX, ev.getRawY() - mDownY) < slop) {
+                        break;
+                    }
+                    mDragged = true;
+                }
+                mRootView.dragHandle(true);
                 mRootView.finishActionMenu();
                 SlintAndroidJavaHelper.moveCursorHandle(mId, Math.round(ev.getRawX() - mPressedX),
                         Math.round(ev.getRawY() - mPressedY));
@@ -252,6 +281,15 @@ class SlintInputView extends View {
     private static final int MENU_COPY = 1;
     private static final int MENU_PASTE = 2;
     private static final int MENU_SELECT_ALL = 3;
+    private static final int MENU_REPLY = 4;
+    private static final int MENU_SHARE = 5;
+    // Claudex: what other apps do with selected words, such as translating them.
+    private static final int MENU_OTHERS = 100;
+
+    // Claudex: the words selected in text that cannot be edited, and the app's own entry.
+    private String mReadingText;
+    private String mReadingReply = "";
+    private boolean mHandleDragged = false;
 
     private class SlintEditable extends SpannableStringBuilder {
         public SlintEditable() {
@@ -506,6 +544,87 @@ class SlintInputView extends View {
         }
     }
 
+    // Claudex: the menu of a selection in text that cannot be edited, around its place.
+    public void setReadingMenu(int left, int top, int right, int bottom, String text, String reply, boolean shown) {
+        if (!shown) {
+            if (mReadingText != null) {
+                mReadingText = null;
+                finishActionMenu();
+            }
+            return;
+        }
+        mReadingText = text;
+        mReadingReply = reply;
+        int foot = mLeftHandle == null ? 0 : mLeftHandle.getDrawable().getIntrinsicHeight();
+        mSelectionRect.set(left, top, right, bottom + foot);
+        if (mHandleDragged) {
+            return;
+        }
+        if (mCurrentActionMode == null) {
+            showActionMenu();
+        } else {
+            mCurrentActionMode.invalidateContentRect();
+        }
+    }
+
+    // Claudex: the menu stays away while a handle is being dragged.
+    void dragHandle(boolean dragged) {
+        boolean ended = mHandleDragged && !dragged;
+        mHandleDragged = dragged;
+        if (ended && mReadingText != null) {
+            showActionMenu();
+        }
+    }
+
+    private String selectedText() {
+        if (mReadingText != null) {
+            return mReadingText;
+        }
+        int start = Selection.getSelectionStart(mEditable);
+        int end = Selection.getSelectionEnd(mEditable);
+        return start < 0 || end < 0 ? "" : mEditable.subSequence(Math.min(start, end), Math.max(start, end)).toString();
+    }
+
+    private void addOtherApps(Menu menu) {
+        PackageManager packages = getContext().getPackageManager();
+        Intent ask = new Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain");
+        int n = 0;
+        for (ResolveInfo app : packages.queryIntentActivities(ask, 0)) {
+            boolean allowed = app.activityInfo.exported && (app.activityInfo.permission == null
+                    || getContext().checkSelfPermission(app.activityInfo.permission) == PackageManager.PERMISSION_GRANTED);
+            if (!allowed || app.activityInfo.packageName.equals(getContext().getPackageName())) {
+                continue;
+            }
+            Intent open = new Intent(ask)
+                    .setClassName(app.activityInfo.packageName, app.activityInfo.name)
+                    .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true);
+            menu.add(Menu.FIRST, MENU_OTHERS + n, MENU_OTHERS + n, app.loadLabel(packages))
+                    .setIntent(open)
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM);
+            n++;
+        }
+    }
+
+    // Whether the entry was for another app, and is dealt with.
+    private boolean toOtherApp(MenuItem item) {
+        String text = selectedText();
+        Intent open = item.getIntent();
+        if (item.getItemId() == MENU_SHARE) {
+            open = Intent.createChooser(
+                    new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null);
+        } else if (open != null) {
+            open.putExtra(Intent.EXTRA_PROCESS_TEXT, text);
+        } else {
+            return false;
+        }
+        try {
+            getContext().startActivity(open);
+        } catch (RuntimeException e) {
+            Log.w("Claudex", "The other app did not open", e);
+        }
+        return true;
+    }
+
     public void setHandleColor(int color) {
         mHandleColor = color;
         for (InputHandle handle : new InputHandle[] { mCursorHandle, mLeftHandle, mRightHandle }) {
@@ -552,12 +671,26 @@ class SlintInputView extends View {
                         .setIcon(a.getDrawable(3));
 
                 a.recycle();
+                menu.add(Menu.FIRST, MENU_REPLY, 0, "");
+                Context context = getContext();
+                int share = context.getResources().getIdentifier("share", "string", "android");
+                menu.add(Menu.FIRST, MENU_SHARE, 4, share == 0 ? "Chia sẻ" : context.getString(share));
+                addOtherApps(menu);
 
                 return true;
             }
 
             @Override
             public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
+                if (mReadingText != null) {
+                    menu.findItem(MENU_CUT).setVisible(false);
+                    menu.findItem(MENU_COPY).setVisible(true);
+                    menu.findItem(MENU_PASTE).setVisible(false);
+                    menu.findItem(MENU_SELECT_ALL).setVisible(true);
+                    menu.findItem(MENU_REPLY).setTitle(mReadingReply).setVisible(!mReadingReply.isEmpty());
+                    return true;
+                }
+                menu.findItem(MENU_REPLY).setVisible(false);
                 int selectionStart = Selection.getSelectionStart(mEditable);
                 int selectionEnd = Selection.getSelectionEnd(mEditable);
                 int start = Math.min(selectionStart, selectionEnd);
@@ -571,12 +704,20 @@ class SlintInputView extends View {
                 menu.findItem(MENU_COPY).setVisible(hasSelection && !password);
                 menu.findItem(MENU_PASTE).setVisible(editable && clipboard.hasPrimaryClip());
                 menu.findItem(MENU_SELECT_ALL).setVisible(start > 0 || end < mEditable.length());
+                menu.findItem(MENU_SHARE).setVisible(hasSelection && !password);
+                for (int i = 0; i < menu.size(); i++) {
+                    if (menu.getItem(i).getItemId() >= MENU_OTHERS) {
+                        menu.getItem(i).setVisible(hasSelection && !password);
+                    }
+                }
                 return true;
             }
 
             @Override
             public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
-                SlintAndroidJavaHelper.popupMenuAction(item.getItemId());
+                if (!toOtherApp(item)) {
+                    SlintAndroidJavaHelper.popupMenuAction(item.getItemId());
+                }
                 mode.finish();
                 return true;
             }
@@ -604,6 +745,14 @@ class SlintInputView extends View {
         mActionMenuDeferred = deferred;
         if (deferred) {
             finishActionMenu();
+        }
+    }
+
+    void toggleActionMenu() {
+        if (mCurrentActionMode != null) {
+            finishActionMenu();
+        } else {
+            showActionMenu();
         }
     }
 
@@ -682,6 +831,10 @@ public class SlintAndroidJavaHelper {
         // keyboard show/hide animates.
         WindowMetrics metrics = mActivity.getWindowManager().getCurrentWindowMetrics();
         Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
+        if (keyboard.bottom > 0 && !mKeyboardWanted) {
+            mInputView.removeCallbacks(mPutAway);
+            mInputView.postDelayed(mPutAway, 400);
+        }
         sendInsets(metrics.getBounds(), safeArea(metrics.getWindowInsets()),
                 new Rect(keyboard.left, keyboard.top, keyboard.right, keyboard.bottom));
         return insets;
@@ -715,8 +868,26 @@ public class SlintAndroidJavaHelper {
         sendInsets(windowRect, safeArea, keyboard);
     }
 
+    // Claudex: showing and hiding only ask the system, which may answer them out of
+    // order or by itself. A keyboard that types into nothing is put away again.
+    private boolean mKeyboardWanted = false;
+    private final Runnable mPutAway = () -> {
+        WindowInsets now = rootView().getRootWindowInsets();
+        if (!mKeyboardWanted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && now != null
+                && now.isVisible(WindowInsets.Type.ime())) {
+            hide_keyboard();
+        }
+    };
+
     public void show_keyboard() {
         mActivity.runOnUiThread(() -> {
+            mKeyboardWanted = true;
+            // Claudex: a window being left, such as a bubble while another is opened,
+            // would bring the keyboard up under the one in front. It asks again once
+            // it is back.
+            if (!mActivity.hasWindowFocus()) {
+                return;
+            }
             mInputView.requestFocus();
             mActivity.getSystemService(InputMethodManager.class).showSoftInput(mInputView, 0);
         });
@@ -724,8 +895,14 @@ public class SlintAndroidJavaHelper {
 
     public void hide_keyboard() {
         mActivity.runOnUiThread(() -> {
+            mKeyboardWanted = false;
             mActivity.getSystemService(InputMethodManager.class)
                     .hideSoftInputFromWindow(mInputView.getWindowToken(), 0);
+            // Claudex: that one does nothing for a keyboard some other window asked for.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mActivity.hasWindowFocus()
+                    && mInputView.getWindowInsetsController() != null) {
+                mInputView.getWindowInsetsController().hide(WindowInsets.Type.ime());
+            }
             mInputView.clearFocus();
             mInputView.hideCursor();
         });
@@ -782,6 +959,10 @@ public class SlintAndroidJavaHelper {
 
     public void set_reading_handles(int leftX, int leftY, int rightX, int rightY, boolean shown) {
         mActivity.runOnUiThread(() -> mInputView.setReadingHandles(leftX, leftY, rightX, rightY, shown));
+    }
+
+    public void set_reading_menu(int left, int top, int right, int bottom, String text, String reply, boolean shown) {
+        mActivity.runOnUiThread(() -> mInputView.setReadingMenu(left, top, right, bottom, text, reply, shown));
     }
 
     public void set_handle_color(int color) {

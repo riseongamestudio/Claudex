@@ -55,14 +55,9 @@ impl Entry {
     fn key(&self) -> String {
         format!("{}{}", if self.claude { "claude:" } else { "" }, self.id)
     }
-    /// What can be spent now, of five hours. A week of Codex holds seven of
-    /// them; Claude does not say, so there only an empty week counts.
+    /// What can be spent now, of five hours. A week holds seven of them.
     fn usable(&self) -> Option<f64> {
-        let limit = self.week.map(|week| match self.claude {
-            true if week > 0. => 100.,
-            true => 0.,
-            false => (week * 7.).min(100.),
-        });
+        let limit = self.week.map(|week| (week * 7.).min(100.));
         match (self.short, limit) {
             (Some(short), Some(limit)) => Some(short.min(limit)),
             (short, limit) => short.or(limit.filter(|_| !self.claude)),
@@ -987,9 +982,9 @@ mod tests {
         let mut state = state();
         let states: Vec<_> = state.codex.iter().map(Entry::state).collect();
         assert_eq!(states, [READY, SOON, WEEK, SIGNED_OUT, UNKNOWN, READY]);
-        // A nearly spent week holds Codex back, and says nothing of Claude.
+        // A nearly spent week holds the hours back, of either.
         assert_eq!(state.codex[5].usable(), Some(14.));
-        assert_eq!(state.claude[0].usable(), Some(60.));
+        assert_eq!(state.claude[0].usable(), Some(14.));
         let seen = titles(&state);
         assert_eq!(
             seen[..4],

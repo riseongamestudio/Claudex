@@ -317,6 +317,8 @@ pub(super) fn page(path: &Path, began: Option<i64>, now: i64, args: &Args<'_>) -
             .find(|words| !words.is_empty());
         json!({"id":task.id,"title":title.map_or("Tác vụ nền", |t| t),"subtitle":task.command,
             "meta":format!("{status}{} · {}",took.unwrap_or_default(),date(Some(task.at))),
+            // While it runs the reader counts on from here, second by second.
+            "began":active.then_some(task.at),"when":date(Some(task.at)),
             "active":active,"failed":matches!(task.end,Some((End::Failed(_),_))),"output":said})
     });
     let next = Some(((from + args.limit) as i64, args.thread.to_owned()));
@@ -413,6 +415,8 @@ mod tests {
         );
         assert_eq!(rows[0]["title"], "Chạy run");
         assert_eq!(rows[0]["subtitle"], "cargo test");
+        assert_eq!(rows[0]["began"], 103_000);
+        assert!(rows[3]["began"].is_null());
         assert_eq!(rows[0]["output"], "một\nhai\n90%");
         assert!(rows[3]["meta"].as_str().unwrap().contains("1 phút 5 giây"));
         args.only = true;

@@ -253,6 +253,85 @@ fn peer_address(expected: EndpointId, config: &RemoteConfig) -> EndpointAddr {
     }
 }
 
+// Claudex: where a computer was last reached. Looking it up takes seconds; the
+// lookup still runs beside these, so an old address costs nothing.
+type Known = std::sync::Mutex<HashMap<EndpointId, Vec<iroh::TransportAddr>>>;
+fn known() -> &'static Known {
+    static KNOWN: OnceLock<Known> = OnceLock::new();
+    KNOWN.get_or_init(Default::default)
+}
+fn with_known(mut address: EndpointAddr) -> EndpointAddr {
+    if let Ok(known) = known().lock() {
+        for at in known.get(&address.id).into_iter().flatten() {
+            address = match at {
+                iroh::TransportAddr::Ip(at) => address.with_ip_addr(*at),
+                iroh::TransportAddr::Relay(url) => address.with_relay_url(url.clone()),
+                _ => address,
+            };
+        }
+    }
+    address
+}
+/// Addresses from an earlier run, as [`addresses`] told them.
+pub fn remember_addresses(key: &PairKey, addresses: &[String]) {
+    let parsed: Vec<_> = addresses
+        .iter()
+        .take(8)
+        .filter_map(|text| {
+            if let Ok(at) = text.parse::<SocketAddr>() {
+                return Some(iroh::TransportAddr::Ip(at));
+            }
+            let url = text.parse::<iroh::RelayUrl>().ok()?;
+            (url.scheme() == "https").then_some(iroh::TransportAddr::Relay(url))
+        })
+        .collect();
+    if let Ok(mut known) = known().lock() {
+        known.insert(identity(&key.0, Role::Desktop).public(), parsed);
+    }
+}
+/// Where the live connection to this computer goes, the path in use first.
+/// Private: for the application's own storage, never for a log.
+pub fn addresses(key: &PairKey) -> Vec<String> {
+    let cache_key = blake3::derive_key("PeerLink QUIC v1 local client cache", &key.0);
+    let client = match clients().try_lock() {
+        Ok(clients) => clients.get(&cache_key).cloned(),
+        Err(_) => None,
+    };
+    let Some(client) = client else {
+        return Vec::new();
+    };
+    let Some(connection) = client.connection.try_lock().ok().and_then(|c| c.clone()) else {
+        return Vec::new();
+    };
+    let paths = connection.paths();
+    let mut found: Vec<_> = paths
+        .iter()
+        .filter_map(|path| {
+            let at = match path.remote_addr() {
+                iroh::TransportAddr::Ip(at) => at.to_string(),
+                iroh::TransportAddr::Relay(url) => url.to_string(),
+                _ => return None,
+            };
+            Some((!path.is_selected(), at))
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found.into_iter().map(|(_, at)| at).take(8).collect()
+}
+
+/// How long the path in use takes there and back.
+pub fn round_trip(key: &PairKey) -> Option<Duration> {
+    let cache_key = blake3::derive_key("PeerLink QUIC v1 local client cache", &key.0);
+    let client = clients().try_lock().ok()?.get(&cache_key).cloned()?;
+    let connection = client.connection.try_lock().ok()?.clone()?;
+    let paths = connection.paths();
+    paths
+        .iter()
+        .find(|path| path.is_selected())
+        .map(|path| path.stats().rtt)
+}
+
 struct Bounded(Vec<u8>);
 impl Write for Bounded {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -271,12 +350,40 @@ fn encode(value: &Value) -> Result<Vec<u8>> {
     serde_json::to_writer(&mut out, value).map_err(|_| "Dữ liệu vượt giới hạn 10 MiB")?;
     Ok(out.0)
 }
+// Claudex: a caller says with this field that it takes a packed reply, and with
+// the other that the reply may wait for those of requests that do not say so.
+// Neither reaches the handler; a host that knows neither ignores both.
+const PACKED_FIELD: &str = "_z";
+const LATER_FIELD: &str = "_later";
+const PACKED: u32 = 1 << 31;
+const WORTH_PACKING: usize = 1024;
+
+fn pack(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut out = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    out.write_all(bytes).ok()?;
+    out.finish().ok().filter(|packed| packed.len() < bytes.len())
+}
+fn unpack(bytes: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    flate2::read::DeflateDecoder::new(bytes)
+        .take(MAX_BODY as u64 + 1)
+        .read_to_end(&mut out)
+        .map_err(|_| "Dữ liệu nén không hợp lệ")?;
+    if out.len() > MAX_BODY {
+        return Err("Dữ liệu vượt giới hạn 10 MiB".into());
+    }
+    Ok(out)
+}
+
 async fn receive(recv: &mut iroh::endpoint::RecvStream) -> Result<Value> {
     let mut size = [0; 4];
     recv.read_exact(&mut size)
         .await
         .map_err(|_| "Thiếu dữ liệu")?;
-    let size = u32::from_be_bytes(size) as usize;
+    let size = u32::from_be_bytes(size);
+    let packed = size & PACKED != 0;
+    let size = (size & !PACKED) as usize;
     if size > MAX_BODY {
         return Err("Dữ liệu vượt giới hạn 10 MiB".into());
     }
@@ -293,10 +400,20 @@ async fn receive(recv: &mut iroh::endpoint::RecvStream) -> Result<Value> {
     {
         return Err("Luồng dữ liệu có phần thừa".into());
     }
+    if packed {
+        bytes = unpack(&bytes)?;
+    }
     serde_json::from_slice(&bytes).map_err(|_| "Dữ liệu JSON không hợp lệ".into())
 }
 async fn transmit(send: &mut iroh::endpoint::SendStream, bytes: &[u8]) -> Result<()> {
-    send.write_all(&(bytes.len() as u32).to_be_bytes())
+    transmit_marked(send, bytes, 0).await
+}
+async fn transmit_marked(
+    send: &mut iroh::endpoint::SendStream,
+    bytes: &[u8],
+    mark: u32,
+) -> Result<()> {
+    send.write_all(&(bytes.len() as u32 | mark).to_be_bytes())
         .await
         .map_err(|_| UNCERTAIN)?;
     send.write_all(bytes).await.map_err(|_| UNCERTAIN)?;
@@ -415,19 +532,33 @@ async fn accept_loop(
                     let handler_slot = slot.clone();
                     let _slot = slot;
                     let operation = async {
-                        let request = receive(&mut recv).await?;
-                        let output = tokio::task::spawn_blocking(move || -> Result<Value> {
+                        let mut request = receive(&mut recv).await?;
+                        let mut told = |field: &str| {
+                            request
+                                .as_object_mut()
+                                .and_then(|fields| fields.remove(field))
+                                .is_some_and(|value| value == true)
+                        };
+                        let packs = told(PACKED_FIELD);
+                        if told(LATER_FIELD) {
+                            let _ = send.set_priority(-1);
+                        }
+                        let output = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, u32)> {
                             // A timed-out stream cannot release admission while its synchronous
                             // handler is still running. Keep the same permit in both lifetimes.
                             let _slot = handler_slot;
                             if !active.load(Ordering::Acquire) {
                                 return Err("Đã thu hồi kết nối".into());
                             }
-                            Ok(handler(request))
+                            let bytes = encode(&handler(request))?;
+                            let packed = (packs && bytes.len() >= WORTH_PACKING)
+                                .then(|| pack(&bytes))
+                                .flatten();
+                            Ok(packed.map_or((bytes, 0), |packed| (packed, PACKED)))
                         })
                         .await
                         .map_err(|_| "Không xử lý được yêu cầu")??;
-                        transmit(&mut send, &encode(&output)?).await
+                        transmit_marked(&mut send, &output.0, output.1).await
                     };
                     let _ = tokio::time::timeout(IO_TIMEOUT, operation).await;
                 });
@@ -525,7 +656,7 @@ impl RemoteClient {
                 let c = tokio::time::timeout(
                     IO_TIMEOUT,
                     self.endpoint
-                        .connect(peer_address(self.expected, &self.config), ALPN),
+                        .connect(with_known(peer_address(self.expected, &self.config)), ALPN),
                 )
                 .await
                 .map_err(|_| "Không kết nối được với PC")?
@@ -602,6 +733,54 @@ pub fn request_observed_with_timeout(
     budget: Duration,
 ) -> Result<(Value, RouteObservation)> {
     cached_request(key, body, Some(budget))
+}
+
+// Claudex: a request the computer answers only once something changed. It must
+// not stand in the way of finding a new route, so it is let go for that.
+struct Holding(tokio::sync::Notify, std::sync::atomic::AtomicUsize);
+static HOLDING: Holding = Holding(
+    tokio::sync::Notify::const_new(),
+    std::sync::atomic::AtomicUsize::new(0),
+);
+struct Held;
+impl Drop for Held {
+    fn drop(&mut self) {
+        HOLDING.1.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+pub fn request_held(key: &PairKey, body: &Value, budget: Duration) -> Result<Value> {
+    HOLDING.1.fetch_add(1, Ordering::AcqRel);
+    let _held = Held;
+    let shared = key.0;
+    let bytes = encode(body)?;
+    let cache_key = blake3::derive_key("PeerLink QUIC v1 local client cache", &shared);
+    blocking(async move {
+        // Only over a connection that is there: dialing is for a read that
+        // someone waits for.
+        let Some(client) = clients().lock().await.get(&cache_key).cloned() else {
+            return Err("Chưa có kết nối".into());
+        };
+        if client.connection.lock().await.is_none() {
+            return Err("Chưa có kết nối".into());
+        }
+        tokio::select! {
+            biased;
+            () = HOLDING.0.notified() => Err("Đã thôi chờ".into()),
+            reply = within_budget(Some(budget), client.exchange(bytes)) => {
+                reply.map(|(value, _)| value)
+            }
+        }
+    })
+}
+/// Let every held request go and wait until none borrows the connection.
+pub fn release_held() {
+    for _ in 0..40 {
+        if HOLDING.1.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        HOLDING.0.notify_waiters();
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 async fn within_budget<T>(
@@ -763,6 +942,51 @@ mod tests {
     fn default_is_disabled_and_does_not_bind() {
         assert!(RemoteHost::start_with_config(&key(), |v| v, RemoteConfig::default()).is_err());
         assert!(RemoteClient::new(&key(), RemoteConfig::default()).is_err());
+    }
+    #[test]
+    fn a_packed_reply_comes_out_whole_and_only_for_who_asked() {
+        let long = "một dòng lặp lại ".repeat(4000);
+        let answer = json!({"text":long});
+        let raw = encode(&answer).unwrap();
+        let packed = pack(&raw).unwrap();
+        assert!(packed.len() * 10 < raw.len());
+        assert_eq!(unpack(&packed).unwrap(), raw);
+        assert!(unpack(b"not packed").is_err());
+        // What would come out larger than any message is refused.
+        assert!(unpack(&pack(&vec![0; MAX_BODY + 1]).unwrap()).is_err());
+
+        let host = RemoteHost::start_with_config(
+            &key(),
+            move |v| json!({"asked":v,"text":long}),
+            direct(None),
+        )
+        .unwrap();
+        let mut at = host.direct_addresses().into_iter();
+        let client = RemoteClient::new(&key(), direct(at.find(|a| a.is_ipv4()))).unwrap();
+        for request in [
+            json!({"n":1}),
+            json!({"n":1,"_z":true}),
+            json!({"n":1,"_z":true,"_later":true}),
+        ] {
+            let reply = client.request(&request).unwrap();
+            assert_eq!(reply["asked"], json!({"n":1}));
+            assert_eq!(reply["text"], answer["text"]);
+        }
+        client.close().unwrap();
+        host.close().unwrap();
+    }
+    #[test]
+    fn addresses_of_an_earlier_run_are_dialed_beside_the_lookup() {
+        let key = key();
+        let told = ["192.0.2.7:4433", "https://relay.example./", "http://plain.example/", "?"];
+        remember_addresses(&key, &told.map(str::to_owned));
+        let peer = identity(&key.0, Role::Desktop).public();
+        let address = with_known(EndpointAddr::new(peer));
+        assert_eq!(address.addrs.len(), 2);
+        let other = identity(&[9; 32], Role::Desktop).public();
+        assert!(with_known(EndpointAddr::new(other)).addrs.is_empty());
+        remember_addresses(&key, &[]);
+        assert!(with_known(EndpointAddr::new(peer)).addrs.is_empty());
     }
     #[test]
     fn bounds_are_enforced_before_any_connection() {

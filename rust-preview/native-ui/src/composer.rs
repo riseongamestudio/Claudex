@@ -48,6 +48,9 @@ struct Waiting {
     queued: bool,
     /// When it was asked to be handed over at once, in seconds.
     handed: Option<i64>,
+    /// What was typed for it and what it answers, to be written in again.
+    draft: String,
+    replies: Vec<(String, String)>,
 }
 impl Waiting {
     fn new(said: String, files_only: bool, files: Vec<PathBuf>, queued: bool, at: i64) -> Self {
@@ -61,6 +64,8 @@ impl Waiting {
             files,
             queued,
             handed: None,
+            draft: String::new(),
+            replies: Vec::new(),
         };
         this.tell();
         this
@@ -84,12 +89,15 @@ impl Waiting {
             v["at"].as_i64()?,
         );
         this.handed = v["handed"].as_i64();
+        this.draft = v["draft"].as_str().unwrap_or_default().to_owned();
+        this.replies = serde_json::from_value(v["replies"].clone()).unwrap_or_default();
         this.tell();
         Some(this)
     }
     fn written(&self) -> serde_json::Value {
         serde_json::json!({"said":self.said,"files_only":self.files_only,"files":self.files,
-            "queued":self.queued,"at":self.at,"handed":self.handed})
+            "queued":self.queued,"at":self.at,"handed":self.handed,
+            "draft":self.draft,"replies":self.replies})
     }
 }
 /// How long Claude may take to read what it was told to read at once.
@@ -238,6 +246,31 @@ pub fn handing(ui: &App, id: &str, on: bool) {
             model.set_row_data(i, row);
         }
     }
+}
+/// Finds the waiting message a row of the open chat shows, to be taken back, and
+/// gives the words Claude knows it by.
+pub fn leaving(ui: &App, index: i32) -> Option<String> {
+    let model = ui.get_messages();
+    let index = usize::try_from(index).ok()?;
+    let mut row = model.row_data(index)?;
+    if !row.local_echo || row.status != "queued" {
+        return None;
+    }
+    let id = ui.get_selected_id();
+    let said = WAITING.with_borrow(|all| {
+        let waiting = all.get(id.as_str())?;
+        let same = |sent: &&Waiting| crate::display::same_message(&sent.row, &row);
+        let sent = waiting.iter().rev().find(same)?;
+        // Its names are no part of a message of files alone.
+        Some(if sent.files_only {
+            String::new()
+        } else {
+            sent.said.clone()
+        })
+    })?;
+    row.status = "leaving".into();
+    model.set_row_data(index, row);
+    Some(said)
 }
 /// New rows came to the open chat: what they took the place of waits no more.
 pub fn settle(ui: &App) {
@@ -807,6 +840,7 @@ fn attach(
             text.to_string()
         };
         e.error.clear();
+        ui.set_attachment_notice("".into());
         e.pending_body = (!e.replies.is_empty()).then(|| ui.get_draft().to_string());
         ui.set_reply_index(-1);
         e.draft.clear();
@@ -834,6 +868,10 @@ fn attach(
                 e.queued,
                 e.sent_at,
             );
+            waiting.replies = e.replies.clone();
+            if !e.files_only {
+                waiting.draft = e.pending_body.clone().unwrap_or_else(|| e.pending.clone());
+            }
             if current {
                 // Its pictures were read already.
                 waiting.row.media = ui.get_outgoing_message().media;
@@ -869,6 +907,77 @@ fn attach(
         s.persist(&id);
     });
     let weak = ui.as_weak();
+    let store = shared.clone();
+    ui.on_unsent(move |id, said, error| {
+        let Some(ui) = weak.upgrade() else { return };
+        let current = ui.get_selected_id() == id;
+        let model = ui.get_messages();
+        if !error.is_empty() {
+            if current {
+                for (i, mut row) in model.iter().enumerate() {
+                    if row.status == "leaving" {
+                        row.status = "queued".into();
+                        model.set_row_data(i, row);
+                    }
+                }
+                ui.set_attachment_notice(error);
+            }
+            return;
+        }
+        let mut waiting = kept(&id);
+        let same = |sent: &Waiting| {
+            if sent.files_only {
+                said.is_empty()
+            } else {
+                sent.said == said.as_str()
+            }
+        };
+        let Some(sent) = waiting.iter().rposition(same).map(|i| waiting.remove(i)) else {
+            return;
+        };
+        keep(&id, waiting);
+        let row = (0..model.row_count()).rev().find_map(|i| {
+            let row = model.row_data(i).filter(|row| current && row.local_echo)?;
+            crate::display::same_message(&sent.row, &row).then_some((i, row))
+        });
+        if let Some((i, mut row)) = row {
+            row.status = "gone".into();
+            model.set_row_data(i, row);
+            // Once it has folded away.
+            slint::Timer::single_shot(std::time::Duration::from_millis(400), move || {
+                let gone = |i: &usize| model.row_data(*i).is_some_and(|row| row.status == "gone");
+                if let Some(i) = (0..model.row_count()).rev().find(gone) {
+                    crate::history_model::remove(&model, i);
+                }
+            });
+        }
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        // Ahead of what was begun meanwhile.
+        e.draft = [sent.draft.as_str(), e.draft.as_str()]
+            .into_iter()
+            .filter(|words| !words.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        // While another message is on its way, these lists are of that one.
+        if e.pending.is_empty() {
+            e.replies.splice(0..0, sent.replies);
+            let begun = std::mem::take(&mut e.files);
+            e.files = sent.files;
+            let new = begun.into_iter().filter(|file| !e.files.contains(file));
+            let new: Vec<_> = new.collect();
+            e.files.extend(new);
+        }
+        if current {
+            ui.set_reply_index(-1);
+            ui.set_draft(e.draft.clone().into());
+            ui.invoke_draft_end();
+            ui.set_attachment_notice("".into());
+            render(&ui, e);
+        }
+        s.persist(&id);
+    });
+    let weak = ui.as_weak();
     ui.on_recover_text(move || {
         let Some(ui) = weak.upgrade() else { return };
         let id = ui.get_selected_id();
@@ -889,6 +998,7 @@ fn attach(
         e.error.clear();
         ui.set_reply_index(-1);
         ui.set_draft(e.draft.clone().into());
+        ui.invoke_draft_end();
         render(&ui, e);
         s.persist(&id);
     });

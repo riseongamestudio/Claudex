@@ -318,6 +318,31 @@ mod tests {
             assert!(mobile_reading::take(owner, "Preview").is_none());
             cases.push(serde_json::json!({"case":"host-scope-discards-models","status":"PASS"}));
 
+            // A tall last row folds while its end is on screen. A fling is
+            // reported only as it starts, so nothing said the end was reached.
+            assert_eq!(reading.select(&ui, "Fold", false), None);
+            let mut tall = rows(0, 8);
+            let folded = tall[7].clone();
+            tall[7].body = "Một dòng của thao tác đang mở.\n".repeat(90).into();
+            install(&ui, &reading, "Fold", history_model::new(tall), true);
+            settle(&window);
+            ui.set_follow_end(false);
+            ui.set_chat_position(ui.get_chat_visible() - ui.get_chat_height() + 200.);
+            ui.invoke_desktop_reading_scrolled();
+            ui.set_chat_position(ui.get_chat_visible() - ui.get_chat_height());
+            settle(&window);
+            assert!(!ui.get_follow_end());
+            ui.get_messages().set_row_data(7, folded);
+            let left = settle(&window);
+            image(&out, "fold-at-the-end", &left);
+            let blank = ui.get_chat_visible() - ui.get_chat_height() - ui.get_chat_position();
+            assert!(
+                blank.abs() < 1.5,
+                "{blank} px of nothing under the last row"
+            );
+            assert!(ui.get_follow_end());
+            cases.push(serde_json::json!({"case":"fold-leaves-no-gap","status":"PASS"}));
+
             // Exercise public save()/take() for the decoded/string byte guard.
             mobile_reading::set_generation(Some("large-v1".into()));
             ui.set_selected_id("Large".into());

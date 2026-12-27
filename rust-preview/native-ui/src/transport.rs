@@ -28,6 +28,9 @@ mod question_host;
 #[path = "remote_history.rs"]
 mod remote_history;
 pub(crate) use remote_history::{action_source, expire_idle as expire_idle_history};
+pub(crate) fn source_of(id: &str) -> Option<std::path::PathBuf> {
+    remote_history::source(id).ok()
+}
 
 pub fn start_with_key(key: &str) -> peerlink::Result<RemoteHost> {
     if key.trim().is_empty() {
@@ -760,6 +763,20 @@ fn access(thread: &str, state: &Value) -> Value {
         {"id":"full","name":"Toàn quyền","full":true}]})
 }
 
+/// Takes back a message that Claude has not read yet.
+fn unsend(thread: &str, request: &Value) -> Result<Value, String> {
+    let operation = operation(request)?;
+    let epoch = request["epoch"]
+        .as_str()
+        .filter(|epoch| !epoch.is_empty())
+        .ok_or("Cần tải lại phiên")?;
+    let text = request["text"].as_str().ok_or("Thiếu tin cần rút lại")?;
+    let body = json!({"action":"unsend","text":text,"user_action":true});
+    let payload = body.to_string();
+    let path = "/v1/chat-controls/action";
+    perform(thread, &operation, epoch, path, body, &payload)
+}
+
 fn set_access(thread: &str, request: &Value) -> Result<Value, String> {
     let operation = operation(request)?;
     let epoch = request["epoch"]
@@ -1234,6 +1251,7 @@ pub fn answer(request: &Value) -> Value {
             let (context, facts) = crate::context_host::seen(id, &state, &access(id, &state));
             json!({"thread":id,"context":context,"facts":facts})
         }
+        Some("changes") => crate::changes::wait(request),
         Some("search_history") => search_history(request),
         Some("session_inspector") => inspect(request),
         Some("apk_chunk") => {
@@ -1263,8 +1281,8 @@ pub fn answer(request: &Value) -> Value {
             .unwrap_or_else(|error| json!({"error":error})),
         Some(
             "state" | "models" | "send" | "stop" | "resume" | "compact" | "configure" | "access"
-            | "goal" | "receipt" | "upload" | "upload_status" | "chat_rename" | "chat_archive"
-            | "chat_delete",
+            | "unsend" | "goal" | "receipt" | "upload" | "upload_status" | "chat_rename"
+            | "chat_archive" | "chat_delete",
         ) => {
             let result = (|| -> Result<Value, String> {
                 let id = request["thread"].as_str().ok_or("Thiếu phiên")?;
@@ -1293,6 +1311,7 @@ pub fn answer(request: &Value) -> Value {
                     }
                     "configure" => configure(id, request),
                     "access" => set_access(id, request),
+                    "unsend" => unsend(id, request),
                     "chat_rename" | "chat_archive" | "chat_delete" => chat_change(id, request),
                     "goal" => goal(id, request),
                     "receipt" => {
@@ -1325,7 +1344,7 @@ pub fn answer(request: &Value) -> Value {
              "active":r.active,"pending":r.pending,"kind":r.kind.as_str(),"failure":r.failure.as_str(),"compacting":r.compacting,"control":r.control})
                 })
                 .collect::<Vec<_>>();
-            crate::list_delta::reply(chats, request["have"].as_str())
+            crate::list_delta::reply(chats, request)
         }
         Some("history") => {
             let Some(id) = request.get("thread").and_then(Value::as_str) else {

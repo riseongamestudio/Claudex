@@ -1,6 +1,6 @@
 [package]
 name = "claudex-native-ui"
-version = "0.3.4"
+version = "0.3.6"
 edition = "2024"
 publish = false
 
@@ -61,9 +61,13 @@ peerlink = { path = "vendor/peerlink" }
 i-slint-backend-android-activity = { path = "vendor/slint-android" }
 # i-slint-core 1.19.1 without its tests; the changes are marked "Claudex:".
 i-slint-core = { path = "vendor/slint-core" }
+# iroh 1.7.0; see its README for the change.
+iroh = { path = "vendor/iroh" }
 
 [profile.dev]
 debug=0
+# It left tens of gigabytes behind and hardly made a build shorter.
+incremental=false
 
 # Works on every pixel, many times a second.
 [profile.dev.package.claudex-stats-blur-spike]

@@ -18,6 +18,8 @@ mod chips;
 mod gallery;
 #[path = "../src/menus.rs"]
 mod menus;
+#[path = "../src/model_family.rs"]
+mod model_family;
 #[allow(dead_code)]
 #[path = "../src/pools.rs"]
 mod pools;
@@ -381,6 +383,7 @@ fn app() -> App {
     // transport id remains `gpt-6.1-sol`; only the rendered label is friendly.
     ui.set_model_name("GPT 6.1 Sol".into());
     ui.set_effort_name("High".into());
+    ui.set_access_now("Toàn quyền".into());
     ui.set_history_ready(true);
     ui.set_turn_active(true);
     ui.set_paired(true);
@@ -2115,7 +2118,7 @@ fn avatar_review(out: &Path) {
     ui.set_turn_menu(true);
     step_frames(&win, 1180, 780, 300);
     save(&win, out, "avatar-default-menu", 1180, 780);
-    click(&win, 1000., 128.);
+    click(&win, 950., 424.);
     wait_saved(&ui, &win);
     let session = ui.get_sessions().row_data(0).unwrap();
     assert_eq!(
@@ -2267,9 +2270,9 @@ fn avatar_review(out: &Path) {
                             .any(|(top, bottom)| y.abs_diff(*top) <= 2 || y.abs_diff(*bottom) <= 2)
                             && x > 390
                             && x < 1050
-                            && a.r == 240
-                            && a.g == 179
-                            && a.b == 109
+                            && a.r == 238
+                            && a.g == 143
+                            && a.b == 86
                     })
                     .count();
                 if changed > 20 {
@@ -2295,7 +2298,7 @@ fn avatar_review(out: &Path) {
     ui.set_sidebar_collapsed(false);
     ui.set_turn_menu(true);
     step_frames(&win, 1180, 780, 280);
-    click(&win, 1110., 128.);
+    click(&win, 950., 424.);
     wait_saved(&ui, &win);
     assert_eq!(
         ui.invoke_avatar_for(session.clone(), ui.get_avatar_revision())
@@ -2305,7 +2308,6 @@ fn avatar_review(out: &Path) {
         0,
         "reset did not clear photo"
     );
-    save(&win, out, "avatar-reset-menu", 1180, 780);
     ui.hide().unwrap();
     let reset = app();
     avatar::bind(&reset, base.clone(), |_| {});
@@ -2601,6 +2603,7 @@ fn main() {
     step_frames(&mw, 320, 380, 90);
     save(&mw, &out, "monitor-closing", 320, 380);
     mon.set_monitor_input(false);
+    mon.set_bar_shown(false);
     advance(300);
     save(&mw, &out, "monitor-click-through-ui", 320, 232);
     mon.hide().unwrap();

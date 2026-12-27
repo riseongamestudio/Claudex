@@ -8,10 +8,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_CHATS: usize = 3;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+const MAX_CHATS: usize = 8;
+/// Of one chat, and of all that are kept.
+const MAX_PAGE: usize = 8 * 1024 * 1024;
+const MAX_BYTES: usize = 24 * 1024 * 1024;
 const MAX_ROWS: usize = 4000;
-const MAX_AGE: Duration = Duration::from_secs(90);
+// What came since is read on top of it, so age alone does not spoil a page.
+const MAX_AGE: Duration = Duration::from_secs(900);
 
 pub struct Page {
     pub messages: ModelRc<Message>,
@@ -145,7 +148,7 @@ fn model_bytes(model: &ModelRc<Message>) -> Option<usize> {
             bytes =
                 bytes.saturating_add(std::mem::size_of_val(&apk) + apk.name.len() + apk.path.len());
         }
-        if bytes > MAX_BYTES {
+        if bytes > MAX_PAGE {
             return None;
         }
     }

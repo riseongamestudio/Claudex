@@ -3,6 +3,8 @@ slint::include_modules!();
 mod account_list;
 mod addon_list;
 mod addons;
+#[cfg(test)]
+mod ahead;
 mod apk_client;
 #[path = "avatar.rs"]
 mod avatar;
@@ -10,6 +12,8 @@ mod avatar;
 mod behind;
 mod blur;
 mod cards;
+#[cfg(not(target_os = "android"))]
+mod changes;
 #[cfg(not(target_os = "android"))]
 mod chat_window;
 mod chats;
@@ -65,12 +69,13 @@ mod mobile_metrics;
 #[cfg(not(target_os = "android"))]
 mod mobile_notices;
 mod mobile_push;
+#[cfg(not(target_os = "android"))]
+mod model_family;
 #[cfg(any(windows, target_os = "macos"))]
 mod native_notify;
 mod notice_access;
 #[cfg(test)]
 mod notice_route;
-#[cfg(not(target_os = "android"))]
 mod picker;
 mod pools;
 mod questions;
@@ -327,6 +332,66 @@ fn schedule_monitor_blur(monitor: &StatsMonitor) {
     slint::Timer::single_shot(std::time::Duration::ZERO, move || attach(weak, 0));
 }
 
+/// The bar comes or goes at the top edge, so that edge moves by its height and
+/// everything under it stays where it is.
+fn show_monitor_bar(monitor: &StatsMonitor, shown: bool) {
+    use slint::winit_030::WinitWindowAccessor;
+    monitor.set_bar_shown(shown);
+    let window = monitor.window();
+    if !window.is_visible() {
+        return;
+    }
+    let bar = (monitor.get_bar_height() * window.scale_factor()).round() as i32;
+    thread_local! {
+        // How far the edge really went up; at the top of the screen, less.
+        static RAISED: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    }
+    window.with_winit_window(|w| {
+        let (Ok(at), size) = (w.outer_position(), w.inner_size()) else {
+            return;
+        };
+        let height = (size.height as i32 + if shown { bar } else { -bar }).max(1);
+        // Above the screen nobody could reach it.
+        let ceiling = w.current_monitor().map_or(i32::MIN, |m| m.position().y);
+        let top = if shown {
+            let top = (at.y - bar).max(ceiling.min(at.y));
+            RAISED.set(Some(at.y - top));
+            top
+        } else {
+            at.y + RAISED.take().unwrap_or(bar)
+        };
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SWP_NOACTIVATE, SWP_NOSENDCHANGING, SWP_NOZORDER, SetWindowPos,
+            };
+            if let Ok(RawWindowHandle::Win32(raw)) = w.window_handle().map(|h| h.as_raw()) {
+                // In one step: moved first, the list would be seen to jump. The
+                // window has no frame, so its size is that of its content. The
+                // smallest size still in force is that of before.
+                unsafe {
+                    SetWindowPos(
+                        raw.hwnd.get() as windows_sys::Win32::Foundation::HWND,
+                        std::ptr::null_mut(),
+                        at.x,
+                        top,
+                        size.width as i32,
+                        height,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSENDCHANGING,
+                    );
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            use slint::winit_030::winit::dpi::{PhysicalPosition, PhysicalSize};
+            let _ = w.request_inner_size(PhysicalSize::new(size.width, height as u32));
+            w.set_outer_position(PhysicalPosition::new(at.x, top));
+        }
+    });
+}
+
 fn configure_monitor_native(window: &slint::Window, input: bool) -> Result<(), &'static str> {
     // Install the persistent frame guard before Winit or the input mode can
     // refresh styles, then reassert DWM policy after input configuration.
@@ -461,6 +526,8 @@ fn list_wait(limit: std::time::Duration, before: u64) {
         }
     }
 }
+/// Counts the scans of the list, for who waits for the next one.
+static SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Reuse the last scan for ten times what it cost, so readers can never keep
 /// more than a tenth of one core busy, but never longer than `limit`.
 #[cfg(not(target_os = "android"))]
@@ -491,6 +558,7 @@ fn sessions_within(limit: std::time::Duration) -> Vec<Session> {
     // Empty also represents an unavailable source. Never retain a prior
     // success or cache that failure as a newly authoritative empty inventory.
     if !rows.is_empty() {
+        SCANS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         *snapshot = Some((std::time::Instant::now(), started.elapsed(), rows.clone()));
     }
     rows
@@ -1426,6 +1494,7 @@ fn main() -> Result<(), slint::PlatformError> {
     monitor.set_monitor_alpha(alpha);
     monitor.set_monitor_blur(blur);
     monitor.set_monitor_input(input);
+    monitor.set_bar_shown(input);
     monitor.set_surface_color(monitor_surface_color(alpha));
     monitor.set_blur_available(cfg!(any(windows, target_os = "macos")));
     monitor.set_system_material(cfg!(target_os = "macos"));
@@ -1626,7 +1695,6 @@ fn main() -> Result<(), slint::PlatformError> {
         std::sync::Arc::new(data::action_detail::read),
         std::sync::Arc::new(desktop_media::detail_picture),
     );
-    chat_window::zoom(&app);
     let weak = app.as_weak();
     let monitor_weak = monitor.as_weak();
     app.on_toggle_monitor(move || {
@@ -1694,8 +1762,23 @@ fn main() -> Result<(), slint::PlatformError> {
                 a.set_connection_status("Không thể đổi chế độ nhận thao tác".into());
                 return;
             }
+            if input && !m.get_bar_shown() {
+                show_monitor_bar(&m, true);
+            }
             a.set_monitor_input(input);
             m.set_monitor_input(input);
+            if !input {
+                let fade = m.get_bar_fade().max(0) as u64;
+                let later = m.as_weak();
+                slint::Timer::single_shot(std::time::Duration::from_millis(fade), move || {
+                    if let Some(m) = later.upgrade()
+                        && !m.get_monitor_input()
+                        && m.get_bar_shown()
+                    {
+                        show_monitor_bar(&m, false);
+                    }
+                });
+            }
             a.invoke_monitor_settings_changed();
         }
     });

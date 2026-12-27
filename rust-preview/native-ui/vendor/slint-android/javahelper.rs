@@ -118,6 +118,18 @@ bind_java_type! {
             name = "set_reading_handles",
             sig = (left_x: jint, left_y: jint, right_x: jint, right_y: jint, shown: jboolean),
         },
+        fn set_reading_menu {
+            name = "set_reading_menu",
+            sig = (
+                left: jint,
+                top: jint,
+                right: jint,
+                bottom: jint,
+                text: JString,
+                reply: JString,
+                shown: jboolean
+            ),
+        },
         fn set_light_system_bars {
             name = "set_light_system_bars",
             sig = (light: jboolean),
@@ -669,6 +681,22 @@ impl JavaHelper {
         })
     }
 
+    /// Claudex: Android's own menu for words selected in read-only text, around the place they
+    /// take on the screen; with no place it goes away.
+    pub fn set_reading_menu(
+        &self,
+        place: Option<[i32; 4]>,
+        text: &str,
+        reply: &str,
+    ) -> Result<(), jni::errors::Error> {
+        self.with_jni_env(|env, helper| {
+            let [left, top, right, bottom] = place.unwrap_or_default();
+            let text = JString::new(env, text)?;
+            let reply = JString::new(env, reply)?;
+            helper.set_reading_menu(env, left, top, right, bottom, text, reply, place.is_some())
+        })
+    }
+
     pub fn set_light_system_bars(&self, light: bool) -> Result<(), jni::errors::Error> {
         self.with_jni_env(|env, helper| helper.set_light_system_bars(env, light))
     }
@@ -925,6 +953,23 @@ fn callback_move_cursor_handle<'local>(
     Ok(())
 }
 
+/// Claudex: what the app adds to the menu of selected words.
+pub struct ReadingMenu {
+    /// The label of its own entry, which may be empty; `None` while nothing is to show.
+    pub reply: Box<dyn Fn() -> Option<String>>,
+    /// "copy" or "reply".
+    pub chosen: Box<dyn Fn(&str)>,
+}
+thread_local! {
+    static READING: std::cell::RefCell<Option<Rc<ReadingMenu>>> = const { std::cell::RefCell::new(None) };
+}
+pub fn set_reading_menu(menu: ReadingMenu) {
+    READING.set(Some(Rc::new(menu)));
+}
+pub(crate) fn reading_reply() -> Option<String> {
+    READING.with_borrow(Clone::clone).map_or(Some(String::new()), |menu| (menu.reply)())
+}
+
 type Pasted = Rc<dyn Fn(Option<std::path::PathBuf>)>;
 thread_local! {
     static PASTED: std::cell::RefCell<Option<Pasted>> = const { std::cell::RefCell::new(None) };
@@ -963,6 +1008,13 @@ fn callback_popup_menu_action<'local>(
                 if let Some(text_input) = focus_item.downcast::<i_slint_core::items::TextInput>() {
                     let text_input = text_input.as_pin_ref();
                     let adaptor = adaptor.clone() as Rc<dyn WindowAdapter>;
+                    if text_input.read_only()
+                        && matches!(id, 1 | 4)
+                        && let Some(reading) = READING.with_borrow(Clone::clone)
+                    {
+                        (reading.chosen)(if id == 4 { "reply" } else { "copy" });
+                        return;
+                    }
                     match id {
                         0 => text_input.cut(&adaptor, &focus_item),
                         1 => text_input.copy(&adaptor),

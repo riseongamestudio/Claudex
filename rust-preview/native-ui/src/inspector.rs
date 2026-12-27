@@ -228,6 +228,8 @@ fn ask(ui: &App, fetch: Fetch, again: bool) {
                             title: field("title"),
                             subtitle: field("subtitle"),
                             meta: field("meta"),
+                            began: r["began"].as_i64().unwrap_or(0).div_euclid(1000) as i32,
+                            when: field("when"),
                             active: r["active"] == true,
                             failed: r["failed"] == true,
                             output: field("output"),

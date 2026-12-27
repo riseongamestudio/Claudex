@@ -439,21 +439,6 @@ pub fn conversation(app: &App) {
     });
 }
 
-pub fn zoom(app: &App) {
-    let weak = app.as_weak();
-    app.on_media_zoom_in(move || {
-        if let Some(a) = weak.upgrade() {
-            a.set_media_viewer_zoom((a.get_media_viewer_zoom() * 1.25).min(4.0));
-        }
-    });
-    let weak = app.as_weak();
-    app.on_media_zoom_out(move || {
-        if let Some(a) = weak.upgrade() {
-            a.set_media_viewer_zoom((a.get_media_viewer_zoom() / 1.25).max(0.5));
-        }
-    });
-}
-
 /// Marks a chat read once it has been in front of the person.
 pub fn reading(app: &App) -> slint::Timer {
     let (read_ui, read_ack_ui) = (app.as_weak(), app.as_weak());
@@ -527,7 +512,6 @@ pub fn small(
         std::sync::Arc::new(data::action_detail::read),
         std::sync::Arc::new(desktop_media::detail_picture),
     );
-    zoom(&app);
     let main = main.as_weak();
     app.on_open_in_app(move |id| {
         if let Some(main) = main.upgrade() {

@@ -505,7 +505,7 @@ impl Host {
             return Ok(json!({"unknown":true}));
         };
         match done["error"].as_str() {
-            Some(error) => Err(error.chars().take(300).collect()),
+            Some(error) => Err(in_words(error)),
             None => {
                 if let Some(session) = state.sessions.get_mut(id)
                     && done["usage"].is_object()
@@ -679,7 +679,7 @@ impl Host {
     fn access(&self, row: &claude::Listed, usage: &Value) -> Value {
         let now = usage["mode"].as_str().unwrap_or(&row.permission);
         if row.host != claude::Host::Desktop {
-            return json!({"now":now,"choices":[],
+            return json!({"now":now,"name":access_name(now),"choices":[],
                 "note":format!("{} · đổi trong cửa sổ dòng lệnh bằng Shift+Tab", access_name(now))});
         }
         // Only the person, in Claude Desktop itself, can give a session more:
@@ -695,7 +695,7 @@ impl Host {
         } else {
             format!("{} · đổi trong Claude Desktop", access_name(now))
         };
-        json!({"now":now,"choices":choices,"note":note})
+        json!({"now":now,"name":access_name(now),"choices":choices,"note":note})
     }
 
     fn models(&self, id: &str) -> Reply {
@@ -797,6 +797,7 @@ impl Host {
                 json!({"do":"send","text":message(request)?,"now":busy})
             }
             ("/v1/interrupt", _) => json!({"do":"stop"}),
+            (_, Some("unsend")) => json!({"do":"unsend","text":text(request, "text")}),
             (_, Some("compact")) => json!({"do":"compact"}),
             (_, Some("configure")) => {
                 json!({"do":"configure","model":request["model"],"effort":request["effort"]})
@@ -825,7 +826,7 @@ impl Host {
         let (model, effort) = (command["model"].clone(), command["effort"].clone());
         // Claude Desktop started again, say for another account, and none of its
         // sessions with it: nobody is there to wake this one.
-        if command["do"] != "stop" {
+        if command["do"] != "stop" && command["do"] != "unsend" {
             let home = self.bring_home(id);
             let ready = home.and_then(|()| match claude::asleep(id) {
                 Some(name) if self.helper(id).is_none() => self.rouse(id, &name),
@@ -1009,6 +1010,27 @@ pub(crate) fn asked(id: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Claude's own refusal, for the person: which session and where is known here.
+fn in_words(error: &str) -> String {
+    if error.contains("project folder") && error.contains("no longer") {
+        return "Không gửi được: thư mục dự án của phiên này không còn trên máy.".into();
+    }
+    // `Message not delivered to session … ("name"): "why". (delivery: …`
+    let why = error
+        .strip_prefix("Message not delivered to session ")
+        .and_then(|rest| rest.split_once("\"): "))
+        .map(|(_, why)| why.split(" (delivery:").next().unwrap_or(why));
+    match why {
+        Some(why) => format!(
+            "Claude chưa nhận tin: {}",
+            why.trim_matches(['"', '.', ' '])
+        ),
+        None => error.to_owned(),
+    }
+    .chars()
+    .take(300)
+    .collect()
+}
 const UNLINKED: &str =
     "Phiên Claude này chưa nối với Claudex. Mở lại phiên trong Claude rồi thử lại.";
 /// It never goes on outside Claude Desktop: that could be another account.
@@ -1229,6 +1251,11 @@ fn message(request: &Value) -> Result<String, String> {
         let bytes = STANDARD
             .decode(data)
             .map_err(|_| "Ảnh đính kèm không hợp lệ")?;
+        // What its plugin draws below the words in Claude; that takes only small PNGs.
+        if let Ok(picture) = image::load_from_memory(&bytes) {
+            let small = folder.join(format!("nho-{}.png", n + 1));
+            let _ = picture.thumbnail(720, 720).to_rgba8().save(small);
+        }
         std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
         lines.push(format!("## {name}: {}", path.display()));
     }
@@ -1278,6 +1305,15 @@ mod tests {
     }
     fn said(values: &[&str]) -> Value {
         json!({"0":{"answers":values}})
+    }
+
+    #[test]
+    fn a_refusal_is_told_in_the_persons_words() {
+        let gone = r#"Message not delivered to session local_1 ("n"): "The project folder at \"C:\\x\" no longer exists. It may have been moved.". (delivery: undelivered; mes"#;
+        assert!(in_words(gone).starts_with("Không gửi được: thư mục dự án"));
+        let other = r#"Message not delivered to session local_1 ("n"): "Busy now.". (delivery: undelivered)"#;
+        assert_eq!(in_words(other), "Claude chưa nhận tin: Busy now");
+        assert_eq!(in_words("Không thấy phiên"), "Không thấy phiên");
     }
 
     #[test]

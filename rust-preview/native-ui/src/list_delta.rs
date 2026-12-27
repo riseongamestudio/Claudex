@@ -14,21 +14,37 @@ fn id(row: &Value) -> &str {
     row["id"].as_str().unwrap_or_default()
 }
 
+/// What a row says, whenever it is said.
+fn mark(row: &Value) -> u64 {
+    let mut kept = row.clone();
+    // "3 minutes ago" is only the time said again.
+    if let Some(fields) = kept.as_object_mut() {
+        fields.remove("updated");
+    }
+    hash(kept.to_string())
+}
+/// A phone started anew holds rows of a list this computer no longer knows. It
+/// tells what each of them says, and is sent only what says otherwise.
+fn told(text: &str) -> Option<HashSet<u64>> {
+    use base64::Engine;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .ok()?;
+    (raw.len() % 8 == 0 && raw.len() <= 8 * 20_000).then(|| {
+        raw.chunks_exact(8)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+            .collect()
+    })
+}
+
 /// The computer's side: lists sent lately, as a mark for each row.
 #[derive(Default)]
 pub struct Sent(VecDeque<(String, HashMap<String, u64>)>);
 impl Sent {
-    pub fn reply(&mut self, chats: Vec<Value>, have: Option<&str>) -> Value {
+    pub fn reply(&mut self, chats: Vec<Value>, have: Option<&str>, holds: Option<&str>) -> Value {
         let marks: HashMap<String, u64> = chats
             .iter()
-            .map(|row| {
-                let mut kept = row.clone();
-                // "3 minutes ago" is only the time said again.
-                if let Some(fields) = kept.as_object_mut() {
-                    fields.remove("updated");
-                }
-                (id(row).to_owned(), hash(kept.to_string()))
-            })
+            .map(|row| (id(row).to_owned(), mark(row)))
             .collect();
         let mut order: Vec<_> = marks.iter().collect();
         order.sort();
@@ -42,6 +58,15 @@ impl Sent {
             }
         }
         let Some(base) = base else {
+            if let Some(held) = holds.and_then(told) {
+                let now: HashSet<u64> = marks.values().copied().collect();
+                let changed: Vec<_> = chats
+                    .iter()
+                    .filter(|row| marks.get(id(row)).is_none_or(|mark| !held.contains(mark)))
+                    .collect();
+                let dropped: Vec<_> = held.difference(&now).collect();
+                return json!({"list":list,"changed":changed,"dropped":dropped});
+            }
             return json!({"list":list,"chats":chats});
         };
         let gone: Vec<_> = base.keys().filter(|id| !marks.contains_key(*id)).collect();
@@ -52,10 +77,10 @@ impl Sent {
         json!({"list":list,"base":have,"changed":changed,"gone":gone})
     }
 }
-pub fn reply(chats: Vec<Value>, have: Option<&str>) -> Value {
+pub fn reply(chats: Vec<Value>, request: &Value) -> Value {
     static SENT: Mutex<Sent> = Mutex::new(Sent(VecDeque::new()));
     let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
-    sent.reply(chats, have)
+    sent.reply(chats, request["have"].as_str(), request["marks"].as_str())
 }
 
 /// The phone's side: the whole list as last put together, for one computer.
@@ -64,14 +89,42 @@ pub struct Held {
     code: String,
     list: String,
     chats: Vec<Value>,
+    /// By the clock on the wall: a phone asleep does not count its seconds.
+    at: Option<std::time::SystemTime>,
 }
 impl Held {
-    pub fn request(&self, code: &str) -> Value {
-        if self.code == code && !self.list.is_empty() {
-            json!({"action":"list","have":self.list})
-        } else {
-            json!({"action":"list"})
+    /// The rows kept from an earlier run.
+    pub fn kept(code: &str, chats: Vec<Value>) -> Self {
+        Self {
+            code: code.to_owned(),
+            list: String::new(),
+            chats,
+            at: None,
         }
+    }
+    pub fn request(&self, code: &str) -> Value {
+        let mut request = json!({"action":"list"});
+        if self.code != code {
+            return request;
+        }
+        if !self.list.is_empty() {
+            request["have"] = json!(self.list);
+        }
+        // The computer keeps the last few lists only.
+        let recent = self
+            .at
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age.as_secs() < 60);
+        if !self.chats.is_empty() && (self.list.is_empty() || !recent) {
+            use base64::Engine;
+            let marks: Vec<u8> = self
+                .chats
+                .iter()
+                .flat_map(|row| mark(row).to_le_bytes())
+                .collect();
+            request["marks"] = json!(base64::engine::general_purpose::STANDARD.encode(marks));
+        }
+        request
     }
     /// The whole list again, and whether it differs from the one before.
     pub fn take(&mut self, code: &str, mut reply: Value) -> Result<(Value, bool), String> {
@@ -81,6 +134,7 @@ impl Held {
                 code: code.to_owned(),
                 list,
                 chats: std::mem::take(chats),
+                at: Some(std::time::SystemTime::now()),
             };
             return Ok((json!({"chats":self.chats}), true));
         }
@@ -90,7 +144,14 @@ impl Held {
                 .unwrap_or("Danh sách không hợp lệ")
                 .to_owned());
         };
-        if self.code != code || reply["base"].as_str() != Some(&self.list) {
+        let mut differs = false;
+        if self.code == code
+            && let Some(dropped) = reply["dropped"].as_array()
+        {
+            let dropped: HashSet<u64> = dropped.iter().filter_map(Value::as_u64).collect();
+            differs = !dropped.is_empty();
+            self.chats.retain(|row| !dropped.contains(&mark(row)));
+        } else if self.code != code || reply["base"].as_str() != Some(&self.list) {
             *self = Self::default();
             return Err("Danh sách vừa đổi, đang đọc lại".into());
         }
@@ -100,10 +161,11 @@ impl Held {
             .chain(changed.iter().map(id))
             .map(str::to_owned)
             .collect();
-        let differs = !old.is_empty();
+        differs |= !old.is_empty();
         self.chats.retain(|row| !old.contains(id(row)));
         self.chats.extend(changed);
         self.list = list;
+        self.at = Some(std::time::SystemTime::now());
         Ok((json!({"chats":self.chats}), differs))
     }
 }
@@ -128,7 +190,7 @@ mod tests {
         let (mut sent, mut held) = (Sent::default(), Held::default());
         let mut ask = |held: &mut Held, rows: Vec<Value>| {
             let request = held.request("k");
-            let reply = sent.reply(rows, request["have"].as_str());
+            let reply = sent.reply(rows, request["have"].as_str(), request["marks"].as_str());
             let size = reply["changed"].as_array().map(Vec::len);
             let (list, differs) = held.take("k", reply).unwrap();
             (names(&list), size, differs)
@@ -155,9 +217,55 @@ mod tests {
         );
         // Another computer, or one that restarted, knows nothing of this list.
         assert_eq!(held.request("other").get("have"), None);
-        let reply =
-            Sent::default().reply(vec![row("a", "A", "x")], held.request("k")["have"].as_str());
+        let reply = Sent::default().reply(
+            vec![row("a", "A", "x")],
+            held.request("k")["have"].as_str(),
+            None,
+        );
         assert_eq!(names(&held.take("k", reply).unwrap().0), ["A"]);
+    }
+
+    #[test]
+    fn a_phone_started_anew_is_sent_only_what_its_kept_rows_do_not_say() {
+        let kept = vec![
+            row("a", "A", "1 phút trước"),
+            row("b", "B", "x"),
+            row("c", "C", "x"),
+        ];
+        let now = vec![
+            row("a", "A", "9 giờ trước"),
+            row("b", "B2", "x"),
+            row("d", "D", "x"),
+        ];
+        let mut held = Held::kept("k", kept.clone());
+        let request = held.request("k");
+        assert!(request["marks"].is_string() && request.get("have").is_none());
+        assert_eq!(held.request("other").get("marks"), None);
+        let ask = |sent: &mut Sent, request: &Value, rows: &[Value]| {
+            sent.reply(
+                rows.to_vec(),
+                request["have"].as_str(),
+                request["marks"].as_str(),
+            )
+        };
+        let mut sent = Sent::default();
+        let reply = ask(&mut sent, &request, &now);
+        assert_eq!(reply["changed"].as_array().unwrap().len(), 2);
+        let (list, differs) = held.take("k", reply).unwrap();
+        assert_eq!(names(&list), ["A", "B2", "D"]);
+        assert!(differs);
+        // From here on the list has a name both know.
+        let request = held.request("k");
+        assert!(request["have"].is_string() && request.get("marks").is_none());
+        let reply = ask(&mut sent, &request, &now);
+        assert_eq!(reply["changed"].as_array().unwrap().len(), 0);
+        assert!(!held.take("k", reply).unwrap().1);
+        // Nothing new, and what cannot be read is answered with everything.
+        let mut same = Held::kept("k", now.clone());
+        let reply = ask(&mut sent, &same.request("k"), &now);
+        assert!(!same.take("k", reply).unwrap().1);
+        let reply = sent.reply(now, None, Some("?"));
+        assert_eq!(reply["chats"].as_array().unwrap().len(), 3);
     }
 
     #[test]

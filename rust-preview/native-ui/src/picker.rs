@@ -3,7 +3,7 @@
 use crate::App;
 use crate::display::model_label;
 use serde_json::{Value, json};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     rc::Rc,
     sync::{
@@ -107,7 +107,14 @@ fn show_access(ui: &App, access: &Value) {
         |test: &dyn Fn(&Value) -> bool| choices.iter().position(test).map_or(-1, |at| at as i32);
     ui.set_access_index(place(&|row| row["id"] == access["now"]));
     ui.set_access_full(place(&|row| row["full"] == true));
+    let now = choices
+        .iter()
+        .find(|row| row["id"] == access["now"])
+        .map_or(&access["name"], |row| &row["name"]);
+    ui.set_access_now(now.as_str().unwrap_or_default().into());
     ui.set_access_note(access["note"].as_str().unwrap_or_default().into());
+    let about = |row: &Value| access_about(row["id"].as_str().unwrap_or_default()).into();
+    ui.set_access_about(strings(choices.iter().map(about).collect()));
     ui.set_access_choices(strings(
         choices
             .iter()
@@ -131,33 +138,47 @@ fn change_access(rpc: &Rpc, id: &str, mode: &str) -> Result<Value, String> {
     }
     Ok(after)
 }
-fn select(ui: &App, rows: &[Value], index: usize) {
+/// Shows a model with its levels, at the level named or the nearest it has.
+fn select(ui: &App, rows: &[Value], index: usize, effort: &str) {
     let Some(row) = rows.get(index) else { return };
+    let labels: Vec<_> = rows.iter().map(catalog_model_label).collect();
     ui.set_model_index(index as i32);
-    let items = row["efforts"]
+    ui.set_model_family(crate::model_family::family_of(&labels, index));
+    ui.set_picked_version(crate::model_family::version_of(&labels[index]).into());
+    let levels: Vec<_> = row["efforts"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|v| v["value"].as_str())
-        .map(|s| title(s).into())
+        .map(title)
         .collect();
-    ui.set_effort_choices(strings(items));
-    ui.set_effort_index(if row["model"] == ui.get_actual_model().as_str() {
-        row["efforts"]
-            .as_array()
-            .and_then(|e| {
-                e.iter()
-                    .position(|v| v["value"] == ui.get_actual_effort().as_str())
-            })
-            .map_or(-1, |i| i as i32)
-    } else {
-        -1
+    let at = levels.iter().position(|level| level == effort);
+    let at = at.unwrap_or_else(|| {
+        // Another model may count its levels differently.
+        let before = ui.get_effort_index().max(0) as usize;
+        before.min(levels.len().saturating_sub(1))
     });
+    ui.set_effort_choices(strings(levels.into_iter().map(Into::into).collect()));
+    ui.set_effort_index(at as i32);
+}
+/// What each way of asking means, for whoever has to choose one.
+fn access_about(id: &str) -> &'static str {
+    match id {
+        "plan" => "Chỉ đọc và lên kế hoạch, chưa sửa gì",
+        "default" => "Hỏi trước khi sửa tệp hay chạy lệnh",
+        "acceptEdits" => "Tự sửa tệp, vẫn hỏi trước khi chạy lệnh",
+        "auto" => "Tự làm, chỉ dừng ở việc rủi ro",
+        "bypassPermissions" | "full" => "Chạy lệnh và sửa tệp mà không hỏi",
+        "ask" => "Hỏi bạn khi cần thêm quyền",
+        "review" => "Codex tự xét các yêu cầu thêm quyền",
+        _ => "",
+    }
 }
 pub fn bind(ui: &App, call: impl Fn(&Value) -> Result<Value, String> + Send + Sync + 'static) {
     let rpc: Rpc = Arc::new(call);
     bind_goal(ui, rpc.clone());
     bind_turn(ui, rpc.clone());
+    bind_unsend(ui, rpc.clone());
     let catalog = Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
     let weak = ui.as_weak();
     let request = rpc.clone();
@@ -171,6 +192,7 @@ pub fn bind(ui: &App, call: impl Fn(&Value) -> Result<Value, String> + Send + Sy
         ui.set_turn_menu(false);
         ui.set_turn_error("".into());
         set_state(&ui, &Value::Null);
+        ui.set_seen_access("".into());
         if id.is_empty() {
             return;
         }
@@ -211,6 +233,7 @@ pub fn bind(ui: &App, call: impl Fn(&Value) -> Result<Value, String> + Send + Sy
         ui.set_picker_error("".into());
         ui.set_model_choices(ModelRc::default());
         ui.set_effort_choices(ModelRc::default());
+        ui.set_model_families(ModelRc::default());
         loaded.borrow_mut().clear();
         let w = weak.clone();
         let r = request.clone();
@@ -252,14 +275,18 @@ pub fn bind(ui: &App, call: impl Fn(&Value) -> Result<Value, String> + Send + Sy
                     Err(e) => ui.set_picker_error(e.into()),
                     Ok((state, rows)) => {
                         set_state(&ui, &state);
+                        let labels: Vec<_> = rows.iter().map(catalog_model_label).collect();
                         ui.set_model_choices(strings(
-                            rows.iter().map(|v| catalog_model_label(v).into()).collect(),
+                            labels.iter().map(|label| label.into()).collect(),
                         ));
-                        let index = rows
-                            .iter()
-                            .position(|v| v["model"] == state["model"])
-                            .unwrap_or(0);
-                        select(&ui, &rows, index);
+                        ui.set_model_families(crate::model_family::families(&labels));
+                        let used = rows.iter().position(|v| v["model"] == state["model"]);
+                        let effort = title(&ui.get_actual_effort());
+                        select(&ui, &rows, used.unwrap_or(0), &effort);
+                        ui.set_model_used(used.map_or(-1, |at| at as i32));
+                        let levels = ui.get_effort_choices();
+                        let level = levels.iter().position(|level| level == effort.as_str());
+                        ui.set_effort_used(level.map_or(-1, |at| at as i32));
                         ui.invoke_set_catalog(serde_json::to_string(&rows).unwrap().into());
                     }
                 }
@@ -276,7 +303,11 @@ pub fn bind(ui: &App, call: impl Fn(&Value) -> Result<Value, String> + Send + Sy
         if let Some(ui) = weak.upgrade()
             && !ui.get_picker_busy()
         {
-            select(&ui, &loaded.borrow(), idx as usize);
+            let levels = ui.get_effort_choices();
+            let effort = levels
+                .row_data(ui.get_effort_index().max(0) as usize)
+                .unwrap_or_default();
+            select(&ui, &loaded.borrow(), idx as usize, &effort);
         }
     });
     let weak = ui.as_weak();
@@ -521,6 +552,37 @@ fn submit_turn(
     }
     inspect(rpc, id, "state")
         .map_err(|e| format!("Đã nhận thao tác, chưa đọc được trạng thái mới: {e}"))
+}
+
+/// Takes a message back that Claude has not read yet, to be written again.
+fn bind_unsend(ui: &App, rpc: Rpc) {
+    let weak = ui.as_weak();
+    ui.on_unsend(move |index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let id = ui.get_selected_id().to_string();
+        let Some(said) = crate::composer::leaving(&ui, index) else {
+            return;
+        };
+        let (weak, rpc) = (weak.clone(), rpc.clone());
+        thread::spawn(move || {
+            let done = inspect(&rpc, &id, "state").and_then(|state| {
+                let operation = uuid::Uuid::new_v4().to_string();
+                let reply = rpc(&json!({"action":"unsend","thread":id,"operation":operation,
+                    "epoch":state["epoch"],"text":said}))?;
+                if reply["operation"] == operation && reply["receipt"] == "accepted" {
+                    return Ok(());
+                }
+                let why = reply["error"].as_str();
+                Err(why.unwrap_or("Chưa rút lại được tin này.").to_owned())
+            });
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    let error = done.err().unwrap_or_default();
+                    ui.invoke_unsent(id.into(), said.into(), error.into());
+                }
+            });
+        });
+    });
 }
 
 fn bind_turn(ui: &App, rpc: Rpc) {

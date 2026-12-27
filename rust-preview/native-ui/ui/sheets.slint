@@ -1,0 +1,148 @@
+import { Theme } from "theme.slint";
+import { ControlHit } from "controls.slint";
+// What the sheets of a chat are made of: its menu, and how it works.
+
+export struct ModelVersion {label:string,index:int}
+// One line of models: its newest is picked with its name, an older one below.
+export struct ModelFamily {name:string,versions:[ModelVersion]}
+
+export component Glyph inherits Rectangle {
+ in property <string> kind;
+ in property <color> ink:Theme.text-secondary;
+ width:20px;height:20px;
+ if root.kind=="worker" : Image {width:20px;height:20px;source:@image-url("icons/bot.svg");image-fit:contain;colorize:root.ink;}
+ if root.kind!="worker" : Path {width:20px;height:20px;viewbox-width:24;viewbox-height:24;stroke:root.ink;stroke-width:1.6px;
+   commands:root.kind=="tasks" ? "M5 7 L10 12 L5 17 M12 18 L19 18"
+     : root.kind=="schedule" ? "M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 M12 7 L12 12 L15.5 14"
+     : root.kind=="requests" ? "M3 12 L7 12 L10 5 L14 19 L17 12 L21 12"
+     : root.kind=="stop" ? "M8 5 H16 Q19 5 19 8 V16 Q19 19 16 19 H8 Q5 19 5 16 V8 Q5 5 8 5 Z"
+     : root.kind=="resume" ? "M7 4 L19 12 L7 20 Z"
+     : root.kind=="compact" ? "M12 2 L12 9 M8.5 6 L12 9.5 L15.5 6 M12 22 L12 15 M8.5 18 L12 14.5 L15.5 18 M4 12 L20 12"
+     : root.kind=="rename" ? "M4 20 L5 15.5 L16 4.5 L19.5 8 L8.5 19 Z M13.5 7 L17 10.5"
+     : root.kind=="photo" ? "M6 3 H18 Q21 3 21 6 V18 Q21 21 18 21 H6 Q3 21 3 18 V6 Q3 3 6 3 Z M3 17 L9 11 L14 16 L17 13 L21 17 M17 8 A1.5 1.5 0 1 1 14 8 A1.5 1.5 0 1 1 17 8"
+     : root.kind=="archive" ? "M3 4 L21 4 L21 9 L3 9 Z M5 9 L5 20 L19 20 L19 9 M10 13 L14 13"
+     : root.kind=="delete" ? "M4 7 L20 7 M9 7 L9 4 L15 4 L15 7 M6 7 L7 20 L17 20 L18 7 M10 11 L10 16 M14 11 L14 16"
+     : root.kind=="access" ? "M12 3 L19.5 6 V12 Q19.5 18 12 21 Q4.5 18 4.5 12 V6 Z"
+     : "";}
+}
+export component Chevron inherits Rectangle {
+ in property <float> turned;
+ width:10px;height:14px;
+ Path {width:10px;height:14px;viewbox-width:10;viewbox-height:14;stroke:Theme.text-muted;stroke-width:1.5px;commands:"M2.5 2 L7.5 7 L2.5 12";transform-rotation:90deg*root.turned;}
+}
+// One thing that can be done: what, and beside it how that stands, or why it cannot be now.
+export component SheetRow inherits Rectangle {
+ in property <string> kind;
+ in property <string> label;
+ in property <string> value;
+ in property <bool> enabled:true;
+ in property <bool> danger;
+ callback clicked;
+ height:46px;border-radius:10px;
+ background:hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover-overlay : transparent;
+ animate background {duration:Theme.motion-hover;}
+ HorizontalLayout {padding-left:10px;padding-right:12px;spacing:13px;
+   Glyph {y:(parent.height - self.height)/2;kind:root.kind;opacity:root.enabled ? 1 : 0.45;ink:root.danger ? Theme.danger : Theme.text-secondary;}
+   Text {text:root.label;font-size:14px;color:root.danger ? Theme.danger : Theme.text;opacity:root.enabled ? 1 : 0.45;vertical-alignment:center;}
+   Text {text:root.value;font-size:12px;color:Theme.text-muted;vertical-alignment:center;horizontal-alignment:right;horizontal-stretch:1;min-width:0px;overflow:elide;}
+   @children
+ }
+ hit:=ControlHit {enabled:root.enabled;label:root.label+(root.value!="" ? ", "+root.value : "");activated=>{root.clicked();}}
+}
+// A part of the chat to look into, with what goes on there now.
+export component SheetTile inherits Rectangle {
+ in property <string> kind;
+ in property <string> label;
+ in property <string> about;
+ in property <int> running;
+ callback clicked;
+ height:58px;border-radius:12px;horizontal-stretch:1;min-width:0px;
+ background:hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : Theme.input;
+ animate background {duration:Theme.motion-hover;}
+ Glyph {x:12px;y:(parent.height - self.height)/2;kind:root.kind;ink:root.running>0 ? Theme.success : Theme.text-secondary;}
+ VerticalLayout {x:43px;width:parent.width - 51px;alignment:center;spacing:1px;
+   Text {text:root.label;font-size:14px;font-weight:600;color:Theme.text;overflow:elide;}
+   Text {text:root.running>0 ? root.running+" đang chạy" : root.about;font-size:12px;color:root.running>0 ? Theme.success : Theme.text-muted;overflow:elide;}
+ }
+ hit:=ControlHit {label:root.label+", "+(root.running>0 ? root.running+" đang chạy" : root.about);activated=>{root.clicked();}}
+}
+export component FamilyTab inherits Rectangle {
+ in property <string> name;
+ in property <string> version;
+ in property <bool> chosen;
+ callback clicked;
+ border-radius:12px;
+ background:root.chosen ? Theme.text : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : Theme.input;
+ animate background {duration:Theme.motion-screen;}
+ VerticalLayout {padding-left:4px;padding-right:4px;alignment:center;spacing:1px;
+   Text {text:root.name;font-size:14px;font-weight:600;color:root.chosen ? Theme.canvas : Theme.text;horizontal-alignment:center;overflow:elide;animate color {duration:Theme.motion-screen;}}
+   if root.version!="" : Text {text:root.version;font-size:12px;color:root.chosen ? Theme.canvas.with-alpha(0.72) : Theme.text-muted;horizontal-alignment:center;overflow:elide;}
+ }
+ hit:=ControlHit {label:root.name+" "+root.version;accessible-role:radio-button;accessible-checked:root.chosen;activated=>{root.clicked();}}
+}
+export component VersionChip inherits Rectangle {
+ in property <string> label;
+ in property <bool> chosen;
+ callback clicked;
+ width:max(48px,words.preferred-width + 24px);height:32px;border-radius:16px;
+ background:root.chosen ? Theme.pressed : hit.pressed ? Theme.pressed : hit.has-hover ? Theme.hover : transparent;
+ border-width:1px;border-color:root.chosen ? Theme.pressed : Theme.border;
+ animate background,border-color {duration:Theme.motion-hover;}
+ words:=Text {width:parent.width;height:parent.height;text:root.label;font-size:13px;font-weight:root.chosen ? 600 : 400;color:Theme.text;horizontal-alignment:center;vertical-alignment:center;}
+ hit:=ControlHit {label:root.label;accessible-role:radio-button;accessible-checked:root.chosen;activated=>{root.clicked();}}
+}
+// How long to think, as steps that rise: press one, or slide across them.
+export component LevelBars inherits FocusScope {
+ in property <[string]> levels;
+ in property <int> current:-1;
+ callback choose(int);
+ private property <length> cell:self.width/max(1,root.levels.length);
+ height:78px;min-width:0px;
+ accessible-role:slider;accessible-label:"Mức suy luận";accessible-value:root.current>=0 ? root.levels[root.current] : "";
+ accessible-action-increment=>{root.step(1);}
+ accessible-action-decrement=>{root.step(-1);}
+ function step(by:int) {if root.levels.length>0 {root.choose(clamp(root.current + by,0,root.levels.length - 1));}}
+ key-pressed(e)=>{
+   if e.text==Key.LeftArrow || e.text==Key.DownArrow {root.step(-1);return accept;}
+   if e.text==Key.RightArrow || e.text==Key.UpArrow {root.step(1);return accept;}
+   return reject;
+ }
+ for level[i] in root.levels : Rectangle {
+   x:i*root.cell;width:root.cell;height:parent.height;
+   Rectangle {x:3px;width:parent.width - 6px;height:14px + 38px*(i/max(1,root.levels.length - 1));y:54px - self.height;border-radius:7px;
+     background:i==root.current ? Theme.accent : i<root.current ? Theme.pressed : area.has-hover && !area.pressed && floor(area.mouse-x/root.cell)==i ? Theme.pressed : Theme.input;
+     animate background {duration:Theme.motion-screen;easing:Theme.ease;}
+   }
+   Text {y:59px;width:parent.width;height:18px;text:level;font-size:12px;font-weight:i==root.current ? 600 : 400;color:i==root.current ? Theme.text : Theme.text-secondary;horizontal-alignment:center;vertical-alignment:center;overflow:elide;}
+ }
+ area:=TouchArea {
+   function here() {
+     if root.levels.length>0 {
+       // Not named again while the finger stays on it.
+       if clamp(floor(self.mouse-x/root.cell),0,root.levels.length - 1)!=root.current {root.choose(clamp(floor(self.mouse-x/root.cell),0,root.levels.length - 1));}
+     }
+   }
+   pointer-event(e)=>{if e.kind==PointerEventKind.down && e.button==PointerEventButton.left {self.here();}}
+   moved=>{if self.pressed {self.here();}}
+ }
+ Rectangle {x:-3px;y:-3px;width:parent.width + 6px;height:parent.height + 6px;border-radius:10px;border-width:root.has-focus ? 1px : 0px;border-color:Theme.border;}
+}
+// One way of asking first, and what it means.
+export component AccessRow inherits Rectangle {
+ in property <string> label;
+ in property <string> about;
+ in property <bool> chosen;
+ in property <bool> warned;
+ callback clicked;
+ height:52px;border-radius:10px;
+ background:hit.pressed ? Theme.pressed : root.chosen ? Theme.hover-overlay : hit.has-hover ? Theme.hover-overlay : transparent;
+ animate background {duration:Theme.motion-hover;}
+ Rectangle {x:12px;y:(parent.height - 18px)/2;width:18px;height:18px;border-radius:9px;border-width:1.6px;border-color:root.warned ? Theme.danger : root.chosen ? Theme.accent : Theme.text-muted;
+   if root.chosen : Rectangle {width:8px;height:8px;border-radius:4px;background:Theme.accent;}
+ }
+ VerticalLayout {x:43px;width:parent.width - 55px;alignment:center;spacing:1px;
+   Text {text:root.label;font-size:14px;font-weight:root.chosen ? 600 : 400;color:root.warned ? Theme.danger : Theme.text;overflow:elide;}
+   if root.about!="" : Text {text:root.about;font-size:12px;color:Theme.text-secondary;overflow:elide;}
+ }
+ hit:=ControlHit {label:root.label+", "+root.about;accessible-role:radio-button;accessible-checked:root.chosen;activated=>{root.clicked();}}
+}

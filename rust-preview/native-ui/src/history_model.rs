@@ -50,6 +50,15 @@ pub fn new(rows: Vec<Message>) -> ModelRc<Message> {
     })
 }
 
+pub fn remove(model: &ModelRc<Message>, index: usize) {
+    if let Some(history) = model.as_any().downcast_ref::<History>()
+        && index < history.rows.borrow().len()
+    {
+        history.rows.borrow_mut().remove(index);
+        history.notify.row_removed(index, 1);
+    }
+}
+
 pub fn prepend(model: &ModelRc<Message>, mut page: Vec<Message>) -> ModelRc<Message> {
     if page.is_empty() {
         return model.clone();

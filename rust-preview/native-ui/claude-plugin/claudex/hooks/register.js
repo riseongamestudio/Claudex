@@ -1,6 +1,6 @@
 // Lets the Claudex app on this computer act on this session, for the person
 // who runs both. Claudex says where it listens in a file only they can read.
-const state = { run: null, turn: null, place: null, sent: new Map(), asked: 0, born: null };
+const state = { run: null, turn: null, place: null, sent: new Map(), held: [], open: null, asked: 0, born: null };
 
 async function place($, again) {
   if (state.place && !again) return state.place;
@@ -38,10 +38,35 @@ async function usage($) {
   }
 }
 
+// Claude reads what is sent during a turn after the step under way. Until that
+// step ends it is kept here, where the person can still take it back.
+function hold($, text) {
+  state.held.push(text);
+  if (state.open) return;
+  // Claude refuses a message from inside the hook of a tool. So the hook only
+  // opens the way, and this goes on where it was asked for.
+  void new Promise((done) => (state.open = done)).then(() => {
+    for (const said of state.held.splice(0)) void say($, said, true).catch(() => {});
+  });
+}
+// The step is over, or the turn: what is held goes now, ahead of the next one.
+async function release($) {
+  if (!state.open) return;
+  state.open();
+  state.open = null;
+  await new Promise((done) => $.clock.after(80, done));
+}
+// Pictures sent along stand before the words.
+function unsend({ text }) {
+  const at = state.held.findLastIndex((said) => said.trim().endsWith(text.trim()));
+  if (at < 0) throw new Error("Claude đã nhận tin này rồi, không rút lại được.");
+  state.held.splice(at, 1);
+}
+
 // What Claudex sends is what the person typed there. It counts as sent once
-// the session has it, which is long before its turn ends. In the middle of a
-// turn it may lie in the queue for minutes; not being refused is the answer.
+// the session has it, which is long before its turn ends.
 function send($, { text, now }) {
+  if (now && state.turn && !text.startsWith("/")) return hold($, text);
   return new Promise((done, failed) => {
     const words = plain(text);
     state.sent.set(words, done);
@@ -174,7 +199,8 @@ async function run($, command) {
   switch (command.do) {
     case "send": await send($, command); return {};
     case "wake": await wake($, command); return {};
-    case "stop": await $.turn.abort({ turnId: state.turn }); return {};
+    case "unsend": unsend(command); return {};
+    case "stop": await release($); await $.turn.abort({ turnId: state.turn }); return {};
     case "compact": void $.command.run({ command: "compact" }).catch(() => {}); return {};
     case "configure": await configure($, command); return {};
     // Claude Desktop lets a session have less of its own accord, and asks the
@@ -267,6 +293,39 @@ function unasked(e) {
   return e.permission_mode === "bypassPermissions" && SHELLS.includes(e.tool_name);
 }
 
+// Claude takes only words from here, so a picture goes as the file it lies in.
+// The person sees what they sent: their words, with the picture below.
+const FILES = "# Files mentioned by the user:";
+const ASKED = "## My request:\n";
+async function shown($, e, next) {
+  const { text } = e.props;
+  const asked = text.indexOf(ASKED);
+  if (!text.startsWith(FILES) || asked < 0) return next(e);
+  const lines = text.slice(0, asked).matchAll(/^## (.+?): (.+)$/gm);
+  const files = [...lines].map(([, name, path]) => ({ name, path: path.replaceAll("\\", "/") }));
+  if (!files.length) return next(e);
+  const words = text.slice(asked + ASKED.length).trim();
+  const row = await next({ ...e, props: { ...e.props, text: words || files.map((file) => file.name).join(", ") } });
+  const { Box, Text, Image } = $.ui.resolve(e);
+  const drawn = await Promise.all(files.map(async ({ name, path }, i) => {
+    const [, folder, n] = /^(.*\/claude-relay\/images\/[0-9a-f-]+)\/anh-(\d+)\.\w+$/.exec(path) ?? [];
+    try {
+      if (!folder || !Image) throw new Error("not a picture sent from Claudex");
+      const { base64 } = await $.fs.read(`${folder}/nho-${n}.png`, { as: "bytes" });
+      const bytes = Uint8Array.fromBase64(base64.slice(0, 32));
+      const side = (at) => bytes[at] * 256 + bytes[at + 1];
+      const [width, height] = [side(18), side(22)];
+      // A column is about half as wide as a row is tall.
+      const rows = Math.max(2, Math.min(16, Math.round((44 * height) / width / 2)));
+      const columns = Math.max(4, Math.min(44, Math.round((rows * 2 * width) / height)));
+      return h(Image, { key: `p${i}`, source: { png: base64 }, columns, rows, alt: name });
+    } catch {
+      return words ? h(Text, { key: `p${i}`, dimColor: true }, name) : null;
+    }
+  }));
+  return h(Box, { flexDirection: "column", gap: 1 }, row, ...drawn.filter(Boolean));
+}
+
 // The tools that take work to another folder, and how each names it.
 const PLACES = {
   mcp__ccd_session__start_session: "cwd",
@@ -320,9 +379,17 @@ export function register(on) {
     if (e.agentId === undefined) {
       state.ended = true;
       void turn($, null);
+      await release($);
     }
     return result;
   });
+  on("tool.call", async ($, e, next) => {
+    const result = await next(e);
+    // A plugin may call a tool on its own, over and over: that ends no step.
+    if (e.agentId === undefined && next.origin?.plugin === "engine") await release($);
+    return result;
+  });
+  on("ui.render", { component: "UserMessage" }, shown);
   // Claude shows this work as any other; ahead of time it does it unseen.
   on("session.compact", async ($, e, next) => {
     if (e.agentId !== undefined || e.trigger === "precompute") return next(e);
@@ -334,6 +401,7 @@ export function register(on) {
   });
   on("session.state", ($, e, next) => {
     const { run } = state;
+    if (e.status === "idle") void release($);
     if (e.status === "idle" && run?.resting && run.timer) {
       run.timer.cancel();
       run.resting = false;

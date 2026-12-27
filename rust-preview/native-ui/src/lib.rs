@@ -2,6 +2,7 @@
 slint::include_modules!();
 mod account_list;
 mod addon_list;
+mod ahead;
 mod android_bubble;
 mod android_files;
 mod android_gallery;
@@ -25,9 +26,11 @@ mod history_find;
 mod history_model;
 mod inspector;
 mod list_delta;
+mod live;
 mod menus;
 mod mobile_metrics;
 mod mobile_reading;
+mod model_family;
 mod picker;
 mod pools;
 mod questions;
@@ -122,6 +125,49 @@ fn intent_text(app: &slint::android::AndroidApp, key: &str) -> Option<String> {
             result
         }
     }
+}
+
+/// The list as last put together, which the computer sends changes to.
+fn held_list() -> std::sync::MutexGuard<'static, list_delta::Held> {
+    static HELD: std::sync::LazyLock<Mutex<list_delta::Held>> =
+        std::sync::LazyLock::new(Default::default);
+    HELD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Read the likeliest chats before they are opened, one after another and
+/// behind everything somebody waits for.
+fn read_ahead(ui: &App, code: &str) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let owner = cache_owner(code);
+    let rows: Vec<_> = ui.get_sessions().iter().collect();
+    let Ok(wanted) = ahead::AHEAD
+        .lock()
+        .map(|mut a| a.wanted(&owner, &rows, ui.get_selected_id().as_str()))
+    else {
+        return;
+    };
+    if wanted.is_empty() || BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    eprintln!("claudex_native_ui: reading ahead chats={}", wanted.len());
+    let code = code.to_owned();
+    thread::spawn(move || {
+        for (id, epoch) in wanted {
+            let request = json!({"action":"history","thread":id,"session":true,"limit":32,
+                "quick_tail":true,"_later":true});
+            if remote::weak() {
+                break;
+            }
+            // Lost, it is only not ahead; whatever is wrong shows elsewhere.
+            let Ok(reply) = peer_request(&code, &request) else {
+                break;
+            };
+            if let Ok(mut ahead) = ahead::AHEAD.lock() {
+                ahead.keep(&owner, &id, epoch, reply);
+            }
+        }
+        BUSY.store(false, Ordering::Release);
+    });
 }
 
 fn activity_focused(app: &slint::android::AndroidApp) -> bool {
@@ -761,13 +807,22 @@ fn load_page(
     };
     let weak = ui.as_weak();
     thread::spawn(move || {
-        let mut req = json!({"action":"history","thread":id,"session":true,"limit":32});
+        let limit = if remote::weak() { 12 } else { 32 };
+        let mut req = json!({"action":"history","thread":id,"session":true,"limit":limit});
         if let Some(cursor) = before {
             req["before"] = json!(cursor);
         } else {
             req["quick_tail"] = json!(true);
         }
-        let mut result = peer_request_bounded(&code, &req, std::time::Duration::from_secs(25));
+        let ahead = before
+            .is_none()
+            .then(|| ahead::AHEAD.lock().ok()?.take(&cache_owner(&code), &id))
+            .flatten();
+        let early = ahead.is_some();
+        let mut result = ahead.map_or_else(
+            || peer_request_bounded(&code, &req, std::time::Duration::from_secs(25)),
+            Ok,
+        );
         let preview = before.is_none()
             && result.as_ref().is_ok_and(|v| {
                 v["preview"] == true && v["thread"] == id && v["messages"].is_array()
@@ -798,7 +853,7 @@ fn load_page(
                 ui.set_connection_status("Đang đọc đầy đủ lịch sử…".into());
             });
             req.as_object_mut().unwrap().remove("quick_tail");
-            req["limit"] = json!(96);
+            req["limit"] = json!(if remote::weak() { 32 } else { 96 });
             // The same worker immediately starts the canonical read; no UI
             // callback, timer or acknowledgement is needed to make progress.
             result = peer_request_bounded(&code, &req, std::time::Duration::from_secs(25));
@@ -899,6 +954,10 @@ fn load_page(
             drop(state);
             ui.set_connection_status("Đã kết nối".into());
             mobile_reading::prefetch(&ui);
+            if early {
+                live::CHAT_DUE.store(true, Ordering::Release);
+            }
+            live::chat_read();
         });
     });
 }
@@ -911,17 +970,52 @@ pub fn android_on_create(_state: &android_activity::OnCreateState) {
     eprintln!("claudex_native_ui: android_on_create");
 }
 
+thread_local! {
+    static WINDOW: std::cell::RefCell<Option<slint::Weak<App>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Finding the computer takes about as long as drawing the first screen, so
+/// both start together. A bubble has no connection of its own.
+fn reach_early(app: &slint::android::AndroidApp) {
+    if std::fs::read_to_string("/proc/self/cmdline").is_ok_and(|name| name.contains(':')) {
+        return;
+    }
+    let app = app.clone();
+    thread::spawn(move || {
+        if let Ok(Some(code)) = android_upgrade::saved_peer(&app) {
+            let _ = read_metrics(&code);
+        }
+    });
+}
+
 #[unsafe(no_mangle)]
 pub fn android_main(app: slint::android::AndroidApp) {
     eprintln!("claudex_native_ui: android_main entered");
     // android-activity initializes ndk_context before entering android_main.
     // Iroh reuses that process context, so no second JNI initialization is
     // allowed here.
-    slint::android::init(app.clone()).expect("Slint Android backend");
+    reach_early(&app);
+    slint::android::init_with_event_listener(app.clone(), |event| {
+        use slint::android::android_activity::{MainEvent, PollEvent};
+        if matches!(
+            event,
+            PollEvent::Main(MainEvent::Resume { .. } | MainEvent::GainedFocus)
+        ) {
+            // The window's own handling of the event comes first.
+            slint::Timer::single_shot(std::time::Duration::ZERO, || {
+                if let Some(ui) = WINDOW.with_borrow(|ui| ui.as_ref().and_then(|ui| ui.upgrade())) {
+                    live::back(&ui);
+                }
+            });
+        }
+    })
+    .expect("Slint Android backend");
     eprintln!("claudex_native_ui: Slint backend initialized");
     let ui = App::new().expect("native UI");
     glyphs::install();
     let reading = desktop_reading::Reading::bind(&ui);
+    WINDOW.set(Some(ui.as_weak()));
     eprintln!("claudex_native_ui: App created");
     let media_client = Arc::new(android_media::Client::new(app.clone()));
     // A bubble opens on one conversation and stays there, but for that of
@@ -1042,7 +1136,9 @@ pub fn android_main(app: slint::android::AndroidApp) {
             }
             // The list slows down while nobody looks; catch up on return.
             if back && let Some(ui) = feed_ui.upgrade() {
-                ui.invoke_catch_up();
+                if !live::just_back() {
+                    ui.invoke_catch_up();
+                }
                 if !in_bubble {
                     ui.invoke_reread_draft();
                 }
@@ -1154,6 +1250,9 @@ pub fn android_main(app: slint::android::AndroidApp) {
     {
         let cached_reply = json!({"chats": cache["chats"].clone()});
         let mut cached_rows = sessions_from_reply(&cached_reply);
+        if let Some(rows) = cache["chats"].as_array() {
+            *held_list() = list_delta::Held::kept(&saved_pairing, rows.clone());
+        }
         session_list::sort(&mut cached_rows);
         ui.set_sessions(ModelRc::from(Rc::new(VecModel::from(cached_rows))));
         cache_loaded = true;
@@ -1369,11 +1468,12 @@ pub fn android_main(app: slint::android::AndroidApp) {
             }
             tick = (tick + 1) % 3;
             if tick != 0
-                && metrics_ui.upgrade().is_none_or(|ui| {
-                    ui.get_current_view() == "sessions"
-                        && ui.get_sidebar_collapsed()
-                        && ui.get_history_ready()
-                })
+                && (remote::weak()
+                    || metrics_ui.upgrade().is_none_or(|ui| {
+                        ui.get_current_view() == "sessions"
+                            && ui.get_sidebar_collapsed()
+                            && ui.get_history_ready()
+                    }))
             {
                 return;
             }
@@ -1632,6 +1732,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
             }
             return;
         }
+        live::LIST_DUE.store(false, Ordering::Release);
         let queued_pair = queued_pair.clone();
         let busy = busy.clone();
         let key = pairing_key_for_connect.clone();
@@ -1642,6 +1743,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
         let snapshot = stats_snapshot_path.clone().filter(|_| !in_bubble);
         let sessions_cache = sessions_cache_path.clone().filter(|_| !in_bubble);
         let widget = app_for_widget.clone();
+        let ahead_app = app_for_widget.clone();
         let extras = extras.clone();
         let extras_ui = extras.clone();
         let commit_paging = commit_paging.clone();
@@ -1664,16 +1766,17 @@ pub fn android_main(app: slint::android::AndroidApp) {
         }
         let list_started = std::time::Instant::now();
         thread::spawn(move || {
-            static HELD: std::sync::LazyLock<Mutex<list_delta::Held>> =
-                std::sync::LazyLock::new(Default::default);
-            let held = || HELD.lock().unwrap_or_else(|e| e.into_inner());
-            let request = held().request(&code);
+            let request = held_list().request(&code);
             let result = peer_request_bounded(
                 &code,
                 &request,
-                std::time::Duration::from_secs(if explicit { 40 } else { 10 }),
+                std::time::Duration::from_secs(match (explicit, remote::weak()) {
+                    (true, _) => 40,
+                    (_, true) => 30,
+                    _ => 10,
+                }),
             )
-            .and_then(|reply| held().take(&code, reply))
+            .and_then(|reply| held_list().take(&code, reply))
             .and_then(|(reply, differs)| {
                 if manual {
                     let pairing_app = pairing_app.clone();
@@ -1945,6 +2048,9 @@ pub fn android_main(app: slint::android::AndroidApp) {
                         if let Ok(mut notifications) = final_notifications.lock() {
                             notifications.observe_final(&final_rows);
                         }
+                        if !in_bubble && activity_focused(&ahead_app) {
+                            live::AHEAD_DUE.store(true, Ordering::Release);
+                        }
                     }
                     // Transport/parse errors can contain sensitive input. Keep
                     // them out of UI/logs and keep the trusted host unchanged.
@@ -1994,21 +2100,60 @@ pub fn android_main(app: slint::android::AndroidApp) {
     // Every two seconds while a turn runs or was just asked for, else every five.
     let ticks = std::cell::Cell::new(0u8);
     let eager = std::cell::Cell::new(0u8);
+    let tick_ui = ui.as_weak();
+    let ask_ui = ui.as_weak();
+    let ask_app = app.clone();
+    let ask_key = pairing_key.clone();
+    let ask_again = move || {
+        let Some(ui) = ask_ui.upgrade() else { return };
+        if !activity_focused(&ask_app) {
+            return;
+        }
+        let thread = if ui.get_chat_exposed() {
+            ui.get_selected_id()
+        } else {
+            Default::default()
+        };
+        let code = ask_key.lock().unwrap().clone();
+        live::ask(&ui, &code, &thread);
+    };
+    let ask_tick = ask_again.clone();
+    let tick_key = pairing_key.clone();
     tail_timer.start(
         slint::TimerMode::Repeated,
         std::time::Duration::from_secs(1),
         move || {
-            let Some(ui) = tail_ui.upgrade() else { return };
+            let Some(ui) = tick_ui.upgrade() else { return };
+            ask_tick();
+            if live::LIST_DUE.load(Ordering::Acquire) {
+                ui.invoke_catch_up();
+            }
+            // What is looked at needs all that a weak network carries.
+            if !remote::weak() && live::AHEAD_DUE.swap(false, Ordering::AcqRel) {
+                let code = tick_key.lock().unwrap().clone();
+                read_ahead(&ui, &code);
+            }
             eager.set(if ui.get_turn_active() || !ui.get_outgoing().is_empty() {
                 12
             } else {
                 eager.get().saturating_sub(1)
             });
             ticks.set(ticks.get() + 1);
-            if ticks.get() < if eager.get() > 0 { 2 } else { 5 } {
+            let pace = match (live::told(), eager.get()) {
+                (true, _) => 15,
+                (false, 0) => 5,
+                (false, _) => 2,
+            };
+            if ticks.get() < pace && !live::CHAT_DUE.load(Ordering::Acquire) {
                 return;
             }
             ticks.set(0);
+            live::read_chat();
+        },
+    );
+    live::bind(
+        Rc::new(move || {
+            let Some(ui) = tail_ui.upgrade() else { return };
             mobile_reading::expire();
             if !ui.get_history_ready()
                 || !ui.get_chat_exposed()
@@ -2021,6 +2166,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
             if loading || in_flight.swap(true, Ordering::AcqRel) {
                 return;
             }
+            live::CHAT_DUE.store(false, Ordering::Release);
             let id = ui.get_selected_id().to_string();
             let key = tail_key.lock().unwrap().clone();
             let weak = tail_ui.clone();
@@ -2041,7 +2187,8 @@ pub fn android_main(app: slint::android::AndroidApp) {
             let busy = in_flight.clone();
             let reading = tail_reading.clone();
             thread::spawn(move || {
-                let mut req = json!({"action":"history","thread":id,"session":true,"limit":32});
+                let limit = if remote::weak() { 24 } else { 96 };
+                let mut req = json!({"action":"history","thread":id,"session":true,"limit":limit});
                 if let Some(pos) = after {
                     req["after"] = json!(pos);
                     if !watch.is_empty() {
@@ -2051,6 +2198,10 @@ pub fn android_main(app: slint::android::AndroidApp) {
                 let reply = peer_request(&key, &req);
                 let _ = slint::invoke_from_event_loop(move || {
                     busy.store(false, Ordering::Release);
+                    if after.is_some() && reply.as_ref().is_ok_and(|r| r["more"] == true) {
+                        live::CHAT_DUE.store(true, Ordering::Release);
+                    }
+                    live::chat_read();
                     let Some(ui) = weak.upgrade() else { return };
                     if ui.get_selected_id() != id
                         || !ui.get_chat_exposed()
@@ -2126,7 +2277,8 @@ pub fn android_main(app: slint::android::AndroidApp) {
                     }
                 });
             });
-        },
+        }),
+        Rc::new(ask_again),
     );
     let page_state = paging.clone();
     let page_key = key_for_select.clone();
@@ -2234,6 +2386,8 @@ pub fn android_main(app: slint::android::AndroidApp) {
             // guarded tail poll refreshes this authoritative prior snapshot.
             ui_now.set_connection_status("Đang cập nhật lịch sử…".into());
             mobile_reading::prefetch(&ui_now);
+            live::CHAT_DUE.store(true, Ordering::Release);
+            live::chat_read();
         } else {
             mobile_reading::set_generation(None);
             load_page(&ui_now, code, id, None, paging.clone(), reading.clone());
@@ -2284,6 +2438,26 @@ pub fn android_main(app: slint::android::AndroidApp) {
             Err(_) => ui.set_attachment_notice("Không mở được bộ chọn tệp".into()),
         }
     });
+    let (weak, chosen) = (ui.as_weak(), ui.as_weak());
+    i_slint_backend_android_activity::set_reading_menu(
+        i_slint_backend_android_activity::ReadingMenu {
+            reply: Box::new(move || {
+                let ui = weak.upgrade()?;
+                let covered = ui.get_turn_menu()
+                    || ui.get_picker_visible()
+                    || ui.get_goal_visible()
+                    || ui.get_media_viewer_visible();
+                let reply = ui.global::<TextFocus>().get_can_reply();
+                (!covered).then(|| if reply { "Trả lời" } else { "" }.to_owned())
+            }),
+            chosen: Box::new(move |what| {
+                let Some(ui) = chosen.upgrade() else { return };
+                let focus = ui.global::<TextFocus>();
+                focus.set_asked(what.into());
+                focus.set_asks(focus.get_asks().wrapping_add(1));
+            }),
+        },
+    );
     let weak = ui.as_weak();
     i_slint_backend_android_activity::on_pasted(move |file| {
         let Some(ui) = weak.upgrade() else { return };
@@ -2493,18 +2667,6 @@ pub fn android_main(app: slint::android::AndroidApp) {
     ui.on_close_media(move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_media_viewer_visible(false);
-        }
-    });
-    let weak = ui.as_weak();
-    ui.on_media_zoom_in(move || {
-        if let Some(ui) = weak.upgrade() {
-            ui.set_media_viewer_zoom((ui.get_media_viewer_zoom() * 1.25).min(4.0));
-        }
-    });
-    let weak = ui.as_weak();
-    ui.on_media_zoom_out(move || {
-        if let Some(ui) = weak.upgrade() {
-            ui.set_media_viewer_zoom((ui.get_media_viewer_zoom() / 1.25).max(0.5));
         }
     });
     if let Some(id) = cached_target {

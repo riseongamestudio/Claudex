@@ -54,6 +54,9 @@ pub struct AndroidWindowAdapter {
     returning_without_keyboard: Cell<bool>,
     /// Claudex: where the handles of a selection in read-only text were last put.
     reading_handles: Cell<Option<[i32; 4]>>,
+    /// Claudex: the place, words and own entry of the menu that shows for them.
+    reading_menu: RefCell<Option<([i32; 4], String, String)>>,
+    finger_down: Cell<bool>,
 
     long_press: RefCell<Option<LongPressDetection>>,
     /// Whether a long press selected text and the text selection menu waits for the finger to lift.
@@ -223,7 +226,11 @@ impl AndroidWindowAdapter {
     /// Claudex: keeps the two handles at the ends of what is selected in read-only text, wherever
     /// it scrolls to. Runs once per turn of the event loop, and tells Java only what changed.
     pub(crate) fn place_reading_handles(&self) {
-        let places = self.focused_reading_text().and_then(|item| {
+        // The app has something else in front of the text.
+        let reply = crate::javahelper::reading_reply();
+        let reading = self.focused_reading_text().filter(|_| reply.is_some());
+        let mut menu = None;
+        let places = reading.and_then(|item| {
             let text = item.downcast::<i_slint_core::items::TextInput>()?;
             let text = text.as_pin_ref();
             let (from, to) = text.selection_anchor_and_cursor();
@@ -254,9 +261,49 @@ impl AndroidWindowAdapter {
             let [left_x, left_y] = place(from, TextCursorAffinity::NextCharacter);
             // The end of a line, not the beginning of the next.
             let [right_x, right_y] = place(to, TextCursorAffinity::PreviousCharacter);
+            if !self.finger_down.get() {
+                let caret = |at, affinity| {
+                    i_slint_core::renderer::RendererSealed::text_input_cursor_rect_for_byte_offset(
+                        &self.renderer,
+                        text,
+                        &item,
+                        at,
+                        affinity,
+                    )
+                    .translate(geometry.origin.to_vector())
+                };
+                let first = caret(from, TextCursorAffinity::NextCharacter);
+                let last = caret(to, TextCursorAffinity::PreviousCharacter);
+                let one_line = last.min_y() < first.max_y() - 1.;
+                let (left, right) = if one_line {
+                    (first.min_x(), last.min_x())
+                } else {
+                    (geometry.min_x(), geometry.max_x())
+                };
+                let (top, bottom) = (first.min_y().max(clip.min_y()), last.max_y().min(clip.max_y()));
+                if bottom - top > 4. {
+                    let x = |at: f32| (at * scale) as i32 + offset.x;
+                    let y = |at: f32| (at * scale) as i32 + offset.y;
+                    let said = text.text();
+                    menu = said.get(from..to).map(|said| {
+                        let place = [x(left), y(top), x(right), y(bottom)];
+                        (place, said.to_owned(), reply.clone().unwrap_or_default())
+                    });
+                }
+            }
             let color = text.color().color().with_alpha(1.);
             Some(([left_x, left_y, right_x, right_y], color))
         });
+        if *self.reading_menu.borrow() != menu {
+            let (place, said, reply) = match &menu {
+                Some((place, said, reply)) => (Some(*place), said.as_str(), reply.as_str()),
+                None => (None, "", ""),
+            };
+            self.java_helper
+                .set_reading_menu(place, said, reply)
+                .unwrap_or_else(|e| print_jni_error(&self.app, e));
+            self.reading_menu.replace(menu);
+        }
         let now = places.as_ref().map(|(at, _)| *at);
         if now == self.reading_handles.replace(now) {
             return;
@@ -306,6 +353,8 @@ impl AndroidWindowAdapter {
             keyboard_when_left: Cell::new(false),
             returning_without_keyboard: Cell::new(false),
             reading_handles: Cell::new(None),
+            reading_menu: RefCell::new(None),
+            finger_down: Cell::new(false),
             long_press: RefCell::default(),
             show_menu_on_release: Cell::new(false),
             last_pressed_state: Cell::new(ButtonState(0)),
@@ -480,6 +529,7 @@ impl AndroidWindowAdapter {
                             InputStatus::Handled
                         }
                         MotionAction::Down => {
+                            self.finger_down.set(true);
                             let position = position_for_event(motion_event, offset, scale);
 
                             // A tap dismisses the text selection menu, like in native text fields.
@@ -516,6 +566,7 @@ impl AndroidWindowAdapter {
                             InputStatus::Handled
                         }
                         MotionAction::Up => {
+                            self.finger_down.set(false);
                             self.long_press.take();
                             if let Some(p) = motion_event.pointers().next() {
                                 self.window.dispatch_event(WindowEvent::internal(
@@ -635,6 +686,7 @@ impl AndroidWindowAdapter {
                             InputStatus::Handled
                         }
                         MotionAction::Cancel | MotionAction::Outside => {
+                            self.finger_down.set(false);
                             self.long_press.take();
                             self.cancel_menu_on_release();
                             for p in motion_event.pointers() {
@@ -848,8 +900,8 @@ fn long_press_timeout() {
                 &focus_item,
             );
             // Like in native text fields, the menu shows once the finger lifts.
-            // Claudex: read-only text never tells Java what it is, so its menu would offer
-            // to paste. Our own buttons beside the selection copy and reply.
+            // Claudex: the one of read-only text follows its selection, see
+            // `place_reading_handles`.
             adaptor.show_menu_on_release.set(!text_input.read_only());
             adaptor
                 .java_helper

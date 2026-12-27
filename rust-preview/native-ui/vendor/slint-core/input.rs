@@ -2595,7 +2595,9 @@ impl TouchState {
 
                     let current_scale =
                         if initial_distance > 0.0 { dist / initial_distance } else { 1.0 };
-                    let scale_delta = current_scale - last_scale;
+                    // Claudex: whoever takes this multiplies by it, so it is told from the
+                    // last size and not from the first; else pictures outgrow the fingers.
+                    let scale_delta = current_scale / last_scale.max(0.01) - 1.0;
 
                     // `.signed()` wraps to [-pi, pi] so crossing the ±180°
                     // atan2 boundary doesn't produce a full-revolution jump.

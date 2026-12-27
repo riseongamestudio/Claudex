@@ -128,27 +128,15 @@ fn configure_windows_input(
 ) -> Result<(), &'static str> {
     use std::cell::Cell;
     use windows_sys::Win32::{
-        Foundation::{GetLastError, RECT, SetLastError},
+        Foundation::{GetLastError, SetLastError},
         UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect,
-            IsWindowVisible, MINMAXINFO, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_NOZORDER, SendMessageW, SetWindowLongPtrW, SetWindowPos, WM_GETMINMAXINFO,
-            WS_CAPTION, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
+            GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_CAPTION,
+            WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_LAYERED,
             WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
             WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
         },
     };
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetDpiForWindow(hwnd: windows_sys::Win32::Foundation::HWND) -> u32;
-        fn AdjustWindowRectExForDpi(
-            rect: *mut RECT,
-            style: u32,
-            menu: i32,
-            ex_style: u32,
-            dpi: u32,
-        ) -> i32;
-    }
     #[link(name = "dwmapi")]
     unsafe extern "system" {
         fn DwmGetWindowAttribute(
@@ -169,8 +157,6 @@ fn configure_windows_input(
         hwnd: isize,
         ex_style: u32,
         nc_enabled: bool,
-        locked: bool,
-        locked_size: (i32, i32),
     }
     thread_local! {
         static STATE: Cell<Option<State>> = const { Cell::new(None) };
@@ -195,11 +181,6 @@ fn configure_windows_input(
         if old_style == 0 && GetLastError() != 0 {
             return Err("get-style");
         }
-        let mut outer = RECT::default();
-        let mut client = RECT::default();
-        if GetWindowRect(hwnd, &mut outer) == 0 || GetClientRect(hwnd, &mut client) == 0 {
-            return Err("get-window-size");
-        }
         let mut nc_enabled = 1i32;
         let _ = DwmGetWindowAttribute(
             hwnd,
@@ -214,64 +195,24 @@ fn configure_windows_input(
             (&mut corner as *mut u32).cast(),
             4,
         );
-        let mut state = STATE
+        let state = STATE
             .with(Cell::get)
             .filter(|state| state.hwnd == hwnd as isize)
             .unwrap_or(State {
                 hwnd: hwnd as isize,
                 ex_style: old_ex,
                 nc_enabled: nc_enabled != 0,
-                locked: false,
-                locked_size: (0, 0),
             });
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let pixels = |logical: i32| ((logical as f64 * dpi as f64) / 96.).round() as i32;
         let mut next_ex = (state.ex_style | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
         let next_style = old_style & !DECORATIONS;
-        let mut target_client = (client.right - client.left, client.bottom - client.top);
-        let mut resize = false;
+        // The size is not touched here: the bar that comes and goes with the
+        // input changes it, in one place, and by its own height.
         if input {
             next_ex &= !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
-            if state.locked {
-                // The Slint drawer closes when input is disabled. Add only
-                // the 28px toolbar plus 6px spacing back, preserving the list
-                // viewport and any extra height chosen by the user.
-                target_client = (state.locked_size.0, state.locked_size.1 + pixels(34));
-                resize = true;
-            }
         } else {
             // WS_EX_TRANSPARENT alone only changes paint order. Layered plus
             // transparent also passes OS hit testing to other processes.
             next_ex = (next_ex & !EDGES) | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOACTIVATE;
-            if !state.locked {
-                let mut limits = MINMAXINFO::default();
-                SendMessageW(
-                    hwnd,
-                    WM_GETMINMAXINFO,
-                    0,
-                    (&mut limits as *mut MINMAXINFO) as isize,
-                );
-                let frame_height = (outer.bottom - outer.top) - target_client.1;
-                let expanded = limits.ptMinTrackSize.y - frame_height >= pixels(345);
-                let removed = if expanded { 114 } else { 34 };
-                target_client.1 = (target_client.1 - pixels(removed)).max(pixels(232));
-                state.locked_size = target_client;
-            } else {
-                // Winit can restore its cached decoration bits during show().
-                // Reapply the locked geometry without shrinking it again.
-                target_client = state.locked_size;
-            }
-            resize = true;
-        }
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: target_client.0,
-            bottom: target_client.1,
-        };
-        if resize && input && AdjustWindowRectExForDpi(&mut rect, next_style, 0, next_ex, dpi) == 0
-        {
-            return Err("adjust-window-frame");
         }
         let mut failed = None;
         for (index, value, reason) in [
@@ -301,18 +242,8 @@ fn configure_windows_input(
         }
         let front = windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
         rim(hwnd, input && front == hwnd);
-        let flags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE;
-        if failed.is_none()
-            && SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                outer.left,
-                outer.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                flags | if resize { 0 } else { SWP_NOMOVE | SWP_NOSIZE },
-            ) == 0
-        {
+        let flags = SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        if failed.is_none() && SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags) == 0 {
             failed = Some("refresh-window-frame");
         }
         if let Some(reason) = failed {
@@ -333,51 +264,9 @@ fn configure_windows_input(
                 (&corner as *const u32).cast(),
                 4,
             );
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                outer.left,
-                outer.top,
-                outer.right - outer.left,
-                outer.bottom - outer.top,
-                flags,
-            );
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, flags);
             return Err(reason);
         }
-        // Winit can re-apply a scale-rounded minimum in the next event-loop
-        // turn after restoring a borderless window. Preserve the physical
-        // viewport measured at lock, unless the user has resized meanwhile.
-        if input && state.locked {
-            let id = hwnd as isize;
-            let expected = target_client;
-            slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
-                let hwnd = id as windows_sys::Win32::Foundation::HWND;
-                if !STATE
-                    .with(Cell::get)
-                    .is_some_and(|s| s.hwnd == id && !s.locked)
-                {
-                    return;
-                }
-                let mut actual = RECT::default();
-                if IsWindowVisible(hwnd) != 0
-                    && GetClientRect(hwnd, &mut actual) != 0
-                    && actual.right == expected.0
-                    && (actual.bottom - expected.1).abs() <= 3
-                    && actual.bottom != expected.1
-                {
-                    SetWindowPos(
-                        hwnd,
-                        std::ptr::null_mut(),
-                        0,
-                        0,
-                        expected.0,
-                        expected.1,
-                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                    );
-                }
-            });
-        }
-        state.locked = !input;
         STATE.with(|slot| slot.set(Some(state)));
         Ok(())
     }

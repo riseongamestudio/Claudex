@@ -13,7 +13,8 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-const MAX_CHATS: usize = 4;
+// The few a phone reads ahead must not push out the one that is open.
+const MAX_CHATS: usize = 8;
 // A large conversation may use the shared budget instead of being rejected at
 // 16 MiB on every poll. Evict LRU *other chats* when it needs that space; the
 // aggregate resident parsed rows + parser state still stay within 64 MiB.

@@ -6,6 +6,10 @@ const FIRST_READ: Duration = Duration::from_secs(6);
 // after a gap, never on a cold dial, nor by waking the phone on a timer.
 const IDLE_GAP: Duration = Duration::from_secs(8);
 const IDLE_PROBE: Duration = Duration::from_millis(1100);
+// Both ends give a silent connection up after half a minute. Past that a live
+// one answers at once, and to dial again is quicker than to hope.
+const AWAY_GAP: Duration = Duration::from_secs(30);
+const AWAY_PROBE: Duration = Duration::from_millis(500);
 
 // One UI can show only one paired desktop. Coalesce a burst of transport
 // recoveries into a single early list refresh for that exact desktop.
@@ -43,6 +47,50 @@ pub fn take_list_refresh(code: &str, busy: bool) -> bool {
         .is_ok_and(|id| LIST_REFRESH.take_when_idle(id, busy))
 }
 
+// On a weak network a long reply takes longer than a dead one is waited for. To
+// cut it off and ask for all of it again would never end: wait longer there,
+// and ask for less.
+const WEAK_TRIP: Duration = Duration::from_millis(400);
+const WEAK_READ: Duration = Duration::from_secs(16);
+const WEAK_PAGE: u64 = 12;
+#[derive(Default)]
+struct Weak {
+    trip: Duration,
+    /// When a reply came too late over a route that was there.
+    late: Option<Instant>,
+}
+impl Weak {
+    fn now(&self, now: Instant) -> bool {
+        self.trip >= WEAK_TRIP
+            || self
+                .late
+                .is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(60))
+    }
+    /// How long a sign of life may take.
+    fn sign(&self, usual: Duration) -> Duration {
+        usual.max(self.trip * 4).min(Duration::from_secs(5))
+    }
+}
+static WEAK: std::sync::Mutex<Weak> = std::sync::Mutex::new(Weak {
+    trip: Duration::ZERO,
+    late: None,
+});
+pub fn weak() -> bool {
+    WEAK.lock().is_ok_and(|weak| weak.now(Instant::now()))
+}
+fn sign_of_life(usual: Duration) -> Duration {
+    WEAK.lock().map_or(usual, |weak| weak.sign(usual))
+}
+/// The same read, asking for a page that a weak network can carry.
+fn smaller(body: &Value) -> Value {
+    let mut body = body.clone();
+    if body["action"] == "history" {
+        let limit = body["limit"].as_u64().unwrap_or(WEAK_PAGE);
+        body["limit"] = limit.min(WEAK_PAGE).into();
+    }
+    body
+}
+
 #[derive(Default)]
 struct HostState {
     active: usize,
@@ -51,14 +99,17 @@ struct HostState {
     read_deadline: Option<Instant>,
     last_success: Option<Instant>,
     last_healthy_check: Option<Instant>,
+    // `Instant` stands still while a phone sleeps.
+    last_seen: Option<std::time::SystemTime>,
 }
 
 impl HostState {
     // A late periodic refresh must not extend a failing generation by another
     // six seconds. A successful request immediately restores the full budget.
     fn first_read_budget(&mut self, now: Instant) -> Duration {
+        let patience = if weak() { WEAK_READ } else { FIRST_READ };
         self.read_deadline
-            .get_or_insert(now + FIRST_READ)
+            .get_or_insert(now + patience)
             .saturating_duration_since(now)
     }
 }
@@ -111,16 +162,20 @@ impl HostGate {
         &self,
         now: Instant,
         periodic: bool,
-        check: impl FnOnce() -> bool,
+        check: impl FnOnce(bool) -> bool,
     ) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|_| "Kết nối bận")?;
+        let slept = state
+            .last_seen
+            .and_then(|at| at.elapsed().ok())
+            .unwrap_or_default();
         // Admission and the idle election share one lock. Nobody can enter a
         // write during the check, and no failed probe can interrupt a write.
         if state.active != 0
             || state.recovering
             || !state
                 .last_success
-                .is_some_and(|at| now.saturating_duration_since(at) >= IDLE_GAP)
+                .is_some_and(|at| now.saturating_duration_since(at).max(slept) >= IDLE_GAP)
             || (periodic
                 && state
                     .last_healthy_check
@@ -134,7 +189,7 @@ impl HostGate {
         state.revision = state.revision.wrapping_add(1);
         let guard = Recovery(self);
         drop(state);
-        let healthy = check();
+        let healthy = check(slept >= AWAY_GAP);
         self.0.lock().map_err(|_| "Kết nối bận")?.last_healthy_check = healthy.then(Instant::now);
         drop(guard);
         Ok(())
@@ -196,6 +251,7 @@ impl Drop for HostCall<'_> {
             if self.successful {
                 state.revision = state.revision.wrapping_add(1);
                 state.last_success = Some(Instant::now());
+                state.last_seen = Some(std::time::SystemTime::now());
             }
             if self.successful || state.active == 0 {
                 state.read_deadline = None;
@@ -245,6 +301,91 @@ pub fn peer_request(code: &str, body: &Value) -> Result<Value, String> {
     .map_err(|error| request_error(body["action"].as_str(), error))
 }
 
+/// Reads whose reply is long text, which packs to a fraction.
+fn read_in_bulk(action: Option<&str>) -> bool {
+    matches!(
+        action,
+        Some(
+            "history"
+                | "list"
+                | "overview"
+                | "metrics"
+                | "accounts"
+                | "claude_accounts"
+                | "session_inspector"
+                | "action_detail"
+                | "search_history"
+                | "models"
+        )
+    )
+}
+
+// Where the computer was last reached, for the next start of the app: looking
+// it up anew takes seconds. Only in the app's own files, and never in a log.
+static ROUTES: std::sync::Mutex<Option<([u8; 32], Vec<String>)>> = std::sync::Mutex::new(None);
+#[cfg(target_os = "android")]
+fn routes_file() -> Option<std::path::PathBuf> {
+    // A process started for a notice or a bubble alone has no activity to ask.
+    let name = std::fs::read_to_string("/proc/self/cmdline").ok()?;
+    let package = name.split(['\0', ':']).next().filter(|p| !p.is_empty())?;
+    Some(format!("/data/data/{package}/files/peer-routes.json").into())
+}
+#[cfg(not(target_os = "android"))]
+fn routes_file() -> Option<std::path::PathBuf> {
+    None
+}
+fn routes_owner(id: [u8; 32]) -> String {
+    id.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn recall_routes(pair: &peerlink::PairKey, id: [u8; 32]) {
+    let Ok(mut routes) = ROUTES.lock() else {
+        return;
+    };
+    if routes.as_ref().is_some_and(|(owner, _)| *owner == id) {
+        return;
+    }
+    let kept = routes_file()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .filter(|kept| kept["owner"] == routes_owner(id))
+        .and_then(|kept| serde_json::from_value::<Vec<String>>(kept["at"].clone()).ok())
+        .unwrap_or_default();
+    peerlink::remember_addresses(pair, &kept);
+    *routes = Some((id, kept));
+}
+/// The newest first; those of other networks stay a while, for the way back.
+fn joined_routes(now: Vec<String>, before: &[String]) -> Vec<String> {
+    let mut all = now;
+    for at in before {
+        if !all.contains(at) {
+            all.push(at.clone());
+        }
+    }
+    all.truncate(6);
+    all
+}
+fn keep_routes(pair: &peerlink::PairKey, id: [u8; 32]) {
+    let Some(path) = routes_file() else { return };
+    let now = peerlink::addresses(pair);
+    let Ok(mut routes) = ROUTES.lock() else {
+        return;
+    };
+    let Some((owner, before)) = routes.as_mut() else {
+        return;
+    };
+    if *owner != id || now.is_empty() || now.iter().all(|at| before.contains(at)) {
+        return;
+    }
+    let all = joined_routes(now, before);
+    peerlink::remember_addresses(pair, &all);
+    let text = serde_json::json!({"owner":routes_owner(id),"at":all}).to_string();
+    let part = path.with_extension("part");
+    if std::fs::write(&part, text).is_ok() {
+        let _ = std::fs::rename(part, path);
+    }
+    *before = all;
+}
+
 fn retryable_read(action: Option<&str>) -> bool {
     matches!(
         action,
@@ -282,6 +423,23 @@ fn peer_request_inner(code: &str, body: &Value) -> Result<Value, String> {
     let id = host_id(&pair)?;
     let gate = GATES.lock().map_err(|_| "Kết nối bận")?.get(id);
     let action = body["action"].as_str();
+    recall_routes(&pair, id);
+    if action == Some("changes") {
+        // It stands for half a minute, so it is no call that a recovery waits
+        // for, and its loss says nothing: the next read finds out.
+        let wait = body["wait"].as_u64().unwrap_or_default().min(25_000);
+        return peerlink::request_held(&pair, body, Duration::from_millis(wait + 4000));
+    }
+    let mut prepared = body.clone();
+    if let Some(fields) = prepared.as_object_mut() {
+        if read_in_bulk(action) {
+            fields.insert("_z".into(), true.into());
+        }
+        if matches!(action, Some("photo" | "video" | "apk_chunk")) {
+            fields.insert("_later".into(), true.into());
+        }
+    }
+    let body = &prepared;
     let read = retryable_read(action);
     if read
         && !matches!(
@@ -292,7 +450,8 @@ fn peer_request_inner(code: &str, body: &Value) -> Result<Value, String> {
         gate.check_idle(
             Instant::now(),
             matches!(action, Some("metrics" | "list")),
-            || {
+            |away| {
+                peerlink::release_held();
                 if peerlink::retire_disconnected(&pair) {
                     LIST_REFRESH.request(id);
                     eprintln!("claudex_peer: idle path=already-closed");
@@ -301,7 +460,7 @@ fn peer_request_inner(code: &str, body: &Value) -> Result<Value, String> {
                 let healthy = exchange(
                     &pair,
                     &serde_json::json!({"action":"probe"}),
-                    Some(IDLE_PROBE),
+                    Some(sign_of_life(if away { AWAY_PROBE } else { IDLE_PROBE })),
                     Attempt::IdleProbe,
                 )
                 .is_ok();
@@ -339,10 +498,17 @@ fn peer_request_inner(code: &str, body: &Value) -> Result<Value, String> {
     let result = exchange(&pair, body, call.budget, Attempt::First);
     call.successful = result.is_ok();
     drop(call);
+    if result.is_ok() {
+        keep_routes(&pair, id);
+        if let (Some(trip), Ok(mut weak)) = (peerlink::round_trip(&pair), WEAK.lock()) {
+            weak.trip = trip;
+        }
+    }
     if result.is_ok() || !read {
         return result;
     }
     let drain_started = std::time::Instant::now();
+    peerlink::release_held();
     if let Some(_guard) = gate.recover(revision)? {
         // The handler may still be scanning history or the catalog. Check the
         // authenticated transport without touching the inventory. Even a
@@ -355,7 +521,7 @@ fn peer_request_inner(code: &str, body: &Value) -> Result<Value, String> {
                 exchange(
                     &pair,
                     &serde_json::json!({"action":"probe"}),
-                    Some(Duration::from_millis(1100)),
+                    Some(sign_of_life(Duration::from_millis(1100))),
                     Attempt::CachedProbe,
                 )
                 .is_ok()
@@ -380,6 +546,8 @@ fn peer_request_inner(code: &str, body: &Value) -> Result<Value, String> {
         )?;
         if reset {
             LIST_REFRESH.request(id);
+        } else if let Ok(mut weak) = WEAK.lock() {
+            weak.late = Some(Instant::now());
         }
         eprintln!(
             "claudex_peer: recovery drain_ms={drained} check_ms={} redial_attempted={reset}",
@@ -394,8 +562,8 @@ fn peer_request_inner(code: &str, body: &Value) -> Result<Value, String> {
     // this branch, including when its receipt was lost during a host restart.
     let result = exchange(
         &pair,
-        body,
-        Some(Duration::from_secs(17)),
+        &smaller(body),
+        Some(Duration::from_secs(if weak() { 28 } else { 17 })),
         Attempt::ReadRetry,
     );
     call.successful = result.is_ok();
@@ -573,6 +741,44 @@ mod tests {
     };
 
     #[test]
+    fn a_weak_network_is_given_time_and_asked_for_less() {
+        let now = Instant::now();
+        let mut weak = Weak::default();
+        assert!(!weak.now(now));
+        let usual = Duration::from_millis(500);
+        assert_eq!(weak.sign(usual), usual);
+        weak.trip = Duration::from_millis(700);
+        assert!(weak.now(now));
+        assert_eq!(weak.sign(usual), Duration::from_millis(2800));
+        weak.trip = Duration::from_secs(9);
+        assert_eq!(weak.sign(usual), Duration::from_secs(5));
+        weak = Weak {
+            trip: Duration::ZERO,
+            late: Some(now),
+        };
+        assert!(weak.now(now + Duration::from_secs(59)));
+        assert!(!weak.now(now + Duration::from_secs(60)));
+
+        let page = |limit| serde_json::json!({"action":"history","limit":limit,"after":4});
+        assert_eq!(smaller(&page(96)), page(12));
+        assert_eq!(smaller(&page(5)), page(5));
+        let list = serde_json::json!({"action":"list","have":"x"});
+        assert_eq!(smaller(&list), list);
+    }
+    #[test]
+    fn the_newest_routes_lead_and_old_ones_stay_a_while() {
+        let text = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            joined_routes(text(&["c", "a"]), &text(&["a", "b"])),
+            text(&["c", "a", "b"])
+        );
+        let many = text(&["1", "2", "3", "4", "5", "6"]);
+        assert_eq!(
+            joined_routes(text(&["7"]), &many),
+            text(&["7", "1", "2", "3", "4", "5"])
+        );
+    }
+    #[test]
     fn idle_route_survives_quiet_period_but_cache_never_evicts_a_live_writer() {
         let mut gates = HostGates::default();
         let held = gates.get([0; 32]);
@@ -585,19 +791,20 @@ mod tests {
         let now = Instant::now();
         let key = [42; 32];
         let peer = gates.get(key);
-        peer.check_idle(now, false, || panic!("cold dial")).unwrap();
+        peer.check_idle(now, false, |_| panic!("cold dial"))
+            .unwrap();
         let mut read = peer.enter(true).unwrap();
         read.successful = true;
         drop(read);
         let last = peer.0.lock().unwrap().last_success.unwrap();
         drop(peer);
         let peer = gates.get(key);
-        peer.check_idle(last + Duration::from_secs(5), true, || {
+        peer.check_idle(last + Duration::from_secs(5), true, |_| {
             panic!("ordinary poll")
         })
         .unwrap();
         let mut checks = 0;
-        peer.check_idle(last + IDLE_GAP, true, || {
+        peer.check_idle(last + IDLE_GAP, true, |_| {
             checks += 1;
             true
         })
@@ -616,7 +823,7 @@ mod tests {
         let leader = gate.clone();
         let probe = std::thread::spawn(move || {
             leader
-                .check_idle(now, true, || {
+                .check_idle(now, true, |_| {
                     tx.send(()).unwrap();
                     finish.recv_timeout(Duration::from_secs(2)).unwrap();
                     false
@@ -624,7 +831,7 @@ mod tests {
                 .unwrap();
         });
         rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        gate.check_idle(now, false, || panic!("second probe"))
+        gate.check_idle(now, false, |_| panic!("second probe"))
             .unwrap();
         let (tx, rx) = mpsc::channel();
         let sibling = gate.clone();
@@ -638,10 +845,10 @@ mod tests {
         probe.join().unwrap();
         writer.join().unwrap();
         rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        gate.check_idle(now + IDLE_GAP, false, || panic!("no fresh success"))
+        gate.check_idle(now + IDLE_GAP, false, |_| panic!("no fresh success"))
             .unwrap();
         gate.0.lock().unwrap().last_success = Some(now - IDLE_GAP);
-        gate.check_idle(now, true, || true).unwrap();
+        gate.check_idle(now, true, |_| true).unwrap();
         let call = gate.enter(true).unwrap();
         assert!(call.shared_deadline && call.budget.unwrap() < FIRST_READ);
         assert_eq!(gate.0.lock().unwrap().read_deadline, Some(now + FIRST_READ));
@@ -653,22 +860,22 @@ mod tests {
         let now = Instant::now();
         gate.0.lock().unwrap().last_success = Some(now - IDLE_GAP);
         let mut write = gate.enter(false).unwrap();
-        gate.check_idle(now, false, || panic!("writer still active"))
+        gate.check_idle(now, false, |_| panic!("writer still active"))
             .unwrap();
         write.successful = true;
         drop(write);
-        gate.check_idle(Instant::now(), false, || panic!("writer confirmed route"))
+        gate.check_idle(Instant::now(), false, |_| panic!("writer confirmed route"))
             .unwrap();
         let mut state = gate.0.lock().unwrap();
         state.last_healthy_check = Some(now);
         state.last_success = Some(now);
         drop(state);
-        gate.check_idle(now + Duration::from_secs(15), true, || {
+        gate.check_idle(now + Duration::from_secs(15), true, |_| {
             panic!("background cooldown")
         })
         .unwrap();
         let mut checks = 0;
-        gate.check_idle(now + Duration::from_secs(15), false, || {
+        gate.check_idle(now + Duration::from_secs(15), false, |_| {
             checks += 1;
             true
         })

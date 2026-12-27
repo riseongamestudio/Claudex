@@ -235,9 +235,8 @@ fn quota_values_from_inputs(
 }
 
 /// The same for Claude's accounts, from what Cockpit last said of them.
-/// Nothing where the computer has none. Nobody says how a week of Claude
-/// compares with five hours, so only an empty week holds the hours back; nor
-/// does Cockpit say that a sign-in has lapsed.
+/// Nothing where the computer has none. A nearly spent week holds the hours
+/// back as it does for Codex. Cockpit does not say that a sign-in has lapsed.
 pub fn claude_quota() -> Option<crate::pools::Balance> {
     let rows = crate::claude_accounts::known_rows()?;
     let now = std::time::SystemTime::now()
@@ -259,7 +258,7 @@ pub fn claude_quota() -> Option<crate::pools::Balance> {
         }
         let week = quota_window(row, "weekly", now);
         if let Some(short) = quota_window(row, "hourly", now) {
-            *left.hours.get_or_insert(0.) += if week == Some(0.) { 0. } else { short };
+            *left.hours.get_or_insert(0.) += week.map_or(short, |w| short.min(w * 7.));
         }
         if let Some(week) = week {
             *left.week.get_or_insert(0.) += week;

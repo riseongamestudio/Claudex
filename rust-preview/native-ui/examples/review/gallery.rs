@@ -292,6 +292,58 @@ fn plain(who: &str, body: &str, time: &str) -> Message {
     ))
 }
 
+/// Two fingers make a picture larger; the one that lifts last does not close it.
+fn viewer(s: &Shot) {
+    use i_slint_core::{
+        input::{TouchHistory, TouchPhase},
+        lengths::LogicalPoint,
+        platform::InternalEvent,
+    };
+    let closed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = closed.clone();
+    s.ui.on_close_media(move || seen.set(seen.get() + 1));
+    s.ui.set_media_viewer_kind("image".into());
+    s.ui.set_media_viewer_image(picture(1200, 400));
+    s.ui.set_media_viewer_ready(true);
+    s.ui.set_media_viewer_zoom(1.);
+    s.ui.set_media_viewer_visible(true);
+    s.shot("viewer");
+    let touch = |id: i32, x: f32, y: f32, phase| {
+        s.w.dispatch_event(WindowEvent::internal(InternalEvent::Touch {
+            id,
+            position: LogicalPoint::new(x, y),
+            phase,
+            event_time: None,
+            history: TouchHistory::default(),
+        }));
+        s.step(16);
+    };
+    let size = s.w.size().to_logical(s.w.scale_factor());
+    let (x, y) = (size.width / 2., size.height / 2.);
+    touch(0, x - 30., y, TouchPhase::Started);
+    touch(1, x + 30., y, TouchPhase::Started);
+    for n in 1..=9 {
+        let n = n as f32;
+        touch(0, x - 30. - 7. * n, y - 4. * n, TouchPhase::Moved);
+        touch(1, x + 30. + 7. * n, y + 4. * n, TouchPhase::Moved);
+    }
+    touch(1, x + 93., y + 36., TouchPhase::Ended);
+    touch(0, x - 93., y - 36., TouchPhase::Ended);
+    let zoom = s.ui.get_media_viewer_zoom();
+    assert!(
+        (2.4..3.).contains(&zoom),
+        "the fingers went 2.7 times as far apart since they were told from taps, the picture grew {zoom} times"
+    );
+    assert_eq!(closed.get(), 0, "lifting the fingers closed the picture");
+    s.shot("viewer-pinched");
+    touch(0, x, y, TouchPhase::Started);
+    for n in 1..=8 {
+        touch(0, x + 12. * n as f32, y, TouchPhase::Moved);
+    }
+    touch(0, x + 96., y, TouchPhase::Ended);
+    s.shot("viewer-moved");
+}
+
 fn overlays(out: &Path, mobile: bool) {
     let shot = || Shot::new(out, mobile);
     let (bubble, group) = if mobile {
@@ -301,6 +353,10 @@ fn overlays(out: &Path, mobile: bool) {
     };
 
     let s = shot();
+    viewer(&s);
+
+    let s = shot();
+    s.ui.set_running_agents(2);
     s.ui.set_turn_menu(true);
     s.shot("turn-menu");
 
@@ -338,22 +394,76 @@ fn overlays(out: &Path, mobile: bool) {
     s.shot("account-open");
 
     let s = shot();
-    s.ui.set_model_choices(model(vec![
-        "GPT 6.1 Sol".into(),
-        "GPT 6.1 Terra".into(),
-        "GPT 6.1 Luna".into(),
-        "GPT 5.5 Codex".into(),
-    ]));
+    let pick = |s: &Shot, names: &[&str], at: usize, access: &[(&str, &str)]| {
+        let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        let texts = |all: Vec<&str>| model(all.into_iter().map(Into::into).collect());
+        s.ui.set_model_choices(model(names.iter().map(Into::into).collect()));
+        s.ui.set_model_families(crate::model_family::families(&names));
+        s.ui.set_model_family(crate::model_family::family_of(&names, at));
+        s.ui.set_picked_version(crate::model_family::version_of(&names[at]).into());
+        s.ui.set_model_index(at as i32);
+        s.ui.set_model_used(0);
+        s.ui.set_model_name(names[0].as_str().into());
+        s.ui.set_effort_name("Medium".into());
+        s.ui.set_effort_used(1);
+        s.ui.set_access_choices(texts(access.iter().map(|row| row.0).collect()));
+        s.ui.set_access_about(texts(access.iter().map(|row| row.1).collect()));
+        s.ui.set_access_index(access.len() as i32 - 1);
+        s.ui.set_access_now(access.last().unwrap().0.into());
+    };
+    let claude = [
+        "Opus 5.6",
+        "Sonnet 5.6",
+        "Fable 5.2",
+        "Haiku 5.5",
+        "Opus 5.5",
+        "Sonnet 5.5",
+        "Fable 5.1",
+        "Haiku 4.5",
+        "Sonnet 5",
+        "Opus 5",
+    ];
+    let modes = [
+        ("Lập kế hoạch", "Chỉ đọc và lên kế hoạch, chưa sửa gì"),
+        ("Hỏi từng việc", "Hỏi trước khi sửa tệp hay chạy lệnh"),
+        ("Tự sửa tệp", "Tự sửa tệp, vẫn hỏi trước khi chạy lệnh"),
+        ("Tự động", "Tự làm, chỉ dừng ở việc rủi ro"),
+        ("Toàn quyền", "Chạy lệnh và sửa tệp mà không hỏi"),
+    ];
+    let levels = || {
+        let names = ["Low", "Medium", "High", "Extra High", "Max"];
+        model(names.into_iter().map(Into::into).collect())
+    };
+    pick(&s, &claude, 0, &modes);
+    s.ui.set_effort_choices(levels());
+    s.ui.set_effort_index(1);
+    s.ui.set_picker_visible(true);
+    s.shot("picker-claude");
+    let s = shot();
+    pick(&s, &claude, 5, &modes);
+    s.ui.set_effort_choices(levels());
+    s.ui.set_effort_index(3);
+    s.ui.set_picker_visible(true);
+
+    s.ui.set_access_open(true);
+    s.shot("picker-changed");
+    let s = shot();
+    let codex = [
+        "GPT 6.1 Sol",
+        "GPT 6.1 Terra",
+        "GPT 6.1 Luna",
+        "GPT 5.5 Codex",
+    ];
+    pick(&s, &codex, 0, &modes[4..]);
+    s.ui.set_effort_used(2);
     s.ui.set_effort_choices(model(vec![
         "Low".into(),
         "Medium".into(),
         "High".into(),
         "Extra high".into(),
     ]));
-    s.ui.set_model_index(0);
+    s.ui.set_effort_name("High".into());
     s.ui.set_effort_index(2);
-    s.ui.set_actual_model("GPT 6.1 Sol".into());
-    s.ui.set_actual_effort("High".into());
     s.ui.set_picker_visible(true);
     s.shot("picker");
 
