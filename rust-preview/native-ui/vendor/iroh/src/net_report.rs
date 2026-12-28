@@ -368,6 +368,18 @@ impl Client {
             report.update(&r);
         }
 
+        // Claudex: the QAD probes wait their full time for a relay that no UDP
+        // reaches. What the others found meanwhile is in the queue, unread, and
+        // would be dropped below: that lost the relay nearby every time.
+        while let Ok(probe) = probe_rx.try_recv() {
+            match probe {
+                ProbeFinished::Regular(Ok(probe)) => report.update(&probe),
+                ProbeFinished::Regular(Err(err)) => trace!("probe failed: {:?}", err),
+                #[cfg(not(wasm_browser))]
+                ProbeFinished::CaptivePortal(portal) => report.captive_portal = portal,
+            }
+        }
+
         // Claudex: a full report chooses the home relay, so for a moment it also
         // waits for those that have not answered.
         let answered = |report: &Report| {

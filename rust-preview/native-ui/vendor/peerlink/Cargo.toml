@@ -10,7 +10,7 @@ description = "App-scoped peer RPC over authenticated QUIC"
 
 [dependencies]
 iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "io-util", "net"] }
 serde_json = "1"
 blake3 = "1"
 base64 = "0.22"

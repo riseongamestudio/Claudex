@@ -124,19 +124,34 @@ pub fn phone_id(key: &PairKey) -> Result<String> {
     Ok(identity(&key.0, Role::Phone).public().to_string())
 }
 
+// One runtime for the process, replaced when it is found dead. The old one is
+// left behind, not dropped: dropping waits for threads that no longer answer.
+type Shared = std::sync::RwLock<Option<&'static Runtime>>;
+static RUNTIME: Shared = Shared::new(None);
 fn runtime() -> Result<&'static Runtime> {
-    static RUNTIME: OnceLock<std::result::Result<Runtime, String>> = OnceLock::new();
-    RUNTIME
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .thread_name("peerlink")
-                .build()
-                .map_err(|_| "Không khởi tạo được kết nối từ xa".to_string())
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+    const LOST: &str = "Không khởi tạo được kết nối từ xa";
+    if let Some(runtime) = *RUNTIME.read().map_err(|_| LOST)? {
+        return Ok(runtime);
+    }
+    let mut slot = RUNTIME.write().map_err(|_| LOST)?;
+    if let Some(runtime) = *slot {
+        return Ok(runtime);
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .thread_name("peerlink")
+        .build()
+        .map_err(|_| LOST)?;
+    Ok(*slot.insert(Box::leak(Box::new(runtime))))
+}
+/// Drops `dead` from use, unless another caller already has.
+fn abandon_runtime(dead: &'static Runtime) {
+    if let Ok(mut slot) = RUNTIME.write()
+        && slot.is_some_and(|now| std::ptr::eq(now, dead))
+    {
+        *slot = None;
+    }
 }
 fn blocking<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
     if tokio::runtime::Handle::try_current().is_ok() {
@@ -145,6 +160,7 @@ fn blocking<T>(future: impl Future<Output = Result<T>>) -> Result<T> {
     runtime()?.block_on(future)
 }
 
+pub mod guard;
 pub mod stream;
 
 async fn endpoint(shared: &[u8; 32], role: Role, config: &RemoteConfig) -> Result<Endpoint> {
@@ -425,10 +441,96 @@ fn authenticated(connection: &Connection, expected: EndpointId) -> bool {
 }
 
 type Handler = Arc<dyn Fn(Value) -> Value + Send + Sync + 'static>;
-pub struct RemoteHost {
-    endpoint: Endpoint,
+pub struct RemoteHost(Arc<Host>);
+struct Host {
+    shared: [u8; 32],
+    config: RemoteConfig,
+    handler: Handler,
     active: Arc<AtomicBool>,
+    live: std::sync::Mutex<Live>,
+}
+struct Live {
+    runtime: &'static Runtime,
+    endpoint: Endpoint,
     accept: JoinHandle<()>,
+}
+impl Host {
+    fn bind(
+        shared: [u8; 32],
+        config: &RemoteConfig,
+        handler: Handler,
+        active: Arc<AtomicBool>,
+    ) -> Result<Live> {
+        let runtime = runtime()?;
+        let config = config.clone();
+        blocking(async move {
+            let endpoint = endpoint(&shared, Role::Desktop, &config).await?;
+            let expected = identity(&shared, Role::Phone).public();
+            let accept = tokio::spawn(accept_loop(endpoint.clone(), expected, handler, active));
+            Ok(Live {
+                runtime,
+                endpoint,
+                accept,
+            })
+        })
+    }
+    fn live(&self) -> std::sync::MutexGuard<'_, Live> {
+        self.live.lock().unwrap_or_else(|held| held.into_inner())
+    }
+    fn stop(&self) -> Endpoint {
+        self.active.store(false, Ordering::Release);
+        let live = self.live();
+        live.accept.abort();
+        live.endpoint.clone()
+    }
+    /// Binds again where the runtime or the endpoint is gone. The pairing and
+    /// the handler stay; requests under way are lost, as on any disconnect.
+    fn renew(&self, dead: Option<&'static Runtime>) -> Result<()> {
+        if let Some(dead) = dead {
+            abandon_runtime(dead);
+        }
+        let fresh = Self::bind(
+            self.shared,
+            &self.config,
+            self.handler.clone(),
+            self.active.clone(),
+        )?;
+        let mut live = self.live();
+        if !self.active.load(Ordering::Acquire) {
+            fresh.accept.abort();
+            return Ok(());
+        }
+        live.accept.abort();
+        *live = fresh;
+        Ok(())
+    }
+}
+/// A host lives inside an application that must not end with its transport, so
+/// this looks after it from a plain thread and leaves once the host is dropped.
+fn look_after(host: std::sync::Weak<Host>, patience: guard::Patience) {
+    let mut silent = 0;
+    loop {
+        std::thread::sleep(patience.every);
+        let Some(host) = host.upgrade() else { return };
+        if !host.active.load(Ordering::Acquire) {
+            return;
+        }
+        let (runtime, ended) = {
+            let live = host.live();
+            (
+                live.runtime,
+                live.accept.is_finished() || live.endpoint.is_closed(),
+            )
+        };
+        silent = match guard::beat(runtime.handle(), patience.answer) {
+            guard::Beat::Silent => silent + 1,
+            _ => 0,
+        };
+        let dead = silent >= patience.silent;
+        if (dead || ended) && host.renew(dead.then_some(runtime)).is_ok() {
+            silent = 0;
+        }
+    }
 }
 impl RemoteHost {
     /// Explicit opt-in to public community relays and n0 address lookup.
@@ -443,51 +545,56 @@ impl RemoteHost {
         handler: impl Fn(Value) -> Value + Send + Sync + 'static,
         config: RemoteConfig,
     ) -> Result<Self> {
-        let shared = key.0;
-        blocking(async move {
-            let endpoint = endpoint(&shared, Role::Desktop, &config).await?;
-            let expected = identity(&shared, Role::Phone).public();
-            let active = Arc::new(AtomicBool::new(true));
-            let accept = tokio::spawn(accept_loop(
-                endpoint.clone(),
-                expected,
-                Arc::new(handler),
-                active.clone(),
-            ));
-            Ok(Self {
-                endpoint,
-                active,
-                accept,
-            })
-        })
+        Self::start_with_patience(key, handler, config, guard::Patience::default())
+    }
+    fn start_with_patience(
+        key: &PairKey,
+        handler: impl Fn(Value) -> Value + Send + Sync + 'static,
+        config: RemoteConfig,
+        patience: guard::Patience,
+    ) -> Result<Self> {
+        let handler: Handler = Arc::new(handler);
+        let active = Arc::new(AtomicBool::new(true));
+        let live = Host::bind(key.0, &config, handler.clone(), active.clone())?;
+        let host = Arc::new(Host {
+            shared: key.0,
+            config,
+            handler,
+            active,
+            live: std::sync::Mutex::new(live),
+        });
+        let weak = Arc::downgrade(&host);
+        std::thread::Builder::new()
+            .name("peerlink-guard".into())
+            .spawn(move || look_after(weak, patience))
+            .map_err(|_| "Không khởi tạo được kết nối từ xa")?;
+        Ok(Self(host))
     }
     pub fn endpoint_id(&self) -> String {
-        self.endpoint.id().to_string()
+        self.0.live().endpoint.id().to_string()
     }
     pub fn direct_addresses(&self) -> Vec<SocketAddr> {
-        self.endpoint.addr().ip_addrs().copied().collect()
+        self.0.live().endpoint.addr().ip_addrs().copied().collect()
     }
     pub fn network_change(&self) -> Result<()> {
-        blocking(async {
-            self.endpoint.network_change().await;
+        let endpoint = self.0.live().endpoint.clone();
+        blocking(async move {
+            endpoint.network_change().await;
             Ok(())
         })
     }
     /// Durable pairing revocation is the caller's job; this closes every current connection.
     pub fn close(&self) -> Result<()> {
-        self.active.store(false, Ordering::Release);
-        self.accept.abort();
-        blocking(async {
-            self.endpoint.close().await;
+        let endpoint = self.0.stop();
+        blocking(async move {
+            endpoint.close().await;
             Ok(())
         })
     }
 }
 impl Drop for RemoteHost {
     fn drop(&mut self) {
-        self.active.store(false, Ordering::Release);
-        self.accept.abort();
-        let endpoint = self.endpoint.clone();
+        let endpoint = self.0.stop();
         if let Ok(runtime) = runtime() {
             runtime.spawn(async move {
                 endpoint.close().await;
@@ -938,6 +1045,73 @@ mod tests {
         );
         assert!(PairKey::new("com.riseon.abook", "invalid").is_err());
     }
+    /// Runs in a process of its own: it kills the runtime every test shares.
+    #[test]
+    fn a_host_comes_back_after_its_runtime_dies() {
+        const CHILD: &str = "PEERLINK_HOST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let done = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::a_host_comes_back_after_its_runtime_dies",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                done.status.success(),
+                "{}",
+                String::from_utf8_lossy(&done.stderr)
+            );
+            return;
+        }
+        let quick = guard::Patience {
+            every: Duration::from_millis(50),
+            answer: Duration::from_millis(300),
+            silent: 2,
+            starved: 2,
+        };
+        let host =
+            RemoteHost::start_with_patience(&key(), |v| json!({"reply":v}), direct(None), quick)
+                .unwrap();
+        let ask = |n: i32| {
+            let at = host.direct_addresses().into_iter().find(|a| a.is_ipv4());
+            let client = RemoteClient::new(&key(), direct(at)).unwrap();
+            assert_eq!(
+                client.request(&json!(n)).unwrap(),
+                json!({ "reply": n })
+            );
+        };
+        ask(1);
+        let dead = runtime().unwrap();
+        for _ in 0..2 {
+            dead.spawn(async {
+                loop {
+                    std::thread::park();
+                }
+            });
+        }
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while std::ptr::eq(host.0.live().runtime, dead) {
+            assert!(std::time::Instant::now() < until, "never bound again");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        ask(2);
+        // An endpoint that closed by itself is replaced as well.
+        let gone = host.0.live().endpoint.clone();
+        blocking(async {
+            gone.close().await;
+            Ok(())
+        })
+        .unwrap();
+        while host.0.live().endpoint.is_closed() {
+            assert!(std::time::Instant::now() < until, "never bound again");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        ask(3);
+        std::process::exit(0);
+    }
     #[test]
     fn default_is_disabled_and_does_not_bind() {
         assert!(RemoteHost::start_with_config(&key(), |v| v, RemoteConfig::default()).is_err());
@@ -1379,7 +1553,7 @@ mod tests {
             direct(None),
         )
         .unwrap();
-        let address = host.endpoint.addr();
+        let address = host.0.live().endpoint.addr();
         blocking(async {
             let rogue = endpoint(&[99u8; 32], Role::Phone, &direct(None)).await?;
             let conn = rogue
@@ -1471,7 +1645,7 @@ mod tests {
         let client = RemoteClient::new(&key(), config).unwrap();
         assert!(host.direct_addresses().is_empty());
         blocking(async {
-            tokio::time::timeout(Duration::from_secs(5), host.endpoint.online())
+            tokio::time::timeout(Duration::from_secs(5), host.0.live().endpoint.online())
                 .await
                 .map_err(|_| "host not online")?;
             tokio::time::timeout(Duration::from_secs(5), client.endpoint.online())
