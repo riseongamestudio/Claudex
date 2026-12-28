@@ -13,7 +13,7 @@ const permanent = message => Object.assign(new Error(message), { permanent: true
 // query costs hundreds of milliseconds, seconds under load; a query to the running helper costs
 // about one. It reads one decimal PID per line and prints S:<FILETIME>, E:N (no such process or it
 // exited) or E:F (the OS refused the query). Only validated PIDs are written to it.
-const HELPER_SCRIPT = "$ErrorActionPreference='Stop';[Console]::Out.WriteLine('R');" +
+export const HELPER_SCRIPT = "$ErrorActionPreference='Stop';[Console]::Out.WriteLine('R');" +
   "while($null -ne ($l=[Console]::In.ReadLine())){$n=0;if(-not [int]::TryParse($l,[ref]$n)){[Console]::Out.WriteLine('E:F');continue};" +
   "try{[Console]::Out.WriteLine('S:'+[Diagnostics.Process]::GetProcessById($n).StartTime.ToFileTimeUtc().ToString())}" +
   "catch [ArgumentException]{[Console]::Out.WriteLine('E:N')}catch [InvalidOperationException]{[Console]::Out.WriteLine('E:N')}" +

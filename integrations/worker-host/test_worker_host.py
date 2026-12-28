@@ -14,6 +14,55 @@ import transport
 TID = str(uuid.uuid4())
 
 
+class ModelTests(unittest.TestCase):
+    def test_account_pages_and_denials(self):
+        from worker_host import verify_model, UnsupportedWorkerModel, WorkerCatalogUnavailable
+        class Catalog:
+            def rpc(self, method, params):
+                assert method == 'model/list' and not params['includeHidden']
+                if not params.get('cursor'):
+                    return {'data': [], 'nextCursor':'next'}
+                return {'data':[{'model':'gpt-6.3-astra','supportedReasoningEfforts':[{'reasoningEffort':'high'}]}]}
+        verify_model(Catalog(), 'gpt-6.3-astra', 'high')
+        for name, effort in [('missing','high'),('gpt-6.3-astra','low')]:
+            with self.assertRaises(UnsupportedWorkerModel): verify_model(Catalog(), name, effort)
+        with self.assertRaises(WorkerCatalogUnavailable): verify_model(None, 'missing','high')
+
+    def test_idle_only_verified_configuration_no_hidden_input(self):
+        from worker_rpc import validated_request
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Fake(None, loaded='idle')
+            host = Host(directory, 'Model fixture', 'gpt-6.1-sol', 'high', directory, lambda _: fake)
+            try:
+                host.execution_route='private'
+                change = dict(thread_id=TID, model='gpt-6.1-sol', effort='low')
+                host.status = 'active'
+                self.assertEqual(host.configure(change)['error'], 'not_idle')
+                host.status = 'idle'
+                self.assertEqual(host.configure(dict(change, model='unknown'))['error'], 'unsupported_model_effort')
+                self.assertEqual(host.configure(dict(change, thread_id=str(uuid.uuid4())))['error'], 'wrong_owner')
+                self.assertTrue(host.configure(change)['configured'])
+                self.assertFalse(any(m.startswith('turn/') for m, _ in fake.calls))
+                self.assertEqual(host.snapshot()['effort'], 'high')
+                self.assertEqual(json.loads((Path(directory)/'status.json').read_text())['turn_settings']['effort'], 'low')
+                _, params = validated_request(host, {'method':'turn/start','params':{'threadId':TID,
+                    'clientUserMessageId':str(uuid.uuid4()),'input':[{'type':'text','text':'task'}]}})
+                self.assertEqual(params['effort'], 'low')
+                host.send(str(uuid.uuid4()), 'fixture')
+                self.assertEqual(fake.calls[-1][1]['effort'],'low')
+                host.monitor.control('pause')
+                self.assertEqual(host.configure(change)['error'],'not_idle')
+            finally: host.close()
+
+    def test_unknown_model_rejected_before_thread_creation(self):
+        from worker_host import UnsupportedWorkerModel
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Fake(None)
+            with self.assertRaises(UnsupportedWorkerModel):
+                Host(directory, 'Model check', 'unlisted', 'high', directory, lambda _: fake)
+            self.assertFalse(any(m.startswith(('thread/', 'turn/')) for m, _ in fake.calls))
+
+
 class Fake:
     def __init__(self, event, loaded='notLoaded', fail=False):
         self.event, self.loaded, self.fail = event, loaded, fail
@@ -23,6 +72,7 @@ class Fake:
         self.calls.append((method, params))
         if method == 'thread/read':
             return {'thread': {'id': TID, 'status': {'type': self.loaded}}}
+        if method == 'model/list': return {'data':[{'model':'gpt-6.1-sol','supportedReasoningEfforts':[{'reasoningEffort':'high'}, {'reasoningEffort':'low'}]}]}
         if method in ('thread/start', 'thread/resume'):
             return {'thread': {'id': TID}}
         if method == 'turn/start':

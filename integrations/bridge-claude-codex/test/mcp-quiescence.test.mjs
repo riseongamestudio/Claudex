@@ -7,7 +7,7 @@ import path from 'node:path';
 import https from 'node:https';
 import { constants, randomBytes, randomUUID } from 'node:crypto';
 import { claudeModReceiver } from '../lib/claude-mod-receiver.mjs';
-import { createClaudeModInbox } from '../lib/claude-mod-inbox.mjs';
+import { createClaudeModInbox, retireEmptyInbox } from '../lib/claude-mod-inbox.mjs';
 import { ledgerQuiescent, finishMessage, retainSettlement, repairSettlement } from '../lib/call-store.mjs';
 
 function receiverFixture(t) {
@@ -84,15 +84,20 @@ test('the actual inbox counts incomplete uploads and claimed messages before clo
     request.once('error', reject); request.once('continue', continued); request.flushHeaders();
   });
   await continuing;
+  const retire = () => retireEmptyInbox(path.join(root, 'state'), endpoint, registration.owner, registration.generation);
   request.write('a');
+  await assert.rejects(retire(), {reason:'target_busy'});
   assert.equal(inbox.hasPending(), false); // No complete body, but capacity is reserved.
   assert.equal(inbox.quiesce(), null);
   request.end('b');
   assert.equal(await completed, 202);
   const claim = await inbox.take();
   assert.equal(claim.text, 'ab');
+  await assert.rejects(retire(), {reason:'target_busy'});
   assert.equal(inbox.quiesce(), null);
   assert.equal(inbox.settle(claim.id, true), true);
+  await assert.rejects(retireEmptyInbox(path.join(root, 'state'), endpoint, registration.owner, randomUUID()), {reason:'target_busy'});
+  await retire();
   const closed = inbox.quiesce();
   assert.ok(closed instanceof Promise);
   await closed;

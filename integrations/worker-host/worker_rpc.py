@@ -76,7 +76,7 @@ def validated_request(host, request):
             raise ValueError('Worker RPC input supports plain text only')
     if len(json.dumps(request, ensure_ascii=False, allow_nan=False).encode('utf-8')) > MAX_RPC_BYTES:
         raise ValueError('Worker RPC request exceeds 900000 bytes')
-    return method, {**params, 'model': host.model, 'effort': host.effort}
+    return method, {**params, **getattr(host, 'turn_settings', {'model': host.model, 'effort': host.effort})}
 
 
 def safe_thread_read(result, expected_id):

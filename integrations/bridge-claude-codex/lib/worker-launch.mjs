@@ -31,7 +31,8 @@ function validatedFields(args, existing) {
       args.name.length === 0 || args.name.length > 100 || (!existing && (args.name.split(/\s+/u).length < 2 || args.name.split(/\s+/u).length > 6))) {
     throw invalid('Worker name must contain 2–6 words, without a path or newline.');
   }
-  if (args.model !== 'gpt-6.1-sol' || !EFFORTS.includes(args.effort)) throw invalid('Worker model must be gpt-6.1-sol and effort must be explicit.');
+  if (typeof args.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(args.model) || !EFFORTS.includes(args.effort))
+    throw invalid('Supply an exact Codex model ID and explicit effort.');
   if (typeof args.cwd !== 'string' || !path.isAbsolute(args.cwd)) throw invalid('Worker cwd must be an absolute existing directory.');
   let cwd;
   try { cwd = fs.realpathSync(args.cwd); if (!fs.statSync(cwd).isDirectory()) throw new Error(); }
@@ -444,7 +445,16 @@ export async function startWorker({ args, actor, config, context, send }) {
     const until = Date.now() + Math.min(15000, remainingMs(context.signal) - 6000);
     while (Date.now() < until) {
       throwIfStopped(context.signal);
-      if (fs.existsSync(path.join(state, 'startup-error.json'))) throw unknown('Worker host reported startup failure; inspect its private state before retrying.');
+      const startupError = path.join(state, 'startup-error.json');
+      if (fs.existsSync(startupError)) {
+        const problem = JSON.parse(fs.readFileSync(startupError, 'utf8')).type;
+        if (['UnsupportedWorkerModel', 'WorkerCatalogUnavailable'].includes(problem)) {
+          launching = false;
+          if (problem === 'UnsupportedWorkerModel') throw invalid('That model and effort are not available on the current Codex account. No thread was created or task sent.');
+          throw failure('Could not verify the Codex account model list. No thread was created or task sent.', 'setup_incomplete');
+        }
+        throw unknown('Worker host reported startup failure; inspect its private state before retrying.');
+      }
       if (fs.existsSync(path.join(state, 'ipc.key'))) {
         try {
           status = JSON.parse(await run(python, [script, 'status', '--state', state],
@@ -472,7 +482,7 @@ export async function startWorker({ args, actor, config, context, send }) {
     // If launch may have executed, leave an inspect-only reservation. Never recreate
     // a worker after a lost reply or reroute a message whose delivery is uncertain.
     operation.error = error.reason ?? 'internal_error';
-    try { save(launching ? 'uncertain' : 'failed-before-launch'); } catch {}
+    try { save(launching ? 'uncertain' : operation.pid ? 'refused-before-thread' : 'failed-before-launch'); } catch {}
     if (launching && !error.outcome) throw unknown(`Worker creation/task delivery could not be confirmed. Inspect ${state}; do not start another operation as a retry.`);
     throw error;
   }
@@ -528,7 +538,7 @@ export async function releaseWorker({ args, config, context = {} }) {
       !/^[A-Za-z0-9._-]{1,100}$/.test(args.model)) throw invalid('Supply the runner-owned app-server PID and current model.');
   // Reuse name/cwd/effort validation, without imposing the new-worker model on
   // an existing Lead or changing its configuration.
-  const fields = validatedFields({ ...args, model: 'gpt-6.1-sol', message: 'ownership handoff' }, true);
+  const fields = validatedFields({ ...args, message: 'ownership handoff' }, true);
   if (workerIndex(config.stateDir, [ids.thread_id]).has(ids.thread_id))
     throw failure('This worker is already managed. No ownership change was made.', 'target_busy');
   const { deps, proof, run, python } = handoffRuntime(config, context);

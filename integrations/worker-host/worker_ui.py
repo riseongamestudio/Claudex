@@ -71,7 +71,8 @@ def execute(value, ipc=bounded_ipc):
         raise ValueError('owner changed')
     ready = status.get('status') in ('idle', 'active') and status.get('host_closed') is not True
     if value['action'] == 'state':
-        return {'thread_id': thread, 'epoch': epoch, 'control': ready, 'model': worker['model'], 'effort': worker['effort'],
+        settings = status.get('turn_settings') or worker
+        return {'thread_id': thread, 'epoch': epoch, 'control': ready, 'model': settings['model'], 'effort': settings['effort'],
                 'status': {'type': status['status'] if ready else 'notLoaded'}, 'owner_status': status.get('status'),
                 'goal': None, 'held_messages': None, 'access': None, 'send_only': True, 'managed_private': True}
     operation = value.get('operation_id'); uuid.UUID(operation)

@@ -78,7 +78,7 @@ test('all invalid arguments are rejected before probe, mutation, launch or send'
   let probes = 0; f.context.workerLaunch.probeDaemon = async () => { probes++; };
   for (const patch of [{ operation_id: 'task' }, { name: 'one' }, { name: 'a/b task' },
     { cwd: 'relative' }, { cwd: path.join(f.root, 'missing') }, { effort: undefined },
-    { model: 'another-model' }, { message: '\0broken' }, { message: '' }]) {
+    { model: '--invalid-model' }, { model: 'bad model' }, { model: null }, { message: '\0broken' }, { message: '' }]) {
     await assert.rejects(f.launch({ args: { ...f.args, ...patch } }), { reason: 'invalid_argument' });
   }
   assert.equal(probes, 0); assert.equal(f.calls.length, 0); assert.equal(f.sends.length, 0);

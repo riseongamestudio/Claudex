@@ -2,7 +2,8 @@
 // fully drained runtime with an unchanged MCP contract may be replaced.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import os from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -18,6 +19,25 @@ async function installedVersion(root) {
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   throw new Error('No runtime manifest.');
+}
+// Never import code from an arbitrary environment path. The local installer
+// owns one fixed stage. A cached entrypoint can disappear while stdio is live.
+export async function runtimeRoot(bundled, pin, home = os.homedir()) {
+  const expected = path.join(home, 'plugins', 'bridge-claude-codex');
+  if (!pin || !path.isAbsolute(pin) || path.relative(expected, pin) !== '') return bundled;
+  try {
+    for (const relative of ['plugins', 'plugins/bridge-claude-codex', 'plugins/bridge-claude-codex/scripts',
+        'plugins/bridge-claude-codex/config']) {
+      if ((await fs.lstat(path.join(home, relative))).isSymbolicLink()) return bundled;
+    }
+    for (const name of ['config/plugin-source.json', 'scripts/mcp.mjs', 'scripts/mcp-runtime-worker.mjs']) {
+      const stat = await fs.lstat(path.join(expected, name));
+      if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return bundled;
+    }
+    const manifest = JSON.parse(await fs.readFile(path.join(expected, 'config/plugin-source.json'), 'utf8'));
+    if (manifest.name !== 'bridge-claude-codex' || !/^\d+\.\d+\.\d+(?:[-+][\w.+-]{1,64})?$/.test(manifest.version)) return bundled;
+    return expected;
+  } catch { return bundled; }
 }
 async function fingerprint(root) {
   const hash = createHash('sha256');
@@ -54,7 +74,10 @@ function bounded(promise, ms = 10000) {
 
 export async function runMcpLauncher({ moduleUrl, input = process.stdin, output = process.stdout,
   env = process.env, intervalMs = 1000, onRuntime = () => {} } = {}) {
-  const root = path.resolve(path.dirname(fileURLToPath(moduleUrl)), '..');
+  const bundledRoot = path.resolve(path.dirname(fileURLToPath(moduleUrl)), '..');
+  const root = await runtimeRoot(bundledRoot, env.CLAUDE_CODEX_BRIDGE_INSTALL_ROOT);
+  const pinned = root !== bundledRoot;
+  if (pinned) moduleUrl = pathToFileURL(path.join(root, 'scripts', 'mcp.mjs')).href;
   let active, switching = false, stopped = false, polling = false, serial = 0;
   let initializedRequest, initializedNotification, initializedReply;
   let captureInput = '', captureOutput = '', lastAttempt;
@@ -102,7 +125,7 @@ export async function runMcpLauncher({ moduleUrl, input = process.stdin, output 
     active.worker.postMessage({ type: 'input', id: ++serial, data });
   }
   function startRuntime() {
-    const worker = new Worker(new URL('./mcp-runtime-worker.mjs', import.meta.url),
+    const worker = new Worker(new URL('./mcp-runtime-worker.mjs', pinned ? moduleUrl : import.meta.url),
       { workerData: { moduleUrl, env: { ...env } }, execArgv: [], stdout: true, stderr: true });
     // Runtime diagnostics never become invalid MCP stdout or leak child errors.
     worker.stdout.resume(); worker.stderr.resume();
@@ -183,7 +206,6 @@ export async function runMcpLauncher({ moduleUrl, input = process.stdin, output 
       // their real queues, not an inferred count in this proxy.
       frozen = await control(active, 'prepare');
       if (!frozen) return;
-      lastAttempt = version;
       const before = await fingerprint(root);
       candidate = startRuntime(); candidate.phase = 'probe';
       await bounded(candidate.ready.promise);
@@ -211,7 +233,16 @@ export async function runMcpLauncher({ moduleUrl, input = process.stdin, output 
     } catch {
       // No host initialize/notification is fabricated, no call is replayed, and
       // no healthy runtime is sacrificed to a failed or incompatible update.
-      if (version) report({ status: 'deferred', version, reason });
+      // A stage can be between renames or partially observed. Retry a transient
+      // read after a short delay, but never loop on an incompatible protocol.
+      if (version) {
+        lastAttempt = version;
+        if (reason === 'runtime_update_not_safe' || reason === 'runtime_changed_during_load') {
+          const retry = setTimeout(() => { if (lastAttempt === version) lastAttempt = undefined; }, 5000);
+          retry.unref();
+        }
+        report({ status: 'deferred', version, reason });
+      }
     } finally {
       if (candidate) await discard(candidate);
       if (frozen && !stopped) { try { await control(active, 'resume'); } catch { stop(); } }

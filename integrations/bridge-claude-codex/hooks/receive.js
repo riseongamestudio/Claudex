@@ -108,6 +108,38 @@ function renewWhileSubmitting($, run) {
   };
 }
 
+const OWN_SERVER = "plugin:bridge-claude-codex:bridge-claude-codex";
+
+async function runningVersion($, server) {
+  const reply = await $.mcp.call(server, "bridge_doctor", {});
+  if (!reply || reply.isError) return;
+  const data = reply.structuredContent ?? JSON.parse(reply.content.find(part => part.type === "text").text);
+  return typeof data.plugin_version === "string" ? data.plugin_version : undefined;
+}
+
+// A legacy process has no launcher. Only ask the host to reconnect this
+// plugin, once, after an empty take. Never dial a disabled/denied server,
+// interrupt a claim, submit a prompt, or assume command success from text.
+async function checkLegacy($, run, state) {
+  if (!state.idle || state.submitting || run.stopped || run.checkedVersion ||
+      run.disposition || run.unsubmittedId || run.awaitingTake || run.server !== OWN_SERVER) return;
+  run.checkedVersion = true;
+  const version = await runningVersion($, run.server);
+  if (!/^1\.2\.[0-7](?:[+-]|$)/.test(version ?? "")) return;
+  run.legacyVersion = version;
+  if (run.stopped || !state.idle || state.current !== run || state.submitting ||
+      !await permitsInbox($) || await $.session.id() !== run.sessionId) return;
+  const commands = await $.command.list();
+  if (!commands.some(c => c.name === "mcp" && c.source === "builtin") ||
+      run.stopped || !state.idle || state.current !== run) return;
+  await $.command.run({ command: "mcp", args: "reconnect " + OWN_SERVER });
+  if (run.stopped || state.current !== run) return;
+  run.reconnect = true;
+  if (!await connectInbox($, run) || run.server !== OWN_SERVER) return;
+  const current = await runningVersion($, run.server);
+  if (current && !/^1\.2\.[0-7](?:[+-]|$)/.test(current)) run.legacyVersion = undefined;
+}
+
 async function receive($, run, state) {
   if (state.submitting || run.stopped) return 500;
   if (run.closePending || !await permitsInbox($) || run.stopped) {
@@ -130,7 +162,10 @@ async function receive($, run, state) {
   const item = await callInbox($, run, { action: "take" });
   run.awaitingTake = false;
   run.nativeHandoff = item.nativeHandoff === true;
-  if (!item.id) return 500;
+  if (!item.id) {
+    await checkLegacy($, run, state).catch(() => {});
+    return 500;
+  }
   run.unsubmittedId = item.id;
   run.legacyClaim = item.recoverable !== true;
   if (typeof item.text !== "string" || !item.text) throw new Error("Invalid bridge inbox item");
@@ -241,10 +276,19 @@ export function register(on, { receiveCodexMessages = true } = {}) {
   });
   on("session.state", async ($, event, next) => {
     const result = await next(event);
+    if (event.agentId === undefined) state.idle = event.status === "idle";
     if (!state.current && event.status === "idle") {
       await followDesktop($, state, event).catch(() => {});
     }
     return result;
+  });
+  on("tool.run", { tool: "mcp__plugin_bridge-claude-codex_bridge-claude-codex__send_to_codex" }, async ($, event, next) => {
+    const run = state.current;
+    const result = await next(event);
+    if (!result.isError || !run?.legacyVersion || state.current !== run || run.stopped) return result;
+    const note = "This session is still using bridge " + run.legacyVersion +
+      ". It predates managed worker routing. Reconnect just bridge-claude-codex in this session and check the original delivery ID before retrying. Do not change transports.";
+    return { ...result, context: [...(result.context ?? []), note] };
   });
   on("session.end", async ($, event, next) => {
     const run = state.current;

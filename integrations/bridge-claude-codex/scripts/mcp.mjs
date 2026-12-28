@@ -148,7 +148,7 @@ export const TOOLS = [
       operation_id: { type: 'string', pattern: '^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$', description: 'UUID chosen before the first launch; scoped to the verified caller.' },
       name: textProperty('Short task name, 2–6 words, no path or newline.', 100),
       cwd: textProperty('Absolute existing project directory.'),
-      model: { type: 'string', enum: ['gpt-6.1-sol'] },
+      model: textProperty('Explicit model ID from the current Codex account. Respect the operator’s worker policy. Unsupported model/effort pairs are refused before thread creation.', 100),
       effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] },
       message: messageText, include_message: includeMessage,
     }, ['operation_id', 'name', 'cwd', 'model', 'effort', 'message']),
@@ -307,7 +307,7 @@ function errorResult(error, name) {
     _meta: { [OUTCOME_META]: result } };
 }
 
-const desktopReloadAdvice = 'Fully quit and reopen Claude Desktop, including its background instance.';
+const desktopReloadAdvice = 'The session is using an older bridge. Reconnect only bridge-claude-codex in this session if available, then verify bridge_doctor. Do not change the destination or resend an uncertain delivery.';
 const reloadAdvice = {
   cli: 'Run /reload-plugins in this Claude Code CLI conversation. Use /reload-plugins --force only if the reload is held.',
   'sdk-cli': 'Start a new Claude Code print-mode session.',

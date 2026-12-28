@@ -86,9 +86,22 @@ function publish(dir, record) {
 
 const ownershipBusy = () => failure('The previous Claude receiver still owns this window. Retry after it finishes.', 'target_busy');
 
-async function yieldPrevious(dir, endpoint, window, key) {
+// Installer-only handoff to the session's own next stdio connection. Unlike
+// normal takeover, an unreachable owner must never count as consent.
+export async function retireEmptyInbox(stateDir, endpoint, owner, generation) {
+  const dir = directory(stateDir, false);
+  if (!dir) throw ownershipBusy();
   const prior = registration(dir, endpoint.pid);
-  if (prior && prior.window === window && processAlive(prior.owner)) {
+  const window = windowIdentity(endpoint);
+  if (prior?.owner !== owner || prior.window !== window || prior.generation !== generation) throw ownershipBusy();
+  await yieldPrevious(dir, endpoint, window, secret(endpoint), generation);
+}
+
+async function yieldPrevious(dir, endpoint, window, key, expectedGeneration) {
+  const prior = registration(dir, endpoint.pid);
+  const alive = prior && prior.window === window && processAlive(prior.owner);
+  if (expectedGeneration && (!alive || prior.generation !== expectedGeneration)) throw ownershipBusy();
+  if (alive) {
     await new Promise((resolve, reject) => {
       const req = https.request({ ...transport, agent: false, host: HOST, port: prior.port, method: 'POST', path: '/yield',
         pskCallback: () => ({ identity: prior.generation, psk: key }), checkServerIdentity: () => undefined,
@@ -98,7 +111,7 @@ async function yieldPrevious(dir, endpoint, window, key) {
       });
       const timer = setTimeout(() => req.destroy(ownershipBusy()), 5000);
       req.once('close', () => clearTimeout(timer));
-      req.once('error', error => error.code === 'ECONNREFUSED' ? resolve() : reject(ownershipBusy()));
+      req.once('error', error => !expectedGeneration && error.code === 'ECONNREFUSED' ? resolve() : reject(ownershipBusy()));
       req.end();
     });
   }

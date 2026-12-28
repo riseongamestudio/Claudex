@@ -7,8 +7,23 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { runMcpLauncher } from '../scripts/mcp-launcher.mjs';
+import { runMcpLauncher, runtimeRoot } from '../scripts/mcp-launcher.mjs';
 
+test('only the fixed installed stage is trusted when the old cache disappears', async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-stage-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const root = path.join(home, 'plugins', 'bridge-claude-codex'), cache = path.join(home, 'expired');
+  fs.mkdirSync(path.join(root, 'scripts'), {recursive:true});
+  fs.mkdirSync(path.join(root, 'config'));
+  for (const file of ['mcp.mjs', 'mcp-runtime-worker.mjs']) fs.writeFileSync(path.join(root,'scripts',file), '');
+  const manifest = path.join(root, 'config', 'plugin-source.json');
+  fs.writeFileSync(manifest, JSON.stringify({name:'other',version:'1.2.15'}));
+  assert.equal(await runtimeRoot(cache, root, home), cache);
+  fs.writeFileSync(manifest, JSON.stringify({name:'bridge-claude-codex',version:'1.2.15+codex.123'}));
+  assert.equal(await runtimeRoot(cache, root, home), root);
+  assert.equal(await runtimeRoot(cache, home, home), cache);
+  assert.equal(await runtimeRoot(cache, '../relative', home), cache);
+});
 const serverUrl = new URL('../scripts/mcp.mjs', import.meta.url).href;
 async function until(check, ms = 10000) {
   const until = Date.now() + ms;

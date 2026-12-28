@@ -75,6 +75,7 @@ class GuardTests(unittest.TestCase):
             def __init__(self): self.calls = []
             def rpc(self, method, params):
                 self.calls.append((method, params))
+                if method == 'model/list': return {'data':[{'model':'gpt-6.1-sol','supportedReasoningEfforts':[{'reasoningEffort':'high'}, {'reasoningEffort':'low'}]}]}
                 if method == 'thread/start': return {'thread': {'id': '00000000-0000-4000-8000-000000000001'}}
                 return {}
             def send(self, _): pass

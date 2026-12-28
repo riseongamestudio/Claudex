@@ -36,6 +36,7 @@ bridge-claude-codex/lib/entry-point.mjs
 bridge-claude-codex/lib/history-ledger-reader.mjs
 bridge-claude-codex/lib/ledger-worker.mjs
 bridge-claude-codex/lib/legacy-environment.mjs
+bridge-claude-codex/lib/legacy-receiver.mjs
 bridge-claude-codex/lib/local-socket.mjs
 bridge-claude-codex/lib/manual-ledger.mjs
 bridge-claude-codex/lib/manual-service.mjs

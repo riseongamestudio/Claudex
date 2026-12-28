@@ -1116,6 +1116,13 @@ export async function main(args = process.argv.slice(2), { homeDir = os.homedir(
   const prepared = withInstallerLock(path.join(pluginsDir, `.${PLUGIN_NAME}-install-lock`),
     `the staged files in ${pluginsDir} and the personal catalog ${path.resolve(homeDir, '.agents', 'plugins', 'marketplace.json')}`,
     () => installSelected(args, { homeDir, env, execute, log, selection }));
+  if (!args.includes('--prepare-only') && prepared.claude && process.platform === 'win32' &&
+      homeDir === os.homedir() && env === process.env && !prepared.cleanupPending) {
+    try {
+      const { upgradeIdleReceivers } = await import('../lib/legacy-receiver.mjs');
+      await upgradeIdleReceivers(prepared, log);
+    } catch { log('Legacy bridge verification incomplete. Active sessions were left alone.'); }
+  }
   if (!args.includes('--prepare-only') && env.CODEX_APP_TOOLS_PIPE_PATH && env.CODEX_THREAD_ID && !env.CLAUDE_CODE_MESSAGING_SOCKET) {
     try {
       const { publishCodexHost } = await import('../lib/codex-host.mjs');
@@ -1229,8 +1236,8 @@ function installSelected(args, { homeDir, env, execute, log, selection }) {
       log(`Removed old bridge entry from ${prepared.marketplacePath}`);
     });
   } catch (error) { prepared.cleanupPending = true; log(`Bridge installed; legacy cleanup is incomplete. ${error.message}`); }
-  if (prepared.claude) log('In Claude CLI, run /reload-plugins and check /mcp. If it warns that the conversation would be re-read, the reload is held: run /reload-plugins --force. In Claude Desktop, fully quit and reopen the app when convenient so its MCP process loads this version.');
-  if (prepared.codex) log('Fully quit Codex Desktop, not only its window, and reopen it: until then new tasks still start the old version. Restart terminal Codex sessions when convenient to load updated tools.');
+  if (prepared.claude) log('Running bridge launchers load compatible updates when idle. In an older Claude session, verify bridge_doctor and reconnect only bridge-claude-codex if still outdated.');
+  if (prepared.codex) log('Check bridge_doctor in existing Codex sessions. A changed tool schema may require a new client connection.');
   log(`Apps were not restarted.${prepared.claude && !args.includes('--keep-permissions') ? ' Only the exact Claude send_to_codex tool received a user-level allow rule.' : ' Tool permissions were not changed.'}`);
   finishCleanup(prepared, homeDir, env, log);
   return prepared;

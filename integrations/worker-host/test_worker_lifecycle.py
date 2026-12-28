@@ -232,7 +232,8 @@ for line in sys.stdin.buffer:
  request=json.loads(line)
  method=request.get('method');params=request.get('params',{})
  if 'id' not in request: continue
- if method=='thread/start': result={'thread':{'id':thread}}
+ if method=='model/list': result={'data':[{'model':'gpt-6.1-sol','supportedReasoningEfforts':[{'reasoningEffort':'high'}, {'reasoningEffort':'low'}]}]}
+ elif method=='thread/start': result={'thread':{'id':thread}}
  elif method=='turn/start':
   count+=1
   turn='fixture-turn-'+str(count)
@@ -395,6 +396,7 @@ for line in sys.stdin.buffer:
                 self.calls, self.closed = [], False
             def rpc(self, method, params):
                 self.calls.append((method, params))
+                if method == 'model/list': return {'data':[{'model':'gpt-6.1-sol','supportedReasoningEfforts':[{'reasoningEffort':'high'}, {'reasoningEffort':'low'}]}]}
                 if method == 'thread/start':
                     return {'thread': {'id': TID}}
                 return {}

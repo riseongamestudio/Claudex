@@ -68,6 +68,44 @@ def atomic(path, value):
             pass
 
 
+class UnsupportedWorkerModel(ValueError):
+    pass
+
+
+class WorkerCatalogUnavailable(RuntimeError):
+    pass
+
+
+def verify_model(connection, model, effort):
+    """The account attached to this engine is authoritative, never a global cache."""
+    if not isinstance(model, str) or not model or len(model) > 100 or effort not in (
+            'low', 'medium', 'high', 'xhigh', 'max', 'ultra'):
+        raise UnsupportedWorkerModel()
+    params, seen = {'limit': 100, 'includeHidden': False}, set()
+    for _ in range(32):
+        try:
+            page = connection.rpc('model/list', params)
+            if not isinstance(page.get('data'), list):
+                raise WorkerCatalogUnavailable()
+            for entry in page['data']:
+                if entry.get('model', entry.get('id')) != model or entry.get('hidden') is True:
+                    continue
+                if any(row.get('reasoningEffort') == effort for row in entry['supportedReasoningEfforts']):
+                    return
+            cursor = page.get('nextCursor')
+            if cursor is None:
+                break
+            if not isinstance(cursor, str) or not cursor or len(cursor) > 8192 or cursor in seen:
+                raise WorkerCatalogUnavailable()
+            seen.add(cursor)
+            params = {**params, 'cursor': cursor}
+        except Exception as exc:
+            raise WorkerCatalogUnavailable() from exc
+    else:
+        raise WorkerCatalogUnavailable()
+    raise UnsupportedWorkerModel()
+
+
 class Host:
     def __init__(self, state, name, model, effort, cwd, factory, thread_id=None, claim_unowned=False, handoff_file=None,
                  process_memory_bytes=None, recovery_file=None, clock=time.time, process_probe=process_identity):
@@ -108,6 +146,7 @@ class Host:
         self.operations_file = self.path / 'operations.json'
         self.operations = json.loads(self.operations_file.read_text('utf-8')) if self.operations_file.exists() else {}
         self.name, self.model, self.effort = name, model, effort
+        self.turn_settings = {'model': model, 'effort': effort}
         saved = self.path / 'status.json'
         saved_id = None
         if saved.exists():
@@ -118,6 +157,8 @@ class Host:
                 self.lock_file.close()
                 raise RuntimeError('Private worker restart requires its explicit process-memory guard; no daemon fallback')
             saved_id = prior_status.get('thread_id')
+            if saved_id and prior_status.get('turn_settings') and recovery_file:
+                self.turn_settings = {key: prior_status['turn_settings'][key] for key in ('model', 'effort')}
             if saved_id and thread_id and saved_id != thread_id:
                 raise RuntimeError('State belongs to a different thread')
             thread_id = thread_id or saved_id
@@ -167,8 +208,14 @@ class Host:
                         raise
                 if found.get('id') != thread_id or found.get('status', {}).get('type') != 'notLoaded':
                     raise RuntimeError('Refusing resume: target is loaded, unavailable, or has another owner')
-                response = self.connection.rpc('thread/resume', {'threadId': thread_id, 'excludeTurns': True,
-                                                                 'config': execution_config})
+                resume = {'threadId': thread_id, 'excludeTurns': True, 'config': execution_config}
+                if recovery and prior_status.get('turn_settings'):
+                    if self.turn_settings != {'model': model, 'effort': effort}:
+                        verify_model(self.connection, self.turn_settings['model'], self.turn_settings['effort'])
+                    # Preserve registration identity for the existing proof. The
+                    # effective pair is applied to every subsequent turn/start.
+                    resume.update(model=model, config={**execution_config, 'model_reasoning_effort': effort})
+                response = self.connection.rpc('thread/resume', resume)
                 resumed = response['thread']
                 if resumed.get('id') != thread_id:
                     raise RuntimeError('Resume returned a different thread')
@@ -180,9 +227,10 @@ class Host:
                     atomic(self.lifecycle, {'status': 'adopted', 'thread_id': thread_id,
                                            'handoff_id': handoff['operation_id']})
             else:
+                verify_model(self.connection, model, effort)
                 atomic(self.lifecycle, {'status': 'unknown'})
                 self.thread_id = self.connection.rpc('thread/start', {'cwd': str(cwd), 'model': model,
-                                                                     'config': execution_config})['thread']['id']
+                                                                     'config': {**execution_config, 'model_reasoning_effort': effort}})['thread']['id']
                 atomic(self.lifecycle, {'status': 'created', 'thread_id': self.thread_id})
             self.save()
             self.connection.rpc('thread/name/set', {'threadId': self.thread_id, 'name': name})
@@ -216,7 +264,7 @@ class Host:
         with self.guard:
             return {'name': self.name, 'thread_id': self.thread_id, 'turn_id': self.turn_id,
                 'status': self.status, 'model': self.model, 'effort': self.effort, 'pid': os.getpid(),
-                'pending_requests': list(self.pending.values()),
+                'pending_requests': list(self.pending.values()), 'turn_settings': dict(self.turn_settings),
                 'execution_route': self.execution_route,
                 'execution_guard': guard_status(self.process_memory_bytes),
                 'process_identity': self.process_identity, 'engine_identity': self.engine_identity, 'activity': self.activity,
@@ -343,6 +391,40 @@ class Host:
             except (OSError, ValueError) as error:
                 self.report_error('event_snapshot', error)
 
+    def configure(self, body):
+        # The sole IPC listener serializes configuration with every write.
+        # Never block the event reader while performing engine RPC.
+        if self.execution_route != 'private' or body.get('thread_id') != self.thread_id:
+            return {'error': 'wrong_owner'}
+        pair = {'model': body.get('model'), 'effort': body.get('effort')}
+        def idle():
+            lifecycle = self.monitor.snapshot()
+            return (not self.closed and self.status == 'idle' and not self.turn_id and not self.pending
+                    and not self.reconciling and not lifecycle.get('hold')
+                    and lifecycle['retry']['state'] in ('none', 'blocked', 'exhausted'))
+        with self.guard:
+            if not idle():
+                return {'error': 'not_idle'}
+        try:
+            verify_model(self.connection, **pair)
+            thread = self.connection.rpc('thread/read', {'threadId': self.thread_id, 'includeTurns': False})['thread']
+            if thread.get('id') != self.thread_id or thread.get('status', {}).get('type') != 'idle':
+                return {'error': 'not_idle'}
+        except UnsupportedWorkerModel:
+            return {'error': 'unsupported_model_effort'}
+        except Exception:
+            return {'error': 'owner_or_catalog_unverified'}
+        with self.guard:
+            if not idle():
+                return {'error': 'not_idle'}
+            previous, self.turn_settings = self.turn_settings, pair
+            try:
+                self.save()
+            except Exception:
+                self.turn_settings = previous
+                return {'error': 'configuration_not_saved'}
+            return {'configured': True, 'thread_id': self.thread_id, 'pid': os.getpid(), **pair}
+
     def send(self, operation_id, text):
         uuid.UUID(operation_id)
         if not isinstance(text, str) or not text.strip():
@@ -359,7 +441,7 @@ class Host:
             self.operations[operation_id] = record
             atomic(self.operations_file, self.operations)
         params = {'threadId': self.thread_id, 'input': [{'type': 'text', 'text': text}],
-                  'model': self.model, 'effort': self.effort, 'clientUserMessageId': operation_id}
+                  **self.turn_settings, 'clientUserMessageId': operation_id}
         try:
             try:
                 result = self.connection.rpc('turn/start', params)
@@ -459,6 +541,8 @@ def serve_listener(host, listener):
                 command = body.get('command')
                 if command == 'send':
                     response = host.send(body['operation_id'], body['text'])
+                elif command == 'configure':
+                    response = host.configure(body)
                 elif command == 'rpc':
                     response = execute_owner_rpc(host, body.get('request'))
                 elif command == 'events':
@@ -491,7 +575,7 @@ def main():
     if sys.stdout is not None and hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['run', 'launch', 'send', 'status', 'events', 'stop', 'rpc',
+    parser.add_argument('command', choices=['run', 'launch', 'send', 'status', 'events', 'stop', 'rpc', 'configure',
                                           'pause-retries', 'resume-retries', 'cancel-retries'])
     parser.add_argument('--state', required=True)
     parser.add_argument('--codex')
@@ -521,6 +605,18 @@ def main():
         child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *original], stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=clean_environment(), **options)
         print(json.dumps({'pid': child.pid, 'status': 'spawned-not-ready'}))
+        return
+    if args.command == 'configure':
+        if not args.thread_id or any(not any(t == flag or t.startswith(flag + '=') for t in sys.argv[2:])
+                                     for flag in ('--model', '--effort')):
+            parser.error('configure requires --thread-id, --model and --effort')
+        uuid.UUID(args.thread_id)
+        reply = request(state, {'command': 'configure', 'thread_id': args.thread_id, 'model': args.model, 'effort': args.effort})
+        if not (reply.get('configured') is True and reply.get('thread_id') == args.thread_id
+                and reply.get('model') == args.model and reply.get('effort') == args.effort):
+            print(json.dumps({'error': reply.get('error', 'owner_upgrade_required')}))
+            raise SystemExit(1)
+        print(json.dumps(reply))
         return
     if args.command in ('send', 'status', 'events', 'stop', 'rpc', 'pause-retries', 'resume-retries', 'cancel-retries'):
         body = {'command': args.command}
