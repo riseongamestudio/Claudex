@@ -41,6 +41,7 @@ public final class ClaudexApplication extends Application {
     private static final String PAIR_PREFS = "native-cockdex-pairing-v1";
     private static final String PAIR_ALIAS = "cockdex.native.pair.v1";
     private static final String PREFS = "native-cockdex-notifications-v2";
+    private static final String WORKER_CHANNEL = "claudex.worker.failure";
     private static final String COMPLETED_CHANNEL = "cockdex.completed.v2";
     private static final String QUESTION_CHANNEL = "cockdex.question.v2";
     private static final String SILENT_CHANNEL = "cockdex.silent.v2";
@@ -687,7 +688,7 @@ public final class ClaudexApplication extends Application {
             try {
                 NotificationManager manager = getSystemService(NotificationManager.class);
                 if (manager != null) for (android.service.notification.StatusBarNotification notice : manager.getActiveNotifications())
-                    if (notice.getTag() != null && (notice.getTag().startsWith("cockdex-question-") || notice.getTag().startsWith("cockdex-completed-") || notice.getTag().equals(LIST_TAG) || notice.getTag().equals(CHAT_SUMMARY)))
+                    if (notice.getTag() != null && (notice.getTag().startsWith("cockdex-question-") || notice.getTag().startsWith("cockdex-completed-") || notice.getTag().startsWith("cockdex-worker_failure-") || notice.getTag().equals(LIST_TAG) || notice.getTag().equals(CHAT_SUMMARY)))
                         manager.cancel(notice.getTag(), notice.getId());
             } catch (RuntimeException unavailable) { /* Owner checks still reject old destinations. */ }
         }
@@ -795,7 +796,7 @@ public final class ClaudexApplication extends Application {
     }
 
     /** appOwner comes only from authenticated feed/fetched payload, never an FCM hint. */
-    public void notifyFeed(String id,String thread,String title,String body,boolean question,String owner,String sourceKind,String appOwner){
+    public void notifyFeed(String id,String thread,String title,String body,boolean question,String owner,String sourceKind,String appOwner,boolean incident){
         if (!acceptsNoticeOwner(owner)) return;
         // A feed event is a partial update. Older hosts and a cold JNI map can
         // omit the owner; only a full authenticated inventory revokes it.
@@ -803,7 +804,7 @@ public final class ClaudexApplication extends Application {
         if (brand.isEmpty()) brand = ConversationBrand.fromKind(sourceKind);
         if (ConversationBrand.rememberKnown(this, owner, thread, brand))
             NativeBubbleBridge.refreshAvatar(this, thread);
-        notifyFeed(id,thread,title,body,question,owner,sourceKind);
+        if(feedRequested())postNotice(id,title,body,question,thread,owner,sourceKind,incident);
     }
 
     public static String peerOwner(String secret) {
@@ -1393,17 +1394,20 @@ public final class ClaudexApplication extends Application {
     }
 
     private void postNotice(String id,String title,String body,boolean question,String thread,String owner,String sourceKind) {
+        postNotice(id,title,body,question,thread,owner,sourceKind,false);
+    }
+    private void postNotice(String id,String title,String body,boolean question,String thread,String owner,String sourceKind,boolean incident) {
         if (id == null || id.trim().isEmpty()) return;
         final String keyId = id.trim();
         if (keyId.length() > 512) return;
-        final String kind = question ? "question" : "completed";
+        final String kind = incident ? "worker_failure" : question ? "question" : "completed";
         final SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         final String seenKey = "seen." + kind + "." + keyId;
         synchronized (noticeLock) {
             if (!acceptsNoticeOwner(owner) || prefs.contains(seenKey) || !notificationsAllowed() || !prefs.getBoolean("enabled",true) ||
-                !prefs.getBoolean(question?"questions":"completions",true)) return;
+                (!incident && !prefs.getBoolean(question?"questions":"completions",true))) return;
             String sessionId = noticeSession(keyId, thread);
-            if (!noticeSourceAllowed(owner, sessionId, sourceKind) || openBubbles.containsKey(sessionId)) {
+            if (!incident && (!noticeSourceAllowed(owner, sessionId, sourceKind) || openBubbles.containsKey(sessionId))) {
                 // Consume disabled/unknown events without a sound, shortcut,
                 // bubble or retry when a source is later enabled. Nor say what
                 // is being read in a bubble.
@@ -1413,8 +1417,8 @@ public final class ClaudexApplication extends Application {
             String transition = sessionId == null ? null : kind + "." + sessionId;
             final String said = cleanBody(body);
             final String other = lastAlerts.remove(transition + (thread == null));
-            if (matchOtherTransport(transition, thread != null, false) ||
-                    transition != null && !said.isEmpty() && said.equals(other)) {
+            if (!incident && (matchOtherTransport(transition, thread != null, false) ||
+                    transition != null && !said.isEmpty() && said.equals(other))) {
                 prefs.edit().putLong(seenKey,System.currentTimeMillis()).apply();
                 return;
             }
@@ -1430,9 +1434,9 @@ public final class ClaudexApplication extends Application {
                     this, 0, click,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             boolean muted = prefs.getBoolean("muted", false);
-            String channel = muted ? SILENT_CHANNEL : (question ? QUESTION_CHANNEL : COMPLETED_CHANNEL);
+            String channel = muted ? SILENT_CHANNEL : (incident ? WORKER_CHANNEL : question ? QUESTION_CHANNEL : COMPLETED_CHANNEL);
             String safeBody = cleanBody(body);
-            if (safeBody.isEmpty()) safeBody = question
+            if (safeBody.isEmpty()) safeBody = incident ? "Phiên làm việc gặp sự cố." : question
                     ? "Mở Claudex để trả lời câu hỏi đang chờ." : "Tác vụ Claudex đã hoàn thành.";
             Notification.Builder builder = new Notification.Builder(this, channel)
                     .setSmallIcon(chatNotificationIcon(sessionId))
@@ -1456,11 +1460,11 @@ public final class ClaudexApplication extends Application {
                     safeTitle.isEmpty() ? "Claudex" : safeTitle));
             final String tag = "cockdex-" + kind + "-" + (question || sessionId == null ? keyId : sessionId);
             // Before the bubble's own record is written: this forgets the old one.
-            if (!question && sessionId != null) clearQuestion(sessionId);
+            if (!incident && !question && sessionId != null) clearQuestion(sessionId);
             // Omit bubble metadata if an exact session cannot be resolved.
             QuestionActions.Say say = answer -> builder.setContentText(answer)
                     .setStyle(new Notification.BigTextStyle().bigText(answer));
-            if (sessionId != null && Build.VERSION.SDK_INT >= 30) {
+            if (!incident && sessionId != null && Build.VERSION.SDK_INT >= 30) {
               try {
                 String session = sessionId;
                 String shortcutId = "cockdex-chat-" + session;
@@ -1704,6 +1708,10 @@ public final class ClaudexApplication extends Application {
             if (Build.VERSION.SDK_INT >= 29) channel.setAllowBubbles(true);
             channel.setSound(android.net.Uri.parse("content://" + SOUND_AUTHORITY + "/question.wav"), audio);
             manager.createNotificationChannel(channel);
+        }
+        if (manager.getNotificationChannel(WORKER_CHANNEL) == null) {
+            manager.createNotificationChannel(new NotificationChannel(WORKER_CHANNEL,
+                    "Sự cố phiên làm việc", NotificationManager.IMPORTANCE_DEFAULT));
         }
         if (manager.getNotificationChannel(COMPLETED_CHANNEL) == null) {
             NotificationChannel channel = new NotificationChannel(COMPLETED_CHANNEL, "Hoàn thành tác vụ", NotificationManager.IMPORTANCE_DEFAULT);

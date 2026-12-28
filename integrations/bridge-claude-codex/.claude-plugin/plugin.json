@@ -1,6 +1,6 @@
 {
   "name": "bridge-claude-codex",
-  "version": "1.2.13",
+  "version": "1.2.14",
   "description": "Claudex chat messaging and persistent workers for Claude and Codex. Nhắn cho chat, giao việc và tạo worker chạy nền.",
   "author": {
     "name": "KeeVeeG",
@@ -33,7 +33,7 @@
         "CLAUDE_CODEX_BRIDGE_DAEMON": "${CLAUDE_CODEX_BRIDGE_DAEMON:-}",
         "CODEX_HOME": "${CODEX_HOME:-}",
         "CLAUDE_CODEX_BRIDGE_SSH_HOST": "${CLAUDE_CODEX_BRIDGE_SSH_HOST:-}",
-        "CLAUDEX_BRIDGE_BUILD": "1.2.13"
+        "CLAUDEX_BRIDGE_BUILD": "1.2.14"
       }
     }
   },

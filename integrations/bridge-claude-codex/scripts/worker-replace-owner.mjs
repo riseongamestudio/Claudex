@@ -3,9 +3,10 @@
 import { isMainModule } from '../lib/entry-point.mjs';
 import { defaultStateDir } from '../lib/state-directory.mjs';
 import { ensureCall } from '../lib/call-time.mjs';
-import { preparePrivateOwnerReplacement, replacePrivateOwner } from '../lib/worker-launch.mjs';
+import { preparePrivateOwnerReplacement, replacePrivateOwner, recoverPrivateOwner } from '../lib/worker-launch.mjs';
 
 export const USAGE = `Usage:
+  node scripts/worker-replace-owner.mjs recover --thread-id UUID
   node scripts/worker-replace-owner.mjs prepare --thread-id UUID --recovery-id UUID --ticket ABSOLUTE_NEW_FILE --authorize-owner-replacement yes
   node scripts/worker-replace-owner.mjs replace --thread-id SAME_UUID --ticket SAME_FILE
 
@@ -23,7 +24,7 @@ export function parseReplacementArgs(argv) {
   if (argv.length === 1 && argv[0] === '--help') return { help: true };
   const [phase, ...rest] = argv;
   const keys = phase === 'prepare' ? ['thread-id', 'recovery-id', 'ticket', 'authorize-owner-replacement']
-    : phase === 'replace' ? ['thread-id', 'ticket'] : null;
+    : phase === 'replace' ? ['thread-id', 'ticket'] : phase === 'recover' ? ['thread-id'] : null;
   if (!keys || rest.length % 2) throw new Error('Invalid owner replacement arguments');
   const args = {};
   for (let i = 0; i < rest.length; i += 2) {
@@ -44,7 +45,7 @@ export async function runOwnerReplacement({ argv = process.argv.slice(2), env = 
     const parsed = parseReplacementArgs(argv);
     if (parsed.help) { stdout.write(USAGE); return 0; }
     call = ensureCall(context.signal);
-    const handler = execute ?? (parsed.phase === 'prepare' ? preparePrivateOwnerReplacement : replacePrivateOwner);
+    const handler = execute ?? (parsed.phase === 'prepare' ? preparePrivateOwnerReplacement : parsed.phase === 'recover' ? recoverPrivateOwner : replacePrivateOwner);
     const result = await handler({ ...parsed.args, config: { env, stateDir: defaultStateDir({ env }) }, signal: call.signal });
     stdout.write(JSON.stringify(result) + '\n'); return 0;
   } catch (error) {

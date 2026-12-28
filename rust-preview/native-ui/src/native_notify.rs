@@ -10,13 +10,14 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-/// The two user-visible events have different system sounds.
+/// System incidents are independent of chat source and completion preferences.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NoticeKind {
     /// A running task changed to a terminal/idle state.
     TaskComplete,
     /// A session acquired a question/attention state.
     Question,
+    WorkerFailure,
 }
 
 /// The notice mask holds the sources to hear from in its low bits. The rest
@@ -30,6 +31,7 @@ impl NoticeKind {
         match self {
             Self::Question => 8,
             Self::TaskComplete => 16,
+            Self::WorkerFailure => 0,
         }
     }
     /// Fallback notification title/body labels. The selected session is
@@ -37,6 +39,7 @@ impl NoticeKind {
     pub const fn labels(self) -> (&'static str, &'static str) {
         match self {
             Self::TaskComplete => ("Claudex", "Tác vụ đã hoàn thành"),
+            Self::WorkerFailure => ("Claudex", "Phiên làm việc gặp sự cố"),
             Self::Question => ("Claudex", "Claudex cần bạn phản hồi"),
         }
     }
@@ -371,7 +374,8 @@ impl NotificationRouter {
                 continue;
             }
             let kind_value = match kind {
-                "completed" | "worker_failure" => NoticeKind::TaskComplete,
+                "completed" => NoticeKind::TaskComplete,
+                "worker_failure" => NoticeKind::WorkerFailure,
                 "question" => NoticeKind::Question,
                 _ => continue,
             };
@@ -393,7 +397,10 @@ impl NotificationRouter {
                 Some("Agent") => 4,
                 _ => 0,
             };
-            if !self.enabled || self.sources & source == 0 || self.sources & kind_value.off() != 0 {
+            if !self.enabled
+                || (kind_value != NoticeKind::WorkerFailure && self.sources & source == 0)
+                || self.sources & kind_value.off() != 0
+            {
                 continue;
             }
             let mut request = self.request(
@@ -520,7 +527,7 @@ impl NotificationRouter {
             .as_deref()
             .filter(|text| !text.trim().is_empty())
             .map(|text| match kind {
-                NoticeKind::TaskComplete => text.to_owned(),
+                NoticeKind::TaskComplete | NoticeKind::WorkerFailure => text.to_owned(),
                 NoticeKind::Question => format!("Câu hỏi: {text}"),
             })
             .unwrap_or_else(|| body.to_owned());
@@ -558,6 +565,7 @@ fn play_sound(kind: NoticeKind) {
         fn PlaySoundW(sound: *const u16, module: *const c_void, flags: u32) -> i32;
     }
     let alias: Vec<u16> = match kind {
+        NoticeKind::WorkerFailure => "SystemExclamation\0".encode_utf16().collect(),
         NoticeKind::TaskComplete => "SystemAsterisk\0".encode_utf16().collect(),
         NoticeKind::Question => "SystemQuestion\0".encode_utf16().collect(),
     };
@@ -660,7 +668,16 @@ mod tests {
             {"id":"worker-dead-instance","session_name":"Worker","thread":thread,"source_kind":"CLI","kind":"worker_failure","body":"Tiến trình giữ phiên đã dừng."}
         ]});
         let mut router = NotificationRouter::new(true);
-        router.set_sources(2);
+        assert!(
+            NotificationRouter::new(false)
+                .observe_events(&batch)
+                .is_empty()
+        );
+        for mask in [1, 1 | 8 | 16, 32, 0] {
+            let mut r = NotificationRouter::new(true);
+            r.set_sources(mask);
+            assert_eq!(r.observe_events(&batch)[0].kind, NoticeKind::WorkerFailure);
+        }
         let requests = router.observe_events(&batch);
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].body, "Tiến trình giữ phiên đã dừng.");

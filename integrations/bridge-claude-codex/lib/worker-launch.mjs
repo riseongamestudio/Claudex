@@ -126,9 +126,8 @@ function readReplacementTicket(file) {
     } });
 }
 
-// Recovery is called only from an authorized send's owner selection, never by
-// status, catalog discovery or read_worker_reply. It restores an idle route;
-// it does not submit any input, old or new.
+// Sends and the desktop supervisor share this reservation. Pure status,
+// catalog and reply reads never claim a thread or submit input.
 export async function ensurePrivateOwner(worker, config, { signal, run, replacementTicketFile } = {}) {
   const runtime = privateRuntime(config, run);
   let cause;
@@ -190,7 +189,8 @@ export async function ensurePrivateOwner(worker, config, { signal, run, replacem
     '--name', current.name, '--model', current.model, '--effort', current.effort,
     '--process-memory-bytes', String(privateLimit), ...(replacementTicketFile ? ['--replacement-ticket', replacementTicketFile] : [])],
   { signal, env: config.env, timeoutMs: 8000, cwd: path.dirname(runtime.script) }));
-  const terminalTurn = replacementTicket ? proof?.terminal_turn_id : proof?.completed_turn_id;
+  const recoveredKey = proof?.interrupted_turn_id ? 'interrupted_turn_id' : 'completed_turn_id';
+  const terminalTurn = replacementTicket ? proof?.terminal_turn_id : proof?.[recoveredKey];
   const proofValid = proof?.verified === true && proof.kind === (replacementTicket ? 'terminal-private-owner-replacement' : 'completed-private-recovery') && proof.recovery_id === recoveryId &&
       proof.thread_id === current.thread_id && proof.old_pid === current.pid && proof.name === current.name &&
       proof.model === current.model && proof.effort === current.effort && proof.state_dir === current.state_dir &&
@@ -200,6 +200,13 @@ export async function ensurePrivateOwner(worker, config, { signal, run, replacem
         ['completed', 'failed'].includes(proof.terminal_status) && [null, 'stop'].includes(proof.prior_hold ?? null)) &&
       ['status_sha256', 'lifecycle_sha256', 'operations_sha256'].every(key => /^[a-f0-9]{64}$/.test(proof[key] ?? ''));
   if (!proofValid) {
+    // Another verifier may hold host.lock during the OS process-tree check,
+    // before it can create the exclusive reservation. Join that recovery.
+    if (['PermissionError', 'BlockingIOError', 'OSError'].includes(proof?.error)) {
+      const deadline = Date.now() + Math.min(6500, remainingMs(signal) - 5000);
+      while (!fs.existsSync(reservation) && Date.now() < deadline)
+        await delay(90, undefined, { signal });
+    }
     if (fs.existsSync(reservation)) return reuseRecovery();
     throw failure('Private recovery could not prove the old process exited, its host lock was free and its latest turn completed. No replacement was started.', 'route_unverified');
   }
@@ -239,7 +246,7 @@ export async function ensurePrivateOwner(worker, config, { signal, run, replacem
           (replacementTicket ? status.recovery?.terminal_turn_id === terminalTurn && status.recovery?.terminal_status === proof.terminal_status &&
             status.recovery?.owner_replacement === true && status.recovery?.prior_hold === proof.prior_hold &&
             status.recovery?.maintenance_stop_consumed === (proof.prior_hold === 'stop') && status.lifecycle?.hold == null
-            : status.recovery?.completed_turn_id === terminalTurn) && status.recovery?.input_replayed === false) break;
+            : status.recovery?.[recoveredKey] === terminalTurn) && status.recovery?.input_replayed === false) break;
       status = undefined;
       await delay(100, undefined, { signal });
     }
@@ -252,7 +259,7 @@ export async function ensurePrivateOwner(worker, config, { signal, run, replacem
     operation.owner_recovery = { id: recoveryId, previous_pid: current.pid, input_replayed: false,
       ...(replacementTicket ? { terminal_turn_id: terminalTurn, terminal_status: proof.terminal_status,
         prior_hold: proof.prior_hold, maintenance_stop_consumed: proof.prior_hold === 'stop', owner_replacement: true }
-        : { completed_turn_id: terminalTurn }) };
+        : { [recoveredKey]: terminalTurn }) };
     replaceTextSync(operationFile, JSON.stringify(operation) + '\n');
     save('complete');
     return candidate;
@@ -267,6 +274,14 @@ export async function ensurePrivateOwner(worker, config, { signal, run, replacem
     } catch {}
     throw error;
   }
+}
+
+export async function recoverPrivateOwner({ threadId, config, signal, run }) {
+  if (!UUID.test(threadId ?? '')) throw invalid('Exact worker UUID required.');
+  const worker = workerIndex(config.stateDir, [threadId]).get(threadId);
+  if (!worker?.privateOwner) throw failure('No verified private owner.', 'target_unverified');
+  const owner = await ensurePrivateOwner(worker, config, { signal, run });
+  return { status: 'owner-ready', thread_id: threadId, pid: owner.pid, sent: false };
 }
 
 /** Operator maintenance only: records intent, never stops or sends to an owner. */

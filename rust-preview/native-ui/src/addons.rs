@@ -49,7 +49,7 @@ pub(crate) fn in_claude() -> bool {
     ours(&claude_home()).is_some()
 }
 /// A program by name, from where it usually is and then from PATH.
-fn find(name: &str, usual: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn find(name: &str, usual: &[PathBuf]) -> Option<PathBuf> {
     let file = if cfg!(windows) {
         format!("{name}.exe")
     } else {
@@ -64,7 +64,7 @@ fn find(name: &str, usual: &[PathBuf]) -> Option<PathBuf> {
         .find(|program| program.is_file())
 }
 /// An app opened from the Mac's Dock gets a PATH without these.
-fn usual() -> Vec<PathBuf> {
+pub(crate) fn usual() -> Vec<PathBuf> {
     let home = std::env::home_dir().unwrap_or_default();
     let mut places = vec![home.join(".local/bin")];
     if cfg!(target_os = "macos") {

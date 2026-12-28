@@ -82,7 +82,7 @@ public final class NativePushService extends FirebaseMessagingService {
                 // Use the original feed id, so hint and polling share persistent dedupe.
                 app.notifyFeed(tag, thread, fetched.optString("title", "Claudex"),
                         fetched.optString("body", ""), "question".equals(kind), owner, fetched.optString("source_kind", ""),
-                        fetched.has("app_owner") ? fetched.optString("app_owner") : null);
+                        fetched.has("app_owner") ? fetched.optString("app_owner") : null, "worker_failure".equals(kind));
             }
             if (!markReady(app, owner, token) || !ready(app) || !app.acceptsNoticeOwner(owner)) return;
             app.stopService(new Intent(app, NoticeService.class));

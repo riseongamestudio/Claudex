@@ -1255,7 +1255,9 @@ fn main() -> Result<(), slint::PlatformError> {
                             for notice in router.observe_events(&rows) {
                                 // It is being read as it arrives.
                                 let front = ui.invoke_chat_in_front();
-                                if router.about(&notice.token) == Some(front.as_str()) {
+                                if notice.kind != native_notify::NoticeKind::WorkerFailure
+                                    && router.about(&notice.token) == Some(front.as_str())
+                                {
                                     router.click(&notice.token);
                                     continue;
                                 }

@@ -1,5 +1,5 @@
 //! Native composer route to an existing managed private owner. Never Desktop,
-//! daemon, recovery, or a new app-server; uncertain writes remain uncertain.
+//! daemon or input replay. A proven dead owner uses the bridge recovery lock.
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -266,6 +266,61 @@ impl Owner {
         }
         Ok(reply)
     }
+    // Serialize desktop recovery across workers, off the UI and inventory locks.
+    // Concurrent senders share the bridge's on-disk reservation for this epoch.
+    fn recover(&self) -> bool {
+        static RECOVERY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = RECOVERY.lock().unwrap_or_else(|e| e.into_inner());
+        if owner_at(&self.state, &self.thread).as_ref() != Ok(self) {
+            return true; // refresh the registration, never act on an old PID
+        }
+        let Ok(script) = runtime() else { return false };
+        let Some(root) = script.parent().and_then(Path::parent) else {
+            return false;
+        };
+        let entry = root.join("scripts/worker-replace-owner.mjs");
+        if !entry.is_file() {
+            return false;
+        }
+        let Some(node) = crate::addons::find("node", &crate::addons::usual()) else {
+            return false;
+        };
+        let mut cmd = Command::new(node);
+        cmd.arg(entry)
+            .args(["recover", "--thread-id", &self.thread])
+            .current_dir(root)
+            .env("CLAUDE_CODEX_BRIDGE_INSTALL_ROOT", root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let Ok(mut child) = cmd.spawn() else {
+            return false;
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(100))
+                }
+                _ => {
+                    // A late launch is never repeated. The reservation still
+                    // belongs to this process. Leave it running and reap it.
+                    std::thread::spawn(move || {
+                        let _ = child.wait();
+                    });
+                    break;
+                }
+            }
+        }
+        owner_at(&self.state, &self.thread).is_ok_and(|next| next.epoch != self.epoch)
+    }
+
     // Only the health reader can prove process death. A timeout, an idle
     // worker, or a pending continuation is never a failure notification.
     fn probe(&self) -> Result<Value, String> {
@@ -280,6 +335,15 @@ impl Owner {
             && let Ok(health) = self.call("health", json!({}))
             && let Some(issue) = worker_issue(&self.epoch, &health)
         {
+            if health["classification"] == "host_dead" {
+                let life = read(&self.state.join("worker-status.json"))?;
+                if !life["hold"].is_null() || life["host_closed"] == true {
+                    return result;
+                }
+                if self.recover() {
+                    return Err(UNAVAILABLE.into());
+                }
+            }
             let mut state = result.unwrap_or_else(|_| json!({"control":false}));
             state["worker_issue"] = issue;
             return Ok(state);
@@ -313,7 +377,8 @@ fn worker_issue(epoch: &str, health: &Value) -> Option<Value> {
     let (id, body) = match health["classification"].as_str()? {
         "host_dead" if health["host"]["alive"] == false => (
             format!("worker-dead-{epoch}"),
-            "Tiến trình giữ phiên đã dừng. Worker không thể nhận việc.".to_owned(),
+            "Chưa khôi phục được phiên sau khi tiến trình dừng. Worker không thể nhận việc."
+                .to_owned(),
         ),
         "failed" if health["host"]["alive"] == true && health["status"] != "active" => {
             let terminal = &health["last_terminal"];
@@ -337,6 +402,23 @@ fn worker_issue(epoch: &str, health: &Value) -> Option<Value> {
         _ => return None,
     };
     Some(json!({"id":id,"body":body,"name":health["name"]}))
+}
+
+// One durable receipt per incident. Only opaque hashes go to disk, never
+// names, prompts or exception strings. A new owner or failed turn has a new id.
+fn claim_incident(state: &Path, issue: &Value) -> bool {
+    use sha2::{Digest, Sha256};
+    let Some(id) = issue["id"].as_str() else {
+        return false;
+    };
+    let key: String = Sha256::digest(id.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    match fs::File::create_new(state.join(format!("incident-{key}.sent"))) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::AlreadyExists,
+    }
 }
 
 #[derive(Default, Clone)]
@@ -456,13 +538,20 @@ impl Cache {
             .unwrap_or_default();
         if let Ok(row) = &state
             && let Some(issue) = alert.observe(row)
+            && claim_incident(&owner.state, &issue)
         {
             crate::mobile_notices::worker_alert(&owner.thread, &issue);
         }
         let (control, reconnecting, interval) = match state {
             Ok(state) => {
                 let control = state["control"] == true;
-                let interval = if control && state["status"]["type"] == "active" {
+                let interval = if alert.confirmed.is_some()
+                    && state["worker_issue"]["id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("worker-dead-"))
+                {
+                    Duration::from_secs(60)
+                } else if control && state["status"]["type"] == "active" {
                     POLL
                 } else {
                     QUIET_POLL
@@ -594,6 +683,18 @@ mod tests {
         assert!(worker_issue(epoch, &evidence).is_none());
         alert.observe(&json!({"control":true}));
         assert!(alert.confirmed.is_none());
+    }
+
+    #[test]
+    fn incident_receipt_survives_restarting_the_router() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        for id in ["worker-dead-generation-one", "worker-dead-generation-two"] {
+            let issue = json!({"id":id});
+            assert!(claim_incident(&dir, &issue));
+            assert!(!claim_incident(&dir, &issue));
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     fn cached_owner(id: usize) -> Owner {

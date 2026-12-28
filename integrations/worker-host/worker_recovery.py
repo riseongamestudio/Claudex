@@ -56,7 +56,7 @@ def process_tree(owner_pid):
     return sorted(descendants)
 
 
-def rollout_terminal(codex_home, thread_id):
+def rollout_terminal(codex_home, thread_id, *, active_turn=None):
     """Exact thread header and bounded immutable tail, never full hydration."""
     root = Path(codex_home) / 'sessions'
     matches, visited = [], 0
@@ -85,11 +85,24 @@ def rollout_terminal(codex_home, thread_id):
         raise RuntimeError('Rollout is still changing or incomplete')
     lines = raw.splitlines()[1:] if start else raw.splitlines()
     latest = None
+    active = None
     for line in lines:
         row = json.loads(line)
         payload = row.get('payload', {})
         if not isinstance(payload, dict): raise RuntimeError('Invalid rollout event')
         kind = payload.get('type')
+        if row.get('type') == 'event_msg':
+            if kind == 'task_started':
+                active = payload.get('turn_id')
+            elif (kind == 'turn_aborted' and active_turn and active == active_turn
+                  and payload.get('turn_id') == active_turn and payload.get('reason') == 'interrupted'):
+                # Private app-server observes EOF when its parent crashes and
+                # emits an interrupt. A deliberate stop persists hold first.
+                pass
+            elif kind in ('turn_aborted', 'task_complete', 'shutdown_complete'):
+                active = None
+        if active and payload.get('turn_id') not in (None, active):
+            active = None
         if (latest and latest.get('type') == 'event_msg' and latest['payload'].get('type') == 'task_complete'
                 and row.get('type') == 'event_msg' and kind == 'item_completed'):
             ended, started = latest['payload'].get('completed_at'), payload.get('started_at_ms')
@@ -102,8 +115,11 @@ def rollout_terminal(codex_home, thread_id):
                     and 0 < started <= ended * 1000):
                 continue
         if row.get('type') in ('response_item', 'turn_context') or (
-                row.get('type') == 'event_msg' and kind not in ('token_count',)):
+                row.get('type') == 'event_msg' and kind not in ('token_count', 'thread_settings_applied')):
             latest = row
+    if active_turn and active == active_turn:
+        return {'path': str(file.resolve()), 'size': after.st_size, 'mtime_ns': str(after.st_mtime_ns),
+                'tail_sha256': digest(raw), 'turn_id': active_turn, 'terminal_status': 'interrupted'}
     if (not latest or latest.get('type') != 'event_msg' or latest['payload'].get('type') != 'task_complete'
             or not isinstance(latest['payload'].get('turn_id'), str) or not latest['payload']['turn_id']):
         raise RuntimeError('Newest rollout work is not an exact task_complete')
@@ -112,7 +128,7 @@ def rollout_terminal(codex_home, thread_id):
     elif (isinstance(error, dict) and error.get('codex_error_info') == 'server_overloaded'
           and latest['payload'].get('last_agent_message') is None): terminal_status = 'failed'
     else: raise RuntimeError('Rollout terminal error does not qualify for explicit owner replacement')
-    return {'path': str(file.resolve()), 'size': after.st_size, 'mtime_ns': after.st_mtime_ns,
+    return {'path': str(file.resolve()), 'size': after.st_size, 'mtime_ns': str(after.st_mtime_ns),
             'tail_sha256': digest(raw), 'turn_id': latest['payload']['turn_id'], 'terminal_status': terminal_status,
             **({'error_code': 'server_overloaded'} if terminal_status == 'failed' else {})}
 
@@ -291,18 +307,33 @@ def available_host_lock(state):
                 fcntl.flock(guard.fileno(), fcntl.LOCK_UN)
 
 
+def prior_process_gone(pid, identity, absent=process_absent):
+    if absent(pid) is True:
+        return True
+    from worker_health import process_identity
+    saved = (identity or {}).get('token')
+    live = process_identity(pid)
+    return bool(saved and live.get('state') == 'alive' and live.get('token')
+                and live['token'] != saved)
+
+
 def recovery_metadata(state, expected, absent=process_absent, *, tree=process_tree, terminal_reader=rollout_terminal):
     state = Path(state)
     status, status_hash = read_json(state / 'status.json')
     life, life_hash = read_json(state / 'worker-status.json')
     operations, operations_hash = operations_metadata(state)
     replacing = 'replacement_ticket' in expected
+    active = (not replacing and status.get('status') == 'active' and life.get('state') == 'active'
+              and status.get('turn_id') and status['turn_id'] == (life.get('current_turn') or {}).get('id'))
+    if not replacing and (status.get('host_closed') or life.get('host_closed') or life.get('hold') is not None):
+        raise RuntimeError('User stopped, held or closed this worker')
+    extra = {}
     if (status.get('pid') != expected['old_pid'] or status.get('thread_id') != expected['thread_id']
             or status.get('execution_route') != 'private'
             or status.get('name') != expected['name'] or status.get('model') != expected['model']
             or status.get('effort') != expected['effort']
-            or status.get('status') not in (('idle', 'disconnected', 'closed') if replacing else ('idle', 'disconnected'))
-            or not replacing and status.get('turn_id') is not None
+            or status.get('status') not in (('idle', 'disconnected', 'closed') if replacing else ('idle', 'disconnected', 'active'))
+            or not replacing and not active and (status.get('turn_id') is not None or status.get('status') == 'active')
             or status.get('pending_requests') != []):
         raise RuntimeError('Saved owner was not verifiably idle with the same identity/configuration')
     guard = status.get('execution_guard', {})
@@ -314,6 +345,22 @@ def recovery_metadata(state, expected, absent=process_absent, *, tree=process_tr
     if replacing:
         turn_id = replacement_metadata(state, expected, status, life, operations_hash,
                                        absent=absent, tree=tree, terminal=terminal_reader)
+    elif active or (life.get('state') == 'idle' and not current and not terminal):
+        if (life.get('v') != 1 or life.get('thread_id') != expected['thread_id']
+                or life.get('retry', {}).get('state') != 'none'
+                or not (status.get('process_identity') or {}).get('token')
+                or active and current.get('final_answer_available')):
+            raise RuntimeError('Unverified interrupted or adopted worker')
+        evidence = terminal_reader(expected['codex_home'], expected['thread_id'],
+                                   **({'active_turn': current['id']} if active else {}))
+        turn_id = evidence['turn_id']
+        if active and current['id'] != turn_id:
+            raise RuntimeError('Latest rollout belongs to another turn')
+        if active and evidence['terminal_status'] == 'interrupted':
+            extra['interrupted_turn_id'] = turn_id
+        elif evidence['terminal_status'] != 'completed':
+            raise RuntimeError('Unverified rollout outcome')
+        extra['rollout_evidence'] = evidence
     elif (life.get('v') != 1 or life.get('thread_id') != expected['thread_id'] or life.get('hold') is not None
             or life.get('state') not in ('completed', 'disconnected')
             or terminal.get('status') != 'completed' or terminal.get('thread_id') != expected['thread_id']
@@ -324,11 +371,18 @@ def recovery_metadata(state, expected, absent=process_absent, *, tree=process_tr
     if any(not isinstance(record, dict) or record.get('status') != 'accepted' or record.get('queue_id')
            for record in operations.values()):
         raise RuntimeError('An input receipt or queued input remains unresolved; recovery cannot replay it')
-    if absent(expected['old_pid']) is not True:
+    if not prior_process_gone(expected['old_pid'], status.get('process_identity'), absent):
         raise RuntimeError('The old private owner still exists; no replacement was started')
+    if not replacing:
+        engine = status.get('engine_identity')
+        if engine:
+            if not prior_process_gone(engine['pid'], engine, absent):
+                raise RuntimeError('Previous engine still owns this thread')
+        elif status.get('process_identity') and tree(expected['old_pid']):
+            raise RuntimeError('Cannot exclude surviving children of legacy worker')
     return {'status_sha256': status_hash, 'lifecycle_sha256': life_hash, 'operations_sha256': operations_hash,
             **({'terminal_turn_id': turn_id, 'terminal_status': expected['replacement_ticket']['terminal_status'],
-                'prior_hold': life.get('hold')} if replacing else {'completed_turn_id': turn_id})}
+                'prior_hold': life.get('hold')} if replacing else {**extra, **({} if 'interrupted_turn_id' in extra else {'completed_turn_id': turn_id})})}
 
 
 def verify_recovery(state, expected, *, absent=process_absent, lock=available_host_lock,
@@ -350,7 +404,9 @@ def validate_proof(state, file, *, thread_id, name, model, effort, process_memor
         raise RuntimeError('Private recovery proof identity/configuration changed')
     uuid.UUID(proof['recovery_id'])
     current = recovery_metadata(state, proof, absent, tree=tree, terminal_reader=terminal_reader)
-    if any(proof.get(key) != value for key, value in current.items()):
+    if (any(proof.get(key) != value for key, value in current.items())
+            or any(proof.get(key) != current.get(key) for key in
+                   ('terminal_turn_id', 'completed_turn_id', 'interrupted_turn_id', 'terminal_status', 'rollout_evidence'))):
         raise RuntimeError('Private recovery metadata changed after verification')
     return proof
 
@@ -366,8 +422,9 @@ def confirm_native_terminal(connection, proof, response):
     native_status = rows[0].get('status') if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) else None
     if isinstance(native_status, dict):
         native_status = native_status.get('type')
-    turn_id = proof.get('terminal_turn_id', proof.get('completed_turn_id'))
-    terminal_status = proof.get('terminal_status', 'completed')
+    interrupted = proof.get('interrupted_turn_id')
+    turn_id = interrupted or proof.get('terminal_turn_id', proof.get('completed_turn_id'))
+    terminal_status = 'interrupted' if interrupted else proof.get('terminal_status', 'completed')
     if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
             or rows[0].get('id') != turn_id or native_status != terminal_status):
         raise RuntimeError('Newest native turn is not the confirmed completed terminal; no input was replayed')
@@ -375,7 +432,7 @@ def confirm_native_terminal(connection, proof, response):
             'input_replayed': False,
             **({'owner_replacement': True, 'terminal_turn_id': turn_id, 'terminal_status': terminal_status,
                 'prior_hold': proof['prior_hold'], 'hold_source': 'authorized_owner_replacement'}
-               if 'replacement_ticket' in proof else {'completed_turn_id': turn_id})}
+               if 'replacement_ticket' in proof else {'interrupted_turn_id' if interrupted else 'completed_turn_id': turn_id})}
 
 
 def main():

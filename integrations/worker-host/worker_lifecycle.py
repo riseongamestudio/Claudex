@@ -19,7 +19,7 @@ import uuid
 
 MAX_EVENTS = 64
 CONTINUATION = ('Continue the same already-authorized task from its last confirmed progress. '
-                'The previous turn ended with a confirmed transient failure. Inspect current '
+                'The previous turn ended unexpectedly. Inspect git status and current '
                 'state before acting; do not replay earlier input or repeat completed side effects. '
                 'Respect any stop, pause, cancellation, approval or changed user instruction.')
 
@@ -111,7 +111,7 @@ def failure_policy(error, now):
         kind = 'quota'
     elif code in ('ratelimit', 'ratelimitexceeded', 'ratelimitreached') or status == 429:
         kind = 'rate_limit'
-    elif code in ('httpconnectionfailed', 'connectionfailed', 'networkerror', 'streamdisconnected',
+    elif code in ('ownerprocesslost', 'httpconnectionfailed', 'connectionfailed', 'networkerror', 'streamdisconnected',
                   'streamdisconnection', 'responsestreamdisconnected', 'streamconnectionfailed',
                   'responsetoomanyfailedattempts', 'serveroverloaded', 'internalservererror') or status in (408, 500, 502, 503, 504):
         kind = 'network'
@@ -120,7 +120,7 @@ def failure_policy(error, now):
     timing = dict(error)
     if details:
         timing['details'] = {**details, **(timing.get('details') if isinstance(timing.get('details'), dict) else {})}
-    safe_codes = {'serveroverloaded': 'server_overloaded', 'httpconnectionfailed': 'http_connection_failed',
+    safe_codes = {'ownerprocesslost': 'owner_process_lost', 'serveroverloaded': 'server_overloaded', 'httpconnectionfailed': 'http_connection_failed',
                   'networkerror': 'network_error', 'streamdisconnected': 'stream_disconnected',
                   'responsestreamdisconnected': 'response_stream_disconnected',
                   'internalservererror': 'internal_server_error', 'usagelimitexceeded': 'usage_limit_exceeded',
@@ -372,6 +372,18 @@ class WorkerLifecycle:
                 summary['supervisor_notification'] = delivery
                 self._save()
         return dict(summary) if summary is not None else None
+
+    def recover_crash(self, turn_id):
+        # Called only after both the immutable rollout and the resumed native
+        # session confirm the same interrupted turn. Never resubmit old input.
+        with self.guard:
+            if (self.data['state'] != 'active' or self.data['hold'] or
+                    (self.data['current_turn'] or {}).get('id') != turn_id or
+                    self.data['retry']['state'] != 'none'):
+                raise RuntimeError('Crash continuation is no longer safe')
+        return self.observe({'method': 'turn/completed', 'params': {
+            'threadId': self.thread_id, 'turn': {'id': turn_id, 'status': 'failed',
+            'error': {'codexErrorInfo': 'ownerProcessLost'}}}})
 
     def retry_due(self):
         with self.guard:

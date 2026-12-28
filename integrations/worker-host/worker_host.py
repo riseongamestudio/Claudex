@@ -87,11 +87,13 @@ class Host:
         self.closed = False
         self.pending = {}
         self.monitor = None
+        self.publishing = not recovery_file
         self.recovery = None
         self.last_error = None
         self.clock = clock
         self.activity = None
         self.process_identity = process_probe(os.getpid())
+        self.engine_identity = None
         self.lock_file = (self.path / 'host.lock').open('a+b')
         if os.name == 'nt':
             import msvcrt
@@ -146,6 +148,9 @@ class Host:
             if process_memory_bytes and (getattr(self.connection, 'process_memory_bytes', None) != process_memory_bytes
                                          or getattr(self.connection, 'memory_guard_verified', False) is not True):
                 raise RuntimeError('Requested process-memory cap was not verified on a private app-server; no thread initialized')
+            engine_pid = getattr(getattr(self.connection, 'process', None), 'pid', None)
+            if engine_pid and self.execution_route == 'private':
+                self.engine_identity = dict(process_probe(engine_pid), pid=engine_pid)
             self.connection.rpc('initialize', {'clientInfo': {'name': 'claudex-worker-host', 'version': '1'},
                                                'capabilities': {'experimentalApi': True}})
             self.connection.send({'method': 'initialized', 'params': {}})
@@ -184,6 +189,8 @@ class Host:
             self.status = 'idle'
             self.monitor = WorkerLifecycle(self.path, self.thread_id, dispatch=FrameworkContinuation(),
                 ready=lambda: not self.closed and self.status == 'idle' and not self.pending)
+            if self.recovery and self.recovery.get('interrupted_turn_id'):
+                self.monitor.recover_crash(self.recovery['interrupted_turn_id'])
             if self.recovery and self.recovery.get('owner_replacement'):
                 # The proof binds hold=None before the authorized owner-only
                 # stop. Consume only that maintenance stop after native terminal
@@ -193,6 +200,7 @@ class Host:
                     raise RuntimeError('Replacement hold changed after terminal verification')
                 if hold == 'stop': self.monitor.control('resume')
                 self.recovery['maintenance_stop_consumed'] = hold == 'stop'
+            self.publishing = True
             self.save()
         except BaseException:
             self.close()
@@ -200,7 +208,9 @@ class Host:
 
     def save(self):
         with self.guard:
-            atomic(self.path / 'status.json', self.snapshot())
+            # A rejected recovery must leave the last owner receipt intact.
+            if self.publishing:
+                atomic(self.path / 'status.json', self.snapshot())
 
     def snapshot(self):
         with self.guard:
@@ -209,7 +219,7 @@ class Host:
                 'pending_requests': list(self.pending.values()),
                 'execution_route': self.execution_route,
                 'execution_guard': guard_status(self.process_memory_bytes),
-                'process_identity': self.process_identity, 'activity': self.activity,
+                'process_identity': self.process_identity, 'engine_identity': self.engine_identity, 'activity': self.activity,
                 'reader_diagnostic': self.reader_diagnostic,
                 'recovery': self.recovery,
                 'lifecycle': self.monitor.snapshot() if self.monitor else None,
