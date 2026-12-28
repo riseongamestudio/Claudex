@@ -2309,9 +2309,14 @@ export component App inherits Window {
             if !compact : SessionState {table:root.options.layout==2;item:entry.item;now:root.now;}
             if compact : Rectangle {horizontal-stretch:1;
               ChatAvatar {entry:root.avatar-for(entry.item,root.avatar-revision);x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;}
-              // A failed session can be unread too: the dot takes the lower corner then.
+              // Whose it is, in the corner where a head outside the window wears it.
+              Rectangle {x:parent.width - 16px;y:parent.height - 16px;width:16px;height:16px;border-radius:8px;background:Theme.panel;
+                property <bool> claude:entry.item.kind=="Claude" || entry.item.kind=="Claude CLI";
+                OwnerMark {x:2.5px;y:2.5px;width:11px;height:11px;claude:parent.claude;ink:parent.claude ? Theme.accent : Theme.text-secondary;}
+              }
+              // A failed session can be unread too: the dot takes the other upper corner then.
               if !entry.item.active && !entry.item.pending && entry.item.unread : Rectangle {
-                x:parent.width - 16px;y:entry.item.failure!="" || entry.item.behind ? parent.height - 16px : 0px;width:16px;height:16px;border-radius:8px;background:Theme.panel;
+                x:entry.item.failure!="" || entry.item.behind ? 0px : parent.width - 16px;y:0px;width:16px;height:16px;border-radius:8px;background:Theme.panel;
                 Dot {x:(parent.width - self.width)/2;y:(parent.height - self.height)/2;ink:Theme.accent;}
               }
               if entry.item.behind && !entry.item.active && !entry.item.pending && entry.item.failure=="" : Rectangle {
