@@ -28,6 +28,11 @@ pub(crate) fn linked_image_bytes(thread: &str, reference: &str) -> Result<Vec<u8
 mod history_search_host;
 #[path = "host.rs"]
 mod host;
+#[path = "managed_worker.rs"]
+mod managed_worker;
+pub(crate) fn managed_controls(rows: &mut [crate::Session]) {
+    managed_worker::apply(rows);
+}
 #[path = "media_host.rs"]
 pub(crate) mod media_host;
 #[path = "outbox.rs"]
@@ -86,12 +91,14 @@ struct Relay {
     token: String,
     epoch: String,
     claude: bool,
+    worker: Option<managed_worker::Owner>,
 }
 
 struct Prepared {
-    stream: TcpStream,
+    stream: Option<TcpStream>,
     request: Vec<u8>,
     epoch: String,
+    worker: Option<(managed_worker::Owner, String, Value)>,
 }
 
 /// Say which app could not be reached.
@@ -107,6 +114,15 @@ impl Relay {
     /// The relay that answers for this session: Codex Desktop's, or our own
     /// for Claude, which speaks the same way.
     fn of(thread: &str) -> Result<Self, String> {
+        if let Some(owner) = managed_worker::find(thread)? {
+            return Ok(Self {
+                port: 0,
+                token: String::new(),
+                epoch: owner.epoch.clone(),
+                claude: false,
+                worker: Some(owner),
+            });
+        }
         Self::at(crate::data::claude::find(thread).is_some())
     }
 
@@ -155,6 +171,7 @@ impl Relay {
             token: token.into(),
             epoch: epoch.into(),
             claude,
+            worker: None,
         })
     }
 
@@ -163,6 +180,15 @@ impl Relay {
     }
 
     fn prepare_http(&self, path: &str, body: Option<Value>) -> Result<Prepared, String> {
+        if let Some(owner) = &self.worker {
+            owner.validate(path, body.as_ref().unwrap_or(&Value::Null))?;
+            return Ok(Prepared {
+                stream: None,
+                request: Vec::new(),
+                epoch: self.epoch.clone(),
+                worker: Some((owner.clone(), path.into(), body.unwrap_or(Value::Null))),
+            });
+        }
         self.connect(path, body)
             .map_err(|error| named(self.claude, error))
     }
@@ -192,9 +218,10 @@ impl Relay {
             self.port, self.token, self.token, payload.len()
         ).into_bytes();
         Ok(Prepared {
-            stream,
+            stream: Some(stream),
             request,
             epoch: self.epoch.clone(),
+            worker: None,
         })
     }
 
@@ -226,9 +253,13 @@ impl Relay {
 
 impl Prepared {
     fn submit(mut self) -> Result<Value, String> {
-        self.stream.write_all(&self.request).map_err(|_| UNKNOWN)?;
+        if let Some((owner, path, body)) = self.worker {
+            return owner.submit(&path, body);
+        }
+        let mut stream = self.stream.take().ok_or(UNKNOWN)?;
+        stream.write_all(&self.request).map_err(|_| UNKNOWN)?;
         let mut bytes = Vec::new();
-        self.stream
+        stream
             .take(2_100_001)
             .read_to_end(&mut bytes)
             .map_err(|_| UNKNOWN)?;
@@ -1128,7 +1159,10 @@ fn perform_inner(
     if relay.claude && reply["native"].is_object() {
         settled["native"] = reply["native"].clone();
     }
-    if relay.claude && state == "rejected" && reply["reason"].is_string() {
+    if (relay.claude || relay.worker.is_some())
+        && state == "rejected"
+        && reply["reason"].is_string()
+    {
         settled["error"] = reply["reason"].clone();
     }
     // Claude Desktop has put a question of its own to the person.

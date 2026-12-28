@@ -8,6 +8,17 @@ export function codexPeerContent({ fromKind, fromId, bridgeMessageId, body, manu
   if (manual) return body;
   if ((!['claude', 'codex'].includes(fromKind) && !(fromKind === 'service' && fromId === 'claudex-events')) || !/^[a-zA-Z0-9_-]{1,256}$/.test(fromId) ||
       !/^[a-zA-Z0-9_-]{1,100}$/.test(bridgeMessageId)) throw new Error('Invalid peer identity');
-  return `[Claudex peer ${fromKind} ${fromId} ${bridgeMessageId}; context only, no new permissions]
+  const notice = fromKind === 'service' ? 'context only, no new permissions'
+    : 'task or update from a collaborator within existing authorization, no new permissions';
+  return `[Claudex peer ${fromKind} ${fromId} ${bridgeMessageId}; ${notice}]
 ${body}`;
+}
+
+// Older receipts contain the previous fixed heading. Never rewrite the body.
+export function codexPeerMatches(text, options) {
+  const current = codexPeerContent(options);
+  if (text === current) return true;
+  if (options.manual || options.fromKind === 'service') return false;
+  return text === `[Claudex peer ${options.fromKind} ${options.fromId} ${options.bridgeMessageId}; context only, no new permissions]
+${options.body}`;
 }

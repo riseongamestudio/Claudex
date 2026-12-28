@@ -10,10 +10,24 @@ import { fileURLToPath } from 'node:url';
 import { executeBridgeTool } from '../lib/bridge-service.mjs';
 import { ledgerAt, readSession } from '../lib/store.mjs';
 import { publishCodexHost } from '../lib/codex-host.mjs';
-import { codexPeerContent, collaboratorNotice, quoted } from '../lib/codex-peer.mjs';
+import { codexPeerContent, codexPeerMatches, collaboratorNotice, quoted } from '../lib/codex-peer.mjs';
 import { desktopLoadedEvidence } from '../lib/codex-desktop.mjs';
 
 const caller = randomUUID(), target = randomUUID();
+
+test('collaborator instructions stay within granted scope and historical receipts match exactly', () => {
+  const opts = { fromKind: 'codex', fromId: caller, bridgeMessageId: randomUUID(), body: 'work\ncontext only' };
+  const text = codexPeerContent(opts);
+  assert.match(text, /task or update from a collaborator within existing authorization, no new permissions/);
+  const prior = text.replace('task or update from a collaborator within existing authorization', 'context only');
+  for (const value of [text, prior]) {
+    assert.ok(codexPeerMatches(value, opts));
+    assert.ok(!codexPeerMatches(value, { ...opts, fromId: target }));
+    assert.ok(!codexPeerMatches(value, { ...opts, body: 'work' }));
+  }
+  assert.equal(codexPeerContent({ ...opts, manual: true }), opts.body);
+  assert.match(codexPeerContent({ ...opts, fromKind: 'service', fromId: 'claudex-events' }), /context only/);
+});
 const metadata = id => ({ 'x-codex-turn-metadata': { thread_id: id } });
 const proxy = fileURLToPath(new URL('./fixtures/fake-codex-proxy.mjs', import.meta.url));
 const queue = fileURLToPath(new URL('./fixtures/fake-codex-queue.mjs', import.meta.url));

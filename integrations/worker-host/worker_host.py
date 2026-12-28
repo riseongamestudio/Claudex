@@ -23,6 +23,7 @@ from worker_guard import clean_environment, thread_environment_config, validate_
 from private_server import PrivateServer
 from worker_rpc import parse_request as parse_rpc_request, execute as execute_owner_rpc, MAX_RPC_BYTES
 from worker_recovery import validate_proof, confirm_native_terminal
+from worker_health import process_identity, activity_update
 
 MAX_IPC = 1024 * 1024
 
@@ -69,7 +70,7 @@ def atomic(path, value):
 
 class Host:
     def __init__(self, state, name, model, effort, cwd, factory, thread_id=None, claim_unowned=False, handoff_file=None,
-                 process_memory_bytes=None, recovery_file=None):
+                 process_memory_bytes=None, recovery_file=None, clock=time.time, process_probe=process_identity):
         if process_memory_bytes is not None:
             validate_memory_limit(process_memory_bytes)
         self.process_memory_bytes = process_memory_bytes
@@ -80,12 +81,17 @@ class Host:
         if os.name != 'nt':
             self.path.chmod(0o700)
         self.guard = threading.RLock()
+        self.reconciling = False
+        self.reader_diagnostic = None
         self.connection = None
         self.closed = False
         self.pending = {}
         self.monitor = None
         self.recovery = None
         self.last_error = None
+        self.clock = clock
+        self.activity = None
+        self.process_identity = process_probe(os.getpid())
         self.lock_file = (self.path / 'host.lock').open('a+b')
         if os.name == 'nt':
             import msvcrt
@@ -104,6 +110,8 @@ class Host:
         saved_id = None
         if saved.exists():
             prior_status = json.loads(saved.read_text('utf-8'))
+            if isinstance(prior_status.get('activity'), dict):
+                self.activity = prior_status['activity']
             if prior_status.get('execution_route') == 'private' and not process_memory_bytes:
                 self.lock_file.close()
                 raise RuntimeError('Private worker restart requires its explicit process-memory guard; no daemon fallback')
@@ -176,6 +184,15 @@ class Host:
             self.status = 'idle'
             self.monitor = WorkerLifecycle(self.path, self.thread_id, dispatch=FrameworkContinuation(),
                 ready=lambda: not self.closed and self.status == 'idle' and not self.pending)
+            if self.recovery and self.recovery.get('owner_replacement'):
+                # The proof binds hold=None before the authorized owner-only
+                # stop. Consume only that maintenance stop after native terminal
+                # verification, never a pre-existing user hold or a retry.
+                hold = self.monitor.snapshot().get('hold')
+                if hold != self.recovery['prior_hold'] or hold not in (None, 'stop'):
+                    raise RuntimeError('Replacement hold changed after terminal verification')
+                if hold == 'stop': self.monitor.control('resume')
+                self.recovery['maintenance_stop_consumed'] = hold == 'stop'
             self.save()
         except BaseException:
             self.close()
@@ -192,6 +209,8 @@ class Host:
                 'pending_requests': list(self.pending.values()),
                 'execution_route': self.execution_route,
                 'execution_guard': guard_status(self.process_memory_bytes),
+                'process_identity': self.process_identity, 'activity': self.activity,
+                'reader_diagnostic': self.reader_diagnostic,
                 'recovery': self.recovery,
                 'lifecycle': self.monitor.snapshot() if self.monitor else None,
                 'host_closed': self.closed, 'health_error': self.last_error}
@@ -214,6 +233,30 @@ class Host:
             self.save()
             return self.snapshot()
 
+    def _check_lost_frame(self, connection, turn_id):
+        """Read from the same engine off the stdio reader. Never resume or replay."""
+        try:
+            current = connection.rpc('thread/read', {'threadId': self.thread_id, 'includeTurns': False})
+            thread = current.get('thread', {})
+            if thread.get('id') != self.thread_id or not turn_id:
+                return
+            # Idle alone is insufficient. Require an exact terminal for this
+            # turn from its own engine, not an observer's reconstructed state.
+            page = connection.rpc('thread/turns/list', {'threadId': self.thread_id,
+                'itemsView': 'notLoaded', 'sortDirection': 'desc', 'limit': 8})
+            candidates = [t for t in page.get('data', []) if isinstance(t, dict) and t.get('id') == turn_id]
+            if len(candidates) != 1 or candidates[0].get('status') not in ('completed', 'failed', 'interrupted'):
+                return
+            with self.guard:
+                if not self.closed and self.turn_id == turn_id and self.connection is connection:
+                    self.event(connection, {'method': 'turn/completed', 'params': {'threadId': self.thread_id,
+                        'turn': {'id': turn_id, 'status': candidates[0]['status']}}})
+        except Exception as error:
+            self.report_error('oversized_frame_probe', error)
+        finally:
+            with self.guard:
+                self.reconciling = False
+
     def event(self, connection, event):
         # Never reject another client's approval. Expose own requests for the caller to handle.
         with self.guard:
@@ -223,10 +266,28 @@ class Host:
                 self.report_error('event_shape', ValueError())
                 return
             params = event.get('params', {})
-            if event.get('method') == '_disconnected':
+            if event.get('method') in ('_oversized', '_disconnected'):
+                reason = params.get('reason')
+                self.reader_diagnostic = {
+                    'type': 'oversized' if event['method'] == '_oversized' else
+                            (reason if reason in ('eof', 'ValueError', 'JSONDecodeError', 'OSError',
+                                'UnicodeDecodeError', 'BrokenPipeError', 'RecursionError') else 'reader_closed'),
+                    'bytes': params.get('bytes') if type(params.get('bytes')) is int else None,
+                    'engine_alive': params.get('engine_alive') if type(params.get('engine_alive')) is bool else None,
+                }
+            if event.get('method') == '_oversized':
+                if not self.reconciling and self.turn_id:
+                    self.reconciling = True
+                    threading.Thread(target=self._check_lost_frame, args=(connection, self.turn_id),
+                                     name='claudex-frame-check', daemon=True).start()
+            elif event.get('method') == '_disconnected':
                 self.status = 'disconnected'
             elif params.get('threadId') != self.thread_id:
                 return
+            elif (self.monitor and event.get('method', '').startswith('item/')
+                  and params.get('turnId') and params.get('turnId') != self.turn_id
+                  and any(t['turn_id'] == params['turnId'] for t in self.monitor.events()['events'])):
+                return  # A background tool may finish well after the turn has ended.
             elif event.get('method') == 'serverRequest/resolved' and params.get('requestId') is not None:
                 self.pending.pop(str(params['requestId']), None)
             elif 'id' in event:
@@ -252,6 +313,7 @@ class Host:
                     return  # duplicate/stale terminal, never the current turn
                 self.status = 'idle'
                 self.turn_id = None
+            self.activity = activity_update(self.activity, event, self.thread_id, self.clock())
             if self.monitor:
                 try:
                     # Commit the terminal receipt before publishing a status
@@ -282,6 +344,7 @@ class Host:
                 if prior['digest'] != digest:
                     raise ValueError('Operation ID reused with different input')
                 return prior  # pending/unknown is never resent, including after host restart
+            self.before_input(operation_id)
             record = {'digest': digest, 'status': 'unknown', 'thread_id': self.thread_id}
             self.operations[operation_id] = record
             atomic(self.operations_file, self.operations)
@@ -313,6 +376,14 @@ class Host:
         with self.guard:
             atomic(self.operations_file, self.operations)
         return record
+
+    def before_input(self, operation_id):
+        with self.guard:
+            if self.monitor and not self.monitor.before_input(operation_id):
+                error = RuntimeError('Framework continuation was superseded; no input submitted')
+                error.rpc_code, error.rpc_data = -32600, None
+                raise error
+            self.save()
 
     def close(self):
         with self.guard:

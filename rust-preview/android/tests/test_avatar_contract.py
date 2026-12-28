@@ -46,6 +46,19 @@ class AvatarContractTests(unittest.TestCase):
         self.assertIn('canvas.drawBitmap(source, null,', compose)
         self.assertIn('return result;', custom)
 
+    def test_chat_group_identifies_the_app_without_changing_the_children(self):
+        app = (ANDROID / 'ClaudexApplication.java').read_text('utf-8')
+        summary = body(app, 'updateChatSummary')
+        self.assertIn('.setSmallIcon(notificationIcon())', summary)
+        self.assertIn('.setColor(0xff807b76)', summary)
+        self.assertIn('.setGroupSummary(true)', summary)
+        self.assertIn('Notification.GROUP_ALERT_CHILDREN', summary)
+        self.assertIn('if (count >= 2)', summary)
+        self.assertIn('Notification.FLAG_GROUP_SUMMARY', summary)
+        self.assertNotIn('manager.cancel(', summary)
+        self.assertEqual(app.count('.setGroup(CHAT_NOTICES)'), 2)
+        self.assertIn('main.postDelayed(refreshChatSummary', app)
+
     def test_person_and_refresh_use_regular_bitmap_shortcut_uses_adaptive(self):
         app = (ANDROID / 'ClaudexApplication.java').read_text('utf-8')
         shortcut = body(app, 'chatShortcut')

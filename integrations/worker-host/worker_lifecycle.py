@@ -95,7 +95,7 @@ def waiting_until(error, now):
 
 def failure_policy(error, now):
     if not isinstance(error, dict):
-        return {'kind': 'unknown', 'retry_at': None, 'native_retry': False}
+        return {'kind': 'unknown', 'retry_at': None, 'native_retry': False, 'error_code': None}
     code = error.get('codexErrorInfo', error.get('codex_error_info', error.get('code', '')))
     details = {}
     if isinstance(code, dict) and len(code) == 1:
@@ -120,7 +120,14 @@ def failure_policy(error, now):
     timing = dict(error)
     if details:
         timing['details'] = {**details, **(timing.get('details') if isinstance(timing.get('details'), dict) else {})}
-    return {'kind': kind, 'retry_at': waiting_until(timing, now),
+    safe_codes = {'serveroverloaded': 'server_overloaded', 'httpconnectionfailed': 'http_connection_failed',
+                  'networkerror': 'network_error', 'streamdisconnected': 'stream_disconnected',
+                  'responsestreamdisconnected': 'response_stream_disconnected',
+                  'internalservererror': 'internal_server_error', 'usagelimitexceeded': 'usage_limit_exceeded',
+                  'ratelimitexceeded': 'rate_limit_exceeded', 'contextwindowexceeded': 'context_window_exceeded',
+                  'unauthorized': 'unauthorized', 'authenticationerror': 'authentication_error'}
+    safe_code = f'http_{status}' if type(status) is int and status in (401, 403, 408, 429, 500, 502, 503, 504) else safe_codes.get(code)
+    return {'kind': kind, 'retry_at': waiting_until(timing, now), 'error_code': safe_code,
             'native_retry': error.get('willRetry') is True or error.get('will_retry') is True}
 
 
@@ -158,7 +165,7 @@ class FrameworkContinuation:
 
 class WorkerLifecycle:
     def __init__(self, state, thread_id, *, dispatch=None, ready=lambda: True, on_terminal=None,
-                 now=time.time, timer_factory=threading.Timer, max_retries=3, max_wait_seconds=86400):
+                 now=time.time, timer_factory=threading.Timer, max_retries=12, max_wait_seconds=86400):
         uuid.UUID(thread_id)
         if isinstance(max_retries, bool) or not isinstance(max_retries, int) or not 0 <= max_retries <= 12:
             raise ValueError('Retry limit must be between zero and twelve')
@@ -186,9 +193,12 @@ class WorkerLifecycle:
                 retry['state'] = 'uncertain' if retry['state'] == 'dispatching' else 'blocked'
                 retry['reason'] = 'host_restarted_verify_owner_and_turn'
         self.data['host_closed'] = False
+        saved_superseded = self.data.get('superseded_continuations', [])
+        self.superseded = set(value for value in saved_superseded if isinstance(value, str))
         self._save()
 
     def _save(self):
+        self.data['superseded_continuations'] = sorted(self.superseded)[-64:]
         atomic(self.path, self.data)
 
     def snapshot(self):
@@ -228,6 +238,28 @@ class WorkerLifecycle:
         self.timer.daemon = True
         self.timer.start()
 
+    def before_input(self, operation_id):
+        """A new user/Lead input wins before its native write, not after ACK.
+
+        Only the currently dispatching framework continuation may keep the
+        retry chain. A superseded continuation that arrives late is refused.
+        No prompt content is inspected or retained to decide this.
+        """
+        with self.guard:
+            retry = self.data['retry']
+            if operation_id in self.superseded:
+                return False
+            if operation_id == retry.get('operation_id'):
+                return not self.closed and not self.data['hold'] and retry['state'] == 'dispatching'
+            self._cancel_timer()
+            old = retry.get('operation_id')
+            if old:
+                self.superseded.add(old)
+            self.data['retry'] = {'state': 'none', 'attempts': 0, 'chain_started_at': None,
+                                  'reason': 'external_input_superseded_retry'}
+            self._save()
+            return True
+
     def observe(self, event, *, pending_requests=False):
         method, params = event.get('method'), event.get('params', {})
         summary = None
@@ -254,11 +286,15 @@ class WorkerLifecycle:
                     return None  # stale start after an already confirmed terminal
                 self._cancel_timer()
                 if self.data['retry']['state'] == 'waiting':
+                    if self.data['retry'].get('operation_id'):
+                        self.superseded.add(self.data['retry']['operation_id'])
                     self.data['retry'] = {'state': 'none', 'attempts': 0, 'chain_started_at': None}
                 self.data['current_turn'] = {'id': turn_id, 'final_answer_available': False}
                 self.data['state'] = 'active'
                 self.error_hint = None
             elif method == 'item/completed' and current:
+                if self.data['state'] != 'active' or any(item['turn_id'] == current['id'] for item in self.data['events']):
+                    return None  # late final/tool item cannot rewrite a terminal receipt
                 item = params.get('item', {})
                 if (item.get('type') == 'agentMessage' and item.get('phase') == 'final_answer'
                         and (params.get('turnId') in (None, current['id']))):
@@ -310,6 +346,7 @@ class WorkerLifecycle:
                 summary = {'id': str(uuid.uuid5(uuid.NAMESPACE_URL, f'claudex-terminal:{self.thread_id}:{turn_id}')),
                            'sequence': self.data['sequence'], 'thread_id': self.thread_id, 'turn_id': turn_id,
                            'status': status, 'ended_at': self.now(), 'error_kind': policy['kind'] if status == 'failed' else None,
+                           'error_code': policy.get('error_code') if status == 'failed' else None,
                            'final_answer_available': current['final_answer_available'],
                            'retry_state': retry['state'], 'supervisor_notification': 'available'}
                 self.data['last_terminal'] = summary
@@ -352,6 +389,12 @@ class WorkerLifecycle:
             operation = retry['operation_id']
             self._save()
         try:
+            # Yielding from ready()/a callback must not let a superseded timer
+            # initiate a new framework dispatch.
+            with self.guard:
+                if (self.closed or self.data['hold'] or self.data['retry'].get('operation_id') != operation
+                        or self.data['retry']['state'] != 'dispatching'):
+                    return None
             answer = self.dispatch(self.thread_id, operation)
         except Exception:
             answer = {'accepted': False, 'uncertain': True, 'reason': 'delivery_unconfirmed'}

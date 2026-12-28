@@ -231,8 +231,8 @@ async function replyFixture(t) {
   const user = { type: 'userMessage', clientId: record.id, content: [{ type: 'text', text: codexPeerContent({
     fromKind: f.actor.kind, fromId: f.actor.id, bridgeMessageId: record.id, body: record.message }) }] };
   const final = { type: 'agentMessage', phase: 'final_answer', text: 'EXACT_WORKER_RESULT' };
-  const configure = turns => fs.writeFileSync(scenario, JSON.stringify({ logFile: log,
-    threads: [{ id: f.target, status: { type: 'idle' }, turns }] }));
+  const configure = (turns, extra = {}) => fs.writeFileSync(scenario, JSON.stringify({ logFile: log,
+    threads: [{ id: f.target, status: { type: 'idle' }, turns }], ...extra }));
   const read = overrides => readWorkerReply({ messageId: record.id, record, actor: f.actor, config: f.config, ...overrides });
   return { ...f, worker, record, user, final, configure, read,
     requests: () => fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) };
@@ -243,8 +243,11 @@ test('worker reply reads only the exact completed turn and never opens, resumes 
   f.configure([{ id: 'other', status: 'completed', items: [{ ...f.final, text: 'PRIVATE_OTHER_TURN' }] },
     { id: 'matching', status: 'completed', items: [f.user, { ...f.final, phase: 'commentary', text: 'PRIVATE_COMMENTARY' }, f.final] }]);
   assert.deepEqual(await f.read(), { message_id: f.record.id, thread_id: f.target, turn_id: 'matching', status: 'completed', reply: f.final.text });
-  assert.deepEqual(f.requests().filter(row => row.method !== 'initialize' && row.method !== 'initialized'),
-    [{ method: 'thread/read', params: { threadId: f.target, includeTurns: true } }]);
+  const requests = f.requests().filter(row => !['initialize', 'initialized'].includes(row.method));
+  assert.deepEqual(requests[0], { method: 'thread/read', params: { threadId: f.target, includeTurns: false } });
+  assert.equal(requests.some(row => !['thread/read', 'thread/turns/list', 'thread/items/list'].includes(row.method)), false);
+  assert.ok(requests.filter(row => row.method === 'thread/turns/list').every(row => row.params.itemsView === 'notLoaded'));
+  assert.equal(requests.some(row => row.params?.includeTurns === true), false);
 });
 
 test('worker reply accepts an exact verified peer marker when client ID is absent', async t => {
@@ -258,6 +261,51 @@ test('worker reply accepts a persisted client ID independently of display text',
   const f = await replyFixture(t);
   f.configure([{ id: 'matching', status: 'completed', items: [
     { type: 'userMessage', clientId: f.record.id, content: [{ type: 'text', text: 'display text normalized by host' }] }, f.final] }]);
+  assert.equal((await f.read()).reply, f.final.text);
+});
+
+test('paged compact and steer share the final of the exact receipt turn for both inputs', async t => {
+  const f = await replyFixture(t);
+  const secondId = randomUUID(), secondBody = 'Later bounded task in the same turn.';
+  const second = { type: 'userMessage', clientId: secondId, content: [{ type: 'text', text: codexPeerContent({
+    fromKind: f.actor.kind, fromId: f.actor.id, bridgeMessageId: secondId, body: secondBody }) }] };
+  const receipt = { method: 'turn/start', turn_id: 'bound-turn' };
+  f.record.receipt = receipt;
+  f.configure([{ id: 'bound-turn', status: 'completed', items: [f.user,
+    { ...f.final, text: 'PRE_COMPACT_FINAL' }, { type: 'contextCompaction' }, second,
+    { ...f.final, phase: 'commentary', text: 'COMMENTARY' }, f.final] },
+    { id: 'unrelated', status: 'completed', items: [f.user, { ...f.final, text: 'OTHER_TURN' }] }], { itemPageSize: 2, turnPageSize: 1 });
+  const opener = await f.read();
+  const steer = await f.read({ messageId: secondId, record: { ...f.record, id: secondId, message: secondBody } });
+  assert.equal(opener.status, 'completed'); assert.equal(steer.status, 'completed');
+  assert.equal(opener.reply, f.final.text); assert.equal(steer.reply, f.final.text);
+  assert.equal(opener.turn_id, 'bound-turn'); assert.equal(steer.turn_id, 'bound-turn');
+  assert.ok(f.requests().some(row => row.method === 'thread/items/list' && row.params.cursor));
+  assert.ok(f.requests().filter(row => row.method === 'thread/items/list').every(row => row.params.turnId === 'bound-turn'));
+});
+
+test('finals before compact or a later input never satisfy a completed shared turn', async t => {
+  const f = await replyFixture(t);
+  for (const boundary of [{ type: 'contextCompaction' }, { type: 'userMessage', content: [{ type: 'text', text: 'later task' }] }]) {
+    f.configure([{ id: 'matching', status: 'completed', items: [f.user, f.final, boundary,
+      { ...f.final, phase: 'commentary', text: 'STILL_WORKING' }] }]);
+    const reply = await f.read();
+    assert.equal(reply.status, 'unknown'); assert.equal(Object.hasOwn(reply, 'reply'), false);
+  }
+});
+
+test('worker reply rejects a valid client ID paired with another sender envelope', async t => {
+  const f = await replyFixture(t);
+  f.configure([{ id: 'matching', status: 'completed', items: [{ ...f.user, content: [{ type: 'text',
+    text: codexPeerContent({ fromKind: f.actor.kind, fromId: randomUUID(), bridgeMessageId: f.record.id, body: f.record.message }) }] }, f.final] }]);
+  assert.equal((await f.read()).reason, 'message_origin_conflict');
+});
+
+test('worker reply still matches the historical peer frame', async t => {
+  const f = await replyFixture(t);
+  const { clientId, ...user } = f.user;
+  user.content = [{ type: 'text', text: f.user.content[0].text.replace('task or update from a collaborator within existing authorization, no new permissions', 'context only, no new permissions') }];
+  f.configure([{ id: 'matching', status: 'completed', items: [user, f.final] }]);
   assert.equal((await f.read()).reply, f.final.text);
 });
 
@@ -276,7 +324,7 @@ for (const kind of ['waiting', 'missing-id', 'duplicate-turn', 'id-conflict', 'n
     if (kind === 'two-finals') turn.items.push({ ...final, text: 'PRIVATE_SECOND_FINAL' });
     f.configure(kind === 'duplicate-turn' ? [turn, { ...turn, id: 'another' }] : [turn]);
     const result = await f.read();
-    assert.equal(result.status, kind === 'waiting' ? 'waiting' : 'unknown');
+    assert.equal(result.status, kind === 'waiting' ? 'waiting' : kind === 'failed' ? 'failed' : 'unknown');
     assert.equal(Object.hasOwn(result, 'reply'), false);
     assert.doesNotMatch(JSON.stringify(result), /EXACT_WORKER_RESULT|unrelated|Claudex peer/);
     assert.equal(f.requests().filter(row => row.method === 'thread/read').length, 1);

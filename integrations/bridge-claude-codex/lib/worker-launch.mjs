@@ -11,7 +11,7 @@ import { failure } from './outcome.mjs';
 import { ensureStateDirectory } from './state-directory.mjs';
 import { readBoundedJson, replaceTextSync } from './state-files.mjs';
 import { beforeWrite, remainingMs, throwIfStopped } from './call-time.mjs';
-import { codexPeerContent } from './codex-peer.mjs';
+import { codexPeerContent, codexPeerMatches } from './codex-peer.mjs';
 import { codexHome } from './codex-settings.mjs';
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -107,10 +107,20 @@ function samePrivateWorker(a, b) {
     .every(key => a[key] === b[key]);
 }
 
+function readReplacementTicket(file) {
+  return readBoundedJson(file, 256 * 1024, {
+    invalid: () => failure('Replacement ticket is not a bounded regular file.', 'state_unavailable'),
+    validate: value => {
+      if (!value || value.v !== 1 || value.kind !== 'explicit-terminal-owner-replacement')
+        throw failure('Replacement ticket format is invalid.', 'target_unverified');
+      return value;
+    } });
+}
+
 // Recovery is called only from an authorized send's owner selection, never by
 // status, catalog discovery or read_worker_reply. It restores an idle route;
 // it does not submit any input, old or new.
-export async function ensurePrivateOwner(worker, config, { signal, run } = {}) {
+export async function ensurePrivateOwner(worker, config, { signal, run, replacementTicketFile } = {}) {
   const runtime = privateRuntime(config, run);
   let cause;
   try { await privateWorkerStatus(worker, config, { signal, run: runtime.run }); return worker; }
@@ -150,7 +160,16 @@ export async function ensurePrivateOwner(worker, config, { signal, run } = {}) {
   };
   if (fs.existsSync(reservation)) return reuseRecovery();
   if (cause.reason === 'target_changed') throw cause; // a responding wrong owner is never replaced
-  const recoveryId = crypto.randomUUID();
+  let replacementTicket;
+  if (replacementTicketFile) {
+    if (!path.isAbsolute(replacementTicketFile)) throw invalid('Replacement ticket path must be absolute.');
+    replacementTicket = readReplacementTicket(replacementTicketFile);
+    if (replacementTicket.kind !== 'explicit-terminal-owner-replacement' || !UUID.test(replacementTicket.recovery_id ?? '') ||
+        replacementTicket.thread_id !== current.thread_id || replacementTicket.old_pid !== current.pid ||
+        replacementTicket.authorization !== 'replace-owner-only-no-input')
+      throw failure('Explicit replacement ticket does not belong to this exact owner.', 'target_unverified');
+  }
+  const recoveryId = replacementTicket?.recovery_id ?? crypto.randomUUID();
   const operationFile = path.join(current.state_dir, 'operation.json');
   const operation = readOperation(operationFile), operationDigest = hash(JSON.stringify(operation));
   const proofScript = config.workerRuntime?.recoveryScript ?? path.join(path.dirname(runtime.script), 'worker_recovery.py');
@@ -160,13 +179,16 @@ export async function ensurePrivateOwner(worker, config, { signal, run } = {}) {
   const proof = JSON.parse(await runtime.run(runtime.python, ['-B', proofScript, 'verify', '--state', current.state_dir,
     '--thread-id', current.thread_id, '--old-pid', String(current.pid), '--recovery-id', recoveryId,
     '--name', current.name, '--model', current.model, '--effort', current.effort,
-    '--process-memory-bytes', String(privateLimit)],
+    '--process-memory-bytes', String(privateLimit), ...(replacementTicketFile ? ['--replacement-ticket', replacementTicketFile] : [])],
   { signal, env: config.env, timeoutMs: 8000, cwd: path.dirname(runtime.script) }));
-  const proofValid = proof?.verified === true && proof.kind === 'completed-private-recovery' && proof.recovery_id === recoveryId &&
+  const terminalTurn = replacementTicket ? proof?.terminal_turn_id : proof?.completed_turn_id;
+  const proofValid = proof?.verified === true && proof.kind === (replacementTicket ? 'terminal-private-owner-replacement' : 'completed-private-recovery') && proof.recovery_id === recoveryId &&
       proof.thread_id === current.thread_id && proof.old_pid === current.pid && proof.name === current.name &&
       proof.model === current.model && proof.effort === current.effort && proof.state_dir === current.state_dir &&
       proof.process_memory_bytes === privateLimit && proof.codex_home === codexHome({ env: { ...process.env, ...config.env } }) &&
-      typeof proof.completed_turn_id === 'string' && proof.completed_turn_id && proof.completed_turn_id.length <= 256 &&
+      typeof terminalTurn === 'string' && terminalTurn && terminalTurn.length <= 256 &&
+      (!replacementTicket || proof.terminal_status === replacementTicket.terminal_status && terminalTurn === replacementTicket.terminal_turn_id &&
+        ['completed', 'failed'].includes(proof.terminal_status) && [null, 'stop'].includes(proof.prior_hold ?? null)) &&
       ['status_sha256', 'lifecycle_sha256', 'operations_sha256'].every(key => /^[a-f0-9]{64}$/.test(proof[key] ?? ''));
   if (!proofValid) {
     if (fs.existsSync(reservation)) return reuseRecovery();
@@ -205,7 +227,10 @@ export async function ensurePrivateOwner(worker, config, { signal, run } = {}) {
       try { status = await privateWorkerStatus(candidate, config, { signal, run: runtime.run, timeoutMs: 2000 }); }
       catch (error) { if (error.reason === 'access_denied') throw error; }
       if (status?.status === 'idle' && status.recovery?.previous_pid === current.pid &&
-          status.recovery?.completed_turn_id === proof.completed_turn_id && status.recovery?.input_replayed === false) break;
+          (replacementTicket ? status.recovery?.terminal_turn_id === terminalTurn && status.recovery?.terminal_status === proof.terminal_status &&
+            status.recovery?.owner_replacement === true && status.recovery?.prior_hold === proof.prior_hold &&
+            status.recovery?.maintenance_stop_consumed === (proof.prior_hold === 'stop') && status.lifecycle?.hold == null
+            : status.recovery?.completed_turn_id === terminalTurn) && status.recovery?.input_replayed === false) break;
       status = undefined;
       await delay(100, undefined, { signal });
     }
@@ -215,7 +240,10 @@ export async function ensurePrivateOwner(worker, config, { signal, run } = {}) {
     const { privateOwner, ownerEpoch, ownerRecoveryId, ...persisted } = candidate;
     operation.worker = persisted;
     if (operation.result?.worker?.thread_id === current.thread_id) operation.result.worker = persisted;
-    operation.owner_recovery = { id: recoveryId, previous_pid: current.pid, completed_turn_id: proof.completed_turn_id, input_replayed: false };
+    operation.owner_recovery = { id: recoveryId, previous_pid: current.pid, input_replayed: false,
+      ...(replacementTicket ? { terminal_turn_id: terminalTurn, terminal_status: proof.terminal_status,
+        prior_hold: proof.prior_hold, maintenance_stop_consumed: proof.prior_hold === 'stop', owner_replacement: true }
+        : { completed_turn_id: terminalTurn }) };
     replaceTextSync(operationFile, JSON.stringify(operation) + '\n');
     save('complete');
     return candidate;
@@ -232,12 +260,51 @@ export async function ensurePrivateOwner(worker, config, { signal, run } = {}) {
   }
 }
 
+/** Operator maintenance only: records intent, never stops or sends to an owner. */
+export async function preparePrivateOwnerReplacement({ threadId, recoveryId, ticketFile, authorize, config, signal, run }) {
+  if (!UUID.test(threadId ?? '') || !UUID.test(recoveryId ?? '') || authorize !== true ||
+      !path.isAbsolute(ticketFile ?? '') || fs.existsSync(ticketFile))
+    throw invalid('Prepare requires an exact thread/recovery UUID, explicit replacement authorization and a new absolute ticket path.');
+  const worker = workerIndex(config.stateDir, [threadId]).get(threadId);
+  if (!worker?.privateOwner) throw failure('No exact private worker registration was found.', 'target_unverified');
+  const runtime = privateRuntime(config, run);
+  const script = config.workerRuntime?.recoveryScript ?? path.join(path.dirname(runtime.script), 'worker_recovery.py');
+  const ticket = JSON.parse(await runtime.run(runtime.python, ['-B', script, 'prepare-replacement', '--state', worker.state_dir,
+    '--thread-id', worker.thread_id, '--old-pid', String(worker.pid), '--recovery-id', recoveryId,
+    '--name', worker.name, '--model', worker.model, '--effort', worker.effort,
+    '--process-memory-bytes', String(privateLimit), '--authorize-owner-replacement', '--output', ticketFile],
+  { signal, env: config.env, timeoutMs: 30000, cwd: path.dirname(runtime.script) }));
+  if (ticket.kind !== 'explicit-terminal-owner-replacement' || ticket.thread_id !== threadId ||
+      ticket.recovery_id !== recoveryId || ticket.old_pid !== worker.pid || !fs.existsSync(ticketFile) ||
+      hash(JSON.stringify(readReplacementTicket(ticketFile))) !== hash(JSON.stringify(ticket)))
+    throw failure('No exact pre-stop replacement ticket was recorded. No owner was stopped.', 'route_unverified');
+  return { status: 'replacement-prepared', thread_id: threadId, previous_pid: worker.pid,
+    recovery_id: recoveryId, terminal_turn_id: ticket.terminal_turn_id, terminal_status: ticket.terminal_status,
+    ticket_file: ticketFile, sent: false, stopped: false };
+}
+
+/** The operator already stopped the exact completed owner; reuse atomic registration recovery. */
+export async function replacePrivateOwner({ threadId, ticketFile, config, signal, run }) {
+  if (!UUID.test(threadId ?? '') || !path.isAbsolute(ticketFile ?? '')) throw invalid('Exact thread and absolute replacement ticket are required.');
+  const worker = workerIndex(config.stateDir, [threadId]).get(threadId);
+  if (!worker?.privateOwner) throw failure('No exact private worker registration was found.', 'target_unverified');
+  const ticket = readReplacementTicket(ticketFile);
+  if (ticket.thread_id !== threadId || ticket.old_pid !== worker.pid || ticket.kind !== 'explicit-terminal-owner-replacement')
+    throw failure('Replacement ticket does not match the current registered owner.', 'target_unverified');
+  const replaced = await ensurePrivateOwner(worker, config, { signal, run, replacementTicketFile: ticketFile });
+  if (replaced.pid === ticket.old_pid || replaced.ownerRecoveryId !== ticket.recovery_id)
+    throw failure('The old owner is still registered. No replacement or input was dispatched.', 'route_unverified');
+  return { status: 'owner-replaced', thread_id: threadId, previous_pid: ticket.old_pid, pid: replaced.pid,
+    recovery_id: ticket.recovery_id, terminal_turn_id: ticket.terminal_turn_id, terminal_status: ticket.terminal_status,
+    model: replaced.model, effort: replaced.effort, sent: false, input_replayed: false };
+}
+
 export function privateConnection(worker, config, run) {
   const runtime = privateRuntime(config, run);
   return { privateOwner: true, close() {}, async request(method, params, { signal, timeoutMs = 18000 } = {}) {
-    if (params?.threadId !== worker.thread_id || !['thread/read','turn/start','thread/queue/add'].includes(method))
+    if (params?.threadId !== worker.thread_id || !['thread/read','thread/turns/list','thread/items/list','turn/start','thread/queue/add'].includes(method))
       throw failure('Wrong worker owner or method.', 'target_unverified');
-    const mutating = method !== 'thread/read';
+    const mutating = !['thread/read', 'thread/turns/list', 'thread/items/list'].includes(method);
     const input = JSON.stringify({method, params});
     if (Buffer.byteLength(input) > 900000) throw invalid('Managed worker input is too large.');
     const status = await privateWorkerStatus(worker, config, { signal, run: runtime.run });
@@ -262,7 +329,7 @@ export function privateConnection(worker, config, run) {
       throw Object.assign(failure('The worker did not accept this request.', 'target_unavailable'),
         { rpcCode: code, rpcMessage: refused ? message : 'Worker RPC refused', rpcData: data });
     }
-    if (!mutating && reply.result?.thread?.id !== worker.thread_id)
+    if (method === 'thread/read' && reply.result?.thread?.id !== worker.thread_id)
       throw failure('Worker replied with a different thread.', 'target_changed');
     return reply.result;
   }};
@@ -597,7 +664,129 @@ export function workerIndex(root, ids) {
   return workers;
 }
 
-/** One on-demand read. Never resume a thread, start a daemon, send, or inspect another turn's reply. */
+const replyAtom = value => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\x00-\x1f\x7f]/.test(value);
+const replyTurnStatus = value => typeof value === 'string' ? value : value?.type;
+const replyCursor = value => value == null ? null : typeof value === 'string' && value.length <= 8192 && !/[\x00-\x1f\x7f]/.test(value) ? value : undefined;
+
+async function replyHealth(worker, config, signal) {
+  const runtime = privateRuntime(config);
+  try {
+    const script = config.workerRuntime?.healthScript ?? path.join(path.dirname(runtime.script), 'worker_health.py');
+    const value = JSON.parse(await runtime.run(runtime.python, ['-B', script, '--state', worker.state_dir],
+      { signal, env: config.env, timeoutMs: 5000, cwd: path.dirname(script) }));
+    if (value?.v === 1 && value.thread_id === worker.thread_id && value.read_only === true &&
+        value.action_taken === 'none' && value.host?.alive === true &&
+        ['creation_token', 'legacy_exact_argv'].includes(value.host.identity)) return value;
+  } catch { throwIfStopped(signal); }
+  return null;
+}
+
+async function readReplyHistory(connection, { record, messageId, threadId, ownerStatus, health, observer, signal }) {
+  const base = { message_id: messageId, thread_id: threadId };
+  const unknown = (reason, turnId) => ({ ...base, ...(turnId ? { turn_id: turnId } : {}), status: 'unknown', reason });
+  const metadata = await connection.request('thread/read', { threadId, includeTurns: false }, { signal });
+  if (metadata?.thread?.id !== threadId) return unknown('worker_reply_identity_unverified');
+  const receiptTurn = record.receipt?.method === 'turn/start' && replyAtom(record.receipt.turn_id) ? record.receipt.turn_id : null;
+  const turns = new Map(), cursors = new Set();
+  let cursor;
+  for (let page = 0; page < 4; page++) {
+    const result = await connection.request('thread/turns/list', { threadId, limit: 16, sortDirection: 'desc',
+      itemsView: 'notLoaded', ...(cursor ? { cursor } : {}) }, { signal });
+    if (!Array.isArray(result?.data) || result.data.length > 16) return unknown('worker_reply_history_invalid');
+    for (const turn of result.data) {
+      if (!replyAtom(turn?.id)) return unknown('worker_reply_history_invalid');
+      turns.set(turn.id, replyTurnStatus(turn.status));
+    }
+    if (receiptTurn && turns.has(receiptTurn)) break;
+    const next = replyCursor(result.nextCursor);
+    if (next === undefined || (next && cursors.has(next))) return unknown('worker_reply_cursor_invalid');
+    if (!next) break;
+    cursors.add(next); cursor = next;
+  }
+  const candidates = receiptTurn ? [receiptTurn] : [...turns.keys()];
+  const expected = { fromKind: record.route.from.kind, fromId: record.route.from.id, bridgeMessageId: messageId,
+    body: record.message, manual: record.manual === true };
+  let budget = 32;
+  const matches = [];
+  for (const turnId of candidates) {
+    let itemCursor, exhausted = false;
+    const pages = new Set(), seen = new Map(), items = [];
+    while (budget-- > 0) {
+      const result = await connection.request('thread/items/list', { threadId, turnId, limit: 20, sortDirection: 'asc',
+        ...(itemCursor ? { cursor: itemCursor } : {}) }, { signal });
+      if (!Array.isArray(result?.data) || result.data.length > 20) return unknown('worker_reply_history_invalid', turnId);
+      for (const entry of result.data) {
+        if (entry?.turnId !== turnId || !entry.item || typeof entry.item !== 'object') return unknown('worker_reply_identity_unverified', turnId);
+        const item = entry.item;
+        if (!['userMessage', 'agentMessage', 'contextCompaction'].includes(item.type) ||
+            item.type === 'agentMessage' && item.phase !== 'final_answer') continue;
+        if (!replyAtom(item.id)) return unknown('worker_reply_history_invalid', turnId);
+        const signature = JSON.stringify(item);
+        if (seen.has(item.id)) {
+          if (seen.get(item.id) !== signature) return unknown('worker_reply_item_conflict', turnId);
+          continue;
+        }
+        seen.set(item.id, signature); items.push(item);
+      }
+      const next = replyCursor(result.nextCursor);
+      if (next === undefined || (next && pages.has(next))) return unknown('worker_reply_cursor_invalid', turnId);
+      if (!next) { exhausted = true; break; }
+      pages.add(next); itemCursor = next;
+    }
+    const found = [];
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index];
+      if (item.type !== 'userMessage') continue;
+      const ids = [item.clientId, item.clientUserMessageId, item.message_id].filter(value => typeof value === 'string' && value);
+      const text = Array.isArray(item.content) && item.content.every(part => part?.type === 'text' && typeof part.text === 'string')
+        ? item.content.map(part => part.text).join('') : null;
+      const envelope = text !== null && codexPeerMatches(text, expected);
+      if (ids.includes(messageId) || envelope) {
+        if (ids.some(id => id !== messageId)) return unknown('message_identity_conflict', turnId);
+        // A native client ID can survive display normalization. A contradictory
+        // peer envelope is nevertheless never attributed to this sender/body.
+        if (text?.startsWith('[Claudex peer ') && !envelope) return unknown('message_origin_conflict', turnId);
+        found.push(index);
+      }
+    }
+    if (found.length > 1) return unknown('message_matches_multiple_items', turnId);
+    if (found.length === 1) matches.push({ turnId, index: found[0], items, exhausted, status: turns.get(turnId) });
+    if (!exhausted) return unknown(found.length ? 'message_received_reply_read_limit' : 'worker_reply_read_limit', turnId);
+  }
+  if (matches.length !== 1) return unknown(matches.length ? 'message_matches_multiple_turns' : 'message_id_not_found', receiptTurn);
+  const match = matches[0];
+  // Inputs steered into one turn share its eventual result. A final emitted
+  // before a later input or compaction cannot answer the completed whole turn.
+  let boundary = match.index;
+  for (let index = match.index + 1; index < match.items.length; index++)
+    if (['userMessage', 'contextCompaction'].includes(match.items[index].type)) boundary = index;
+  const finals = match.items.slice(boundary + 1).filter(item => item.type === 'agentMessage' && item.phase === 'final_answer');
+  const exactOwnerRunning = ownerStatus?.status === 'active' && ownerStatus.turn_id === match.turnId;
+  const retry = ownerStatus?.lifecycle?.retry ?? health?.retry;
+  if (retry?.failed_turn_id === match.turnId && ['waiting', 'dispatching', 'submitted'].includes(retry.state))
+    return { ...base, turn_id: match.turnId, status: 'waiting', reason: 'message_received_continuation_pending' };
+  if ((health?.classification === 'failed' && health.last_terminal?.turn_id === match.turnId && health.last_terminal.status === 'failed') ||
+      (ownerStatus?.lifecycle?.last_terminal?.turn_id === match.turnId && ownerStatus.lifecycle.last_terminal.status === 'failed') ||
+      (!observer && match.status === 'failed'))
+    return { ...base, turn_id: match.turnId, status: 'failed', reason: 'worker_turn_failed' };
+  const healthRunning = ['working', 'waiting', 'silent'].includes(health?.classification) && health.turn_id === match.turnId;
+  if (exactOwnerRunning || healthRunning || !observer && match.status === 'inProgress')
+    return { ...base, turn_id: match.turnId, status: 'waiting', reason: 'message_received_turn_running' };
+  const ownerCompleted = ownerStatus?.lifecycle?.last_terminal?.turn_id === match.turnId &&
+    ownerStatus.lifecycle.last_terminal.status === 'completed';
+  const healthCompleted = health?.classification === 'completed' && health.last_terminal?.turn_id === match.turnId &&
+    health.last_terminal.status === 'completed';
+  if (match.status === 'completed' || ownerCompleted || healthCompleted) {
+    if (finals.length === 1 && typeof finals[0].text === 'string' && finals[0].text.trim())
+      return { ...base, turn_id: match.turnId, status: 'completed', reply: finals[0].text };
+    return unknown('final_answer_unavailable_or_ambiguous', match.turnId);
+  }
+  // A separate native history observer can label a live writer's turn
+  // "interrupted". That value proves neither execution nor failure here.
+  return unknown('message_received_execution_unconfirmed', match.turnId);
+}
+
+/** One bounded, on-demand read. Never resume/start/queue/recover or poll a worker. */
 export async function readWorkerReply({ messageId, record, actor, config, signal }) {
   const from = record?.route?.from, to = record?.route?.to;
   if (record?.id !== messageId || from?.kind !== actor.kind || from.id !== actor.id ||
@@ -611,41 +800,27 @@ export async function readWorkerReply({ messageId, record, actor, config, signal
     throw failure('Codex daemon support is disabled. No worker was opened.', 'access_denied');
   const base = { message_id: messageId, thread_id: to.id };
   const unclear = reason => ({ ...base, status: 'unknown', reason });
-  const connection = owner.privateOwner ? privateConnection(owner, config)
-    : await openDaemon({ env: config.env, signal, ...(config.daemon ?? {}) });
+  let connection, ownerStatus, health;
+  if (owner.privateOwner) {
+    try {
+      ownerStatus = await privateWorkerStatus(owner, config, { signal });
+      connection = privateConnection(owner, config);
+      return await readReplyHistory(connection, { record, messageId, threadId: to.id, ownerStatus, observer: false, signal });
+    } catch (error) {
+      throwIfStopped(signal);
+      if (error.reason === 'target_changed' || error.reason === 'target_unverified') return unclear('worker_owner_identity_unverified');
+      // Old hosts lack paged RPC; disconnected owners cannot answer at all.
+      // An already-running daemon may expose the same native history read-only.
+    } finally { connection?.close(); connection = null; }
+    health = await replyHealth(owner, config, signal);
+  }
   try {
-    const result = await connection.request('thread/read', { threadId: to.id, includeTurns: true }, { signal });
-    const thread = result?.thread;
-    if (thread?.id !== to.id || !Array.isArray(thread.turns)) return unclear('thread_identity_or_turns_unavailable');
-    const expected = codexPeerContent({ fromKind: from.kind, fromId: from.id, bridgeMessageId: messageId,
-      body: record.message, manual: record.manual === true });
-    const matches = [];
-    for (const turn of thread.turns) {
-      if (!Array.isArray(turn?.items) || typeof turn.id !== 'string') continue;
-      let found = false, conflict = false;
-      for (const item of turn.items) {
-        if (item?.type !== 'userMessage') continue;
-        const ids = [item.clientId, item.clientUserMessageId, item.message_id, turn.clientUserMessageId, turn.message_id]
-          .filter(value => typeof value === 'string' && value);
-        const text = Array.isArray(item.content) && item.content.every(part => part?.type === 'text' && typeof part.text === 'string')
-          ? item.content.map(part => part.text).join('') : null;
-        const exactMarker = record.manual !== true && text === expected;
-        if (ids.includes(messageId) || exactMarker) {
-          if (ids.some(id => id !== messageId)) conflict = true;
-          else found = true;
-        }
-      }
-      if (conflict) return unclear('message_identity_conflict');
-      if (found) matches.push(turn);
-    }
-    if (matches.length !== 1) return unclear(matches.length ? 'message_matches_multiple_turns' : 'message_id_not_found');
-    const turn = matches[0];
-    if (turn.status === 'inProgress') return { ...base, turn_id: turn.id, status: 'waiting' };
-    if (turn.status !== 'completed') return unclear('matched_turn_not_completed');
-    const finals = turn.items.filter(item => item?.type === 'agentMessage' && item.phase === 'final_answer');
-    if (finals.length !== 1 || typeof finals[0].text !== 'string' || !finals[0].text.trim()) return unclear('final_answer_unavailable_or_ambiguous');
-    return { ...base, turn_id: turn.id, status: 'completed', reply: finals[0].text };
-  } finally { connection.close(); }
+    connection = await openDaemon({ env: config.env, signal, ...(config.daemon ?? {}) });
+    return await readReplyHistory(connection, { record, messageId, threadId: to.id, ownerStatus, health, observer: owner.privateOwner === true, signal });
+  } catch (error) {
+    throwIfStopped(signal);
+    return unclear('worker_reply_history_unavailable');
+  } finally { connection?.close(); }
 }
 
 export async function managedRoute(threadId, config, signal, held, transport = 'auto', checkDesktop) {

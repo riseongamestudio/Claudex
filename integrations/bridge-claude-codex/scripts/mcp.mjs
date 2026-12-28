@@ -160,10 +160,10 @@ export const TOOLS = [
   {
     name: 'read_worker_reply', title: 'Read the reply to one worker task',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-    description: 'Read once, on demand, the final reply to your exact outgoing message_id from a Claudex-created worker. Returns completed, waiting, or unknown when no unique turn is proven. Never sends, opens a chat, or polls. Keep message_id from start_worker/send_to_codex.',
+    description: 'Read once, on demand, the final reply to your exact outgoing message_id from a Claudex-created worker. Returns completed with a final answer, waiting during work or a scheduled continuation, failed for an accepted task whose turn failed, or unknown when not proven. Never resend a failed turn automatically. Never sends, opens a chat, or polls. Keep message_id from start_worker/send_to_codex.',
     inputSchema: schema({ message_id: idField('Exact outgoing worker task message_id.') }, ['message_id']),
     outputSchema: schema({ message_id: outputText, thread_id: outputText, turn_id: outputText,
-      status: { type: 'string', enum: ['completed', 'waiting', 'unknown'] }, reply: outputText, reason: outputText }, ['message_id', 'thread_id', 'status']),
+      status: { type: 'string', enum: ['completed', 'waiting', 'failed', 'unknown'] }, reply: outputText, reason: outputText, delivered: { type: 'boolean' } }, ['message_id', 'thread_id', 'status']),
   },
   {
     name: 'list_received', title: 'Read incoming bridge metadata',

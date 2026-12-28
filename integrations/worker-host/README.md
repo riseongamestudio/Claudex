@@ -219,9 +219,40 @@ as a retry. No historic inbox replay or project-specific ledger is needed here.
 
 ## Offline validation
 
+### Keeper health, without waking a worker
+
+```powershell
+python -B worker_health.py --thread-id <exact-thread-uuid>
+# Or an explicitly known worker state directory:
+python -B worker_health.py --state <state-directory>
+```
+
+Python callers can import `health_by_thread(thread_id, state_root=None)` or
+`read_health(state_directory)`. The root defaults to
+`CLAUDE_CODEX_BRIDGE_STATE_DIR` or `~/.local/share/claude-codex-bridge`;
+`--state-root` overrides it. This reads bounded state/rollout metadata and OS
+process identity, never IPC, a thread RPC, recovery or a new turn.
+
+`classification` distinguishes `working`, `completed`, `host_dead`, `silent`,
+`waiting`, `idle`, `disconnected`, and `unknown`. Check `host.alive` and
+`silent_over_45m` separately: a completed result survives a dead host, and a
+recent rollout tool call can prove work despite an auxiliary connection's stale
+`disconnected` status. Silence means strictly more than 2700 seconds without an
+engine work event, including tool start/output/end. Health/status reads and token
+counters never refresh it. Missing activity or a future timestamp remains
+unknown instead of using file modification time. No result authorizes an
+automatic resend or recovery.
+
+New hosts persist their OS creation token and metadata-only activity. Legacy
+hosts use exact process argv plus two matching OS creation probes and a bounded
+256 KiB rollout tail; the returned `identity` and `work_evidence` state that
+fallback explicitly. Access failures, PID reuse, duplicate registrations or
+unverifiable evidence never become an `alive=true` guess.
+
 ```powershell
 python -B -m unittest -v test_worker_host.py
 python -B -m unittest -v test_owner_handoff.py
+python -B -m unittest -v test_worker_health.py
 ```
 
 Tests inject fake RPC and a fake proxy subprocess and use temporary directories.

@@ -1,7 +1,11 @@
 """Isolated events/clock/transport tests; no live worker, timer wait or message."""
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 import uuid
 from unittest.mock import patch
@@ -139,6 +143,145 @@ class Tests(unittest.TestCase):
                     self.due(host)
             self.assertEqual(len(self.calls), 2)
             self.assertEqual(host.snapshot()['retry']['state'], 'exhausted')
+
+    def test_default_twelve_backoff_continuations_classify_overload_504_and_network(self):
+        errors = [{'codexErrorInfo': 'server_overloaded'}, {'httpStatusCode': 504}, NETWORK]
+        with tempfile.TemporaryDirectory() as directory:
+            host = self.make(directory)
+            delays, ids = [], []
+            for index in range(13):
+                turn = f'chain-{index}'
+                host.observe(started(turn))
+                host.observe(ended('failed', errors[index % len(errors)], turn))
+                retry = host.snapshot()['retry']
+                if index == 12:
+                    self.assertEqual(retry['state'], 'exhausted')
+                    break
+                delays.append(retry['due_at'] - self.clock.value)
+                ids.append(retry['operation_id'])
+                self.due(host)
+            self.assertEqual(delays, [30, 60, 120, 240, 480, 600, 600, 600, 600, 600, 600, 600])
+            self.assertEqual(len(self.calls), 12)
+            self.assertEqual(len(set(ids)), 12)
+            self.assertEqual(host.snapshot()['retry']['attempts'], 12)
+        self.assertEqual(failure_policy({'codexErrorInfo': 'server_overloaded'}, 1)['error_code'], 'server_overloaded')
+        self.assertEqual(failure_policy({'httpStatusCode': 504}, 1)['error_code'], 'http_504')
+        self.assertIsNone(failure_policy({'code': 'PRIVATE-ERROR-CONTENT'}, 1)['error_code'])
+
+    def test_lead_input_before_deadline_cancels_timer_and_late_continuation_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host = self.make(directory)
+            host.observe(started())
+            host.observe(ended('failed', NETWORK))
+            previous = host.snapshot()['retry']['operation_id']
+            timer = host.timer
+            self.assertTrue(host.before_input(str(uuid.uuid4())))
+            self.assertTrue(timer.cancelled)
+            self.clock.value += 3000
+            self.assertIsNone(host.retry_due())
+            self.assertFalse(host.before_input(previous))
+            self.assertEqual(self.calls, [])
+            self.assertEqual(host.snapshot()['retry']['reason'], 'external_input_superseded_retry')
+            host.close()
+            again = self.make(directory)
+            self.assertFalse(again.before_input(previous))
+
+    def test_lead_input_inside_dispatch_wins_before_the_continuation_native_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host = self.make(directory)
+            native_writes = []
+            def dispatch(thread, operation):
+                self.assertTrue(host.before_input(str(uuid.uuid4())))
+                if host.before_input(operation): native_writes.append(operation)
+                return {'accepted': False, 'uncertain': False, 'reason': 'framework_refused'}
+            host.dispatch = dispatch
+            host.observe(started())
+            host.observe(ended('failed', NETWORK))
+            self.due(host)
+            self.assertEqual(native_writes, [])
+            self.assertEqual(host.snapshot()['retry']['state'], 'none')
+
+    def test_late_final_item_cannot_mutate_an_already_failed_terminal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host = self.make(directory)
+            host.observe(started())
+            host.observe(ended('failed', {'codexErrorInfo': 'server_overloaded'}))
+            before = host.snapshot()
+            self.clock.value += 240
+            self.assertIsNone(host.observe({'method': 'item/completed', 'params': {'threadId': TID, 'turnId': 'one',
+                'item': {'type': 'agentMessage', 'phase': 'final_answer', 'text': 'PRIVATE-LATE'}}}))
+            self.assertEqual(host.snapshot(), before)
+            self.assertEqual(before['last_terminal']['error_code'], 'server_overloaded')
+
+    @unittest.skipUnless(os.name == 'nt', 'Private engine Job Object fixture requires Windows')
+    def test_private_fake_engine_continues_with_exact_model_effort_and_never_replays_original(self):
+        from worker_host import Host
+        from private_server import PrivateServer
+        from worker_rpc import execute
+        import private_server
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trace = root / 'private-fixture-calls.jsonl'
+            script = root / 'engine.py'
+            script.write_text('''import json,sys
+thread=''' + repr(TID) + '''
+trace=''' + repr(str(trace)) + '''
+count=0
+def emit(value): print(json.dumps(value),flush=True)
+for line in sys.stdin.buffer:
+ request=json.loads(line)
+ method=request.get('method');params=request.get('params',{})
+ if 'id' not in request: continue
+ if method=='thread/start': result={'thread':{'id':thread}}
+ elif method=='turn/start':
+  count+=1
+  turn='fixture-turn-'+str(count)
+  with open(trace,'a',encoding='utf-8') as f:f.write(json.dumps(params)+'\\n')
+  result={'turn':{'id':turn}}
+ else: result={}
+ emit({'id':request['id'],'result':result})
+ if method=='turn/start':
+  emit({'method':'turn/started','params':{'threadId':thread,'turn':{'id':turn}}})
+  errors=[{'codexErrorInfo':'server_overloaded'},{'httpStatusCode':504},{'codexErrorInfo':'networkError'}]
+  status='failed' if count<=3 else 'completed'
+  emit({'method':'turn/completed','params':{'threadId':thread,'turn':{'id':turn,'status':status,'error':errors[(count-1)%3] if status=='failed' else None}}})
+''', encoding='utf-8')
+            real_spawn = subprocess.Popen
+            def spawn(argv, **options):
+                self.assertEqual(argv, [sys.executable, 'app-server'])
+                return real_spawn([sys.executable, '-u', str(script)], **options)
+            clock = Clock()
+            with patch.object(private_server.subprocess, 'Popen', spawn):
+                host = Host(root, 'Private retry fixture', 'gpt-6.1-sol', 'high', root,
+                    lambda callback: PrivateServer(sys.executable, callback, root, 256 << 20), process_memory_bytes=256 << 20)
+            try:
+                host.monitor.close()
+                (root / 'worker-status.json').unlink()
+                def dispatch(thread, operation):
+                    reply = execute(host, {'method': 'turn/start', 'params': {'threadId': thread,
+                        'clientUserMessageId': operation, 'input': [{'type': 'text', 'text': CONTINUATION}]}})
+                    return {'accepted': 'result' in reply, 'uncertain': False, 'reason': 'submitted'}
+                host.monitor = WorkerLifecycle(root, TID, dispatch=dispatch, now=clock.now, timer_factory=Timer,
+                    ready=lambda: host.status == 'idle' and not host.pending)
+                original = 'PRIVATE ORIGINAL TASK - execute once'
+                self.assertEqual(host.send(str(uuid.uuid4()), original)['status'], 'accepted')
+                for expected in range(1, 5):
+                    deadline = time.monotonic() + 5
+                    while host.monitor.snapshot()['sequence'] < expected:
+                        if time.monotonic() > deadline: self.fail('Fake engine terminal missing')
+                        time.sleep(.005)
+                    state = host.monitor.snapshot()
+                    if expected < 4:
+                        self.assertEqual(state['retry']['state'], 'waiting')
+                        clock.value = state['retry']['due_at']
+                        host.monitor.retry_due()
+                calls = [json.loads(line) for line in trace.read_text().splitlines()]
+                self.assertEqual(len(calls), 4)
+                self.assertEqual([row['input'][0]['text'] for row in calls], [original, CONTINUATION, CONTINUATION, CONTINUATION])
+                self.assertTrue(all((row['model'], row['effort']) == ('gpt-6.1-sol', 'high') for row in calls))
+                self.assertEqual(host.monitor.snapshot()['state'], 'completed')
+                self.assertEqual(host.monitor.snapshot()['retry']['state'], 'none')
+            finally: host.close()
 
     def test_pause_cancel_stop_and_interruption_always_win_over_transient_errors(self):
         for control in ('pause', 'cancel', 'stop'):

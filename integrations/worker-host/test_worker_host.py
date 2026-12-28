@@ -48,6 +48,38 @@ class Tests(unittest.TestCase):
             return self.fake
         return Host(directory, 'Kiểm giao tiếp', 'gpt-6.1-sol', 'high', directory, factory, **options)
 
+    def test_lost_large_event_rechecks_only_same_owner_and_turn(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host = self.make(directory)
+            try:
+                fake = self.fake
+                host.event(fake, {'method': 'turn/started', 'params': {'threadId': TID, 'turn': {'id': 'active'}}})
+                calls = []
+                def rpc(method, params):
+                    calls.append((method, params))
+                    if method == 'thread/read':
+                        return {'thread': {'id': TID, 'status': {'type':'idle'}}}
+                    return {'data': [{'id':'active','status':'completed'}]}
+                fake.rpc = rpc
+                host._check_lost_frame(fake, 'older')
+                self.assertEqual(host.turn_id, 'active')
+                host._check_lost_frame(fake, 'active')
+                self.assertEqual(host.status, 'idle')
+                prior = host.snapshot()['activity']
+                host.event(fake, {'method': 'item/completed', 'params': {'threadId': TID, 'turnId': 'active',
+                    'item': {'type': 'commandExecution'}}})
+                self.assertEqual(host.snapshot()['activity'], prior)
+                self.assertEqual(host.snapshot()['lifecycle']['last_terminal']['turn_id'], 'active')
+                self.assertEqual([m for m, _ in calls], ['thread/read','thread/turns/list'] * 2)
+                self.assertFalse(calls[0][1]['includeTurns'])
+                self.assertEqual(calls[1][1]['itemsView'], 'notLoaded')
+                host.event(fake, {'method': '_disconnected', 'params': {'reason':'secret request',
+                    'bytes':123,'engine_alive': True}})
+                detail = host.snapshot()['reader_diagnostic']
+                self.assertEqual(detail, {'type':'reader_closed','bytes':123,'engine_alive':True})
+            finally:
+                host.close()
+
     def test_active_idle_and_duplicate(self):
         with tempfile.TemporaryDirectory() as directory:
             host = self.make(directory)

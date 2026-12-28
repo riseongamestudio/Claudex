@@ -661,7 +661,7 @@ component MediaThumb inherits Rectangle {
  min-width:0px; border-radius:13px; clip:true;
  background:Theme.input;
  if root.tile.preview.width>0 : Image {
-   width:parent.width;height:parent.height;source:root.tile.preview;image-fit:cover;
+   width:parent.width;height:parent.height;source:root.tile.preview;image-fit:root.tile.ref-id.starts-with("linked:") ? contain : cover;
  }
  if root.tile.preview.width<=0 && root.tile.kind!="video" : Text {
    text:"Ảnh";
@@ -831,12 +831,39 @@ component QuietAction inherits Rectangle {
  words:=Text {x:26px;height:parent.height;text:root.label;color:Theme.text;font-size:12px;font-weight:500;vertical-alignment:center;}
  hit:=ControlHit {label:root.label;enabled:root.enabled;activated=>{root.clicked();}}
 }
+component ConversationGallery inherits Rectangle {
+ in property <Message> m;
+ in property <bool> mine;
+ in property <length> gutter;
+ in property <bool> linked;
+ callback open(string,string);
+ min-width:0px;
+ private property <int> columns:min(3,root.m.media.length);
+ private property <length> edge:max(1px,min(root.linked ? 200px : root.m.media.length==1 ? 186px : 116px,
+     (self.width - 2 * root.gutter + 5px)/max(1,columns) - 5px));
+ private property <length> stride:edge + (root.linked ? 29px : 5px);
+ height:ceil(root.m.media.length/max(1,columns)) * stride;
+ for tile[i] in root.m.media : Rectangle {
+   width:root.edge;height:root.stride;
+   x:(root.mine ? root.width - root.columns * (root.edge + 5px) + 5px : root.gutter) + mod(i,max(1,root.columns)) * (root.edge + 5px);
+   y:floor(i/max(1,root.columns)) * root.stride;
+   MediaThumb {
+     x:0px;y:0px;tile:tile;width:root.edge;height:root.edge;
+     open=>{root.open(tile.kind,tile.ref-id);}
+   }
+   if root.linked : Text {
+     x:0px;y:root.edge + 2px;width:root.edge;height:21px;vertical-alignment:center;horizontal-alignment:center;
+     text:tile.label;overflow:elide;font-size:12px;color:Theme.text-secondary;
+   }
+ }
+}
 component ProseBubble inherits Rectangle {
  in property <string> thread;
  in property <bool> can-reply; callback quote(string,int,int);
  in-out property <bool> select-text:false;
  private property <string> content-key:root.m.body;
  changed content-key=>{root.select-text=false;}
+ private property <bool> linked-gallery:root.m.media.length>0 && root.m.media[0].ref-id.starts-with("linked:");
  private property <bool> all-files;
  private property <int> file-count:root.all-files ? root.m.apks.length : min(3,root.m.apks.length);
  in property <Message> m; callback open(string,string);
@@ -853,16 +880,8 @@ component ProseBubble inherits Rectangle {
    if !root.m.communication && !root.mine && !root.assistant && root.m.author!="" && root.m.author!="Hẹn giờ" : Text {
      text:root.m.author; color:Theme.text;font-size:12px;font-weight:600;overflow:elide;
    }
-   if root.m.media.length>0 : Rectangle {
-     private property <int> columns:min(3,root.m.media.length);
-     private property <length> edge:max(1px, min(root.m.media.length==1 ? 186px : 116px,(self.width - 12px)/max(1,columns) - 5px));
-     height:ceil(root.m.media.length/max(1,columns)) * (edge + 5px);
-     for tile[i] in root.m.media : MediaThumb {
-       tile:tile;width:parent.edge;height:parent.edge;
-       x:(root.mine ? parent.width - parent.columns * (parent.edge + 5px) + 5px : root.gutter) + mod(i,max(1,parent.columns)) * (parent.edge + 5px);
-       y:floor(i/max(1,parent.columns)) * (parent.edge + 5px);
-       open=>{root.open(tile.kind,tile.ref-id);}
-     }
+   if root.m.media.length>0 && !root.linked-gallery : ConversationGallery {
+     m:root.m;mine:root.mine;gutter:root.gutter;open(k,id)=>{root.open(k,id);}
    }
    if root.m.media.length==0 && (root.m.media-kind=="image" || root.m.media-kind=="video") : Rectangle {
      height:root.m.media-kind=="video" ? 110px : 42px;border-radius:12px;background:Theme.input;
@@ -918,6 +937,9 @@ component ProseBubble inherits Rectangle {
      QuietAction {height:parent.height;kind:"back";label:"Sửa lại";enabled:root.m.status=="queued";clicked=>{root.unsend();}}
      QuietAction {height:parent.height;kind:"up";label:"Gửi ngay";enabled:!root.handing-over && root.m.status=="queued";clicked=>{root.hand-over();}}
    }}
+   if root.linked-gallery : ConversationGallery {
+     m:root.m;mine:root.mine;gutter:root.gutter;linked:true;open(k,id)=>{root.open(k,id);}
+   }
    if root.m.apks.length>0 : Rectangle {
      property <length> files:root.file-count * 56px;
      animate files {duration:Theme.motion-screen;easing:Theme.ease;}

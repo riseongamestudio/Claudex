@@ -7,7 +7,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { executeBridgeTool, executeWorkerEvent } from '../lib/bridge-service.mjs';
-import { releaseWorker, adoptWorker, workerIndex, privateConnection, privateWorkerStatus, ensurePrivateOwner } from '../lib/worker-launch.mjs';
+import { releaseWorker, adoptWorker, workerIndex, privateConnection, privateWorkerStatus, ensurePrivateOwner,
+  preparePrivateOwnerReplacement, replacePrivateOwner } from '../lib/worker-launch.mjs';
 
 const CAP = 24 * 1024 ** 3;
 const metadata = thread => ({ 'x-codex-turn-metadata': { thread_id: thread } });
@@ -27,6 +28,7 @@ function fixture(t) {
     command: async (file, argv, options = {}) => {
       calls.push({ file, argv, options });
       const value = key => argv[argv.indexOf(key) + 1];
+      if (argv[1]?.endsWith('worker_health.py')) return JSON.stringify(runtime.health ?? {});
       if (argv.includes('release')) {
         const ticket = value('--ticket');
         fs.writeFileSync(ticket, JSON.stringify({ v: 1, kind: 'runner-release', operation_id: value('--operation-id'),
@@ -55,17 +57,30 @@ function fixture(t) {
       if (argv.includes('rpc')) {
         const request = JSON.parse(options.input); rpc.push(request);
         assert.equal(request.params.threadId, target);
+        if (runtime.readDisconnected && request.method.startsWith('thread/')) throw new Error('private owner disconnected');
         if (request.method === 'thread/read') return JSON.stringify({ result: { thread: {
           id: runtime.badThread ? actor : target, status: { type: runtime.hostStatus === 'active' ? 'active' : 'idle' },
           ...(request.params.includeTurns ? { turns: runtime.turns } : {}) } } });
+        if (request.method === 'thread/turns/list' || request.method === 'thread/items/list') {
+          let rows;
+          if (request.method === 'thread/turns/list') rows = runtime.turns.map(turn => ({ id: turn.id, status: turn.status, items: [] }));
+          else {
+            const turn = runtime.turns.find(turn => turn.id === request.params.turnId);
+            rows = (turn?.items ?? []).map((item, index) => ({ turnId: turn.id, item: { id: 'private-item-' + index, ...item } }));
+          }
+          if (request.params.sortDirection === 'desc') rows.reverse();
+          const start = Number(request.params.cursor ?? 0), size = request.params.limit ?? 20;
+          return JSON.stringify({ result: { data: rows.slice(start, start + size), nextCursor: start + size < rows.length ? String(start + size) : null } });
+        }
         if (runtime.ambiguous) return JSON.stringify({ result: { turn: { id: 'ambiguous' } }, error: { code: -1, message: 'no' } });
         if (request.method === 'turn/start') {
           if (runtime.lostWrite) throw new Error('synthetic lost ACK after dispatch');
           if (runtime.nativeError) return JSON.stringify({ error: runtime.nativeError });
-          const turn = { id: 'turn-' + request.params.clientUserMessageId, status: 'completed', items: [
+          const turn = { id: runtime.joinTurnId ?? 'turn-' + request.params.clientUserMessageId, status: 'completed', items: [
             { type: 'userMessage', clientUserMessageId: request.params.clientUserMessageId, content: request.params.input },
             { type: 'agentMessage', phase: 'final_answer', text: 'EXACT_PRIVATE_RESULT' }] };
-          runtime.turns.push(turn);
+          if (runtime.joinTurnId) runtime.turns.find(item => item.id === runtime.joinTurnId).items.push(...turn.items);
+          else runtime.turns.push(turn);
           return JSON.stringify({ result: { turn: { id: turn.id, status: 'inProgress' } } });
         }
         if (request.method === 'thread/queue/add') return JSON.stringify({ result: { queuedSubmission: {
@@ -129,7 +144,58 @@ test('private replies come from the owner and exact task, with no unrelated fina
   await assert.rejects(executeBridgeTool('read_worker_reply', { message_id: f.args.operation_id },
     { ...f.context, metadata: metadata(randomUUID()) }), { reason: 'target_unverified' });
   f.runtime.badThread = true;
-  await assert.rejects(executeBridgeTool('read_worker_reply', { message_id: f.args.operation_id }, f.context), { reason: 'target_changed' });
+  assert.equal((await executeBridgeTool('read_worker_reply', { message_id: f.args.operation_id }, f.context)).status, 'unknown');
+});
+
+test('disconnected private IPC uses bounded history and verified health, never a write or recovery', async t => {
+  const f = fixture(t); await f.launch();
+  const turn = f.runtime.turns[0];
+  f.runtime.hostStatus = 'disconnected'; f.runtime.readDisconnected = true;
+  const log = path.join(f.root, 'observer.log'), scenario = path.join(f.root, 'observer.json');
+  fs.writeFileSync(log, '');
+  fs.writeFileSync(scenario, JSON.stringify({ logFile: log, itemPageSize: 1,
+    threads: [{ id: f.target, turns: [{ ...turn, status: 'interrupted' }] }] }));
+  f.context.daemon = { command: process.execPath,
+    args: [fileURLToPath(new URL('./fixtures/fake-codex-proxy.mjs', import.meta.url)), scenario], timeoutMs: 2000 };
+  const health = { v: 1, thread_id: f.target, read_only: true, action_taken: 'none',
+    host: { alive: true, identity: 'creation_token' }, turn_id: turn.id };
+  const read = () => executeBridgeTool('read_worker_reply', { message_id: f.args.operation_id }, f.context);
+  const writes = f.rpc.filter(row => row.method === 'turn/start').length;
+  f.runtime.health = { ...health, classification: 'working' };
+  assert.equal((await read()).status, 'waiting');
+  f.runtime.health = { ...health, classification: 'completed',
+    last_terminal: { status: 'completed', turn_id: turn.id } };
+  assert.equal((await read()).reply, 'EXACT_PRIVATE_RESULT');
+  f.runtime.health = { ...health, classification: 'failed', last_terminal: { status: 'failed', turn_id: turn.id } };
+  assert.deepEqual(await read(), { message_id: f.args.operation_id, thread_id: f.target, turn_id: turn.id,
+    status: 'failed', reason: 'worker_turn_failed' });
+  for (const patch of [ { turn_id: 'other-turn', classification: 'working' },
+    { classification: 'completed', last_terminal: { status: 'completed', turn_id: 'other-turn' } },
+    { classification: 'working', host: { alive: false, identity: 'creation_token' } },
+    { classification: 'working', action_taken: 'recovered' },
+    { classification: 'working', thread_id: randomUUID() } ]) {
+    f.runtime.health = { ...health, ...patch };
+    const result = await read(); assert.equal(result.status, 'unknown'); assert.equal(Object.hasOwn(result, 'reply'), false);
+  }
+  assert.equal(f.rpc.filter(row => row.method === 'turn/start').length, writes);
+  assert.equal(f.calls.filter(call => call.argv.includes('launch')).length, 1);
+  assert.equal(f.calls.some(call => call.argv.some(arg => ['recover', 'resume', 'daemon'].includes(arg))), false);
+  const requests = fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.ok(requests.every(row => ['initialize', 'initialized', 'thread/read', 'thread/turns/list', 'thread/items/list'].includes(row.method)));
+});
+
+test('private owner gives both inputs the shared final after compact without daemon', async t => {
+  const f = fixture(t); await f.launch();
+  const turn = f.runtime.turns[0];
+  turn.items.push({ type: 'contextCompaction' });
+  f.runtime.joinTurnId = turn.id;
+  const sent = await f.send();
+  for (const id of [f.args.operation_id, sent.delivery.message_id]) {
+    const result = await executeBridgeTool('read_worker_reply', { message_id: id }, f.context);
+    assert.equal(result.status, 'completed'); assert.equal(result.reply, 'EXACT_PRIVATE_RESULT');
+    assert.equal(result.turn_id, turn.id);
+  }
+  assert.equal(f.calls.some(call => call.argv.some(arg => ['daemon', 'recover'].includes(arg))), false);
 });
 
 test('private listing includes a worker absent from Desktop/daemon and uses owner live status', async t => {
@@ -234,12 +300,22 @@ function enableRecoveryFixture(f) {
     if (argv.some(arg => arg.endsWith('worker_recovery.py'))) {
       recovery.proofs++;
       if (recovery.refused) return JSON.stringify({ verified: false });
+      if (argv.includes('prepare-replacement')) {
+        const ticket = { v: 1, kind: 'explicit-terminal-owner-replacement', thread_id: f.target,
+          old_pid: Number(value('--old-pid')), recovery_id: value('--recovery-id'),
+          authorization: 'replace-owner-only-no-input', terminal_turn_id: 'confirmed-failed', terminal_status: 'failed' };
+        fs.writeFileSync(value('--output'), JSON.stringify(ticket), { flag: 'wx' });
+        return JSON.stringify(ticket);
+      }
+      const replacement = argv.includes('--replacement-ticket') ? JSON.parse(fs.readFileSync(value('--replacement-ticket'))) : null;
       return JSON.stringify({ v: 1, kind: 'completed-private-recovery', verified: true,
         recovery_id: value('--recovery-id'), old_pid: Number(value('--old-pid')), thread_id: f.target,
         name: f.args.name, model: f.runtime.model, effort: f.args.effort, state_dir: value('--state'),
         process_memory_bytes: CAP, codex_home: f.context.env.CODEX_HOME,
         completed_turn_id: 'confirmed-completed', status_sha256: '1'.repeat(64),
-        lifecycle_sha256: '2'.repeat(64), operations_sha256: '3'.repeat(64) });
+        lifecycle_sha256: '2'.repeat(64), operations_sha256: '3'.repeat(64),
+        ...(replacement ? { kind: 'terminal-private-owner-replacement', terminal_turn_id: replacement.terminal_turn_id,
+          terminal_status: replacement.terminal_status, prior_hold: 'stop', replacement_ticket: replacement } : {}) });
     }
     if (argv.includes('launch') && argv.includes('--recovery-file')) {
       recovery.launches++;
@@ -252,7 +328,9 @@ function enableRecoveryFixture(f) {
       const proof = JSON.parse(fs.readFileSync(value('--recovery-file')));
       f.runtime.pid++;
       f.runtime.recovery = { id: proof.recovery_id, previous_pid: proof.old_pid,
-        completed_turn_id: proof.completed_turn_id, input_replayed: false };
+        completed_turn_id: proof.completed_turn_id, input_replayed: false,
+        ...(proof.replacement_ticket ? { owner_replacement: true, terminal_turn_id: proof.terminal_turn_id,
+          terminal_status: proof.terminal_status, prior_hold: proof.prior_hold, maintenance_stop_consumed: true } : {}) };
       recovery.missing = false;
       return JSON.stringify({ pid: f.runtime.pid, status: 'spawned-not-ready' });
     }
@@ -260,6 +338,32 @@ function enableRecoveryFixture(f) {
   };
   return recovery;
 }
+
+test('explicit failed-owner replacement updates registration once, preserves configuration and never sends or stops', async t => {
+  const f = fixture(t); await f.launch();
+  const recovery = enableRecoveryFixture(f);
+  const ticketFile = path.join(f.root, 'replacement.ticket.json'), recoveryId = randomUUID();
+  const prepared = await preparePrivateOwnerReplacement({ threadId: f.target, recoveryId, ticketFile,
+    authorize: true, config: f.config });
+  assert.equal(prepared.terminal_status, 'failed'); assert.equal(prepared.stopped, false);
+  const before = f.rpc.filter(row => row.method === 'turn/start').length;
+  const result = await replacePrivateOwner({ threadId: f.target, ticketFile, config: f.config });
+  assert.equal(result.status, 'owner-replaced'); assert.equal(result.terminal_status, 'failed');
+  assert.equal(result.input_replayed, false); assert.equal(result.sent, false);
+  const owner = workerIndex(f.config.stateDir, [f.target]).get(f.target);
+  assert.equal(owner.pid, result.pid); assert.equal(owner.ownerRecoveryId, recoveryId);
+  assert.equal(owner.model, f.args.model); assert.equal(owner.effort, f.args.effort);
+  const op = JSON.parse(fs.readFileSync(path.join(owner.state_dir, 'operation.json')));
+  assert.equal(op.owner_recovery.terminal_status, 'failed'); assert.equal(op.owner_recovery.prior_hold, 'stop');
+  assert.equal(op.owner_recovery.maintenance_stop_consumed, true);
+  assert.equal(f.rpc.filter(row => row.method === 'turn/start').length, before);
+  assert.equal(recovery.launches, 1);
+  await assert.rejects(replacePrivateOwner({ threadId: f.target, ticketFile, config: f.config }), { reason: 'target_unverified' });
+  assert.equal(recovery.launches, 1);
+  assert.equal(f.calls.some(call => call.argv.includes('stop')), false);
+  await f.send({ message: 'Only a new explicitly requested task.' });
+  assert.equal(f.rpc.filter(row => row.method === 'turn/start').length, before + 1);
+});
 
 test('a proven dead completed private owner recovers its route and sends only the new message once', async t => {
   const f = fixture(t); await f.launch();
@@ -323,7 +427,7 @@ test('status/catalog/reply reads never restore a dead owner as a hidden side eff
   await assert.rejects(privateWorkerStatus(owner, f.config), { reason: 'target_unavailable' });
   const list = await executeBridgeTool('list_codex_threads', {}, f.context);
   assert.equal(list.threads.find(row => row.thread_id === f.target).status, 'unknown');
-  await assert.rejects(executeBridgeTool('read_worker_reply', { message_id: f.args.operation_id }, f.context), { reason: 'target_unavailable' });
+  assert.equal((await executeBridgeTool('read_worker_reply', { message_id: f.args.operation_id }, f.context)).status, 'unknown');
   assert.equal(recovery.launches, 0);
   assert.equal(recovery.proofs, 0);
 });

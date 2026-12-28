@@ -686,7 +686,7 @@ public final class ClaudexApplication extends Application {
             try {
                 NotificationManager manager = getSystemService(NotificationManager.class);
                 if (manager != null) for (android.service.notification.StatusBarNotification notice : manager.getActiveNotifications())
-                    if (notice.getTag() != null && (notice.getTag().startsWith("cockdex-question-") || notice.getTag().startsWith("cockdex-completed-") || notice.getTag().equals(LIST_TAG)))
+                    if (notice.getTag() != null && (notice.getTag().startsWith("cockdex-question-") || notice.getTag().startsWith("cockdex-completed-") || notice.getTag().equals(LIST_TAG) || notice.getTag().equals(CHAT_SUMMARY)))
                         manager.cancel(notice.getTag(), notice.getId());
             } catch (RuntimeException unavailable) { /* Owner checks still reject old destinations. */ }
         }
@@ -1425,6 +1425,8 @@ public final class ClaudexApplication extends Application {
                     ? "Mở Claudex để trả lời câu hỏi đang chờ." : "Tác vụ Claudex đã hoàn thành.";
             Notification.Builder builder = new Notification.Builder(this, channel)
                     .setSmallIcon(chatNotificationIcon(sessionId))
+                    .setGroup(CHAT_NOTICES)
+                    .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
                     .setContentTitle(safeTitle.isEmpty() ? "Claudex" : safeTitle)
                     .setContentText(safeBody)
                     .setContentIntent(tap)
@@ -1479,6 +1481,8 @@ public final class ClaudexApplication extends Application {
                 Runnable show = () -> {
                     if (!acceptsNoticeOwner(owner)) return;
                     manager.notify(tag, 1, builder.build());
+                    main.removeCallbacks(refreshChatSummary);
+                    main.postDelayed(refreshChatSummary, 240);
                     if (question && sessionId != null)
                         QuestionActions.offer(this, tag, owner, sessionId, builder, told);
                 };
@@ -1624,6 +1628,47 @@ public final class ClaudexApplication extends Application {
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return false;
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         return manager == null || manager.areNotificationsEnabled();
+    }
+
+    // System auto-grouping (ranker_group) borrows the first child's small
+    // icon, which makes a mixed Claude/Codex group look like one provider.
+    private static final String CHAT_NOTICES = "claudex.conversations";
+    private static final String CHAT_SUMMARY = "claudex.chat-summary";
+
+    private final Runnable refreshChatSummary = () -> {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) updateChatSummary(manager);
+    };
+
+    private void updateChatSummary(NotificationManager manager) {
+        try {
+            // Do not re-post a dismissed child, or group the list bubble and
+            // the bubble-only shortcuts. Android removes an empty group.
+            int count = 0;
+            for (android.service.notification.StatusBarNotification active : manager.getActiveNotifications()) {
+                Notification notice = active.getNotification();
+                if (CHAT_NOTICES.equals(notice.getGroup())
+                        && (notice.flags & Notification.FLAG_GROUP_SUMMARY) == 0) count++;
+            }
+            // Cancelling a summary can cancel all remaining children. Leave a
+            // one-child group to Android until its last child is dismissed.
+            if (count >= 2) {
+                Notification summary = new Notification.Builder(this, SILENT_CHANNEL)
+                        .setSmallIcon(notificationIcon())
+                        .setColor(0xff807b76)
+                        .setContentTitle("Claudex")
+                        .setContentText("Thông báo từ các cuộc trò chuyện")
+                        .setVisibility(Notification.VISIBILITY_PRIVATE)
+                        .setGroup(CHAT_NOTICES)
+                        .setGroupSummary(true)
+                        .setOnlyAlertOnce(true)
+                        .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
+                        .build();
+                manager.notify(CHAT_SUMMARY, 2, summary);
+            }
+        } catch (RuntimeException unsupported) {
+            android.util.Log.w("ClaudexFeed", "Unable to refresh conversation group");
+        }
     }
 
     int notificationIcon() {

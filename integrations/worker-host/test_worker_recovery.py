@@ -6,7 +6,8 @@ import tempfile
 import unittest
 import uuid
 from unittest.mock import patch
-from worker_recovery import verify_recovery, validate_proof, confirm_native_terminal, available_host_lock
+from worker_recovery import (verify_recovery, validate_proof, confirm_native_terminal, available_host_lock,
+                             prepare_replacement, rollout_terminal)
 
 CAP = 24 << 30
 
@@ -152,6 +153,187 @@ class Tests(unittest.TestCase):
                 self.assertNotIn('effort', params)
             finally:
                 host.close()
+
+    def legacy(self, root):
+        expected = self.fixture(root)
+        status_file, life_file = Path(root, 'status.json'), Path(root, 'worker-status.json')
+        status = json.loads(status_file.read_text()); status.update(status='disconnected', turn_id='completed-turn')
+        life = json.loads(life_file.read_text()); life.update(state='disconnected', last_terminal=None, events=[])
+        status_file.write_text(json.dumps(status)); life_file.write_text(json.dumps(life))
+        terminal = {'path': str(Path(root, 'rollout.jsonl')), 'size': 123, 'mtime_ns': 1,
+                    'tail_sha256': 'fixture-tail', 'turn_id': 'completed-turn', 'terminal_status': 'completed'}
+        tree = lambda _: [12346]
+        probe = lambda pid: {'state': 'alive', 'token': 'fixture:' + str(pid)}
+        ticket = prepare_replacement(root, expected, authorize=True, tree=tree, terminal=lambda *_: terminal,
+                                     probe=probe, owner=lambda *_: True)
+        return expected, ticket, terminal
+
+    def stopped(self, root):
+        for name in ('status.json', 'worker-status.json'):
+            file = Path(root, name); value = json.loads(file.read_text()); value['host_closed'] = True
+            if name == 'status.json': value['status'] = 'closed'
+            else: value['hold'] = 'stop'
+            file.write_text(json.dumps(value))
+
+    def test_legacy_exact_completion_can_replace_only_after_pre_stop_ticket_and_process_tree_death(self):
+        with tempfile.TemporaryDirectory() as root:
+            expected, ticket, terminal = self.legacy(root)
+            self.stopped(root)
+            before = {p.name: p.read_bytes() for p in Path(root).iterdir()}
+            proof = verify_recovery(root, {**expected, 'replacement_ticket': ticket}, absent=lambda _: True,
+                                    tree=lambda _: [], terminal_reader=lambda *_: terminal)
+            self.assertEqual(proof['terminal_turn_id'], 'completed-turn')
+            self.assertEqual(before, {p.name: p.read_bytes() for p in Path(root).iterdir()})
+            life = json.loads(Path(root, 'worker-status.json').read_text())
+            self.assertIsNone(life['last_terminal']); self.assertEqual(life['hold'], 'stop')
+            self.assertEqual(ticket['authorization'], 'replace-owner-only-no-input')
+            self.assertEqual([row['pid'] for row in ticket['processes']], [12345, 12346])
+            file = Path(root, 'proof.json'); file.write_text(json.dumps(proof))
+            kwargs = {key: expected[key] for key in ('thread_id', 'name', 'model', 'effort', 'process_memory_bytes')}
+            self.assertEqual(validate_proof(root, file, **kwargs, absent=lambda _: True,
+                             tree=lambda _: [], terminal_reader=lambda *_: terminal), proof)
+
+    def test_legacy_replacement_never_overrides_user_hold_or_omits_explicit_authorization(self):
+        with tempfile.TemporaryDirectory() as root:
+            expected, _, terminal = self.legacy(root)
+            for hold in ('stop', 'pause', 'cancel'):
+                file = Path(root, 'worker-status.json'); value = json.loads(file.read_text()); value['hold'] = hold
+                file.write_text(json.dumps(value))
+                with self.assertRaisesRegex(RuntimeError, 'active, held'):
+                    prepare_replacement(root, expected, authorize=True, terminal=lambda *_: terminal)
+            with self.assertRaisesRegex(RuntimeError, 'authorization'):
+                prepare_replacement(root, expected)
+
+    def test_legacy_replacement_rejects_live_child_new_descendant_changed_work_and_wrong_ticket(self):
+        for case in ('owner-alive', 'child-alive', 'new-child', 'rollout-new-turn', 'hold-pause', 'new-turn',
+                     'pending', 'new-input', 'wrong-uuid', 'wrong-model', 'no-ticket', 'retry', 'activity'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as root:
+                expected, ticket, terminal = self.legacy(root); self.stopped(root)
+                absent = lambda _: True
+                tree = lambda _: []
+                if case == 'owner-alive': absent = lambda pid: pid != 12345
+                if case == 'child-alive': absent = lambda pid: pid != 12346
+                if case == 'new-child': tree = lambda _: [12347]
+                if case == 'rollout-new-turn': terminal = {**terminal, 'turn_id': 'newer'}
+                if case in ('hold-pause', 'new-turn', 'retry'):
+                    file = Path(root, 'worker-status.json'); value = json.loads(file.read_text())
+                    if case == 'hold-pause': value['hold'] = 'pause'
+                    if case == 'new-turn': value['current_turn'] = {'id': 'newer'}
+                    if case == 'retry': value['retry'] = {'state': 'waiting'}
+                    file.write_text(json.dumps(value))
+                if case in ('pending', 'activity'):
+                    file = Path(root, 'status.json'); value = json.loads(file.read_text())
+                    value['pending_requests' if case == 'pending' else 'activity'] = [{'new': True}]
+                    file.write_text(json.dumps(value))
+                if case == 'new-input': Path(root, 'operations.json').write_text('{"new":{"status":"accepted"}}')
+                if case == 'wrong-uuid': ticket['thread_id'] = str(uuid.uuid4())
+                if case == 'wrong-model': ticket['model'] = 'gpt-6.3-astra'
+                args = expected if case == 'no-ticket' else {**expected, 'replacement_ticket': ticket}
+                with self.assertRaises(RuntimeError):
+                    verify_recovery(root, args, absent=absent, tree=tree, terminal_reader=lambda *_: terminal)
+
+    def test_legacy_prepare_rejects_pid_reuse_unverified_owner_and_race(self):
+        with tempfile.TemporaryDirectory() as root:
+            expected, _, terminal = self.legacy(root)
+            probe = lambda pid: {'state': 'alive', 'token': str(pid)}
+            for owner in (lambda *_: False,):
+                with self.assertRaisesRegex(RuntimeError, 'exact old'):
+                    prepare_replacement(root, expected, authorize=True, tree=lambda _: [],
+                                        terminal=lambda *_: terminal, probe=probe, owner=owner)
+            counter = [0]
+            def changing(*_):
+                counter[0] += 1
+                return {**terminal, 'size': counter[0]}
+            with self.assertRaisesRegex(RuntimeError, 'changed while'):
+                prepare_replacement(root, expected, authorize=True, tree=lambda _: [],
+                                    terminal=changing, probe=probe, owner=lambda *_: True)
+
+    def test_rollout_completion_requires_exact_header_latest_work_and_complete_stable_record(self):
+        with tempfile.TemporaryDirectory() as root:
+            thread, turn = str(uuid.uuid4()), 'exact-turn'
+            folder = Path(root, 'sessions', '2026', '12', '28'); folder.mkdir(parents=True)
+            file = folder / ('rollout-' + thread + '.jsonl')
+            header = {'type': 'session_meta', 'payload': {'id': thread}}
+            complete = {'type': 'event_msg', 'payload': {'type': 'task_complete', 'turn_id': turn}}
+            def write(rows, newline=True):
+                file.write_text('\n'.join(json.dumps(row) for row in rows) + ('\n' if newline else ''))
+            write([header, complete]); self.assertEqual(rollout_terminal(root, thread)['turn_id'], turn)
+            for rows, newline in [([header, complete], False),
+                                  ([header, complete, {'type':'turn_context','payload':{'turn_id':'newer'}}], True),
+                                  ([header, complete, {'type':'response_item','payload':{'type':'message','role':'user'}}], True),
+                                  ([{**header, 'payload': {'id': str(uuid.uuid4())}}, complete], True)]:
+                write(rows, newline)
+                with self.assertRaises(RuntimeError): rollout_terminal(root, thread)
+
+    def test_failed_overload_is_never_relabelled_completed_and_only_old_same_turn_item_completion_is_allowed(self):
+        with tempfile.TemporaryDirectory() as root:
+            thread = str(uuid.uuid4()); folder = Path(root, 'sessions'); folder.mkdir()
+            file = folder / ('rollout-' + thread + '.jsonl')
+            header = {'type':'session_meta','payload':{'id':thread}}
+            failed = {'type':'event_msg','payload':{'type':'task_complete','turn_id':'old-turn','completed_at':100,
+                      'error':{'codex_error_info':'server_overloaded'},'last_agent_message':None}}
+            late = {'type':'event_msg','payload':{'type':'item_completed','thread_id':thread,'turn_id':'old-turn','started_at_ms':99000}}
+            def write(rows): file.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+            write([header, failed, late]); evidence = rollout_terminal(root, thread)
+            self.assertEqual(evidence['terminal_status'], 'failed'); self.assertEqual(evidence['error_code'], 'server_overloaded')
+            for patch in ({'turn_id':'newer'}, {'thread_id':str(uuid.uuid4())}, {'started_at_ms':100001},
+                          {'type':'item_started'}, {'started_at_ms':None}):
+                write([header, failed, {**late, 'payload': {**late['payload'], **patch}}])
+                with self.assertRaises(RuntimeError): rollout_terminal(root, thread)
+            write([header, {**failed,'payload':{**failed['payload'],'error':{'codex_error_info':'unknown'}}}])
+            with self.assertRaises(RuntimeError): rollout_terminal(root, thread)
+
+    def test_failed_exact_overload_proof_requires_native_failed_and_does_not_fabricate_completion(self):
+        with tempfile.TemporaryDirectory() as root:
+            expected, _, terminal = self.legacy(root)
+            terminal.update(terminal_status='failed', error_code='server_overloaded')
+            ticket = prepare_replacement(root, expected, authorize=True, tree=lambda _: [], terminal=lambda *_: terminal,
+                probe=lambda _: {'state':'alive','token':'fixture'}, owner=lambda *_: True)
+            self.stopped(root)
+            proof = verify_recovery(root, {**expected,'replacement_ticket':ticket}, absent=lambda _: True,
+                                    tree=lambda _: [], terminal_reader=lambda *_: terminal)
+            self.assertEqual(proof['terminal_status'], 'failed'); self.assertNotIn('completed_turn_id', proof)
+            class Native:
+                def rpc(self, *_): return {'data':[{'id':'completed-turn','status':'failed'}]}
+            response = {'thread':{'id':expected['thread_id']},'model':expected['model'],'reasoningEffort':expected['effort']}
+            receipt = confirm_native_terminal(Native(), proof, response)
+            self.assertEqual(receipt['terminal_status'],'failed'); self.assertFalse(receipt['input_replayed'])
+            class Wrong:
+                def rpc(self, *_): return {'data':[{'id':'completed-turn','status':'completed'}]}
+            with self.assertRaises(RuntimeError): confirm_native_terminal(Wrong(), proof, response)
+            life = json.loads(Path(root,'worker-status.json').read_text())
+            self.assertIsNone(life['last_terminal']); self.assertEqual(life['hold'],'stop')
+
+    def test_replacement_host_preserves_stop_without_fabricating_terminal_or_replaying(self):
+        from worker_host import Host
+        with tempfile.TemporaryDirectory() as root:
+            expected, ticket, terminal = self.legacy(root); self.stopped(root)
+            proof = verify_recovery(root, {**expected, 'replacement_ticket': ticket}, absent=lambda _: True,
+                                    tree=lambda _: [], terminal_reader=lambda *_: terminal)
+            file = Path(root, 'proof.json'); file.write_text(json.dumps(proof))
+            class Native:
+                process_memory_bytes, memory_guard_verified = CAP, True
+                def __init__(self): self.calls = []
+                def rpc(self, method, params):
+                    self.calls.append((method, params))
+                    if method == 'thread/read': return {'thread': {'id': expected['thread_id'], 'status': {'type': 'notLoaded'}}}
+                    if method == 'thread/resume': return {'thread': {'id': expected['thread_id']}, 'model':expected['model'], 'reasoningEffort':expected['effort']}
+                    if method == 'thread/turns/list': return {'data':[{'id':'completed-turn', 'status':'completed'}]}
+                    return {}
+                def send(self, _): pass
+                def close(self): pass
+            native = Native(); original = validate_proof
+            with patch('worker_host.validate_proof', side_effect=lambda state, file, **kw: original(state, file,
+                       absent=lambda _: True, tree=lambda _: [], terminal_reader=lambda *_: terminal, **kw)):
+                host = Host(root, expected['name'], expected['model'], expected['effort'], root, lambda _: native,
+                            thread_id=expected['thread_id'], claim_unowned=True, process_memory_bytes=CAP, recovery_file=file)
+            try:
+                self.assertEqual(host.snapshot()['recovery']['prior_hold'], 'stop')
+                self.assertTrue(host.snapshot()['recovery']['maintenance_stop_consumed'])
+                self.assertIsNone(host.monitor.snapshot()['hold'])
+                self.assertIsNone(host.monitor.snapshot()['last_terminal'])
+                self.assertFalse(any(method in ('turn/start','turn/steer','thread/queue/add','thread/start') for method, _ in native.calls))
+            finally: host.close()
 
 
 if __name__ == '__main__':

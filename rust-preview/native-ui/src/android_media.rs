@@ -361,7 +361,11 @@ pub fn bind(
                 let result = thumb_client
                     .media_path(&key, &reference)
                     .and_then(|(path, video)| {
-                        call_java_tile_thumbnail(&thumb_client.app, &path, video, edge)
+                        if reference.starts_with("linked:") {
+                            call_java_thumbnail(&thumb_client.app, &path, video, edge)
+                        } else {
+                            call_java_tile_thumbnail(&thumb_client.app, &path, video, edge)
+                        }
                     });
                 let Ok(data) = result else {
                     eprintln!("claudex_native_ui: media thumbnail unavailable");
@@ -375,7 +379,9 @@ pub fn bind(
                     }
                     for row in ui.get_messages().iter() {
                         let current_edge = tile_pixel_edge(
-                            if row.media.row_count() == 1 {
+                            if reference.starts_with("linked:") {
+                                200.0
+                            } else if row.media.row_count() == 1 {
                                 186.0
                             } else {
                                 116.0
@@ -417,7 +423,16 @@ pub fn bind(
                 scale,
             );
             for t in m.media.iter().filter(|t| parse(&t.ref_id).is_some()) {
-                if t.preview.size().width != edge as u32 || t.preview.size().height != edge as u32 {
+                let linked = t.ref_id.starts_with("linked:");
+                let edge = if linked {
+                    tile_pixel_edge(200.0, scale)
+                } else {
+                    edge
+                };
+                let size = t.preview.size();
+                if (linked && size.width == 0)
+                    || (!linked && (size.width != edge as u32 || size.height != edge as u32))
+                {
                     refs.push((t.ref_id.to_string(), edge));
                 }
             }

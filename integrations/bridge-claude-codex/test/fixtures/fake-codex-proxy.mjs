@@ -60,6 +60,23 @@ function answer(request) {
     send({ id, result: { thread: { ...publicThread(thread), ...(params.includeTurns ? { turns: thread.turns ?? [] } : {}) } } });
     return;
   }
+  if (method === 'thread/turns/list' || method === 'thread/items/list') {
+    const thread = scenario.threads.find(item => item.id === params?.threadId);
+    if (!thread) { send({ id, error: { code: -32600, message: 'thread not found' } }); return; }
+    const start = Number(params.cursor ?? 0);
+    let rows;
+    if (method === 'thread/turns/list') {
+      rows = (thread.turns ?? []).map(turn => ({ id: turn.id, status: turn.status, items: [] }));
+    } else {
+      const turn = (thread.turns ?? []).find(turn => turn.id === params.turnId);
+      rows = (turn?.items ?? []).map((item, index) => ({ turnId: params.turnId, item: { id: 'fixture-item-' + index, ...item } }));
+    }
+    if (params.sortDirection === 'desc') rows.reverse();
+    const size = Math.min(params.limit ?? 20, method === 'thread/turns/list' ? scenario.turnPageSize ?? 100 : scenario.itemPageSize ?? 100);
+    const data = rows.slice(start, start + size);
+    send({ id, result: { data, nextCursor: start + size < rows.length ? String(start + size) : null, backwardsCursor: null } });
+    return;
+  }
   if (method === 'turn/start') {
     const thread = scenario.threads.find(item => item.id === params.threadId);
     const turnId = thread?.status?.type === 'active' ? 'turn-running' : 'turn-started';

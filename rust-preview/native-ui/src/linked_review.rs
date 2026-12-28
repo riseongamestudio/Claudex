@@ -145,6 +145,9 @@ fn local_linked_image_render() {
     for t in tiles.iter() {
         let full = super::decode_linked(&t.ref_id, 2048, false).unwrap();
         eprintln!("decoded {:?} -> {:?}", t.preview.size(), full.dimensions());
+        assert!(t.label.ends_with(".png"));
+        let size = t.preview.size();
+        assert!(size.height > size.width * 2, "portrait preview was cropped");
         assert!(
             t.preview.size().width > 0,
             "timed out, queue={}, running={}, selection={}",
@@ -154,8 +157,8 @@ fn local_linked_image_render() {
         );
     }
     image(&out, "linked-preview", &window);
-    for (index, x) in [135., 260.].into_iter().enumerate() {
-        click(&ui, x, 124.);
+    for (index, x) in [169., 373.].into_iter().enumerate() {
+        click(&ui, x, 192.);
         assert_eq!(
             ui.get_media_viewer_label(),
             tiles.row_data(index).unwrap().ref_id

@@ -132,13 +132,34 @@ class PrivateServer:
                 self.waiters.pop(key, None)
 
     def _read(self):
+        length, reason = 0, 'eof'
         try:
             while not self.closed:
                 raw = self.process.stdout.readline(MAX_MESSAGE + 1)
+                length = len(raw)
                 if not raw:
                     break
-                if len(raw) > MAX_MESSAGE or not raw.endswith(b'\n'):
-                    raise ValueError('Oversized or incomplete private worker envelope')
+                if len(raw) > MAX_MESSAGE:
+                    # stdio is newline-framed. Discard only this response in bounded
+                    # chunks; abandoning the pipe would strand a live worker forever.
+                    while not raw.endswith(b'\n'):
+                        raw = self.process.stdout.readline(64 * 1024)
+                        length += len(raw)
+                        if not raw:
+                            raise ValueError('Incomplete oversized private worker envelope')
+                    # Do not guess which concurrent request owned the missing id.
+                    # All sends remain unconfirmed until independently reconciled.
+                    with self.lock:
+                        for waiter in self.waiters.values():
+                            try:
+                                waiter.put_nowait({'error': {'code': -32098, 'message':
+                                    'Private worker response too large; delivery unconfirmed. Do not resend.'}})
+                            except queue.Full:
+                                pass
+                    self.callback(self, {'method': '_oversized', 'params': {'bytes': length}})
+                    continue
+                if not raw.endswith(b'\n'):
+                    raise ValueError('Incomplete private worker envelope')
                 message = json.loads(raw)
                 if not isinstance(message, dict):
                     raise ValueError('Invalid private worker envelope')
@@ -150,9 +171,14 @@ class PrivateServer:
                     with self.lock:
                         waiter = self.waiters.get(message.get('id'))
                     if waiter:
-                        waiter.put_nowait(message)
-        except (OSError, ValueError, UnicodeError, queue.Full):
-            pass
+                        try:
+                            waiter.put_nowait(message)
+                        except queue.Full:
+                            # A late reply may race a discarded frame or timeout.
+                            pass
+        except Exception as error:
+            # Never record JSON, an exception message, paths or payload samples.
+            reason = type(error).__name__
         finally:
             self.closed = True
             with self.lock:
@@ -161,7 +187,8 @@ class PrivateServer:
                         waiter.put_nowait({'error': {'message': 'Private worker connection closed'}})
                     except queue.Full:
                         pass
-            self.callback(self, {'method': '_disconnected', 'params': {}})
+            self.callback(self, {'method': '_disconnected', 'params': {
+                'bytes': length, 'reason': reason, 'engine_alive': self.process.poll() is None}})
 
     def close(self):
         self.closed = True

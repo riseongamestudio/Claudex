@@ -56,6 +56,7 @@ bridge-claude-codex/scripts/mcp-runtime-worker.mjs
 bridge-claude-codex/scripts/mcp.mjs
 bridge-claude-codex/scripts/worker-event.mjs
 bridge-claude-codex/scripts/worker-handoff.mjs
+bridge-claude-codex/scripts/worker-replace-owner.mjs
 bridge-claude-codex/skills/bridge/SKILL.md
 bridge-claude-codex/ui/bridge.html
 worker-host/launch.mjs
@@ -63,7 +64,9 @@ worker-host/owner_handoff.py
 worker-host/private_server.py
 worker-host/transport.py
 worker-host/worker_guard.py
+worker-host/worker_health.py
 worker-host/worker_host.py
 worker-host/worker_lifecycle.py
 worker-host/worker_recovery.py
 worker-host/worker_rpc.py
+worker-host/worker_ui.py

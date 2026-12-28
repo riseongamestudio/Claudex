@@ -13,6 +13,26 @@ from private_server import PrivateServer
 
 @unittest.skipUnless(os.name == 'nt', 'Windows Job Objects')
 class PrivateServerTests(unittest.TestCase):
+    def test_large_history_does_not_disconnect_worker_or_lose_completion(self):
+        import io, json, queue, threading
+        from types import SimpleNamespace
+        server = object.__new__(PrivateServer)
+        complete = {'method': 'turn/completed', 'params': {'turn': {'status': 'completed'}}}
+        wire = (b'{"id":"history","result":{"text":"' + b'x' * (private_server.MAX_MESSAGE + 70000)
+                + b'"}}\n{"id":"other","result":{}}\n' + json.dumps(complete).encode() + b'\n')
+        server.process = SimpleNamespace(stdout=io.BytesIO(wire), poll=lambda: None)
+        server.closed, server.lock = False, threading.Lock()
+        server.waiters = {key: queue.Queue(1) for key in ['history', 'other']}
+        seen = []
+        server.callback = lambda _, event: seen.append(event)
+        server._read()
+        self.assertEqual(server.waiters['history'].get_nowait()['error']['code'], -32098)
+        self.assertEqual(seen[0], {'method': '_oversized', 'params': {'bytes': wire.index(b'\n') + 1}})
+        self.assertEqual(seen[1], complete)
+        self.assertEqual(seen[2]['method'], '_disconnected')  # EOF only
+        self.assertEqual(seen[2]['params']['reason'], 'eof')
+        self.assertTrue(seen[2]['params']['engine_alive'])
+
     def test_job_blocks_large_allocation_and_children_inherit_limit(self):
         fixture = '''import json,sys,subprocess
 for line in sys.stdin.buffer:

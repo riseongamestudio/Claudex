@@ -165,7 +165,7 @@ fn schedule() {
                         crate::desktop_photos::decode(&thread, offset, index, edge, true)
                     }
                     None if crate::display::linked_images::parse(&reference).is_some() => {
-                        decode_linked(&reference, edge, true)
+                        decode_linked(&reference, edge, false)
                     }
                     None => crate::desktop_photos::draft(Path::new(&reference), edge),
                 });
@@ -387,11 +387,15 @@ pub fn resolve(thread: &str, author: &str, kind: &str, label: &str) -> Vec<(Stri
     out
 }
 pub fn attach(ui: &App, mut message: Message, mut media: Vec<(String, String)>) -> Message {
+    let mut filenames = std::collections::HashMap::new();
     for file in message.apks.iter().take(32) {
         if let Some(reference) =
             crate::display::linked_images::reference(&ui.get_selected_id(), file.path.as_str())
         {
             remember_link(&reference, file.path.as_str());
+            if let Some(name) = file.path.as_str().rsplit('/').next() {
+                filenames.insert(reference.clone(), name.to_owned());
+            }
             if !media.iter().any(|(_, had)| had == &reference) {
                 media.push(("image".into(), reference));
             }
@@ -404,7 +408,9 @@ pub fn attach(ui: &App, mut message: Message, mut media: Vec<(String, String)>) 
         media
             .into_iter()
             .map(|(kind, reference)| MediaTile {
-                label: if kind == "image" {
+                label: if let Some(name) = filenames.get(&reference) {
+                    name.as_str().into()
+                } else if kind == "image" {
                     "Ảnh".into()
                 } else {
                     "Video".into()
@@ -437,7 +443,11 @@ fn hydrate(ui: &App, model: &ModelRc<MediaTile>, local_echo: bool) {
             ui,
             tile.ref_id.to_string(),
             tile.kind == "video",
-            logical,
+            if tile.ref_id.starts_with("linked:") {
+                200
+            } else {
+                logical
+            },
             move |preview| {
                 if let Some(mut t) = tiles.row_data(i) {
                     t.preview = preview;

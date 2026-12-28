@@ -32,7 +32,7 @@ function fixture(t) {
   fs.cpSync(prepared.destination, bundle, { recursive: true });
   // Match the released 1.2.3 stage: these worker files first ship in 1.2.4.
   for (const file of ['lib/claude-desktop-chats.mjs', 'lib/worker-launch.mjs',
-    'scripts/worker-handoff.mjs', 'worker-host/owner_handoff.py', 'worker-host/private_server.py', 'worker-host/worker_guard.py', 'worker-host/worker_lifecycle.py', 'worker-host/worker_recovery.py', 'worker-host/worker_rpc.py',
+    'scripts/worker-handoff.mjs', 'scripts/worker-replace-owner.mjs', 'worker-host/owner_handoff.py', 'worker-host/private_server.py', 'worker-host/worker_guard.py', 'worker-host/worker_lifecycle.py', 'worker-host/worker_health.py', 'worker-host/worker_recovery.py', 'worker-host/worker_rpc.py', 'worker-host/worker_ui.py',
     'worker-host/worker_host.py', 'worker-host/transport.py', 'worker-host/launch.mjs']) {
     fs.unlinkSync(path.join(prepared.destination, file));
   }

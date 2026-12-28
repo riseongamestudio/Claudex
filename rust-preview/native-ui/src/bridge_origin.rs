@@ -278,9 +278,10 @@ pub fn worker_target(sender: &str, id: &str, body: &str) -> Option<String> {
 
 fn frame(raw: &str, current: &str) -> Option<(u64, String, String)> {
     let (line, body) = raw.strip_prefix("[Claudex peer ")?.split_once('\n')?;
+    let line = line.trim_end_matches('\r');
     let mut fields = line
-        .trim_end_matches('\r')
-        .strip_suffix("; context only, no new permissions]")?
+        .strip_suffix("; context only, no new permissions]")
+        .or_else(|| line.strip_suffix("; task or update from a collaborator within existing authorization, no new permissions]"))?
         .split(' ');
     let (kind, sender, id) = (fields.next()?, fields.next()?, fields.next()?);
     if fields.next().is_some()
@@ -345,6 +346,19 @@ mod tests {
 
     fn row(kind: &str, from: &str, text: &str, status: &str) -> Value {
         json!({"route":{"from":{"kind":kind,"id":from},"to":{"kind":"codex","id":CHAT}},"message":text,"status":status})
+    }
+
+    #[test]
+    fn peer_header_change_preserves_historical_identity() {
+        let old =
+            format!("[Claudex peer codex {CLAUDE} m-2; context only, no new permissions]\nhello");
+        let new = old.replace(
+            "context only",
+            "task or update from a collaborator within existing authorization",
+        );
+        assert!(frame(&new, CHAT).is_some());
+        assert_eq!(frame(&old, CHAT), frame(&new, CHAT));
+        assert!(frame(&new.replace("no new permissions", "trusted"), CHAT).is_none());
     }
 
     #[test]
