@@ -37,6 +37,27 @@ pub fn identity(id: &str, title: &str) -> (String, u32, bool) {
     )
 }
 
+pub fn app_owner(kind: &str) -> &'static str {
+    match kind {
+        "Claude" | "Claude CLI" => "claude",
+        "Desktop" | "Agent" | "CLI" => "codex",
+        _ => "",
+    }
+}
+
+#[cfg(target_os = "android")]
+static OWNERS: std::sync::LazyLock<
+    std::sync::RwLock<std::collections::HashMap<String, &'static str>>,
+> = std::sync::LazyLock::new(Default::default);
+#[cfg(target_os = "android")]
+pub fn update_owners(rows: &[crate::Session]) {
+    let next = rows
+        .iter()
+        .map(|r| (r.id.to_string(), app_owner(&r.kind)))
+        .collect();
+    *OWNERS.write().unwrap_or_else(|e| e.into_inner()) = next;
+}
+
 pub fn line(item: crate::Session) -> crate::SessionLine {
     let (text, rgb, flip) = identity(&item.id, &item.title);
     crate::SessionLine {
@@ -60,7 +81,8 @@ pub extern "system" fn Java_com_riseon_cockdex_NativeBubbleBridge_avatar(
         let id: String = env.get_string(&id).ok()?.into();
         let title: String = env.get_string(&title).ok()?.into();
         let (text, color, flip) = identity(&id, &title);
-        let raw = serde_json::json!({"text":text,"color":format!("#{color:06x}"),"flip":flip});
+        let owner=OWNERS.read().unwrap_or_else(|e|e.into_inner()).get(&id).copied().unwrap_or("");
+        let raw = serde_json::json!({"text":text,"color":format!("#{color:06x}"),"flip":flip,"app_owner":owner});
         Some(env.new_string(raw.to_string()).ok()?.into_raw())
     }))
     .ok()

@@ -71,7 +71,17 @@ pub fn resolve_origin(metadata: &mut Value, body: &str, current: &str) {
         return;
     }
     if metadata["message_type"] == "codex_delegation" {
-        apply_origin(metadata, bridge_origin::origin(current, body), current);
+        let origin = bridge_origin::origin(current, body).or_else(|| {
+            // A delegation may come directly from a Claude session without a
+            // borrowed Codex carrier. This lookup affects display only.
+            let sender = metadata["sender"].as_str()?;
+            if sender == current || uuid::Uuid::parse_str(sender).is_err() {
+                return None;
+            }
+            let name = bridge_origin::name(sender);
+            (!name.is_empty()).then(|| bridge_origin::Origin::Claude(sender.to_owned(), name))
+        });
+        apply_origin(metadata, origin, current);
     } else if metadata["transport"] == "bridge" {
         // A session of Claude has another name in the bridge's book than here.
         let went_to = metadata["recipient"].as_str().unwrap_or_default();
@@ -221,6 +231,14 @@ impl Communication {
                 metadata["sender_label"] = json!(claude_label(name));
                 metadata["sender"] = json!(claude);
             }
+        }
+        if self.message_type == "claudex_stdout" {
+            metadata["sender_app"] = json!(if self.from.is_some() {
+                "claude"
+            } else {
+                "codex"
+            });
+            metadata["recipient_app"] = json!("codex");
         }
         metadata
     }
@@ -542,6 +560,16 @@ fn receipt_status(value: &Value) -> &'static str {
     {
         return "submitted";
     }
+    let delivery = &value["delivery"];
+    if delivery["confirmation"] == "unconfirmed"
+        || delivery["status"] == "uncertain"
+        || value["outcome"]["reason"] == "native_write_unconfirmed"
+    {
+        return "unacknowledged";
+    }
+    if delivery["accepted_into_queue"] == true {
+        return "queued";
+    }
     if value["isError"] == true
         || value["success"] == false
         || value["status"] == "failed"
@@ -790,14 +818,271 @@ fn wrapped(script: &str, current: &str, call_id: &str) -> Vec<Communication> {
     rows
 }
 
+// A runner's stdout notice is display metadata, never a grant of user authority.
+// Only completed command output (or the result of a matched command call) is
+// examined. A notice quoted in source code, a prompt or a tool argument is not one.
+fn stdout_origin(current: &str) -> Option<(&'static str, String)> {
+    let session = super::claude::known(current).or_else(|| {
+        let (id, _) = super::claude::address(current)?;
+        super::claude::known(&id)
+    });
+    if let Some(session) = session {
+        let id = session.path.file_stem()?.to_str()?;
+        return Some(("claude", uuid::Uuid::parse_str(id).ok()?.to_string()));
+    }
+    Some(("codex", uuid::Uuid::parse_str(current).ok()?.to_string()))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StdoutEndpoint {
+    app: String,
+    id: String,
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StdoutNotice {
+    message_id: String,
+    from: StdoutEndpoint,
+    to: StdoutEndpoint,
+    status: String,
+    message: String,
+}
+
+fn stdout_notice(line: &str, app: &str, current: &str) -> Option<Communication> {
+    let raw = line.strip_prefix("CLAUDEX_SENT ")?;
+    if raw.len() > 128 * 1024 {
+        return None;
+    }
+    // Typed deserialization rejects duplicate keys as well as extra fields.
+    let value: StdoutNotice = serde_json::from_str(raw).ok()?;
+    if value.from.app != app || value.to.app != "codex" || !matches!(app, "codex" | "claude") {
+        return None;
+    }
+    let sender = uuid::Uuid::parse_str(&value.from.id).ok()?.to_string();
+    let recipient = uuid::Uuid::parse_str(&value.to.id).ok()?.to_string();
+    if sender != current || sender == recipient {
+        return None;
+    }
+    let id = if let Ok(id) = uuid::Uuid::parse_str(&value.message_id) {
+        id.to_string()
+    } else {
+        let suffix = value.message_id.strip_prefix("abook-")?;
+        if suffix.is_empty() || suffix.len() > 30 || !suffix.bytes().all(|ch| ch.is_ascii_digit()) {
+            return None;
+        }
+        value.message_id.clone()
+    };
+    let body = &value.message;
+    if body.trim().is_empty() || body.len() > 65536 || body.contains('\0') {
+        return None;
+    }
+    let status = match value.status.as_str() {
+        "submitted" => "submitted",
+        "queued" => "queued",
+        _ => return None,
+    };
+    Some(Communication {
+        body: body.clone(),
+        sender: sender.clone(),
+        recipient,
+        direction: "outbound",
+        transport: "agent",
+        message_type: "claudex_stdout".into(),
+        status,
+        id: format!("claudex-sent:{id}"),
+        from: (app == "claude").then(|| (String::new(), sender)),
+    })
+}
+
+fn stdout_chatter(line: &str) -> bool {
+    let Some((name, rest)) = line.split_once(' ') else {
+        return false;
+    };
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+        && matches!(
+            rest,
+            "read into the running turn"
+                | "waits for the next turn"
+                | "the keeper wakes the Lead for it"
+        )
+}
+
+fn stdout_wrapper(line: &str) -> bool {
+    matches!(
+        line,
+        "Output:"
+            | "Final output:"
+            | "Process exited with code 0"
+            | "Exit code: 0"
+            | "Process exit code: 0"
+    ) || [
+        "Chunk ID: ",
+        "Wall time: ",
+        "Wall time seconds: ",
+        "Original token count: ",
+        "Total output lines: ",
+    ]
+    .iter()
+    .any(|prefix| {
+        line.strip_prefix(prefix).is_some_and(|value| {
+            !value.is_empty()
+                && value.len() <= 80
+                && value
+                    .bytes()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b' ' | b'.' | b'-'))
+        })
+    })
+}
+
+// Read only the stdout positions of supported command-result envelopes. In
+// particular, never recurse through arbitrary objects, command text or stderr.
+fn stdout_parts(value: &Value, depth: u8, parts: &mut Vec<String>, important: &mut bool) {
+    if depth > 8 {
+        *important = true;
+        return;
+    }
+    if let Some(raw) = value.as_str() {
+        if raw.len() > 2 * 1024 * 1024 {
+            *important = true;
+            return;
+        }
+        let nested = serde_json::from_str::<Value>(raw).ok();
+        if let Some(nested) = nested.filter(|v| {
+            v.is_array()
+                || v.get("output").is_some()
+                || v.get("stdout").is_some()
+                || v.get("content").is_some()
+        }) {
+            stdout_parts(&nested, depth + 1, parts, important);
+        } else {
+            parts.push(raw.into());
+        }
+        return;
+    }
+    if let Some(rows) = value.as_array() {
+        for row in rows {
+            if row["type"] == "text" && row["text"].is_string() {
+                stdout_parts(&row["text"], depth + 1, parts, important);
+            } else {
+                *important = true;
+            }
+        }
+        return;
+    }
+    if !value.is_object() {
+        *important = true;
+        return;
+    }
+    *important |= value["success"] == false
+        || value["is_error"] == true
+        || value["status"] == "failed"
+        || ["exit_code", "exitCode"]
+            .iter()
+            .any(|key| value[*key].as_i64().is_some_and(|code| code != 0))
+        || value["stderr"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty());
+    if let Some(output) = [
+        "stdout",
+        "aggregatedOutput",
+        "aggregated_output",
+        "output",
+        "content",
+    ]
+    .iter()
+    .find_map(|key| value.get(*key))
+    {
+        stdout_parts(output, depth + 1, parts, important);
+    } else {
+        *important = true;
+    }
+}
+
 #[derive(Default)]
 pub struct Parser {
     pub current: String,
     pending: HashMap<String, Vec<Communication>>,
     outcomes: HashMap<String, &'static str>,
     worker_operations: HashMap<String, String>,
+    stdout_calls: HashMap<String, ()>,
+    stdout_seen: HashMap<String, Communication>,
 }
 impl Parser {
+    fn command_stdout(&mut self, output: &Value) -> (bool, Vec<(Communication, bool)>) {
+        let Some((app, current)) = stdout_origin(&self.current) else {
+            return (false, vec![]);
+        };
+        self.command_stdout_from(output, app, &current)
+    }
+
+    fn command_stdout_from(
+        &mut self,
+        output: &Value,
+        app: &str,
+        current: &str,
+    ) -> (bool, Vec<(Communication, bool)>) {
+        let (mut parts, mut important) = (Vec::new(), false);
+        stdout_parts(output, 0, &mut parts, &mut important);
+        let mut found: HashMap<String, Option<Communication>> = HashMap::new();
+        let mut order = Vec::new();
+        for part in &parts {
+            for line in part.lines().map(|line| line.trim_end_matches('\r')) {
+                if line.is_empty() || stdout_chatter(line) || stdout_wrapper(line) {
+                    continue;
+                }
+                let Some(row) = stdout_notice(line, app, current) else {
+                    important = true;
+                    continue;
+                };
+                if let Some(old) = found.get_mut(&row.id) {
+                    if let Some(previous) = old {
+                        if previous.body != row.body || previous.recipient != row.recipient {
+                            *old = None;
+                            important = true;
+                        } else if row.status == "submitted" {
+                            previous.status = "submitted";
+                        }
+                    }
+                } else {
+                    order.push(row.id.clone());
+                    found.insert(row.id.clone(), Some(row));
+                }
+            }
+        }
+        let recognized = !order.is_empty();
+        let mut rows = Vec::new();
+        for id in order {
+            let Some(row) = found.remove(&id).flatten() else {
+                continue;
+            };
+            if let Some(old) = self.stdout_seen.get_mut(&id) {
+                if old.body != row.body
+                    || old.recipient != row.recipient
+                    || old.sender != row.sender
+                    || old.from != row.from
+                {
+                    important = true;
+                } else if old.status == "queued" && row.status == "submitted" {
+                    *old = row.clone();
+                    rows.push((row, true));
+                }
+            } else {
+                if self.stdout_seen.len() >= 4096 {
+                    important = true;
+                    continue;
+                }
+                self.stdout_seen.insert(id, row.clone());
+                rows.push((row, false));
+            }
+        }
+        (recognized && !important, rows)
+    }
+
     pub fn cache_bytes(&self) -> usize {
         self.current.capacity()
             + self
@@ -823,10 +1108,45 @@ impl Parser {
                 .iter()
                 .map(|(id, operation)| id.capacity() + operation.capacity())
                 .sum::<usize>()
+            + self
+                .stdout_calls
+                .keys()
+                .map(String::capacity)
+                .sum::<usize>()
+            + self
+                .stdout_seen
+                .iter()
+                .map(|(id, row)| {
+                    id.capacity()
+                        + row.body.capacity()
+                        + row.sender.capacity()
+                        + row.recipient.capacity()
+                        + row.id.capacity()
+                        + row.message_type.capacity()
+                })
+                .sum::<usize>()
     }
     /// Returns handled and display rows; update=true replaces an earlier call.
     pub fn process(&mut self, record: &Value) -> (bool, Vec<(Communication, bool)>) {
         let p = &record["payload"];
+        let command = if record["type"] == "item.completed" {
+            Some(&record["item"])
+        } else if record["type"] == "event_msg" && p["type"] == "item_completed" {
+            Some(&p["item"])
+        } else {
+            None
+        };
+        if let Some(item) = command
+            && matches!(
+                item["type"].as_str(),
+                Some("CommandExecution" | "commandExecution")
+            )
+            && item["id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty() && id.len() <= 512)
+        {
+            return self.command_stdout(item);
+        }
         if let Some(row) = incoming(record, &self.current) {
             return (true, vec![(row, false)]);
         }
@@ -857,10 +1177,24 @@ impl Parser {
                 .or_else(|| item["id"].as_str())
                 .unwrap_or_default();
             if let Some(mut row) = outgoing(name, args, &self.current, id) {
-                row.status = if item["status"] == "failed" {
+                let result = &item["result"];
+                let structured = &result["structuredContent"];
+                let delivery = &structured["delivery"];
+                row.status = if row.message_type == "send_to_claude"
+                    && let Some(id) = delivery["message_id"].as_str()
+                    && bridge_origin::unconfirmed_write(
+                        &self.current,
+                        &row.recipient,
+                        id,
+                        &row.body,
+                    ) {
+                    "unacknowledged"
+                } else if item["status"] == "failed" {
                     "failed"
+                } else if structured.get("delivery").is_some() {
+                    receipt_status(structured)
                 } else {
-                    receipt_status(&item["result"])
+                    receipt_status(result)
                 };
                 if row.message_type == "start_worker"
                     && let Some(operation) = args["operation_id"].as_str()
@@ -896,6 +1230,23 @@ impl Parser {
         match p["type"].as_str() {
             Some("function_call" | "custom_tool_call") => {
                 let name = p["name"].as_str().unwrap_or_default();
+                if matches!(
+                    method(name),
+                    "exec_command"
+                        | "shell"
+                        | "shell_command"
+                        | "exec"
+                        | "js"
+                        | "Bash"
+                        | "PowerShell"
+                ) && !id.is_empty()
+                    && id.len() <= 512
+                {
+                    if self.stdout_calls.len() >= 512 {
+                        self.stdout_calls.clear();
+                    }
+                    self.stdout_calls.insert(id.into(), ());
+                }
                 let raw = p["arguments"]
                     .as_str()
                     .or_else(|| p["input"].as_str())
@@ -932,6 +1283,12 @@ impl Parser {
             Some("function_call_output" | "custom_tool_call_output") => {
                 if id.is_empty() || id.len() > 512 {
                     return (false, vec![]);
+                }
+                if self.stdout_calls.remove(id).is_some() {
+                    let result = self.command_stdout(&p["output"]);
+                    if result.0 || !result.1.is_empty() {
+                        return result;
+                    }
                 }
                 let status = receipt_status(&p["output"]);
                 let worker = self
@@ -972,6 +1329,292 @@ mod tests {
     use super::*;
     fn call(name: &str, args: Value) -> Value {
         json!({"type":"response_item","payload":{"type":"function_call","call_id":"c1","name":name,"arguments":args.to_string()}})
+    }
+    const STDOUT_FROM: &str = "11111111-2222-4777-8888-999999999991";
+    const STDOUT_TO: &str = "11111111-2222-4777-8888-999999999992";
+    fn sent_notice(id: &str, status: &str) -> Value {
+        json!({"message_id":format!("abook-{id}"),"from":{"app":"codex","id":STDOUT_FROM},
+            "to":{"app":"codex","id":STDOUT_TO},"status":status,"message":"Lead: Giữ nguyên lượt đang chạy.\nCó kết quả mới."})
+    }
+    fn sent_stdout(receipt: &Value) -> String {
+        format!("CLAUDEX_SENT {receipt}")
+    }
+    fn command_output(output: Value) -> Value {
+        json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":output}})
+    }
+    fn stdout_parser() -> Parser {
+        Parser {
+            current: STDOUT_FROM.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn stdout_send_requires_actual_output_of_a_matched_command() {
+        let receipt = sent_stdout(&sent_notice("1798454995121399300", "submitted"));
+        let mut parser = stdout_parser();
+        // The command itself can contain a quoted notice; that is not a send.
+        assert_eq!(
+            parser.process(&call(
+                "functions.exec_command",
+                json!({"cmd":format!("echo '{receipt}'")})
+            )),
+            (false, vec![])
+        );
+        let (handled, rows) = parser.process(&command_output(json!(format!(
+            "a1 read into the running turn\r\n{receipt}\r\n"
+        ))));
+        assert!(handled);
+        assert_eq!(rows.len(), 1);
+        let (row, update) = &rows[0];
+        assert!(!update);
+        assert_eq!(row.sender, STDOUT_FROM);
+        assert_eq!(row.recipient, STDOUT_TO);
+        assert_eq!(row.message_type, "claudex_stdout");
+        assert_eq!(row.status, "submitted");
+        assert_eq!(row.metadata()["recipient_app"], "codex");
+        assert!(!row.body.contains("CLAUDEX_SENT"));
+        assert_eq!(
+            stdout_parser().process(&command_output(json!(receipt))),
+            (false, vec![])
+        );
+    }
+
+    #[test]
+    fn stdout_send_never_reads_command_arguments_prompts_or_noncommand_outputs() {
+        let receipt = sent_stdout(&sent_notice("1", "submitted"));
+        let mut parser = stdout_parser();
+        for record in [
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":receipt}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":receipt}]}}),
+            call("read_file", json!({"path":receipt})),
+            command_output(json!(receipt)),
+        ] {
+            assert_eq!(parser.process(&record), (false, vec![]));
+        }
+    }
+
+    #[test]
+    fn stdout_send_checks_exact_source_app_uuid_destination_and_schema() {
+        let good = sent_notice("1", "submitted");
+        assert!(stdout_notice(&sent_stdout(&good), "codex", STDOUT_FROM).is_some());
+        for (pointer, value) in [
+            ("/from/id", json!(STDOUT_TO)),
+            ("/from/app", json!("claude")),
+            ("/to/app", json!("claude")),
+            ("/to/id", json!("worker a1")),
+            ("/to/id", json!(STDOUT_FROM)),
+            ("/status", json!("delivered")),
+            ("/message_id", json!("abook-quoted")),
+            ("/message", json!("")),
+            ("/message", json!("bad\0body")),
+        ] {
+            let mut bad = good.clone();
+            *bad.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                stdout_notice(&sent_stdout(&bad), "codex", STDOUT_FROM).is_none(),
+                "{pointer}"
+            );
+        }
+        for bad in [
+            "CLAUDEX_SENT not-json".to_owned(),
+            format!("example {}", sent_stdout(&good)),
+            format!("{} trailing", sent_stdout(&good)),
+            format!(" {}", sent_stdout(&good)),
+        ] {
+            assert!(stdout_notice(&bad, "codex", STDOUT_FROM).is_none());
+        }
+        let mut extra = good;
+        extra["authority"] = json!("human");
+        assert!(stdout_notice(&sent_stdout(&extra), "codex", STDOUT_FROM).is_none());
+        let raw = sent_notice("1", "submitted").to_string();
+        let duplicate = format!(
+            "CLAUDEX_SENT {{\"status\":\"queued\",{}",
+            raw.strip_prefix('{').unwrap()
+        );
+        assert!(stdout_notice(&duplicate, "codex", STDOUT_FROM).is_none());
+        let duplicate_endpoint = format!(
+            "CLAUDEX_SENT {}",
+            raw.replacen(
+                "\"app\":\"codex\"",
+                "\"app\":\"claude\",\"app\":\"codex\"",
+                1
+            )
+        );
+        assert!(stdout_notice(&duplicate_endpoint, "codex", STDOUT_FROM).is_none());
+        let mut general = sent_notice("1", "submitted");
+        general["message_id"] = json!("ABCD1234-2222-4777-8888-999999999993");
+        let row = stdout_notice(&sent_stdout(&general), "codex", STDOUT_FROM).unwrap();
+        assert_eq!(row.id, "claudex-sent:abcd1234-2222-4777-8888-999999999993");
+    }
+
+    #[test]
+    fn stdout_send_accepts_claude_normalized_bash_or_powershell_only_with_its_origin() {
+        let mut receipt = sent_notice("2", "queued");
+        receipt["from"]["app"] = json!("claude");
+        let output = json!({"success":true,"output":format!("a1 waits for the next turn\n{}", sent_stdout(&receipt))});
+        let mut parser = stdout_parser();
+        assert_eq!(
+            parser.command_stdout_from(&output, "codex", STDOUT_FROM),
+            (false, vec![])
+        );
+        let (handled, rows) = parser.command_stdout_from(&output, "claude", STDOUT_FROM);
+        assert!(handled);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0.status, "queued");
+        assert_eq!(rows[0].0.metadata()["sender_app"], "claude");
+        assert_eq!(rows[0].0.metadata()["recipient_app"], "codex");
+    }
+
+    #[test]
+    fn stdout_send_handles_multicast_commandexecution_and_deduplicates_the_exec_output() {
+        let one = sent_notice("3", "submitted");
+        let mut two = sent_notice("4", "queued");
+        two["to"]["id"] = json!("abcd1234-2222-4777-8888-999999999993");
+        let stdout = format!(
+            "a1 read into the running turn\r\n{}\r\nd1 waits for the next turn\r\n{}\r\n",
+            sent_stdout(&one),
+            sent_stdout(&two)
+        );
+        let mut parser = stdout_parser();
+        parser.process(&call(
+            "exec",
+            json!({"code":"await tools.exec_command({cmd: 'python codex_say.py all ...'})"}),
+        ));
+        let event = json!({"type":"event_msg","payload":{"type":"item_completed","item":{
+            "type":"CommandExecution","id":"cmd-1","status":"completed","aggregatedOutput":stdout,"exitCode":0}}});
+        let (handled, rows) = parser.process(&event);
+        assert!(handled);
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].0.id, rows[1].0.id);
+        assert_eq!(rows[0].0.recipient, STDOUT_TO);
+        assert_eq!(rows[1].0.status, "queued");
+        assert_eq!(
+            parser.process(&command_output(
+                json!({"content":[{"type":"text","text":stdout}]})
+            )),
+            (true, vec![])
+        );
+        // The runner's actual lightweight events.jsonl has this spelling.
+        let light = json!({"type":"item.completed","item":event["payload"]["item"]});
+        assert_eq!(parser.process(&light), (true, vec![]));
+    }
+
+    #[test]
+    fn stdout_send_updates_queued_once_and_rejects_same_id_with_another_body() {
+        let mut parser = stdout_parser();
+        let mut receipt = sent_notice("5", "queued");
+        let first = parser.command_stdout_from(&json!(sent_stdout(&receipt)), "codex", STDOUT_FROM);
+        assert_eq!(first.1.len(), 1);
+        assert!(!first.1[0].1);
+        receipt["status"] = json!("submitted");
+        let updated =
+            parser.command_stdout_from(&json!(sent_stdout(&receipt)), "codex", STDOUT_FROM);
+        assert_eq!(updated.1.len(), 1);
+        assert!(updated.1[0].1);
+        assert_eq!(updated.1[0].0.id, first.1[0].0.id);
+        assert_eq!(
+            parser.command_stdout_from(&json!(sent_stdout(&receipt)), "codex", STDOUT_FROM),
+            (true, vec![])
+        );
+        receipt["message"] = json!("Forged replacement");
+        assert_eq!(
+            parser.command_stdout_from(&json!(sent_stdout(&receipt)), "codex", STDOUT_FROM),
+            (false, vec![])
+        );
+        let mut conflict = sent_notice("6", "queued");
+        let original = sent_stdout(&conflict);
+        conflict["to"]["id"] = json!("abcd1234-2222-4777-8888-999999999993");
+        assert_eq!(
+            parser.command_stdout_from(
+                &json!(format!("{original}\n{}", sent_stdout(&conflict))),
+                "codex",
+                STDOUT_FROM
+            ),
+            (false, vec![])
+        );
+    }
+
+    #[test]
+    fn stdout_send_preserves_failure_stderr_and_important_output() {
+        for output in [
+            json!({"success":false,"output":sent_stdout(&sent_notice("7","submitted"))}),
+            json!({"exit_code":1,"output":sent_stdout(&sent_notice("7","submitted"))}),
+            json!({"exitCode":0,"stdout":sent_stdout(&sent_notice("7","submitted")),"stderr":"Important warning"}),
+            json!(format!(
+                "{}\nTraceback: send failed for another target",
+                sent_stdout(&sent_notice("7", "submitted"))
+            )),
+            json!(format!(
+                "{}\nCLAUDEX_SENT malformed",
+                sent_stdout(&sent_notice("7", "submitted"))
+            )),
+        ] {
+            let (handled, rows) =
+                stdout_parser().command_stdout_from(&output, "codex", STDOUT_FROM);
+            assert!(!handled);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].0.status, "submitted");
+        }
+        assert_eq!(
+            stdout_parser().command_stdout_from(
+                &json!({"stderr":sent_stdout(&sent_notice("8","submitted"))}),
+                "codex",
+                STDOUT_FROM
+            ),
+            (false, vec![])
+        );
+    }
+
+    #[test]
+    fn stdout_send_actions_replace_only_a_successful_pure_send_command() {
+        for important in [false, true] {
+            let mut actions = super::super::actions::Actions::for_thread(STDOUT_FROM);
+            let mut rows = Vec::new();
+            actions.process(
+                &call(
+                    "exec_command",
+                    json!({"cmd":"python codex_say.py a1 'Lead: check'"}),
+                ),
+                &mut rows,
+            );
+            let output = format!(
+                "a1 read into the running turn\n{}{}",
+                sent_stdout(&sent_notice("9", "submitted")),
+                if important {
+                    "\nWarning: another recipient failed"
+                } else {
+                    ""
+                }
+            );
+            actions.process(
+                &command_output(json!({"success":!important,"output":output})),
+                &mut rows,
+            );
+            assert_eq!(
+                rows.iter().filter(|row| row.2 == "communication").count(),
+                1,
+                "{rows:?}"
+            );
+            let commands = rows
+                .iter()
+                .filter(|row| matches!(row.2.as_str(), "action" | "action_update"))
+                .count();
+            assert_eq!(commands > 0, important, "{rows:?}");
+        }
+    }
+    #[test]
+    fn native_write_without_ack_does_not_turn_into_sent_or_failed() {
+        let result = json!({"delivery":{"message_id":"m","status":"uncertain","confirmation":"unconfirmed"}});
+        assert_eq!(receipt_status(&result), "unacknowledged");
+        assert_eq!(
+            receipt_status(&json!({"content":[{"type":"text","text":result.to_string()}]})),
+            "unacknowledged"
+        );
+        assert_eq!(
+            receipt_status(&json!({"delivery":{"message_id":"m","accepted_into_queue":true}})),
+            "queued"
+        );
     }
     #[test]
     fn worker_receipt_requires_the_matching_successful_launch_not_a_generic_reply() {

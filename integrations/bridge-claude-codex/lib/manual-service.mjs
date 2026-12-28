@@ -3,7 +3,7 @@ import { codexIdentity, executeBridgeTool } from './bridge-service.mjs';
 import { beforeWrite, ensureCall, throwIfStopped, waitForSettlement } from './call-time.mjs';
 import { collaboratorNotice, quoted } from './codex-peer.mjs';
 import { sendToCodex } from './codex-desktop.mjs';
-import { publicDelivery } from './delivery.mjs';
+import { publicDelivery, nativeClaudeWriteUnconfirmed, NATIVE_WRITE_WARNING } from './delivery.mjs';
 import { manualLedgerPaths, readManualEntries, readManualEntry, selectedOverflow, updateManualEntry } from './manual-ledger.mjs';
 import { REASONS, errorOutcome, failure, outcome } from './outcome.mjs';
 import { routedRecord, repairSettlement } from './call-store.mjs';
@@ -174,13 +174,15 @@ function resultFor(args, route, record, message, submittedDelivery, { fresh = fa
     createdAt: record.createdAt, updatedAt: record.updatedAt, status: record.send_status,
   });
   const posted = notice ?? noticeOutcome(record);
-  return { delivery: { ...delivery, status: record.send_status,
+  const unconfirmed = delivery.confirmation === 'unconfirmed';
+  return { delivery: { ...delivery, status: unconfirmed ? 'uncertain' : record.send_status,
     ...(record.error ? { error: record.error } : {}), manual: true }, manual: true,
   notice_status: record.notice_status, notice_retryable: record.notice_retryable === true,
   ...(record.notice_retryable ? { notice_retry_action: 'panel_retry_notice' } : {}),
   ...(record.notice_error ? { notice_error: record.notice_error } : {}),
   ...(record.overflow && record.notice_status === 'failed' && !record.notice_attempted ? { notice_omitted: true } : {}),
-  outcome: primary ?? primaryOutcome(args, record, { fresh, error }), ...(posted ? { notice_outcome: posted } : {}) };
+  outcome: unconfirmed ? outcome('native_write_unconfirmed', { record: delivery }) : primary ?? primaryOutcome(args, record, { fresh, error }),
+  ...(unconfirmed ? { summary: NATIVE_WRITE_WARNING } : {}), ...(posted ? { notice_outcome: posted } : {}) };
 }
 
 function noticeText(args) {
@@ -292,7 +294,9 @@ function noOverflowNotice(record) {
 
 function reconcile(paths, record, message, attempts, retryFailed) {
   record = recoverReceipt(paths, record);
-  if (message?.status === 'submitted' && record.send_status !== 'submitted') {
+  if (nativeClaudeWriteUnconfirmed(message ?? {})) {
+    Object.assign(record, { send_status: 'uncertain', send_reason: undefined, error: NATIVE_WRITE_WARNING });
+  } else if (message?.status === 'submitted' && record.send_status !== 'submitted') {
     Object.assign(record, { send_status: 'submitted', send_reason: undefined, error: undefined });
   }
   if (!record.notice_attempted && message?.status === 'failed' && REASONS[message.reason]?.delivered === false) {
@@ -405,7 +409,7 @@ async function doManualSend(args, context, attempts) {
       beforeWrite(signal);
       const sent = await executeBridgeTool('send_to_claude', message ? args : { ...args, retry_failed: false }, { ...context, stateDir, manual: true });
       submittedDelivery = sent.delivery;
-      if (submittedDelivery?.status !== 'submitted') throw Object.assign(new Error('Manual Claude send returned an unsupported outcome.'), { deliveryUnknown: true });
+      if (submittedDelivery?.status !== 'submitted' && submittedDelivery?.confirmation !== 'unconfirmed') throw Object.assign(new Error('Manual Claude send returned an unsupported outcome.'), { deliveryUnknown: true });
       primary = sent.outcome ?? outcome('submitted');
       if (primary.reason === 'already_submitted') fresh = false;
     } catch (error) {
@@ -418,9 +422,9 @@ async function doManualSend(args, context, attempts) {
     const send_status = primary.delivered === true ? 'submitted' : primary.delivered === false ? 'failed' : 'uncertain';
     const saved = await settle(paths, key, record, { send_status,
       send_reason: send_status === 'failed' ? primary.reason : undefined,
-      error: send_status === 'submitted' ? undefined : errorText(sendError) }, signal);
+      error: send_status === 'submitted' ? undefined : submittedDelivery?.confirmation === 'unconfirmed' ? NATIVE_WRITE_WARNING : errorText(sendError) }, signal);
     record = saved.record;
-    if (send_status !== 'submitted') return resultFor(args, route, record, message, undefined, { fresh, primary });
+    if (send_status !== 'submitted') return resultFor(args, route, record, message, submittedDelivery, { fresh, primary });
     if (!saved.durable) return resultFor(args, route, record, message, submittedDelivery, { fresh,
       primary: outcome('settlement_failed', { record: primary.record }), notice: noticeOutcome(record) ?? outcome('state_unavailable') });
   }

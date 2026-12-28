@@ -43,7 +43,21 @@ fn without_line(path: &str) -> &str {
     }
     path
 }
+/// Local display only. Configs and arbitrary JSON never join the downloadable
+/// document list. Only an explicit Markdown link may name a report.
+pub fn report(path: &str) -> bool {
+    !path.starts_with("https://")
+        && path.rsplit('/').next().is_some_and(|name| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "receipt.json" | "report.json" | "results.json"
+            )
+        })
+}
 fn normalize(raw: &str) -> Option<String> {
+    normalized(raw, false)
+}
+fn normalized(raw: &str, allow_report: bool) -> Option<String> {
     let raw = raw.trim().trim_matches(['`', '\'', '"']);
     if raw.is_empty() || raw.len() > 4096 || raw.chars().any(char::is_control) {
         return None;
@@ -85,7 +99,7 @@ fn normalize(raw: &str) -> Option<String> {
         && path.as_bytes().get(1..3) == Some(b":/");
     let unix = path.starts_with('/') && !path.starts_with("//");
     if !(drive || unix)
-        || match kind(&path) {
+        || match kind(&path).or_else(|| (allow_report && report(&path)).then_some("json")) {
             None => true,
             // `/docs/page.html` is far more often a web route than a file.
             Some(kind) => {
@@ -224,6 +238,12 @@ pub fn with_absolute_links(raw: &str, locate: impl Fn(&str) -> Option<String>) -
 /// Ordered, deduplicated absolute file paths / HTTPS URLs from assistant prose.
 /// Omit fenced/indented code and command snippets rather than inventing links.
 pub fn links(raw: &str) -> Vec<String> {
+    collect(raw, false)
+}
+pub fn visible_links(raw: &str) -> Vec<String> {
+    collect(raw, !cfg!(target_os = "android"))
+}
+fn collect(raw: &str, allow_report: bool) -> Vec<String> {
     let mut out = Vec::new();
     // Most messages name no place at all, so do not walk them by character.
     if ![
@@ -287,7 +307,11 @@ pub fn links(raw: &str) -> Vec<String> {
                     end.map(|n| (&target[..n], n))
                 };
                 if let Some((candidate, n)) = explicit {
-                    push(&mut out, candidate);
+                    if let Some(path) = normalized(candidate, allow_report)
+                        && !out.contains(&path)
+                    {
+                        out.push(path);
+                    }
                     at += n + 2;
                     continue;
                 }

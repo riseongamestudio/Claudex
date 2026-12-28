@@ -1650,7 +1650,7 @@ fn reply_review(out: &Path) {
     assert_eq!(ui.get_outgoing_message().replies.row_count(), 2);
     step_frames(&win, 360, 720, 320);
     save(&win, out, "reply-on-its-way", 360, 720);
-    ui.invoke_finish_send(id.clone(), "Offline".into());
+    ui.invoke_finish_send(id.clone(), "".into(), "Offline".into());
     ui.set_selected_id("other".into());
     ui.invoke_open_draft("other".into());
     assert_eq!(ui.get_draft_replies().row_count(), 0);
@@ -1668,7 +1668,7 @@ fn reply_review(out: &Path) {
     ui.set_mobile_layout(true);
     ui.set_sidebar_collapsed(true);
     assert!(ui.invoke_begin_send(id.clone(), encoded.into()));
-    ui.invoke_finish_send(id, "".into());
+    ui.invoke_finish_send(id, uuid::Uuid::new_v4().to_string().into(), "".into());
     assert_eq!(ui.get_draft_replies().row_count(), 0);
     assert_eq!(
         ui.get_messages().row_data(3).unwrap().replies.row_count(),
@@ -1701,7 +1701,7 @@ fn reply_review(out: &Path) {
     assert!(ui.invoke_begin_send(id.clone(), "".into()));
     let going = ui.get_outgoing_message();
     assert_eq!((going.body.as_str(), going.media.row_count()), ("", 1));
-    ui.invoke_finish_send(id, "".into());
+    ui.invoke_finish_send(id, uuid::Uuid::new_v4().to_string().into(), "".into());
     let rows = ui.get_messages();
     let echo = rows.row_data(rows.row_count() - 1).unwrap();
     assert!(echo.local_echo && echo.media == going.media);
@@ -1720,7 +1720,13 @@ fn reply_review(out: &Path) {
     ui.set_turn_active(true);
     let id = ui.get_selected_id();
     assert!(ui.invoke_begin_send(id.clone(), "Dừng lại, làm cách khác".into()));
-    ui.invoke_finish_send(id.clone(), "".into());
+    let queued_id = uuid::Uuid::new_v4().to_string();
+    composer::held(
+        &ui,
+        &id,
+        &serde_json::json!({"instance":"review","revision":1,"ids":[queued_id]}),
+    );
+    ui.invoke_finish_send(id.clone(), queued_id.clone().into(), "".into());
     let status = || {
         let rows = ui.get_messages();
         rows.row_data(rows.row_count() - 1).unwrap().status
@@ -1735,6 +1741,16 @@ fn reply_review(out: &Path) {
     save(&win, out, "send-now-going", 360, 720);
     composer::handing(&ui, &id, false);
     assert_eq!(status(), "queued");
+    composer::held(
+        &ui,
+        &id,
+        &serde_json::json!({"instance":"review","revision":2,"ids":[]}),
+    );
+    composer::handing(&ui, &id, false);
+    assert_eq!(status(), "");
+    ui.invoke_unsent(id, queued_id.into(), "claudex:already_delivered".into());
+    assert!(ui.get_draft().is_empty());
+    assert!(ui.get_attachment_notice().is_empty());
     println!(
         "PASS reply pairs, UTF-8, editor input, independent draft, failed send, restart, echo"
     );

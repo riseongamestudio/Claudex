@@ -1,4 +1,5 @@
 import { connect } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { lstatSync, readdirSync } from 'node:fs';
@@ -7,8 +8,8 @@ import { processAlive } from './state-lock.mjs';
 import { homedir } from 'node:os';
 import { canonicalLocalSocket } from './local-socket.mjs';
 import { verifyClaudeProcess } from './claude-process.mjs';
-import { sendToClaudeMod } from './claude-mod-inbox.mjs';
-import { beforeWrite, remainingMs, startCall, stopError, throwIfStopped } from './call-time.mjs';
+import { sendToClaudeMod, hasLiveClaudeModInbox } from './claude-mod-inbox.mjs';
+import { WRITE_RESERVE_MS, beforeWrite, remainingMs, startCall, stopError, throwIfStopped } from './call-time.mjs';
 import { failure } from './outcome.mjs';
 
 // Claude Code native inbox transport. The socket and authentication remain
@@ -230,7 +231,7 @@ function readEndpoint(directory, record, role, changedMessage) {
 /** Resolve one live native Claude Code session. Its key is used only for identity checks
  * and sends, never copied into bridge configuration or included in diagnostics.
  */
-export async function resolveClaudeSession(sessionId, { registryDir, signal, probe } = {}) {
+export async function resolveClaudeSession(sessionId, { registryDir, stateDir, signal, probe } = {}) {
   if (typeof sessionId !== 'string' || !sessionId.trim()) throw failure('An explicit Claude session ID is required.', 'invalid_argument');
   let directory;
   try { directory = registryLocation(registryDir); } catch (error) {
@@ -243,11 +244,12 @@ export async function resolveClaudeSession(sessionId, { registryDir, signal, pro
     unreadable = true;
   }).filter(record => record.sessionId === sessionId);
   if (!records.length && unreadable) throw failure('Some Claude registrations could not be read. Check access to the session registry before selecting this conversation.', 'state_unavailable');
-  return selectEndpoint(directory, records, { signal, probe, connect: records.length > 1 });
+  return selectEndpoint(directory, records, { stateDir, signal, probe, connect: records.length > 1 });
 }
 
-async function selectEndpoint(directory, records, { signal, probe, connect, skipPid, known }) {
+async function selectEndpoint(directory, records, { stateDir, signal, probe, connect, skipPid, known }) {
   let first;
+  let nativeFallback;
   for (const record of records.sort((a,b) => lastActive(b) - lastActive(a) || a.pid - b.pid)) {
     if (record.pid === skipPid) continue;
     throwIfStopped(signal);
@@ -258,6 +260,11 @@ async function selectEndpoint(directory, records, { signal, probe, connect, skip
         endpoint = readEndpoint(directory, record, 'target', 'Claude session changed while resolving its inbox. Select its current conversation and retry.');
       }
       if (connect) await probeClaudeInbox({ socketPath: endpoint.socketPath, signal, timeoutMs: Math.min(1000, remainingMs(signal)) });
+      if (stateDir && records.length > 1) {
+        if (await hasLiveClaudeModInbox({ stateDir, endpoint, signal })) return endpoint;
+        nativeFallback ??= endpoint;
+        continue;
+      }
       return endpoint;
     } catch (error) {
       if (error.reason === 'access_denied') throw error;
@@ -267,12 +274,18 @@ async function selectEndpoint(directory, records, { signal, probe, connect, skip
       if (!first || error.reason === 'target_unverified' || (partial.includes(error.reason) && !partial.includes(first.reason)) || first.reason === 'target_changed' && error.reason !== 'target_changed') first = error;
     }
   }
+  if (nativeFallback) {
+    throwIfStopped(signal);
+    // A later probe may have outlasted this endpoint's identity proof. The send
+    // still rechecks the exact window immediately before writing.
+    return nativeFallback;
+  }
   throw first ?? failure('The chosen Claude Code session is unavailable or has no live inbox.', 'target_unavailable');
 }
 
 // One scan for all groups; never advertise a PID registration as a verified inbox. The
 // connectivity probe sends no authentication or message and cannot test the receiver's policy.
-export async function verifiedClaudeSessions({ registryDir, signal, probe, skipPid, known, firstOnly = false, budgetMs = 8000 } = {}) {
+export async function verifiedClaudeSessions({ registryDir, stateDir, signal, probe, skipPid, known, firstOnly = false, budgetMs = 8000 } = {}) {
   const sessions = [], issues = [];
   const details = {};
   let directory, records, candidates = 0;
@@ -298,7 +311,7 @@ export async function verifiedClaudeSessions({ registryDir, signal, probe, skipP
     for (const group of groups.values()) {
       try {
         if (group.every(r => r.pid === skipPid)) continue;
-        const endpoint = await selectEndpoint(directory, group, { signal: budget.signal, probe, connect: true, skipPid, known });
+        const endpoint = await selectEndpoint(directory, group, { stateDir, signal: budget.signal, probe, connect: true, skipPid, known });
         sessions.push(metadata(endpoint));
         if (firstOnly) break;
       } catch (error) {
@@ -420,7 +433,7 @@ export async function probeClaudeInbox({ socketPath, signal, timeoutMs = 1500 })
 /** Send to the selected window. An active mod acknowledges that a turn took the message.
  * The native inbox acknowledges only the transport write. */
 export async function sendToClaude({ socketPath, token, message, senderName = 'Codex desktop bridge', sessionId, signal,
-  stateDir, probe, [RESOLVED_SESSION]: resolved }) {
+  stateDir, probe, receiverWaitMs = 18_000, [RESOLVED_SESSION]: resolved }) {
   throwIfStopped(signal);
   checkEndpoint(socketPath);
   checkToken(token);
@@ -454,8 +467,23 @@ export async function sendToClaude({ socketPath, token, message, senderName = 'C
     }
   }
   if (stateDir && resolved && resolved.endpoint.entrypoint !== 'sdk-cli') {
-    const receipt = await sendToClaudeMod({ stateDir, endpoint: resolved.endpoint, message, from: senderName, signal, verify: verifyTarget });
-    if (receipt) return receipt;
+    const endpoint = resolved.endpoint;
+    const desktop = ['claude-desktop', 'claude-desktop-3p'].includes(endpoint.entrypoint);
+    // A native pipe can accept writes before Desktop's plugin registers.
+    // Only a definitively unwritten request can return null here.
+    const until = performance.now() + Math.min(receiverWaitMs, remainingMs(signal) - WRITE_RESERVE_MS);
+    for (;;) {
+      const receipt = await sendToClaudeMod({ stateDir, endpoint, message, from: senderName, signal,
+        verify: verifyTarget, waitForPrompt: desktop && endpoint.status !== 'busy' });
+      if (receipt) return receipt;
+      if (!desktop) break;
+      const left = Math.min(until - performance.now(), remainingMs(signal) - WRITE_RESERVE_MS);
+      if (left <= 0) {
+        await verifyTarget();
+        throw failure('Claude Desktop is running but its message receiver is not active. Nothing was written. Check the receiving session and its bridge plugin, then retry with the same message ID.', 'target_unavailable');
+      }
+      await delay(Math.min(250, left), undefined, { signal });
+    }
   }
   const payload = `${authLine}\n${messageLine}\n`;
   return await new Promise((resolveSend, rejectSend) => {
@@ -479,7 +507,7 @@ export async function sendToClaude({ socketPath, token, message, senderName = 'C
         error.deliveryUnknown = writeAttempted;
         rejectSend(error);
       }
-      else resolveSend({ status: 'written', messageId, acknowledged: false });
+      else resolveSend({ status: 'written', method: 'claude_native', messageId, acknowledged: false });
     }
 
     function onAbort() {

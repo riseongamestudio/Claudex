@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { codexHome } from './codex-settings.mjs';
 
-export const ISSUER_VERSION = '1.2.5';
+export const ISSUER_VERSION = '1.2.11';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ID = /^[A-Za-z0-9_-]{1,256}$/;
 const HEADER_BYTES = 65536, TAIL_BYTES = 4 * 1024 * 1024;

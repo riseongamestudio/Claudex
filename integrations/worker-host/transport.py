@@ -20,6 +20,7 @@ import struct
 import subprocess
 import threading
 import time
+from worker_guard import clean_environment
 
 class ControlError(Exception):
     def __init__(self, message, status=500):
@@ -57,6 +58,7 @@ class DaemonProxy:
         self.error = ''
         try:
             self.process = subprocess.Popen([str(binary), 'app-server', 'proxy'], cwd=str(cwd),
+                                            env=clean_environment(),
                                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                             creationflags=0x08000000 if os.name == 'nt' else 0)
         except OSError:

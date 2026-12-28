@@ -342,6 +342,17 @@ fn live_now() -> HashMap<String, Live> {
     drop(addresses);
     adopt(&mut rows, &carded());
     finish(&mut rows, &crate::claude_host::over());
+    for card in desktop_cards(&desktop_dirs()) {
+        let id = identity(text(&card, "sessionId"), text(&card, "cliSessionId"));
+        if let Some(live) = rows.get_mut(&id)
+            && !live.busy
+            && listed_ask(&card, &id).is_some()
+        {
+            // A prose question survives the end of its turn. It does not make
+            // that finished turn run again.
+            live.waiting = true;
+        }
+    }
     rows
 }
 /// When a running session last said or did something, as for Codex's: the
@@ -368,6 +379,21 @@ pub(crate) fn pulse() -> u64 {
     rows.sort_unstable();
     let mut hash = std::hash::DefaultHasher::new();
     rows.hash(&mut hash);
+    let mut asks: Vec<_> = desktop_cards(&desktop_dirs())
+        .iter()
+        .filter_map(|card| {
+            Some((
+                text(card, "sessionId").to_owned(),
+                listed_ask(
+                    card,
+                    &identity(text(card, "sessionId"), text(card, "cliSessionId")),
+                )?
+                .to_owned(),
+            ))
+        })
+        .collect();
+    asks.sort_unstable();
+    asks.hash(&mut hash);
     hash.finish()
 }
 
@@ -746,11 +772,207 @@ fn live(root: &Path, alive: &dyn Fn(i64) -> bool) -> HashMap<String, Live> {
         .collect()
 }
 
+/// A question belongs to the account and organisation currently signed in,
+/// not to whichever old copy of a card has the newest activity timestamp.
+fn desktop_scope(roots: &[PathBuf]) -> Option<(PathBuf, String, String)> {
+    let (_, root, path) = roots
+        .iter()
+        .filter_map(|root| {
+            let path = root.parent()?.join("config.json");
+            let written = path.metadata().ok()?.modified().ok()?;
+            Some((written, root.clone(), path))
+        })
+        .max_by_key(|(written, ..)| *written)?;
+    let config = read(&path)?;
+    let account = text(&config, "lastKnownAccountUuid");
+    let org = text(&config, "lastActiveOrgUuid");
+    (super::uuid(account) && super::uuid(org)).then(|| (root, account.to_owned(), org.to_owned()))
+}
+
+fn desktop_cards(roots: &[PathBuf]) -> Vec<Value> {
+    let scope = desktop_scope(roots);
+    let mut cards: Vec<_> = roots
+        .iter()
+        .flat_map(|root| cards_in(root, scope.as_ref()))
+        .collect();
+    // The same session can also have a metadata copy in another profile.
+    let asks: HashMap<_, _> = cards
+        .iter()
+        .filter(|card| standing_id(card).is_some())
+        .map(|card| {
+            (
+                text(card, "sessionId").to_owned(),
+                card["standingAsk"].clone(),
+            )
+        })
+        .collect();
+    for card in &mut cards {
+        card["standingAsk"] = asks
+            .get(text(card, "sessionId"))
+            .cloned()
+            .unwrap_or(Value::Null);
+    }
+    cards
+}
+
+#[cfg(test)]
+fn cards(root: &Path) -> Vec<Value> {
+    desktop_cards(&[root.to_owned()])
+}
+
+fn standing_id(card: &Value) -> Option<&str> {
+    card["standingAsk"]["id"]
+        .as_str()
+        .filter(|id| super::uuid(id))
+}
+
+/// Only a person answers a prose question. A peer, a permission result or a
+/// background notification may also have role=user in the same transcript.
+fn person_after(line: &Value, at: i64) -> bool {
+    if line["isMeta"] == true || line["isCompactSummary"] == true || line["isSidechain"] == true {
+        return false;
+    }
+    let (origin, content) = match line["type"].as_str() {
+        Some("user") => (&line["origin"], &line["message"]["content"]),
+        Some("attachment") if line["attachment"]["type"] == "queued_command" => {
+            let cmd = &line["attachment"];
+            (&cmd["origin"], &cmd["prompt"])
+        }
+        _ => return false,
+    };
+    if !(origin["kind"] == "human"
+        || (origin["kind"] == "plugin" && origin["name"] == "claudex" && origin["asUser"] == true))
+    {
+        return false;
+    }
+    let typed = |s: &str| {
+        let s = s.trim_start();
+        !s.is_empty()
+            && ![
+                "<task-notification>",
+                "<codex_delegation>",
+                "[SYSTEM ",
+                "[Request interrupted by user",
+            ]
+            .iter()
+            .any(|prefix| s.starts_with(prefix))
+    };
+    let human = content.as_str().is_some_and(typed)
+        || content.as_array().is_some_and(|parts| {
+            parts.iter().any(|part| {
+                matches!(part["type"].as_str(), Some("image" | "document"))
+                    || (part["type"] == "text" && typed(text(part, "text")))
+            })
+        });
+    human
+        && chrono::DateTime::parse_from_rfc3339(text(line, "timestamp"))
+            .is_ok_and(|t| t.timestamp_millis() > at)
+}
+
+/// Stop at the first later reply or at the exact visible assistant message.
+/// Read only the range the history viewer can actually open.
+fn unanswered(path: &Path, id: &str, at: i64, len: u64) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let floor = start(path);
+    let mut end = len;
+    let mut suffix = Vec::new();
+    let mut block = vec![0; 128 * 1024];
+    while end > floor {
+        let count = (end - floor).min(block.len() as u64) as usize;
+        end -= count as u64;
+        file.seek(SeekFrom::Start(end))?;
+        file.read_exact(&mut block[..count])?;
+        let mut bytes = Vec::with_capacity(count + suffix.len());
+        bytes.extend_from_slice(&block[..count]);
+        bytes.append(&mut suffix);
+        let first = if end == floor {
+            0
+        } else {
+            memchr::memchr(b'\n', &bytes).map_or(bytes.len(), |at| at + 1)
+        };
+        for raw in bytes[first..].rsplit(|b| *b == b'\n') {
+            if ![id.as_bytes(), b"\"human\"", b"\"claudex\""]
+                .iter()
+                .any(|needle| memchr::memmem::find(raw, needle).is_some())
+            {
+                continue;
+            }
+            let Ok(line) = serde_json::from_slice::<Value>(raw) else {
+                continue;
+            };
+            if person_after(&line, at) {
+                return Ok(false);
+            }
+            if line["uuid"] == id && line["type"] == "assistant" {
+                return Ok(records(&line).iter().any(|r| {
+                    let p = &r["payload"];
+                    p["type"] == "message"
+                        && p["role"] == "assistant"
+                        && !text(&p["content"][0], "text").trim().is_empty()
+                }));
+            }
+        }
+        bytes.truncate(first);
+        suffix = bytes;
+    }
+    Ok(false)
+}
+
+fn open_ask<'a>(card: &'a Value, path: &Path) -> Option<&'a str> {
+    use std::sync::{LazyLock, Mutex};
+    type Stamp = (String, i64, u64, std::time::SystemTime, bool);
+    static SEEN: LazyLock<Mutex<HashMap<PathBuf, Stamp>>> = LazyLock::new(Default::default);
+    let id = standing_id(card)?;
+    let at = card["standingAsk"]["at"].as_i64()?;
+    let meta = path.metadata().ok()?;
+    let (len, modified) = (meta.len(), meta.modified().ok()?);
+    if let Some((old, when, size, time, waiting)) =
+        SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(path)
+        && old == id
+        && (*when, *size, *time) == (at, len, modified)
+    {
+        return waiting.then_some(id);
+    }
+    let waiting = unanswered(path, id, at, len).ok()?;
+    SEEN.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path.to_owned(), (id.to_owned(), at, len, modified, waiting));
+    waiting.then_some(id)
+}
+
+fn listed_ask<'a>(card: &'a Value, id: &str) -> Option<&'a str> {
+    standing_id(card)?;
+    let path = LAST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()?
+        .get(id)?
+        .path
+        .clone();
+    open_ask(card, &path)
+}
+
+/// The exact prose question Desktop is still waiting for. A running turn can
+/// retain the previous card briefly; never advertise that old ask as current.
+pub(crate) fn standing(id: &str) -> Option<String> {
+    let live = live_now();
+    if live.get(id).is_some_and(|live| live.busy) {
+        return None;
+    }
+    desktop_cards(&desktop_dirs()).iter().find_map(|card| {
+        (identity(text(card, "sessionId"), text(card, "cliSessionId")) == id)
+            .then(|| listed_ask(card, id).map(str::to_owned))
+            .flatten()
+    })
+}
+
 /// Desktop keeps one copy of a session's card per account and organisation.
 /// The copy used last is the one that tells the truth. Deleting takes away only
 /// the copy of the account at hand and leaves a mark for all of them.
-fn cards(root: &Path) -> Vec<Value> {
+fn cards_in(root: &Path, scope: Option<&(PathBuf, String, String)>) -> Vec<Value> {
     let mut best = HashMap::<String, Value>::new();
+    let mut asks = HashMap::<String, Value>::new();
     let mut deleted = HashMap::<String, i64>::new();
     let mut shown = HashMap::<String, i64>::new();
     let files = entries(root)
@@ -779,6 +1001,13 @@ fn cards(root: &Path) -> Vec<Value> {
         }
         let Some(card) = card(&file) else { continue };
         let id = text(&card, "sessionId").to_owned();
+        let current = scope.is_some_and(|(at, account, org)| {
+            root == at && file.path().parent() == Some(root.join(account).join(org).as_path())
+        });
+        if current {
+            // A cleared card wins. A retained one still needs a transcript check.
+            asks.insert(id.clone(), card["standingAsk"].clone());
+        }
         let seen = shown.entry(id.clone()).or_default();
         *seen = card["lastFocusedAt"].as_i64().unwrap_or(0).max(*seen);
         // Each account has its own copy. Naming a session or putting it away is
@@ -790,6 +1019,7 @@ fn cards(root: &Path) -> Vec<Value> {
     }
     for (id, card) in &mut best {
         card["lastFocusedAt"] = shown[id].into();
+        card["standingAsk"] = asks.remove(id).unwrap_or(Value::Null);
     }
     // One used since then was brought back.
     best.retain(|id, card| {
@@ -827,6 +1057,7 @@ fn card(file: &std::fs::DirEntry) -> Option<Value> {
             "model",
             "effort",
             "permissionMode",
+            "standingAsk",
         ]
         .contains(&key.as_str())
     });
@@ -902,7 +1133,7 @@ fn heading(path: &Path) -> Option<(String, String, bool)> {
 /// `root` is `~/.claude`; `desktop` holds Claude Desktop's session cards.
 pub(crate) fn list(root: &Path, desktop: &[PathBuf], alive: &dyn Fn(i64) -> bool) -> Vec<Listed> {
     let mut live = live(root, alive);
-    let cards: Vec<_> = desktop.iter().flat_map(|dir| cards(dir)).collect();
+    let cards = desktop_cards(desktop);
     let names = cards.iter().map(|card| {
         let written = text(card, "cliSessionId");
         (
@@ -944,7 +1175,8 @@ pub(crate) fn list(root: &Path, desktop: &[PathBuf], alive: &dyn Fn(i64) -> bool
             effort: text(&card, "effort").into(),
             permission: text(&card, "permissionMode").into(),
             since: since(&id),
-            waiting: waiting(&id),
+            waiting: waiting(&id)
+                || (!live.get(&id).is_some_and(|l| l.busy) && open_ask(&card, path).is_some()),
             id,
         });
     }
@@ -1464,7 +1696,7 @@ pub(crate) fn records(line: &Value) -> Vec<Value> {
     let said = |words: &Value| {
         item(
             at,
-            json!({"type":"message","role":"assistant",
+            json!({"type":"message","role":"assistant","id":line["uuid"],
             "content":[{"type":"output_text","text":linked(words,text(line,"cwd"))}]}),
         )
     };
@@ -2057,6 +2289,173 @@ mod tests {
         assert_eq!(own_words(&brief(ours)), "Sửa lỗi\n\nTask:\nhai việc");
         assert_eq!(own_words(&brief("Việc khác")), brief("Việc khác"));
         assert_eq!(own_words("Task:\nmột"), "Task:\nmột");
+    }
+
+    #[test]
+    fn prose_question_requires_visible_message_and_only_personal_replies_clear_it() {
+        use std::io::{Seek, Write};
+        let path = std::env::temp_dir().join(format!("claudex-ask-{}.jsonl", uuid::Uuid::new_v4()));
+        let id = uuid::Uuid::new_v4().to_string();
+        let at = chrono::DateTime::parse_from_rfc3339(AT)
+            .unwrap()
+            .timestamp_millis();
+        let card = json!({"standingAsk":{"id":id,"at":at}});
+        let mut file = std::fs::File::create(&path).unwrap();
+        let mut ask = assistant(json!({"type":"text","text":"Chọn phương án nào?"}));
+        ask["uuid"] = json!(id);
+        let mut other = ask.clone();
+        other["uuid"] = json!(uuid::Uuid::new_v4().to_string());
+        writeln!(file, "{other}").unwrap();
+        assert!(open_ask(&card, &path).is_none());
+        writeln!(file, "{ask}").unwrap();
+        let time = "2026-12-23T03:00:01Z";
+        let mut reply = user(json!("Vâng"));
+        reply["timestamp"] = json!(time);
+        for origin in [
+            json!({"kind":"peer"}),
+            json!({"kind":"plugin","name":"bridge-claude-codex","asUser":true}),
+            json!({"kind":"plugin","name":"claudex","asUser":false}),
+        ] {
+            reply["origin"] = origin;
+            writeln!(file, "{reply}").unwrap();
+        }
+        let huge = json!({"type":"user","message":{"content":[{"type":"tool_result","content":"a".repeat(300000)}]}});
+        writeln!(file, "{huge}").unwrap();
+        assert_eq!(open_ask(&card, &path), Some(id.as_str()));
+        let before = file.metadata().unwrap().len();
+        for origin in [
+            json!({"kind":"human"}),
+            json!({"kind":"plugin","name":"claudex","asUser":true}),
+        ] {
+            reply["origin"] = origin.clone();
+            let queued = json!({"type":"attachment","timestamp":time,"attachment":{"type":"queued_command","prompt":"Có","origin":origin}});
+            for line in [&reply, &queued] {
+                file.set_len(before).unwrap();
+                file.seek(std::io::SeekFrom::End(0)).unwrap();
+                writeln!(file, "{line}").unwrap();
+                assert!(open_ask(&card, &path).is_none());
+            }
+        }
+        reply["message"]["content"] = json!("<task-notification>ok");
+        assert!(!person_after(&reply, at));
+        drop(file);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "Read-only check of the active Claude Desktop profile"]
+    fn inspect_current_standing_questions() {
+        let root = std::env::home_dir().unwrap().join(".claude");
+        let files = transcripts(&root);
+        let cards = desktop_cards(&desktop_dirs());
+        let listed = list(&root, &desktop_dirs(), &alive);
+        for card in cards.iter().filter(|c| standing_id(c).is_some()) {
+            let id = identity(text(card, "sessionId"), text(card, "cliSessionId"));
+            if let Some(path) = files.get(text(card, "cliSessionId")) {
+                let question = standing_id(card).unwrap();
+                let open = open_ask(card, path).is_some();
+                let waiting = listed.iter().find(|x| x.id == id).map(|r| r.waiting);
+                eprintln!("ASK {} open={open} waiting={waiting:?}", &question[..8]);
+            }
+        }
+    }
+
+    #[test]
+    fn standing_ask_uses_current_account_org_and_clears_without_resurrecting_old_copies() {
+        let base = std::env::temp_dir().join(format!("claudex-standing-{}", uuid::Uuid::new_v4()));
+        let id = |n: u8| format!("00000000-0000-4000-8000-0000000000{n:02}");
+        let root = base.join("profile/claude-code-sessions");
+        let other = base.join("other/claude-code-sessions");
+        let current = root.join(id(1)).join(id(2)).join("local_a.json");
+        let put = |path: &Path, value: Value| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, value.to_string()).unwrap();
+        };
+        let card = |ask: Option<String>, at| {
+            json!({"sessionId":format!("local_{}",id(3)),
+            "cliSessionId":id(4),"lastActivityAt":at,"standingAsk":ask.map(|id| json!({"id":id,"at":1}))})
+        };
+        // Inactive copies deliberately look newer than the account in use.
+        put(
+            &root.join(id(8)).join(id(2)).join("local_a.json"),
+            card(Some(id(8)), 99),
+        );
+        put(
+            &root.join(id(1)).join(id(9)).join("local_a.json"),
+            card(Some(id(9)), 98),
+        );
+        put(
+            &other.join(id(1)).join(id(2)).join("local_a.json"),
+            card(Some(id(9)), 100),
+        );
+        put(&current, card(Some(id(5)), 2));
+        put(
+            &root.parent().unwrap().join("config.json"),
+            json!({"lastKnownAccountUuid":id(1),"lastActiveOrgUuid":id(2)}),
+        );
+        let roots = [other, root.clone()];
+        assert!(
+            desktop_cards(&roots)
+                .iter()
+                .all(|card| standing_id(card) == Some(id(5).as_str()))
+        );
+        put(&current, card(None, 3));
+        assert!(
+            desktop_cards(&roots)
+                .iter()
+                .all(|card| standing_id(card).is_none())
+        );
+        // A missing identity must not borrow a question from a different account.
+        put(&root.parent().unwrap().join("config.json"), json!({}));
+        assert!(
+            desktop_cards(&roots)
+                .iter()
+                .all(|card| standing_id(card).is_none())
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn idle_desktop_question_is_pending_but_not_an_active_turn() {
+        let base = std::env::temp_dir().join(format!("claudex-ask-list-{}", uuid::Uuid::new_v4()));
+        let id = |n: u8| format!("00000000-0000-4000-8000-0000000000{n:02}");
+        let root = base.join("claude");
+        let desktop = base.join("profile/claude-code-sessions");
+        let put = |path: PathBuf, value: Value| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("{value}\n")).unwrap();
+        };
+        put(
+            root.join(format!("projects/p/{}.jsonl", id(3))),
+            json!({"type":"assistant","uuid":id(5),"timestamp":AT,"message":{"content":[{"type":"text","text":"Which?"}]}}),
+        );
+        put(
+            desktop.parent().unwrap().join("config.json"),
+            json!({"lastKnownAccountUuid":id(1),"lastActiveOrgUuid":id(2)}),
+        );
+        let card_path = desktop.join(id(1)).join(id(2)).join("local_a.json");
+        let mut card = json!({"sessionId":format!("local_{}",id(4)),"cliSessionId":id(3),"standingAsk":{"id":id(5),"at":1}});
+        put(card_path.clone(), card.clone());
+        let status = root.join("sessions/1.json");
+        put(
+            status.clone(),
+            json!({"pid":1,"sessionId":id(3),"hostSessionId":format!("local_{}",id(4)),"entrypoint":"claude-desktop","status":"idle"}),
+        );
+        let listed = list(&root, &[desktop.clone()], &|_| true);
+        assert!(listed[0].waiting);
+        assert_eq!(listed[0].since, None);
+        put(
+            status,
+            json!({"pid":1,"sessionId":id(3),"hostSessionId":format!("local_{}",id(4)),"entrypoint":"claude-desktop","status":"busy"}),
+        );
+        assert!(
+            !list(&root, &[desktop.clone()], &|_| true)[0].waiting,
+            "a new running turn supersedes the old question"
+        );
+        card["standingAsk"] = Value::Null;
+        put(card_path, card);
+        assert!(!list(&root, &[desktop], &|_| true)[0].waiting);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

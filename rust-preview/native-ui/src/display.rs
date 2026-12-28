@@ -1,19 +1,25 @@
 #[path = "file_links.rs"]
 pub(crate) mod file_links;
+#[path = "linked_images.rs"]
+pub(crate) mod linked_images;
 pub fn apk_paths(author: &str, raw: &str, kind: &str) -> Vec<String> {
     if matches!(author, "Codex" | "assistant") && kind.is_empty() {
-        file_links::links(raw)
+        file_links::visible_links(raw)
     } else {
         Vec::new()
     }
 }
 pub fn attach_apks(message: &mut crate::Message, paths: Vec<String>) {
+    attach_documents(message, paths, Vec::new())
+}
+pub fn attach_documents(message: &mut crate::Message, paths: Vec<String>, summaries: Vec<String>) {
     if paths.is_empty() {
         return;
     }
     let rows = paths
         .into_iter()
-        .map(|path| {
+        .enumerate()
+        .map(|(index, path)| {
             let web = path.starts_with("https://");
             let base = if web {
                 path.split(['?', '#']).next().unwrap_or(&path)
@@ -30,10 +36,16 @@ pub fn attach_apks(message: &mut crate::Message, paths: Vec<String>) {
             let tag = match file {
                 Some("apk") => "APK".to_owned(),
                 _ if web => "WEB".to_owned(),
+                _ if file_links::report(base) => "JSON".to_owned(),
                 Some("jpeg") => "JPG".to_owned(),
                 kind => kind.unwrap_or_default().to_uppercase(),
             };
             crate::ApkLink {
+                summary: summaries
+                    .get(index)
+                    .map(String::as_str)
+                    .unwrap_or_default()
+                    .into(),
                 name: name.into(),
                 tag: tag.into(),
                 path: path.into(),
@@ -752,6 +764,21 @@ pub fn media_tiles(row: &Value, thread: &str) -> Vec<MediaTile> {
         return Vec::new();
     }
     let mut out = Vec::new();
+    if row["who"] == "Codex" && row.get("tool").is_none() && row.get("communication").is_none() {
+        for path in file_links::links(row["text"].as_str().unwrap_or_default())
+            .into_iter()
+            .take(32)
+        {
+            if let Some(reference) = linked_images::reference(thread, &path) {
+                out.push(MediaTile {
+                    kind: "image".into(),
+                    ref_id: reference.into(),
+                    preview: Default::default(),
+                    label: path.rsplit('/').next().unwrap_or("Ảnh").into(),
+                });
+            }
+        }
+    }
     let images = row["images"].as_u64().unwrap_or(0).min(256) as usize;
     for index in 0..images {
         out.push(MediaTile {
@@ -934,6 +961,21 @@ pub fn formatted_message(
         return Message {
             communication: true,
             peer_label: peer_name.into(),
+            // Only the host's resolved thread may open outside the sidebar.
+            // Never treat a task path, display name or tool argument as a thread.
+            peer_thread: metadata[if outbound {
+                "recipient_thread_id"
+            } else {
+                "sender_thread_id"
+            }]
+            .as_str()
+            .filter(|id| {
+                !id.is_empty()
+                    && metadata["transport"] == "agent"
+                    && uuid::Uuid::parse_str(id).is_ok()
+            })
+            .unwrap_or_default()
+            .into(),
             // The bridge is a route, not the app that owns the other end.
             app: match metadata[if outbound {
                 "recipient_app"
@@ -1386,6 +1428,42 @@ fn same_source(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod reply_tests {
     use super::*;
+    #[test]
+    fn linked_image_tiles_preserve_file_actions_and_only_use_assistant_prose() {
+        let thread = "00000000-0000-4000-8000-000000000071";
+        let text = "[Ảnh gameplay](/D:/Temp/sample-output/screen.png)";
+        let row = serde_json::json!({"who":"Codex","text":text,"pos":5});
+        let tiles = media_tiles(&row, thread);
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].kind, "image");
+        assert!(linked_images::parse(tiles[0].ref_id.as_str()).is_some());
+        let message = message_with_media(
+            (
+                "Codex".into(),
+                text.into(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
+            tiles,
+        );
+        assert_eq!(message.media.row_count(), 1);
+        assert_eq!(
+            message.apks.row_count(),
+            1,
+            "keep Open location/download fallback"
+        );
+        for row in [
+            serde_json::json!({"who":"Bạn","text":text,"pos":5}),
+            serde_json::json!({"who":"Codex","text":text,"pos":5,"tool":{}}),
+            serde_json::json!({"who":"Codex","text":text,"pos":5,"communication":{}}),
+            serde_json::json!({"who":"Codex","text":text}),
+            serde_json::json!({"who":"Codex","text":"[web](https://example.com/a.png)","pos":5}),
+            serde_json::json!({"who":"Codex","text":format!("```\n{text}\n```"),"pos":5}),
+        ] {
+            assert!(media_tiles(&row, thread).is_empty(), "{row}");
+        }
+    }
     #[test]
     fn a_message_is_known_again_after_what_sending_does_to_it() {
         let quoted = encode_replies(&[("• [a](b.md)".into(), "sai".into())], "");

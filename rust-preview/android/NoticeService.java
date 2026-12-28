@@ -122,7 +122,8 @@ public final class NoticeService extends Service {
                 if(!(kind.equals("question") || kind.equals("completed")) || !thread.matches("[a-fA-F0-9-]{36}"))continue;
                 String tag=digest(owner+"|"+thread+"|"+kind+"|"+e.getString("id"));
                 if(!app.feedRequested())return;
-                app.notifyFeed(tag,thread,e.optString("title","Claudex"),e.optString("body",""),kind.equals("question"),ClaudexApplication.peerOwner(secret),e.optString("source_kind", ""));
+                app.notifyFeed(tag,thread,e.optString("title","Claudex"),e.optString("body",""),kind.equals("question"),ClaudexApplication.peerOwner(secret),e.optString("source_kind", ""),
+                        e.has("app_owner") ? e.optString("app_owner") : null);
             }
             if(!app.feedRequested() || !secret.equals(app.nativeSavedPeer()))return;
             if(!prefs.edit().putString("owner",owner).putString("cursor",next).commit())return;

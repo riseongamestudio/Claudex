@@ -12,6 +12,7 @@ import { ensureStateDirectory } from './state-directory.mjs';
 import { readBoundedJson, replaceTextSync } from './state-files.mjs';
 import { beforeWrite, remainingMs, throwIfStopped } from './call-time.mjs';
 import { codexPeerContent } from './codex-peer.mjs';
+import { codexHome } from './codex-settings.mjs';
 
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -20,9 +21,14 @@ const invalid = message => failure(message, 'invalid_argument');
 const unknown = message => failure(message, 'delivery_unconfirmed', { deliveryUnknown: true });
 
 export function validateWorkerInput(args) {
+  return validatedFields(args, false);
+}
+
+// Handoff preserves the existing title. Only creation imposes a word count.
+function validatedFields(args, existing) {
   if (typeof args.operation_id !== 'string' || !UUID.test(args.operation_id)) throw invalid('start_worker requires a UUID operation_id chosen before the call.');
   if (typeof args.name !== 'string' || args.name !== args.name.trim() || /[\r\n/\\\0]/.test(args.name) ||
-      args.name.length > 100 || args.name.split(/\s+/u).length < 2 || args.name.split(/\s+/u).length > 6) {
+      args.name.length === 0 || args.name.length > 100 || (!existing && (args.name.split(/\s+/u).length < 2 || args.name.split(/\s+/u).length > 6))) {
     throw invalid('Worker name must contain 2–6 words, without a path or newline.');
   }
   if (args.model !== 'gpt-6.1-sol' || !EFFORTS.includes(args.effort)) throw invalid('Worker model must be gpt-6.1-sol and effort must be explicit.');
@@ -45,9 +51,14 @@ function runtimeScript(override) {
   throw failure('The packaged worker-host/worker_host.py runtime is missing.', 'setup_incomplete');
 }
 
-function command(file, argv, { env, cwd, signal, timeoutMs = 5000 } = {}) {
+const privateLimit = 24 * 1024 ** 3;
+const childEnv = env => Object.fromEntries(Object.entries({ ...process.env, ...env, PYTHONUTF8: '1' })
+  .filter(([name]) => !/KEY|TOKEN|PASSW|CREDENTIAL|SECRET/i.test(name)));
+
+function command(file, argv, { env, cwd, signal, timeoutMs = 5000, input } = {}) {
   throwIfStopped(signal);
-  return new Promise((resolve, reject) => execFile(file, argv, { env: { ...process.env, ...env }, cwd,
+  return new Promise((resolve, reject) => {
+    const child = execFile(file, argv, { env: childEnv(env), cwd,
     windowsHide: true, shell: false, timeout: Math.min(timeoutMs, remainingMs(signal)),
     maxBuffer: 1024 * 1024, signal }, (error, stdout) => {
     // Never copy arbitrary child stderr (which may contain local secrets) to MCP.
@@ -56,7 +67,205 @@ function command(file, argv, { env, cwd, signal, timeoutMs = 5000 } = {}) {
       reject(failure(denied ? 'Worker runtime command was denied.' : 'Worker runtime command failed; inspect its private state directory.',
         denied ? 'access_denied' : 'route_unavailable', { code: error.code }));
     } else resolve(stdout);
-  }));
+    });
+    child.stdin?.on('error', () => {}); // exit + the receipt decide success
+    child.stdin?.end(input);
+  });
+}
+
+// A capped worker has a dedicated executor. All traffic, including service
+// events and replies, goes to that exact owner, never to a daemon lookalike.
+function privateRuntime(config, run) {
+  return { run: run ?? config.workerRuntime?.command ?? command,
+    python: config.workerRuntime?.python ?? config.env.CLAUDEX_WORKER_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3'),
+    script: runtimeScript(config.workerRuntime?.script) };
+}
+
+export async function privateWorkerStatus(worker, config, { signal, run, timeoutMs = 5000 } = {}) {
+  const runtime = privateRuntime(config, run);
+  let status;
+  try {
+    status = JSON.parse(await runtime.run(runtime.python, ['-B', runtime.script, 'status', '--state', worker.state_dir],
+      { signal, env: config.env, timeoutMs, cwd: path.dirname(runtime.script) }));
+  } catch (error) {
+    throwIfStopped(signal);
+    if (error.reason === 'access_denied') throw error;
+    throw failure('The registered private worker owner did not answer status. No other route was used.', 'target_unavailable');
+  }
+  if (status?.thread_id !== worker.thread_id || status.pid !== worker.pid || status.execution_route !== 'private' ||
+      status.name !== worker.name || status.model !== worker.model || status.effort !== worker.effort ||
+      !['idle', 'active', 'starting', 'disconnected'].includes(status.status) ||
+      status.execution_guard?.process_memory_bytes !== privateLimit ||
+      status.execution_guard?.process_memory_limit !== 'windows-private-job-per-process-commit' ||
+      (worker.ownerRecoveryId && status.recovery?.id !== worker.ownerRecoveryId))
+    throw failure('Private worker identity, configuration or execution guard changed. No input was sent.', 'target_changed');
+  return status;
+}
+
+function samePrivateWorker(a, b) {
+  return b?.privateOwner === true && ['thread_id', 'name', 'cwd', 'model', 'effort', 'state_dir']
+    .every(key => a[key] === b[key]);
+}
+
+// Recovery is called only from an authorized send's owner selection, never by
+// status, catalog discovery or read_worker_reply. It restores an idle route;
+// it does not submit any input, old or new.
+export async function ensurePrivateOwner(worker, config, { signal, run } = {}) {
+  const runtime = privateRuntime(config, run);
+  let cause;
+  try { await privateWorkerStatus(worker, config, { signal, run: runtime.run }); return worker; }
+  catch (error) { cause = error; }
+  if (!['target_unavailable', 'target_changed'].includes(cause.reason)) throw cause;
+  let current = workerIndex(config.stateDir, [worker.thread_id]).get(worker.thread_id);
+  if (!samePrivateWorker(worker, current)) throw failure('The registered private owner changed. Recovery was not attempted.', 'target_changed');
+  if (current.pid !== worker.pid || current.ownerEpoch !== worker.ownerEpoch) {
+    // Another caller may already have completed the one permitted recovery.
+    await privateWorkerStatus(current, config, { signal, run: runtime.run });
+    return current;
+  }
+  const generation = hash(JSON.stringify([current.pid, current.ownerEpoch ?? 'initial']));
+  const directory = path.join(current.state_dir, 'recoveries');
+  ensureStateDirectory(directory);
+  const reservation = path.join(directory, generation + '.json');
+  const reuseRecovery = async () => {
+    const until = Date.now() + Math.max(0, Math.min(15000, remainingMs(signal) - 6000));
+    while (Date.now() < until) {
+      throwIfStopped(signal);
+      const latest = workerIndex(config.stateDir, [current.thread_id]).get(current.thread_id);
+      if (!samePrivateWorker(current, latest)) throw failure('Private worker registration changed during recovery.', 'target_changed');
+      if (latest.pid !== current.pid || latest.ownerEpoch !== current.ownerEpoch) {
+        await privateWorkerStatus(latest, config, { signal, run: runtime.run });
+        return latest;
+      }
+      let prior;
+      try { prior = readOperation(reservation); }
+      catch (error) {
+        if (error.code === 'ENOENT') throw failure('Recovery was refused before launching. Retry this send after its cause is fixed.', 'route_unverified');
+        throw error;
+      }
+      if (['uncertain', 'refused'].includes(prior.phase)) break;
+      await delay(100, undefined, { signal });
+    }
+    throw failure('This private owner already has a recovery reservation. Inspect it; no second owner or input was started.', 'route_unverified');
+  };
+  if (fs.existsSync(reservation)) return reuseRecovery();
+  if (cause.reason === 'target_changed') throw cause; // a responding wrong owner is never replaced
+  const recoveryId = crypto.randomUUID();
+  const operationFile = path.join(current.state_dir, 'operation.json');
+  const operation = readOperation(operationFile), operationDigest = hash(JSON.stringify(operation));
+  const proofScript = config.workerRuntime?.recoveryScript ?? path.join(path.dirname(runtime.script), 'worker_recovery.py');
+  if (!path.isAbsolute(proofScript) || !fs.existsSync(proofScript)) throw failure('The packaged worker recovery proof is missing.', 'setup_incomplete');
+  // Pure proof precedes reservation. A temporarily unreachable but still-live
+  // owner must not leave a claim that blocks its later legitimate recovery.
+  const proof = JSON.parse(await runtime.run(runtime.python, ['-B', proofScript, 'verify', '--state', current.state_dir,
+    '--thread-id', current.thread_id, '--old-pid', String(current.pid), '--recovery-id', recoveryId,
+    '--name', current.name, '--model', current.model, '--effort', current.effort,
+    '--process-memory-bytes', String(privateLimit)],
+  { signal, env: config.env, timeoutMs: 8000, cwd: path.dirname(runtime.script) }));
+  const proofValid = proof?.verified === true && proof.kind === 'completed-private-recovery' && proof.recovery_id === recoveryId &&
+      proof.thread_id === current.thread_id && proof.old_pid === current.pid && proof.name === current.name &&
+      proof.model === current.model && proof.effort === current.effort && proof.state_dir === current.state_dir &&
+      proof.process_memory_bytes === privateLimit && proof.codex_home === codexHome({ env: { ...process.env, ...config.env } }) &&
+      typeof proof.completed_turn_id === 'string' && proof.completed_turn_id && proof.completed_turn_id.length <= 256 &&
+      ['status_sha256', 'lifecycle_sha256', 'operations_sha256'].every(key => /^[a-f0-9]{64}$/.test(proof[key] ?? ''));
+  if (!proofValid) {
+    if (fs.existsSync(reservation)) return reuseRecovery();
+    throw failure('Private recovery could not prove the old process exited, its host lock was free and its latest turn completed. No replacement was started.', 'route_unverified');
+  }
+  let recovery = { v: 1, id: recoveryId, digest: generation, phase: 'reserved', thread_id: current.thread_id, previous_pid: current.pid };
+  try { fs.writeFileSync(reservation, JSON.stringify(recovery) + '\n', { flag: 'wx', mode: 0o600 }); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    // Never acquire a second owner for this generation. A concurrent successful
+    // replacement can be reused; an interrupted reservation is inspect-only.
+    return reuseRecovery();
+  }
+  const save = phase => { recovery.phase = phase; replaceTextSync(reservation, JSON.stringify(recovery) + '\n'); };
+  let launching = false;
+  try {
+    const proofFile = path.join(directory, recoveryId + '.proof.json');
+    fs.writeFileSync(proofFile, JSON.stringify(proof) + '\n', { flag: 'wx', mode: 0o600 });
+    recovery.proof_file = proofFile; save('verified');
+    const binary = config.workerRuntime?.codex ?? resolveCodexExecutable({ env: { ...process.env, ...config.env } });
+    if (!binary || !path.isAbsolute(binary)) throw failure('The native Codex executable for this private route is unavailable.', 'setup_incomplete');
+    beforeWrite(signal);
+    save('launching'); launching = true;
+    const launched = JSON.parse(await runtime.run(runtime.python, ['-B', runtime.script, 'launch', '--state', current.state_dir,
+      '--codex', binary, '--cwd', current.cwd, '--name', current.name, '--model', current.model, '--effort', current.effort,
+      '--thread-id', current.thread_id, '--claim-unowned', '--process-memory-bytes', String(privateLimit), '--recovery-file', proofFile],
+    { signal, env: config.env, timeoutMs: 10000, cwd: current.cwd }));
+    if (!Number.isSafeInteger(launched.pid) || launched.pid <= 0 || launched.status !== 'spawned-not-ready')
+      throw unknown('Private recovery launch receipt is uncertain. No input was replayed.');
+    const candidate = { ...current, pid: launched.pid, ownerEpoch: recoveryId, ownerRecoveryId: recoveryId };
+    recovery.new_pid = launched.pid; save('waiting-for-host');
+    const until = Date.now() + Math.max(0, Math.min(15000, remainingMs(signal) - 5000));
+    let status;
+    while (Date.now() < until) {
+      throwIfStopped(signal);
+      try { status = await privateWorkerStatus(candidate, config, { signal, run: runtime.run, timeoutMs: 2000 }); }
+      catch (error) { if (error.reason === 'access_denied') throw error; }
+      if (status?.status === 'idle' && status.recovery?.previous_pid === current.pid &&
+          status.recovery?.completed_turn_id === proof.completed_turn_id && status.recovery?.input_replayed === false) break;
+      status = undefined;
+      await delay(100, undefined, { signal });
+    }
+    if (!status) throw unknown('Recovered private host readiness or terminal proof was not confirmed. Inspect the original reservation.');
+    if (hash(JSON.stringify(readOperation(operationFile))) !== operationDigest)
+      throw failure('Worker registration changed while recovery was running; it was not overwritten.', 'target_changed');
+    const { privateOwner, ownerEpoch, ownerRecoveryId, ...persisted } = candidate;
+    operation.worker = persisted;
+    if (operation.result?.worker?.thread_id === current.thread_id) operation.result.worker = persisted;
+    operation.owner_recovery = { id: recoveryId, previous_pid: current.pid, completed_turn_id: proof.completed_turn_id, input_replayed: false };
+    replaceTextSync(operationFile, JSON.stringify(operation) + '\n');
+    save('complete');
+    return candidate;
+  } catch (error) {
+    recovery.error = error.reason ?? 'internal_error';
+    // An unknown launch is never repeated. A proven pre-launch failure can
+    // release only this attempt's reservation; it did not create any owner.
+    try { save(launching ? 'uncertain' : 'refused'); } catch {}
+    if (launching) throw unknown('Private owner recovery may have run. No input was replayed; inspect its original reservation before retrying.');
+    try {
+      if (readOperation(reservation).id === recoveryId) fs.unlinkSync(reservation);
+    } catch {}
+    throw error;
+  }
+}
+
+export function privateConnection(worker, config, run) {
+  const runtime = privateRuntime(config, run);
+  return { privateOwner: true, close() {}, async request(method, params, { signal, timeoutMs = 18000 } = {}) {
+    if (params?.threadId !== worker.thread_id || !['thread/read','turn/start','thread/queue/add'].includes(method))
+      throw failure('Wrong worker owner or method.', 'target_unverified');
+    const mutating = method !== 'thread/read';
+    const input = JSON.stringify({method, params});
+    if (Buffer.byteLength(input) > 900000) throw invalid('Managed worker input is too large.');
+    const status = await privateWorkerStatus(worker, config, { signal, run: runtime.run });
+    if (status.status === 'disconnected') throw failure('The private worker is disconnected. No other client was used.', 'target_unavailable');
+    if (mutating) beforeWrite(signal);
+    let reply;
+    try {
+      reply = JSON.parse(await runtime.run(runtime.python, ['-B', runtime.script, 'rpc', '--state', worker.state_dir],
+        { input, signal, env: config.env, timeoutMs, cwd: path.dirname(runtime.script) }));
+      if (!reply || Array.isArray(reply) || typeof reply !== 'object' ||
+          Object.hasOwn(reply, 'result') === Object.hasOwn(reply, 'error') ||
+          (reply.result && (typeof reply.result !== 'object' || Array.isArray(reply.result)))) throw new Error();
+    } catch {
+      if (mutating) throw unknown('No receipt from the private worker. Inspect the same operation before retrying.');
+      throw failure('Could not reach the registered worker owner. No other client was used.', 'target_unavailable');
+    }
+    if (reply.error) {
+      const { code, message, data } = reply.error;
+      const refused = code === -32603 && data == null &&
+        /^failed to submit turn input: ActiveTurnNotSteerable \{ turn_kind: (?:Review|Compact) \}$/.test(message);
+      if (mutating && !refused) throw unknown('Private worker did not confirm the operation. Check its receipt.');
+      throw Object.assign(failure('The worker did not accept this request.', 'target_unavailable'),
+        { rpcCode: code, rpcMessage: refused ? message : 'Worker RPC refused', rpcData: data });
+    }
+    if (!mutating && reply.result?.thread?.id !== worker.thread_id)
+      throw failure('Worker replied with a different thread.', 'target_changed');
+    return reply.result;
+  }};
 }
 
 export async function checkWorkerPython(python, env, signal, run = command) {
@@ -100,12 +309,13 @@ function readOperation(file) {
 export async function startWorker({ args, actor, config, context, send }) {
   const input = validateWorkerInput(args);
   const deps = context.workerLaunch ?? {};
+  const capped = deps.capped ?? (process.platform === 'win32' && !deps.command);
   const run = deps.command ?? command;
   const script = runtimeScript(deps.script);
   const python = deps.python ?? config.env.CLAUDEX_WORKER_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3');
   const binary = deps.codex ?? resolveCodexExecutable({ env: { ...process.env, ...config.env } });
   if (!binary || !path.isAbsolute(binary)) throw failure('A native Codex executable is required for worker launch.', 'setup_incomplete');
-  if (config.env.CLAUDE_CODEX_BRIDGE_DAEMON && /^(off|0|false|no|disabled?)$/i.test(config.env.CLAUDE_CODEX_BRIDGE_DAEMON.trim())) {
+  if (!capped && config.env.CLAUDE_CODEX_BRIDGE_DAEMON && /^(off|0|false|no|disabled?)$/i.test(config.env.CLAUDE_CODEX_BRIDGE_DAEMON.trim())) {
     throw failure('Codex daemon support is disabled; start_worker cannot override that setting.', 'access_denied');
   }
   const identity = { kind: actor.kind, id: actor.id, ...(actor.host_id ? { host_id: actor.host_id } : {}) };
@@ -130,10 +340,11 @@ export async function startWorker({ args, actor, config, context, send }) {
   let launching = false;
   try {
     await (deps.probePython ?? checkWorkerPython)(python, config.env, context.signal);
-    await ensureDaemon(config, deps, binary, run, context.signal);
+    if (!capped) await ensureDaemon(config, deps, binary, run, context.signal);
     beforeWrite(context.signal);
     save('launching'); launching = true;
     const launched = JSON.parse(await run(python, [script, 'launch', '--state', state, '--codex', binary,
+      ...(capped ? ['--process-memory-bytes', String(privateLimit)] : []),
       '--cwd', input.cwd, '--name', input.name, '--model', input.model, '--effort', input.effort],
     { env: config.env, cwd: input.cwd, signal: context.signal, timeoutMs: 10000 }));
     if (!Number.isSafeInteger(launched.pid) || launched.pid <= 0 || launched.status !== 'spawned-not-ready') throw unknown('Worker launch returned no reliable creation receipt.');
@@ -152,15 +363,17 @@ export async function startWorker({ args, actor, config, context, send }) {
       }
       await delay(100, undefined, { signal: context.signal });
     }
-    if (!status || !UUID.test(status.thread_id ?? '') || status.pid !== launched.pid || status.status !== 'idle' ||
+    if (!status || (capped && (status.execution_route !== 'private' || status.execution_guard?.process_memory_bytes !== privateLimit ||
+        status.execution_guard?.process_memory_limit !== 'windows-private-job-per-process-commit')) || !UUID.test(status.thread_id ?? '') || status.pid !== launched.pid || status.status !== 'idle' ||
         status.name !== input.name || status.model !== input.model || status.effort !== input.effort) {
       throw unknown('Worker host readiness/identity was not confirmed. No task was sent; inspect its private state.');
     }
     const worker = { thread_id: status.thread_id.toLowerCase(), name: input.name, cwd: input.cwd, model: input.model,
       effort: input.effort, pid: status.pid, state_dir: state, status: status.status };
+    if (capped) operation.execution_route = 'private';
     operation.worker = worker; save('sending');
     const result = await send({ thread_id: worker.thread_id, message: input.message,
-      message_id: input.operation_id, transport: 'terminal' }, { model: input.model, effort: input.effort });
+      message_id: input.operation_id, transport: 'terminal' }, { model: input.model, effort: input.effort, ...(capped ? { privateWorker: worker } : {}) });
     operation.result = { worker, ...result, summary: 'Worker created and task handed off through the standard peer route.' };
     save('complete');
     return operation.result;
@@ -174,11 +387,163 @@ export async function startWorker({ args, actor, config, context, send }) {
   }
 }
 
+// Runner-only ownership handoff. This never creates a thread or sends input.
+// Consent is recorded while the old standalone app-server is alive, by its
+// owning runner (not by a model tool beneath that server). Adoption waits for
+// the exact OS process instance to exit; notLoaded alone is never consent.
+function handoffIds(args, keys) {
+  if (!args || Object.keys(args).some(key => !keys.includes(key)) ||
+      !UUID.test(args.thread_id ?? '') || !UUID.test(args.operation_id ?? ''))
+    throw invalid('Handoff requires exact thread_id and operation_id UUIDs.');
+  return { thread_id: args.thread_id.toLowerCase(), operation_id: args.operation_id.toLowerCase() };
+}
+
+function handoffTicket(root, ids) {
+  return path.join(root, 'worker-handoffs', ids.thread_id, ids.operation_id + '.json');
+}
+
+function readHandoff(file) {
+  const meta = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!meta?.isFile() || meta.isSymbolicLink() || meta.size > 32768)
+    throw failure('The runner release ticket is missing or invalid.', 'route_unverified');
+  const ticket = readBoundedJson(file, 32768, { invalid: () => failure('Unreadable runner release ticket.', 'route_unverified'),
+    validate: value => value });
+  if (ticket?.v !== 1 || ticket.kind !== 'runner-release' || !UUID.test(ticket.thread_id ?? '') ||
+      !UUID.test(ticket.operation_id ?? '') || typeof ticket.cwd !== 'string' || !path.isAbsolute(ticket.cwd) ||
+      typeof ticket.codex_home !== 'string' || !path.isAbsolute(ticket.codex_home) ||
+      typeof ticket.name !== 'string' || ticket.name !== ticket.name.trim() || /[\r\n/\\\0]/.test(ticket.name) ||
+      ticket.name.length === 0 || ticket.name.length > 100 ||
+      typeof ticket.model !== 'string' || !/^[A-Za-z0-9._-]{1,100}$/.test(ticket.model) ||
+      !EFFORTS.includes(ticket.effort) || !Number.isSafeInteger(ticket.owner?.pid) || ticket.owner.pid <= 0 ||
+      typeof ticket.owner.start !== 'string' || !ticket.owner.start || !Number.isSafeInteger(ticket.owner.runner_pid) ||
+      ticket.owner.runner_pid <= 0 || typeof ticket.owner.runner_start !== 'string' || !ticket.owner.runner_start)
+    throw failure('Invalid runner release ticket.', 'route_unverified');
+  return ticket;
+}
+
+function handoffRuntime(config, context = {}) {
+  const deps = context.workerLaunch ?? {};
+  const script = runtimeScript(deps.script);
+  const proof = deps.handoffScript ?? path.join(path.dirname(script), 'owner_handoff.py');
+  if (!path.isAbsolute(proof) || !fs.existsSync(proof) || !fs.statSync(proof).isFile())
+    throw failure('The packaged owner_handoff.py runtime is missing.', 'setup_incomplete');
+  return { deps, script, proof, run: deps.command ?? command,
+    python: deps.python ?? config.env.CLAUDEX_WORKER_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3') };
+}
+
+export async function releaseWorker({ args, config, context = {} }) {
+  const ids = handoffIds(args, ['thread_id', 'operation_id', 'owner_pid', 'cwd', 'name', 'model', 'effort']);
+  if (!Number.isSafeInteger(args.owner_pid) || args.owner_pid <= 0 || typeof args.model !== 'string' ||
+      !/^[A-Za-z0-9._-]{1,100}$/.test(args.model)) throw invalid('Supply the runner-owned app-server PID and current model.');
+  // Reuse name/cwd/effort validation, without imposing the new-worker model on
+  // an existing Lead or changing its configuration.
+  const fields = validatedFields({ ...args, model: 'gpt-6.1-sol', message: 'ownership handoff' }, true);
+  if (workerIndex(config.stateDir, [ids.thread_id]).has(ids.thread_id))
+    throw failure('This worker is already managed. No ownership change was made.', 'target_busy');
+  const { deps, proof, run, python } = handoffRuntime(config, context);
+  await (deps.probePython ?? checkWorkerPython)(python, config.env, context.signal);
+  const file = handoffTicket(config.stateDir, ids);
+  ensureStateDirectory(path.dirname(file));
+  const answer = JSON.parse(await run(python, [proof, 'release', '--ticket', file,
+    '--owner-pid', String(args.owner_pid), '--thread-id', ids.thread_id, '--operation-id', ids.operation_id,
+    '--cwd', fields.cwd, '--name', fields.name, '--model', args.model, '--effort', fields.effort,
+    '--codex-home', codexHome({ env: { ...process.env, ...config.env } })],
+  { env: config.env, cwd: fields.cwd, signal: context.signal, timeoutMs: 20000 }));
+  if (answer.status !== 'release-recorded' || answer.thread_id !== ids.thread_id || answer.operation_id !== ids.operation_id)
+    throw failure(`Runner consent was not confirmed: ${answer.status === 'handoff-refused' ? answer.error : 'invalid receipt'}. No worker was resumed.`, 'route_unverified');
+  return { ...answer, sent: false, next: 'Let this runner close its private app-server cleanly, then adopt with the same IDs.' };
+}
+
+export async function adoptWorker({ args, config, context = {} }) {
+  const ids = handoffIds(args, ['thread_id', 'operation_id']);
+  const file = handoffTicket(config.stateDir, ids), ticket = readHandoff(file);
+  if (ticket.thread_id !== ids.thread_id || ticket.operation_id !== ids.operation_id ||
+      path.resolve(ticket.codex_home) !== codexHome({ env: { ...process.env, ...config.env } }))
+    throw failure('Runner release belongs to another identity or CODEX_HOME.', 'route_unverified');
+  const { deps, script, proof, run, python } = handoffRuntime(config, context);
+  const capped = deps.capped ?? (process.platform === 'win32' && !deps.command);
+  const binary = deps.codex ?? resolveCodexExecutable({ env: { ...process.env, ...config.env } });
+  if (!binary || !path.isAbsolute(binary)) throw failure('A native Codex executable is required.', 'setup_incomplete');
+  if (!capped && /^(off|0|false|no|disabled?)$/i.test(config.env.CLAUDE_CODEX_BRIDGE_DAEMON?.trim()))
+    throw failure('Codex daemon support is disabled. No adoption was attempted.', 'access_denied');
+  const actor = { kind: 'codex', id: ids.thread_id };
+  const state = path.join(config.stateDir, 'worker-starts', hash(JSON.stringify([actor, ids.operation_id])));
+  const operationFile = path.join(state, 'operation.json');
+  const digest = hash(JSON.stringify(ticket));
+  if (fs.existsSync(operationFile)) {
+    const saved = readOperation(operationFile);
+    if (saved.kind !== 'worker-handoff' || saved.digest !== digest) throw failure('Handoff operation ID conflict.', 'id_conflict');
+    if (saved.phase === 'complete' && saved.result) return saved.result;
+    throw unknown('Handoff adoption was already attempted. Inspect its state; never launch a second owner as a retry.');
+  }
+  const claim = path.join(path.dirname(file), 'claim.json');
+  if (fs.existsSync(claim)) throw unknown('This UUID already has a handoff claim. Inspect it; do not start another owner.');
+  if (workerIndex(config.stateDir, [ids.thread_id]).has(ids.thread_id))
+    throw failure('This thread already has a managed registration.', 'target_busy');
+  await (deps.probePython ?? checkWorkerPython)(python, config.env, context.signal);
+  // Check immediately before launching; the host repeats this OS proof before
+  // opening its daemon connection. A live/reused/denied PID is never guessed.
+  const released = JSON.parse(await run(python, [proof, 'verify', '--ticket', file],
+    { env: config.env, signal: context.signal, timeoutMs: 20000 }));
+  if (released.released !== true || released.thread_id !== ids.thread_id || released.operation_id !== ids.operation_id)
+    throw failure(`Old owner release was not confirmed: ${released.status === 'handoff-refused' ? released.error : 'invalid receipt'}.`, 'route_unverified');
+  if (!capped) await ensureDaemon(config, deps, binary, run, context.signal);
+  ensureStateDirectory(state);
+  // One cross-operation claim per UUID, not merely one reservation per caller
+  // operation. Two independent adopt calls may never launch rival owners.
+  try { fs.writeFileSync(claim, JSON.stringify({ operation_id: ids.operation_id, digest, state_dir: state }) + '\n', { flag: 'wx', mode: 0o600 }); }
+  catch (error) { if (error.code === 'EEXIST') throw unknown('This UUID already has a handoff claim. Inspect it; do not start another owner.'); throw error; }
+  const operation = { v: 1, kind: 'worker-handoff', actor, operation_id: ids.operation_id, digest,
+    phase: 'reserved', handoff: { ticket_file: file } };
+  try { fs.writeFileSync(operationFile, JSON.stringify(operation) + '\n', { flag: 'wx', mode: 0o600 }); }
+  catch (error) { if (error.code === 'EEXIST') throw unknown('Another adoption owns this operation. Inspect before retrying.'); throw error; }
+  const save = phase => { operation.phase = phase; replaceTextSync(operationFile, JSON.stringify(operation) + '\n'); };
+  try {
+    beforeWrite(context.signal);
+    save('launching');
+    const launched = JSON.parse(await run(python, [script, 'launch', '--state', state, '--codex', binary,
+      ...(capped ? ['--process-memory-bytes', String(privateLimit)] : []),
+      '--cwd', ticket.cwd, '--name', ticket.name, '--model', ticket.model, '--effort', ticket.effort,
+      '--thread-id', ids.thread_id, '--claim-unowned', '--handoff-file', file],
+    { env: config.env, cwd: ticket.cwd, signal: context.signal, timeoutMs: 10000 }));
+    if (!Number.isSafeInteger(launched.pid) || launched.pid <= 0 || launched.status !== 'spawned-not-ready') throw unknown('Handoff launch receipt is uncertain.');
+    operation.pid = launched.pid; save('waiting-for-host');
+    let status;
+    const until = Date.now() + Math.min(15000, remainingMs(context.signal) - 1000);
+    while (Date.now() < until) {
+      throwIfStopped(context.signal);
+      if (fs.existsSync(path.join(state, 'startup-error.json'))) throw unknown('Handoff host refused startup; inspect its private state.');
+      if (fs.existsSync(path.join(state, 'ipc.key'))) {
+        try { status = JSON.parse(await run(python, [script, 'status', '--state', state], { env: config.env, signal: context.signal, timeoutMs: 2000 })); break; }
+        catch (error) { if (error.reason === 'access_denied') throw error; }
+      }
+      await delay(100, undefined, { signal: context.signal });
+    }
+    const life = readBoundedJson(path.join(state, 'lifecycle.json'), 32768,
+      { invalid: () => failure('Invalid handoff lifecycle.', 'route_unverified'), validate: value => value });
+    if (!status || (capped && (status.execution_route !== 'private' || status.execution_guard?.process_memory_bytes !== privateLimit ||
+        status.execution_guard?.process_memory_limit !== 'windows-private-job-per-process-commit')) || status.thread_id !== ids.thread_id || status.pid !== launched.pid || status.status !== 'idle' ||
+        status.name !== ticket.name || status.model !== ticket.model || status.effort !== ticket.effort ||
+        life?.status !== 'adopted' || life.thread_id !== ids.thread_id || life.handoff_id !== ids.operation_id)
+      throw unknown('Adopted worker identity or unchanged configuration was not confirmed.');
+    if (capped) operation.execution_route = 'private';
+    operation.worker = { thread_id: ids.thread_id, name: ticket.name, cwd: ticket.cwd, model: ticket.model,
+      effort: ticket.effort, pid: status.pid, state_dir: state, status: status.status };
+    operation.result = { status: 'adopted', worker: operation.worker, sent: false };
+    save('complete');
+    return operation.result;
+  } catch (error) {
+    operation.error = error.reason ?? 'internal_error';
+    try { save('uncertain'); } catch {}
+    throw unknown('Handoff may have acquired the existing thread. Inspect the original operation; no task was sent and no replacement was created.');
+  }
+}
+
 // Only an exact start_worker registration can wake a dormant worker.
 export function workerIndex(root, ids) {
-  const wanted = new Set([...ids].filter(id => UUID.test(id)));
+  const wanted = ids === undefined ? null : new Set([...ids].filter(id => UUID.test(id)).map(id => id.toLowerCase()));
   const workers = new Map();
-  if (!wanted.size) return workers;
+  if (wanted && !wanted.size) return workers;
   const dir = path.join(root, 'worker-starts');
   let entries;
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
@@ -193,15 +558,38 @@ export function workerIndex(root, ids) {
       try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
     };
     const life = read('lifecycle.json');
-    if (life?.status !== 'created' || !wanted.has(life.thread_id)) continue;
+    if (!['created', 'adopted'].includes(life?.status) || (wanted && !wanted.has(life.thread_id))) continue;
     const id = life.thread_id;
     const op = read('operation.json');
+    // Catalog discovery shows only completed registrations. A concurrent
+    // creation/handoff is not a second routable owner; exact sends still refuse.
+    if (!wanted && op && op.phase !== 'complete') continue;
+    if (op?.execution_route !== undefined && !['private', 'daemon'].includes(op.execution_route))
+      throw failure('Worker execution route is invalid. No alternate owner was selected.', 'route_unverified');
+    if (life.status === 'adopted') {
+      const ticketFile = op?.handoff?.ticket_file;
+      const ticket = UUID.test(life.handoff_id ?? '') && typeof ticketFile === 'string' && ticketFile === handoffTicket(root, { thread_id: id, operation_id: life.handoff_id })
+        ? readHandoff(ticketFile) : null;
+      if (op?.v === 1 && op.kind === 'worker-handoff' && op.phase === 'complete' && op.operation_id === life.handoff_id &&
+          op.actor?.kind === 'codex' && op.actor.id === id && ticket?.thread_id === id && ticket.operation_id === op.operation_id &&
+          op.digest === hash(JSON.stringify(ticket)) && op.worker?.thread_id === id && op.worker.state_dir === state &&
+          op.worker.cwd === ticket.cwd && op.worker.model === ticket.model && op.worker.effort === ticket.effort &&
+          op.worker.name === ticket.name && hash(JSON.stringify([op.actor, op.operation_id])) === entry.name && !workers.has(id)) {
+        workers.set(id, op.execution_route === 'private' ? { ...op.worker, privateOwner: true, state_dir: state,
+          ownerEpoch: op.owner_recovery?.id ?? op.operation_id,
+          ...(op.owner_recovery?.id ? { ownerRecoveryId: op.owner_recovery.id } : {}) } : op.worker);
+        continue;
+      }
+      throw failure('Adopted worker registration does not match its runner release.', 'route_unverified');
+    }
     if (op?.v === 1 && op.phase === 'complete' && op.worker?.thread_id === id &&
         op.result?.delivery?.to?.id === id && op.result.delivery.to.app === 'codex' &&
         op.result.delivery.status === 'submitted' && op.result.delivery.message_id === op.operation_id &&
         hash(JSON.stringify([op.actor, op.operation_id])) === entry.name &&
         typeof op.worker.cwd === 'string' && path.isAbsolute(op.worker.cwd) && !workers.has(id)) {
-      workers.set(id, op.worker);
+      workers.set(id, op.execution_route === 'private' ? { ...op.worker, privateOwner: true, state_dir: state,
+        ownerEpoch: op.owner_recovery?.id ?? op.operation_id,
+        ...(op.owner_recovery?.id ? { ownerRecoveryId: op.owner_recovery.id } : {}) } : op.worker);
       continue;
     }
     throw failure('Worker ownership is not confirmed. Check its launch receipt. No message was sent.', 'route_unverified');
@@ -216,13 +604,15 @@ export async function readWorkerReply({ messageId, record, actor, config, signal
       (from.host_id ?? null) !== (actor.host_id ?? null) || to?.kind !== 'codex' ||
       !UUID.test(to.id ?? '') || to.host_id || record.status !== 'submitted')
     throw failure('No uniquely verified outgoing worker task belongs to this caller and message_id.', 'target_unverified');
-  if (!workerIndex(config.stateDir, [to.id]).has(to.id))
+  const owner = workerIndex(config.stateDir, [to.id]).get(to.id);
+  if (!owner)
     throw failure('The recipient is not a verified Claudex-created worker.', 'target_unverified');
-  if (/^(off|0|false|no|disabled?)$/i.test(config.env.CLAUDE_CODEX_BRIDGE_DAEMON?.trim()))
+  if (!owner.privateOwner && /^(off|0|false|no|disabled?)$/i.test(config.env.CLAUDE_CODEX_BRIDGE_DAEMON?.trim()))
     throw failure('Codex daemon support is disabled. No worker was opened.', 'access_denied');
   const base = { message_id: messageId, thread_id: to.id };
   const unclear = reason => ({ ...base, status: 'unknown', reason });
-  const connection = await openDaemon({ env: config.env, signal, ...(config.daemon ?? {}) });
+  const connection = owner.privateOwner ? privateConnection(owner, config)
+    : await openDaemon({ env: config.env, signal, ...(config.daemon ?? {}) });
   try {
     const result = await connection.request('thread/read', { threadId: to.id, includeTurns: true }, { signal });
     const thread = result?.thread;
@@ -263,8 +653,13 @@ export async function managedRoute(threadId, config, signal, held, transport = '
   if (!worker) return null;
   if (!['auto', 'terminal'].includes(transport))
     throw failure('This is a registered background worker. Select auto or terminal to reach its owner. No message was sent.', 'invalid_argument');
-  if (/^(off|0|false|no|disabled?)$/i.test(config.env.CLAUDE_CODEX_BRIDGE_DAEMON?.trim()))
+  if (!worker.privateOwner && /^(off|0|false|no|disabled?)$/i.test(config.env.CLAUDE_CODEX_BRIDGE_DAEMON?.trim()))
     throw failure('Codex daemon support is disabled. The worker cannot be woken while it is disabled.', 'access_denied');
+  if (worker.privateOwner) {
+    const owner = await ensurePrivateOwner(worker, config, { signal });
+    held.connection = privateConnection(owner, config);
+    return { queueRoute: false, allowQueue: false };
+  }
   const connect = () => openDaemon({ env: config.env, signal, ...(config.daemon ?? {}) });
   let connection;
   try { connection = await connect(); }

@@ -139,3 +139,43 @@ fn thumbnail(
     }
     Ok(image.into_rgba8())
 }
+
+/// Decode only bytes from the history-authorized local file reader. The same
+/// dimensions/allocation/orientation bounds apply to desktop and paired phone.
+pub(crate) fn linked_bytes(bytes: &[u8], edge: u32, tile: bool) -> Result<RgbaImage, String> {
+    if edge == 0 || edge > MAX_EDGE || bytes.is_empty() || bytes.len() > 32 * 1024 * 1024 {
+        return Err("Ảnh vượt giới hạn xem trước".into());
+    }
+    let format = image::guess_format(bytes).map_err(|_| "Tệp không phải ảnh hợp lệ")?;
+    if !matches!(
+        format,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
+    ) {
+        return Err("Chưa hỗ trợ định dạng ảnh".into());
+    }
+    std::panic::catch_unwind(|| thumbnail(bytes, format, edge, tile))
+        .map_err(|_| "Không giải mã được ảnh")?
+}
+
+#[cfg(test)]
+mod linked_image_tests {
+    use super::*;
+
+    #[test]
+    fn linked_image_decoder_shares_thumbnail_viewer_bounds_and_checks_content() {
+        let source = image::RgbaImage::from_pixel(120, 60, image::Rgba([30, 90, 180, 255]));
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(source)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let png = png.into_inner();
+        assert_eq!(linked_bytes(&png, 48, true).unwrap().dimensions(), (48, 48));
+        assert_eq!(
+            linked_bytes(&png, 48, false).unwrap().dimensions(),
+            (48, 24)
+        );
+        assert!(linked_bytes(b"not a PNG", 48, false).is_err());
+        assert!(linked_bytes(&png, 0, false).is_err());
+        assert!(linked_bytes(&png, MAX_EDGE + 1, false).is_err());
+    }
+}

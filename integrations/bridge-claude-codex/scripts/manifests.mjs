@@ -13,10 +13,10 @@ export const MCP_SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.js
 const NATIVE_DIRECTORY = 'compatibility/native';
 export const COMMON_RUNTIME_FILES = [
   '.codex-plugin/plugin.json', '.claude-plugin/plugin.json',
-  'lib/claude-desktop-chats.mjs', 'lib/worker-launch.mjs', 'lib/worker-event.mjs', 'scripts/worker-event.mjs',
-  'worker-host/worker_host.py', 'worker-host/transport.py', 'worker-host/launch.mjs',
+  'lib/claude-desktop-chats.mjs', 'lib/worker-launch.mjs', 'lib/worker-event.mjs', 'scripts/worker-event.mjs', 'scripts/worker-handoff.mjs',
+  'worker-host/worker_host.py', 'worker-host/owner_handoff.py', 'worker-host/private_server.py', 'worker-host/worker_guard.py', 'worker-host/worker_lifecycle.py', 'worker-host/worker_recovery.py', 'worker-host/worker_rpc.py', 'worker-host/transport.py', 'worker-host/launch.mjs',
   'lib/entry-point.mjs', 'lib/state-files.mjs', 'lib/store.mjs', 'lib/state-lock.mjs', 'lib/call-store.mjs', 'lib/ledger-worker.mjs', 'lib/state-directory.mjs', 'lib/delivery.mjs', 'lib/legacy-environment.mjs', 'lib/claude-sessions.mjs', 'lib/claude-process.mjs', 'lib/call-time.mjs', 'lib/outcome.mjs', 'lib/local-socket.mjs', 'lib/codex-desktop.mjs', 'lib/codex-ssh.mjs',
-  'lib/bridge-service.mjs', 'lib/delivery-provenance.mjs', 'lib/received-messages.mjs', 'lib/codex-host.mjs', 'scripts/mcp.mjs',
+  'lib/bridge-service.mjs', 'lib/delivery-provenance.mjs', 'lib/received-messages.mjs', 'lib/codex-host.mjs', 'scripts/mcp.mjs', 'scripts/mcp-launcher.mjs', 'scripts/mcp-runtime-worker.mjs',
   'lib/claude-history.mjs', 'lib/bridge-history.mjs', 'lib/history-ledger-reader.mjs', 'lib/manual-service.mjs', 'lib/manual-ledger.mjs', 'lib/codex-settings.mjs', 'lib/ws-jsonrpc.mjs', 'lib/codex-binary.mjs', 'lib/codex-daemon.mjs', 'lib/codex-peer.mjs', 'ui/bridge.html',
   'scripts/manifests.mjs', 'scripts/install.mjs', 'skills/bridge/SKILL.md',
   'hooks/hooks.json', 'hooks/receive.js', 'lib/claude-mod-inbox.mjs', 'lib/claude-mod-receiver.mjs',
@@ -155,11 +155,12 @@ export function compatibilityFiles(manifest, mcp) {
   const portable = mcp.mcpServers[PLUGIN_NAME];
   const codexEnv = portable.env === undefined ? {} : { env: { ...portable.env } };
   const codexServer = { command: portable.command, cwd: './', args: ['./scripts/mcp.mjs'], ...codexEnv, env_vars: [...CODEX_CONTEXT_ENV_VARS] };
-  // Claude runs this plugin from one fixed folder and keeps a plugin server running across /reload-plugins
-  // while its configuration is unchanged. The version, with the installer's build stamp, makes every install
-  // a new configuration, so a reload restarts the server on the new code.
-  const claudeServer = { command: portable.command, args: ['${CLAUDE_PLUGIN_ROOT}/scripts/mcp.mjs', `--plugin-version=${manifest.version}`],
-    env: { ...Object.fromEntries(CLAUDE_CONTEXT_ENV_VARS.map(name => [name, '${' + name + ':-}'])), ...portable.env } };
+  // Claude matches a serverCommand allowlist against the whole argv. Keep
+  // argv stable across upgrades. The env stamp still invalidates the hot-reload
+  // configuration; the running server reads its actual version from disk.
+  const claudeServer = { command: portable.command, args: ['${CLAUDE_PLUGIN_ROOT}/scripts/mcp.mjs'],
+    env: { ...Object.fromEntries(CLAUDE_CONTEXT_ENV_VARS.map(name => [name, '${' + name + ':-}'])), ...portable.env,
+      CLAUDEX_BRIDGE_BUILD: manifest.version } };
   return {
     '.codex-plugin/plugin.json': { ...metadata, skills: './skills/', mcpServers: { [PLUGIN_NAME]: codexServer },
       ...structuredClone(manifest.extensions['com.openai']) },
@@ -168,7 +169,7 @@ export function compatibilityFiles(manifest, mcp) {
       userConfig: {
         receiveCodexMessages: {
           type: 'boolean', title: 'Use bridge receiver for Codex messages', default: true,
-          description: 'Trust the bridge to submit Codex messages automatically. Explicit inbound restrictions still apply. Turn off to use Claude’s native inbox and its permission-mode checks.',
+          description: 'Trust the bridge to submit Codex messages automatically. Explicit inbound restrictions still apply. Desktop delivery requires this receiver. Disabling it prevents delivery through the bridge to Desktop chats.',
         },
       },
     },
@@ -271,7 +272,8 @@ function refuseNativeEnvLiterals(source, relative, expected) {
     if (server?.env === undefined) continue;
     const expectedEnv = expected.mcpServers[name]?.env ?? {};
     if (!object(server.env) || Object.entries(server.env).some(([key, value]) =>
-      !Object.hasOwn(expectedEnv, key) || expectedEnv[key] !== value)) {
+      !Object.hasOwn(expectedEnv, key) || (expectedEnv[key] !== value &&
+        !(key === 'CLAUDEX_BRIDGE_BUILD' && value === current.version && typeof value === 'string')))) {
       throw new Error(`The release MCP environment in ${relative} contains a local override.`);
     }
   }

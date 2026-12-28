@@ -15,6 +15,9 @@ const entry = (delivered, retry) => Object.freeze({ delivered, retry });
 export const REASONS = Object.freeze({
   submitted: entry(true, 'no'),
   already_submitted: entry(true, 'no'),
+  // Native Claude acknowledges only a socket write, never recipient acceptance.
+  // The write must not be repeated under this or a fresh ID/route.
+  native_write_unconfirmed: entry('unknown', 'no'),
   // The transport took the message but its record could not be saved.
   settlement_failed: entry(true, 'no'),
   // The first attempt with this message_id is still running.

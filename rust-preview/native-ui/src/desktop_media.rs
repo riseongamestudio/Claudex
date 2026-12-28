@@ -164,6 +164,9 @@ fn schedule() {
                     Some((thread, offset, index)) => {
                         crate::desktop_photos::decode(&thread, offset, index, edge, true)
                     }
+                    None if crate::display::linked_images::parse(&reference).is_some() => {
+                        decode_linked(&reference, edge, true)
+                    }
                     None => crate::desktop_photos::draft(Path::new(&reference), edge),
                 });
             });
@@ -216,7 +219,10 @@ fn inline(reference: &str) -> Option<(String, u64, usize)> {
     ))
 }
 fn open_photo(ui: &App, label: &str) {
-    let Some((thread, offset, index)) = inline(label) else {
+    let source = inline(label).or_else(|| {
+        crate::display::linked_images::parse(label).map(|(thread, _)| (thread.to_owned(), 0, 0))
+    });
+    let Some((thread, offset, index)) = source else {
         if local(Path::new(label)) {
             ui.set_media_viewer_image(Image::load_from_path(Path::new(label)).unwrap_or_default());
             ui.set_media_viewer_ready(true);
@@ -239,20 +245,53 @@ fn open_photo(ui: &App, label: &str) {
         }
     });
     std::thread::spawn(move || {
-        let result = crate::desktop_photos::decode(&thread, offset, index, 3072, false);
+        let result = if crate::display::linked_images::parse(&label).is_some() {
+            decode_linked(&label, 3072, false)
+        } else {
+            crate::desktop_photos::decode(&thread, offset, index, 3072, false)
+        };
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = weak.upgrade()
                 && ui.get_media_viewer_label() == label
                 && ui.get_selected_id() == thread
             {
-                if let Ok(p) = result {
-                    ui.set_media_viewer_image(desktop_video::rgba(p));
+                match result {
+                    Ok(p) => ui.set_media_viewer_image(desktop_video::rgba(p)),
+                    Err(error) => ui.set_media_viewer_error(error.into()),
                 }
                 ui.set_media_viewer_ready(true);
                 ui.set_media_viewer_visible(true);
             }
         });
     });
+}
+
+// This cache contains only links parsed from assistant prose in the current
+// desktop UI. Never consult it from a phone request. Looking up the same file
+// by reparsing a multi-GB rollout for every thumbnail can outlast the UI job.
+static DISPLAYED: std::sync::Mutex<VecDeque<(String, String)>> =
+    std::sync::Mutex::new(VecDeque::new());
+fn remember_link(reference: &str, path: &str) {
+    let mut entries = DISPLAYED.lock().unwrap_or_else(|e| e.into_inner());
+    entries.retain(|(key, _)| key != reference);
+    entries.push_front((reference.to_owned(), path.to_owned()));
+    entries.truncate(512);
+}
+fn decode_linked(reference: &str, edge: u32, tile: bool) -> Result<image::RgbaImage, String> {
+    let (thread, hash) =
+        crate::display::linked_images::parse(reference).ok_or("Tham chiếu ảnh không hợp lệ")?;
+    let displayed = DISPLAYED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(key, _)| key == reference)
+        .map(|(_, path)| path.clone());
+    let bytes = if let Some(path) = displayed {
+        crate::transport::document_image_bytes(&path)?
+    } else {
+        crate::transport::linked_image_bytes(thread, hash)?
+    };
+    crate::desktop_photos::linked_bytes(&bytes, edge, tile)
 }
 /// A picture shown inside an opened action, sized for the transcript.
 pub fn detail_picture(reference: &str) -> Option<crate::tool_details::Picture> {
@@ -347,7 +386,17 @@ pub fn resolve(thread: &str, author: &str, kind: &str, label: &str) -> Vec<(Stri
     }
     out
 }
-pub fn attach(ui: &App, mut message: Message, media: Vec<(String, String)>) -> Message {
+pub fn attach(ui: &App, mut message: Message, mut media: Vec<(String, String)>) -> Message {
+    for file in message.apks.iter().take(32) {
+        if let Some(reference) =
+            crate::display::linked_images::reference(&ui.get_selected_id(), file.path.as_str())
+        {
+            remember_link(&reference, file.path.as_str());
+            if !media.iter().any(|(_, had)| had == &reference) {
+                media.push(("image".into(), reference));
+            }
+        }
+    }
     if media.is_empty() {
         return message;
     }
@@ -375,6 +424,7 @@ fn hydrate(ui: &App, model: &ModelRc<MediaTile>, local_echo: bool) {
     for (i, tile) in model.iter().enumerate() {
         if tile.kind == "image"
             && inline(&tile.ref_id).is_none()
+            && crate::display::linked_images::parse(&tile.ref_id).is_none()
             && !(local_echo && local(Path::new(tile.ref_id.as_str())))
         {
             continue;
@@ -397,3 +447,7 @@ fn hydrate(ui: &App, model: &ModelRc<MediaTile>, local_echo: bool) {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "linked_review.rs"]
+mod linked_review;

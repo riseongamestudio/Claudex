@@ -188,7 +188,7 @@ def main():
     if not zxing.is_file():
         raise SystemExit(f"missing pinned ZXing dependency: {zxing}")
     java_classpath = os.pathsep.join(map(str, [api, zxing]))
-    run(javac, "-source", "8", "-target", "8", "-classpath", java_classpath, "-d", java_build, *generated_sources, java_source, document_picker_source, notification_click_source, qr_scanner_source, qr_bridge_source, media_activity_source, ROOT / "android/ClaudexApplication.java", ROOT / "android/NativeBubbleBridge.java", ROOT / "android/NativeBubbleChatActivity.java", ROOT / "android/NoticeService.java", ROOT / "android/app/src/main/java/com/riseon/cockdex/rust/NoticeSounds.java", ROOT / "android/app/src/main/java/com/riseon/cockdex/rust/NativeStatsWidget.java")
+    run(javac, "-source", "8", "-target", "8", "-classpath", java_classpath, "-d", java_build, *generated_sources, java_source, document_picker_source, notification_click_source, qr_scanner_source, qr_bridge_source, media_activity_source, ROOT / "android/ClaudexApplication.java", ROOT / "android/NativeBubbleBridge.java", ROOT / "android/ConversationBrand.java", ROOT / "android/NativeBubbleChatActivity.java", ROOT / "android/NoticeService.java", ROOT / "android/app/src/main/java/com/riseon/cockdex/rust/NoticeSounds.java", ROOT / "android/app/src/main/java/com/riseon/cockdex/rust/NativeStatsWidget.java")
     class_files = sorted(java_build.rglob("*.class"))
     if not class_files:
         raise SystemExit("javac produced no native widget classes")

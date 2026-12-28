@@ -268,10 +268,11 @@ pub fn notice_sources(app: &AndroidApp, value: i32) -> Option<i32> {
 }
 
 fn cache_notice_sources(app: &AndroidApp, owner: &str, sessions: &[crate::Session]) {
+    crate::avatar::update_owners(sessions);
     let raw = serde_json::Value::Array(
         sessions
             .iter()
-            .map(|row| serde_json::json!({"id":row.id.as_str(),"kind":row.kind.as_str()}))
+            .map(|row| serde_json::json!({"id":row.id.as_str(),"kind":row.kind.as_str(),"app_owner":crate::avatar::app_owner(&row.kind)}))
             .collect(),
     )
     .to_string();

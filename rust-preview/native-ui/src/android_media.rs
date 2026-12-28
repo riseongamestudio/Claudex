@@ -25,6 +25,10 @@ pub enum Place {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ref {
+    Linked {
+        thread: String,
+        reference: String,
+    },
     Photo {
         thread: String,
         place: Place,
@@ -38,6 +42,12 @@ pub enum Ref {
 }
 
 pub fn parse(value: &str) -> Option<Ref> {
+    if let Some((thread, hash)) = crate::display::linked_images::parse(value) {
+        return Some(Ref::Linked {
+            thread: thread.to_owned(),
+            reference: hash.to_owned(),
+        });
+    }
     let mut parts = value.split(':');
     let kind = parts.next()?;
     let thread = parts.next()?.to_owned();
@@ -98,7 +108,42 @@ impl Client {
     }
 
     fn request(&self, pairing: &str, reference: &Ref) -> Result<(Vec<u8>, bool, String), String> {
+        if let Ref::Linked { thread, reference } = reference {
+            let reply = crate::remote::peer_request_bounded(
+                pairing,
+                &json!({"action":"photo","thread":thread,"ref":reference}),
+                Duration::from_secs(25),
+            )?;
+            if let Some(error) = reply["error"].as_str() {
+                return Err(error.to_owned());
+            }
+            if reply["thread"] != *thread || reply["ref"] != *reference {
+                return Err("Máy tính trả ảnh của tham chiếu khác".into());
+            }
+            let encoded = reply["images"]
+                .as_array()
+                .filter(|images| images.len() == 1)
+                .and_then(|images| images[0].as_str())
+                .ok_or("Máy tính không trả ảnh")?;
+            let body = encoded
+                .strip_prefix("data:image/png;base64,")
+                .ok_or("Định dạng ảnh không hợp lệ")?;
+            if body.len() > MAX_IMAGE * 4 / 3 + 4 {
+                return Err("Ảnh vượt giới hạn xem trước".into());
+            }
+            let bytes = STANDARD
+                .decode(body)
+                .map_err(|_| "Dữ liệu ảnh không hợp lệ")?;
+            if bytes.is_empty()
+                || bytes.len() > MAX_IMAGE
+                || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+            {
+                return Err("Dữ liệu ảnh không hợp lệ".into());
+            }
+            return Ok((bytes, false, "png".into()));
+        }
         let (thread, place, index, video) = match reference {
+            Ref::Linked { .. } => unreachable!(),
             Ref::Photo {
                 thread,
                 place,
@@ -178,8 +223,8 @@ impl Client {
         Some(Box::new(move || Some(picture(pixels))))
     }
 
-    /// Fetch once and return a private cache path.  Existing complete cache
-    /// entries never trigger another RPC request.
+    /// Return a private cache path. Immutable inline records are fetched once;
+    /// mutable linked files are revalidated when requested again.
     pub fn media_path(
         &self,
         pairing: &str,
@@ -189,10 +234,19 @@ impl Client {
         let video = matches!(parsed, Ref::Video { .. });
         let ext = if video { "mp4" } else { "png" };
         let path = self.cache_path(pairing, reference_text, ext);
-        let (Ref::Photo { place, .. } | Ref::Video { place, .. }) = &parsed;
-        if matches!(place, Place::Record(_))
-            && let Ok(meta) = fs::metadata(&path)
-        {
+        let immutable = matches!(
+            parsed,
+            Ref::Photo {
+                place: Place::Record(_),
+                ..
+            } | Ref::Video {
+                place: Place::Record(_),
+                ..
+            }
+        );
+        // Linked files can be replaced at the same path; opening a viewer
+        // revalidates history membership and fetches current bytes from host.
+        if immutable && let Ok(meta) = fs::metadata(&path) {
             if meta.is_file()
                 && meta.len() > 0
                 && meta.len() <= (if video { MAX_VIDEO } else { MAX_IMAGE }) as u64
@@ -399,7 +453,9 @@ pub fn bind(
             return;
         };
         let id = match target {
-            Ref::Photo { thread, .. } | Ref::Video { thread, .. } => thread,
+            Ref::Photo { thread, .. } | Ref::Video { thread, .. } | Ref::Linked { thread, .. } => {
+                thread
+            }
         };
         if key.is_empty() || ui.get_selected_id() != id.as_str() {
             return;

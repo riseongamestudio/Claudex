@@ -8,12 +8,21 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
 import uuid
+from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Listener
 
 # Client plugin caches must remain byte-identical to the installed package.
 sys.dont_write_bytecode = True
 from transport import DaemonProxy
+from owner_handoff import read_ticket, verify_release
+from worker_lifecycle import WorkerLifecycle, FrameworkContinuation
+from worker_guard import guard_status
+from worker_guard import clean_environment, thread_environment_config, validate_memory_limit
+from private_server import PrivateServer
+from worker_rpc import parse_request as parse_rpc_request, execute as execute_owner_rpc, MAX_RPC_BYTES
+from worker_recovery import validate_proof, confirm_native_terminal
 
 MAX_IPC = 1024 * 1024
 
@@ -26,7 +35,10 @@ def send_json(pipe, value):
 
 
 def receive_json(pipe):
-    value = json.loads(pipe.recv_bytes(MAX_IPC).decode('utf-8'))
+    try:
+        value = json.loads(pipe.recv_bytes(MAX_IPC).decode('utf-8'))
+    except RecursionError:
+        raise ValueError('IPC JSON nesting is too deep') from None
     if not isinstance(value, dict):
         raise ValueError('IPC object required')
     return value
@@ -34,12 +46,35 @@ def receive_json(pipe):
 
 def atomic(path, value):
     temporary = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
-    temporary.replace(path)
+    try:
+        with temporary.open('x', encoding='utf-8') as out:
+            json.dump(value, out, ensure_ascii=False, allow_nan=False, indent=2)
+            out.flush()
+            os.fsync(out.fileno())
+        deadline = time.monotonic() + 0.5
+        while True:
+            try:
+                temporary.replace(path)
+                break
+            except OSError as error:
+                if getattr(error, 'winerror', None) not in (5, 32, 33) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+    finally:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 class Host:
-    def __init__(self, state, name, model, effort, cwd, factory, thread_id=None, claim_unowned=False):
+    def __init__(self, state, name, model, effort, cwd, factory, thread_id=None, claim_unowned=False, handoff_file=None,
+                 process_memory_bytes=None, recovery_file=None):
+        if process_memory_bytes is not None:
+            validate_memory_limit(process_memory_bytes)
+        self.process_memory_bytes = process_memory_bytes
+        self.execution_route = 'private' if process_memory_bytes else 'daemon'
+        execution_config = thread_environment_config(include_values=not process_memory_bytes)
         self.path = Path(state)
         self.path.mkdir(parents=True, exist_ok=True)
         if os.name != 'nt':
@@ -48,6 +83,9 @@ class Host:
         self.connection = None
         self.closed = False
         self.pending = {}
+        self.monitor = None
+        self.recovery = None
+        self.last_error = None
         self.lock_file = (self.path / 'host.lock').open('a+b')
         if os.name == 'nt':
             import msvcrt
@@ -63,8 +101,13 @@ class Host:
         self.operations = json.loads(self.operations_file.read_text('utf-8')) if self.operations_file.exists() else {}
         self.name, self.model, self.effort = name, model, effort
         saved = self.path / 'status.json'
+        saved_id = None
         if saved.exists():
-            saved_id = json.loads(saved.read_text('utf-8')).get('thread_id')
+            prior_status = json.loads(saved.read_text('utf-8'))
+            if prior_status.get('execution_route') == 'private' and not process_memory_bytes:
+                self.lock_file.close()
+                raise RuntimeError('Private worker restart requires its explicit process-memory guard; no daemon fallback')
+            saved_id = prior_status.get('thread_id')
             if saved_id and thread_id and saved_id != thread_id:
                 raise RuntimeError('State belongs to a different thread')
             thread_id = thread_id or saved_id
@@ -72,9 +115,29 @@ class Host:
         self.log = (self.path / 'events.jsonl').open('a', encoding='utf-8', buffering=1)
         self.lifecycle = self.path / 'lifecycle.json'
         try:
+            handoff = read_ticket(handoff_file) if handoff_file else None
+            recovery = None
+            if recovery_file:
+                if not saved_id or handoff or self.execution_route != 'private':
+                    raise RuntimeError('Recovery requires this saved private owner, not an external thread or another route')
+                recovery = validate_proof(self.path, recovery_file, thread_id=saved_id, name=name,
+                                          model=model, effort=effort, process_memory_bytes=process_memory_bytes)
+            if thread_id and not saved_id and not handoff:
+                raise RuntimeError('An external existing thread requires its owning runner release ticket')
+            if handoff:
+                if not claim_unowned or (thread_id, name, model, effort, str(Path(cwd).resolve())) != (
+                        handoff['thread_id'], handoff['name'], handoff['model'], handoff['effort'], handoff['cwd']):
+                    raise RuntimeError('Handoff identity or configuration mismatch')
+                codex_home = str(Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex').resolve())
+                if codex_home != handoff['codex_home']:
+                    raise RuntimeError('Handoff belongs to another CODEX_HOME')
+                verify_release(handoff)
             if not thread_id and self.lifecycle.exists():
                 raise RuntimeError('Previous thread creation is uncertain; inspect daemon before retry')
             self.connection = factory(self.event)
+            if process_memory_bytes and (getattr(self.connection, 'process_memory_bytes', None) != process_memory_bytes
+                                         or getattr(self.connection, 'memory_guard_verified', False) is not True):
+                raise RuntimeError('Requested process-memory cap was not verified on a private app-server; no thread initialized')
             self.connection.rpc('initialize', {'clientInfo': {'name': 'claudex-worker-host', 'version': '1'},
                                                'capabilities': {'experimentalApi': True}})
             self.connection.send({'method': 'initialized', 'params': {}})
@@ -91,16 +154,28 @@ class Host:
                         raise
                 if found.get('id') != thread_id or found.get('status', {}).get('type') != 'notLoaded':
                     raise RuntimeError('Refusing resume: target is loaded, unavailable, or has another owner')
-                resumed = self.connection.rpc('thread/resume', {'threadId': thread_id, 'excludeTurns': True})['thread']
+                response = self.connection.rpc('thread/resume', {'threadId': thread_id, 'excludeTurns': True,
+                                                                 'config': execution_config})
+                resumed = response['thread']
                 if resumed.get('id') != thread_id:
                     raise RuntimeError('Resume returned a different thread')
+                if recovery:
+                    self.recovery = confirm_native_terminal(self.connection, recovery, response)
+                if handoff:
+                    if (response.get('model'), response.get('reasoningEffort')) != (model, effort):
+                        raise RuntimeError('Resumed model/effort differ from runner release; no input sent')
+                    atomic(self.lifecycle, {'status': 'adopted', 'thread_id': thread_id,
+                                           'handoff_id': handoff['operation_id']})
             else:
                 atomic(self.lifecycle, {'status': 'unknown'})
-                self.thread_id = self.connection.rpc('thread/start', {'cwd': str(cwd), 'model': model})['thread']['id']
+                self.thread_id = self.connection.rpc('thread/start', {'cwd': str(cwd), 'model': model,
+                                                                     'config': execution_config})['thread']['id']
                 atomic(self.lifecycle, {'status': 'created', 'thread_id': self.thread_id})
             self.save()
             self.connection.rpc('thread/name/set', {'threadId': self.thread_id, 'name': name})
             self.status = 'idle'
+            self.monitor = WorkerLifecycle(self.path, self.thread_id, dispatch=FrameworkContinuation(),
+                ready=lambda: not self.closed and self.status == 'idle' and not self.pending)
             self.save()
         except BaseException:
             self.close()
@@ -111,30 +186,90 @@ class Host:
             atomic(self.path / 'status.json', self.snapshot())
 
     def snapshot(self):
-        return {'name': self.name, 'thread_id': self.thread_id, 'turn_id': self.turn_id,
+        with self.guard:
+            return {'name': self.name, 'thread_id': self.thread_id, 'turn_id': self.turn_id,
                 'status': self.status, 'model': self.model, 'effort': self.effort, 'pid': os.getpid(),
-                'pending_requests': list(self.pending.values())}
+                'pending_requests': list(self.pending.values()),
+                'execution_route': self.execution_route,
+                'execution_guard': guard_status(self.process_memory_bytes),
+                'recovery': self.recovery,
+                'lifecycle': self.monitor.snapshot() if self.monitor else None,
+                'host_closed': self.closed, 'health_error': self.last_error}
+
+    def report_error(self, phase, error):
+        # Never save exception text, request bodies, prompts, paths or a stack.
+        self.last_error = {'phase': phase, 'type': type(error).__name__}
+        for name in ('errno', 'winerror'):
+            value = getattr(error, name, None)
+            if isinstance(value, int) and not isinstance(value, bool):
+                self.last_error[name] = value
+        try:
+            atomic(self.path / 'host-error.json', {**self.last_error, 'pid': os.getpid()})
+        except (OSError, ValueError):
+            pass  # Failure to write a diagnostic must not close the listener.
+
+    def control(self, command):
+        with self.guard:
+            self.monitor.control(command)
+            self.save()
+            return self.snapshot()
 
     def event(self, connection, event):
         # Never reject another client's approval. Expose own requests for the caller to handle.
         with self.guard:
+            if self.closed:
+                return
+            if not isinstance(event, dict) or not isinstance(event.get('params', {}), dict):
+                self.report_error('event_shape', ValueError())
+                return
             params = event.get('params', {})
             if event.get('method') == '_disconnected':
                 self.status = 'disconnected'
             elif params.get('threadId') != self.thread_id:
                 return
+            elif event.get('method') == 'serverRequest/resolved' and params.get('requestId') is not None:
+                self.pending.pop(str(params['requestId']), None)
             elif 'id' in event:
                 key = str(event['id'])
                 self.pending[key] = {'id': event['id'], 'method': event['method']}
             elif event.get('method') == 'turn/started':
-                self.turn_id = params['turn']['id']
+                turn = params.get('turn')
+                if not isinstance(turn, dict) or not isinstance(turn.get('id'), str) or not 0 < len(turn['id']) <= 256:
+                    self.report_error('turn_started_shape', ValueError())
+                    return
+                if self.monitor and any(row['turn_id'] == turn['id'] for row in self.monitor.events()['events']):
+                    return  # A late start must not reopen an already terminal turn.
+                self.turn_id = turn['id']
                 self.status = 'active'
             elif event.get('method') == 'turn/completed':
+                turn = params.get('turn')
+                if (not isinstance(turn, dict) or not isinstance(turn.get('id'), str)
+                        or turn.get('status') not in ('completed', 'failed', 'interrupted', 'cancelled', 'canceled',
+                                                      'aborted', 'stopped', 'paused', 'blocked')):
+                    self.report_error('turn_completed_shape', ValueError())
+                    return
+                if turn['id'] != self.turn_id:
+                    return  # duplicate/stale terminal, never the current turn
                 self.status = 'idle'
                 self.turn_id = None
+            if self.monitor:
+                try:
+                    # Commit the terminal receipt before publishing a status
+                    # snapshot or exposing idle to a concurrent IPC reader.
+                    self.monitor.observe(event, pending_requests=bool(self.pending))
+                except Exception as error:
+                    self.report_error('lifecycle_event', error)
+                    if self.status != 'disconnected':
+                        self.status = 'degraded'
             # Never retain message, prompt, tool output, arguments, or approval contents.
-            self.log.write(json.dumps({'method': event.get('method'), 'status': self.status}) + '\n')
-            self.save()
+            try:
+                self.log.write(json.dumps({'method': event.get('method'), 'status': self.status}) + '\n')
+            except (OSError, ValueError) as error:
+                self.report_error('event_log', error)
+            try:
+                self.save()
+            except (OSError, ValueError) as error:
+                self.report_error('event_snapshot', error)
 
     def send(self, operation_id, text):
         uuid.UUID(operation_id)
@@ -180,13 +315,30 @@ class Host:
         return record
 
     def close(self):
-        if self.closed:
-            return
-        self.closed = True
-        if self.connection:
-            self.connection.close()  # only proxy; never kill the daemon or its descendants
-        self.log.close()
-        self.lock_file.close()
+        with self.guard:
+            if self.closed:
+                return
+            self.closed = True
+            self.status = 'closed'
+            if self.monitor:
+                try:
+                    self.monitor.close()
+                except Exception as error:
+                    self.report_error('lifecycle_close', error)
+            try:
+                self.save()
+            except (OSError, ValueError) as error:
+                self.report_error('close_snapshot', error)
+        try:
+            if self.connection:
+                self.connection.close()  # closes only this framework-owned connection
+        except Exception as error:
+            self.report_error('connection_close', error)
+        finally:
+            try:
+                self.log.close()
+            finally:
+                self.lock_file.close()
 
 
 def address(state):
@@ -213,11 +365,53 @@ def request(state, body):
         return receive_json(pipe)
 
 
+def serve_listener(host, listener):
+    """A bad or disappearing IPC client does not own the persistent host."""
+    while True:
+        phase = 'ipc_accept'
+        try:
+            with listener.accept() as pipe:
+                phase = 'ipc_client'
+                if not pipe.poll(5):
+                    continue
+                body = receive_json(pipe)
+                command = body.get('command')
+                if command == 'send':
+                    response = host.send(body['operation_id'], body['text'])
+                elif command == 'rpc':
+                    response = execute_owner_rpc(host, body.get('request'))
+                elif command == 'events':
+                    try:
+                        response = host.monitor.events(body.get('after_sequence', 0))
+                    except ValueError:
+                        response = {'error': {'code': -32602, 'message': 'Invalid lifecycle event cursor'}}
+                elif command in ('pause-retries', 'resume-retries', 'cancel-retries', 'stop'):
+                    control = {'pause-retries': 'pause', 'resume-retries': 'resume',
+                               'cancel-retries': 'cancel', 'stop': 'stop'}[command]
+                    response = host.control(control)
+                else:
+                    response = host.snapshot()
+                send_json(pipe, response)
+                if command == 'stop':
+                    return
+        except (EOFError, OSError, ValueError, KeyError, TypeError, AttributeError, AuthenticationError) as error:
+            host.report_error(phase, error)
+            # A genuinely closed listener cannot accept another client. All
+            # client EOF, authentication and malformed-input failures continue.
+            if getattr(error, 'winerror', None) == 6 or getattr(error, 'errno', None) == 9:
+                return
+
+
 def main():
+    # The parent launcher should scrub before spawn too. This additionally
+    # removes sensitive values when a user invokes `run` directly.
+    for name in set(os.environ) - set(clean_environment()):
+        del os.environ[name]
     if sys.stdout is not None and hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['run', 'launch', 'send', 'status', 'stop'])
+    parser.add_argument('command', choices=['run', 'launch', 'send', 'status', 'events', 'stop', 'rpc',
+                                          'pause-retries', 'resume-retries', 'cancel-retries'])
     parser.add_argument('--state', required=True)
     parser.add_argument('--codex')
     parser.add_argument('--cwd', default=os.getcwd())
@@ -226,9 +420,16 @@ def main():
     parser.add_argument('--effort', default='high')
     parser.add_argument('--thread-id')
     parser.add_argument('--claim-unowned', action='store_true')
+    parser.add_argument('--handoff-file')
+    parser.add_argument('--recovery-file')
     parser.add_argument('--operation-id')
     parser.add_argument('--text-file')
+    parser.add_argument('--after-sequence', type=int, default=0)
+    parser.add_argument('--process-memory-bytes', type=int,
+                        help='Use a private framework app-server with a Windows per-process Job memory cap')
     args = parser.parse_args()
+    if args.command == 'events' and args.after_sequence < 0:
+        parser.error('after-sequence must be nonnegative')
     state = Path(args.state).resolve()
     if args.command == 'launch':
         if not args.name or not args.codex:
@@ -237,23 +438,40 @@ def main():
         original[0] = 'run'
         options = {'creationflags': 0x00000008 | 0x00000200 | 0x01000000} if os.name == 'nt' else {'start_new_session': True}
         child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *original], stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=clean_environment(), **options)
         print(json.dumps({'pid': child.pid, 'status': 'spawned-not-ready'}))
         return
-    if args.command in ('send', 'status', 'stop'):
+    if args.command in ('send', 'status', 'events', 'stop', 'rpc', 'pause-retries', 'resume-retries', 'cancel-retries'):
         body = {'command': args.command}
+        if args.command == 'rpc':
+            try:
+                body['request'] = parse_rpc_request(sys.stdin.buffer.read(MAX_RPC_BYTES + 1))
+            except (ValueError, UnicodeError):
+                print(json.dumps({'error': {'code': -32602, 'message': 'Invalid or oversized worker RPC JSON', 'data': None}}))
+                return
+        if args.command == 'events':
+            body['after_sequence'] = args.after_sequence
         if args.command == 'send':
             if not args.operation_id or not args.text_file:
                 parser.error('send requires --operation-id and --text-file')
             body.update(operation_id=args.operation_id, text=Path(args.text_file).read_text('utf-8'))
-        print(json.dumps(request(state, body), ensure_ascii=False))
+        try:
+            reply = request(state, body)
+        except (EOFError, OSError, TimeoutError, ValueError):
+            if args.command != 'rpc':
+                raise
+            reply = {'error': {'code': -32000, 'message': 'Private worker IPC receipt is unconfirmed; inspect the same operation ID', 'data': None}}
+        print(json.dumps(reply, ensure_ascii=False))
         return
     if not args.name or not args.codex:
         parser.error('run/launch requires --name and absolute --codex path')
     state.mkdir(parents=True, exist_ok=True)
     try:
+        connection = (lambda callback: PrivateServer(args.codex, callback, args.cwd, args.process_memory_bytes)) if args.process_memory_bytes else (
+                     lambda callback: DaemonProxy(args.codex, callback, args.cwd))
         host = Host(state, args.name, args.model, args.effort, args.cwd,
-                    lambda callback: DaemonProxy(args.codex, callback, args.cwd), args.thread_id, args.claim_unowned)
+                    connection, args.thread_id, args.claim_unowned,
+                    args.handoff_file, process_memory_bytes=args.process_memory_bytes, recovery_file=args.recovery_file)
         (state / 'startup-error.json').unlink(missing_ok=True)
         token_file = state / 'ipc.key'
         if not token_file.exists():
@@ -267,22 +485,7 @@ def main():
             if os.name != 'nt':
                 Path(address(state)).chmod(0o600)
             try:
-                while True:
-                    try:
-                        with listener.accept() as pipe:
-                            if not pipe.poll(5):
-                                continue
-                            body = receive_json(pipe)
-                            command = body.get('command')
-                            if command == 'send':
-                                response = host.send(body['operation_id'], body['text'])
-                            else:
-                                response = host.snapshot()
-                            send_json(pipe, response)
-                            if command == 'stop':
-                                break
-                    except (EOFError, OSError, ValueError) as error:
-                        (state / 'ipc-error.txt').write_text(type(error).__name__, encoding='utf-8')
+                serve_listener(host, listener)
             finally:
                 host.close()
     except BaseException as error:

@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 // The turn makes way only once the message is in, so that it is read next.
 test('a message sent now is in before the turn makes way for it', async ($, on) => {
   const seen = { said: [] as any[], aborted: 0, results: [] as any[], usage: null as any }
-  const commands: any[] = [{ do: 'send', text: 'chào', now: true }, { do: 'now' }]
+  const commands: any[] = [{ do: 'send', message_id: 'message-1', text: 'chào', now: true }, { do: 'now' }]
   on('env.get', () => ({ value: '/home/me' }))
   on('fs.read', () => ({ value: '{"url":"http://127.0.0.1:5","token":"t"}' }))
   on('session.id', () => ({ value: 'one' }))

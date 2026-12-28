@@ -21,6 +21,14 @@ fn arguments(request: &Value) -> Result<(&str, String, u64), String> {
 
 pub(super) fn search(request: &Value) -> Value {
     let result = (|| {
+        if request["standing"] == true {
+            let thread = request["thread"].as_str().ok_or("Thiếu phiên")?;
+            super::valid_thread(thread)?;
+            let id = crate::data::claude::standing(thread)
+                .ok_or("Phiên không còn câu hỏi bằng lời đang chờ trả lời")?;
+            let rows = super::remote_history::try_rows(thread)?;
+            return standing_rows(thread, &id, &rows);
+        }
         let (thread, _, _) = arguments(request)?;
         let rows = super::remote_history::try_rows(thread)?;
         let mut found = search_rows(request, &rows);
@@ -33,6 +41,33 @@ pub(super) fn search(request: &Value) -> Value {
         Ok::<_, String>(found)
     })();
     result.unwrap_or_else(|error| json!({"thread":request["thread"],"error":error}))
+}
+
+/// The card identifies one exact assistant message, not a phrase that might
+/// occur again. Use the same parsed snapshot as the chat, never scan a second
+/// multi-gigabyte transcript or choose a similarly worded message.
+fn standing_rows(thread: &str, id: &str, rows: &[Row]) -> Result<Value, String> {
+    let found = rows.iter().enumerate().find(|(_, row)| {
+        row.0 == "Codex"
+            && row.2.is_empty()
+            && serde_json::from_str::<Value>(&row.3).is_ok_and(|meta| meta["message_id"] == id)
+    });
+    let (pos, source) = found.ok_or(
+        "Câu hỏi đang chờ nằm ngoài phần lịch sử đã đọc. Mở phiên trong Claude Desktop để xem đúng tin.",
+    )?;
+    let text = crate::display::searchable(&source.0, &source.1);
+    if text.trim().is_empty() {
+        return Err("Câu hỏi đang chờ không có nội dung hiển thị".into());
+    }
+    let prose = Prose { pos, source, text };
+    let row = wire(&prose, &prose.text, true);
+    let hit = json!({"pos":pos,"who":source.0,"at":row["at"],
+        "snippet":excerpt(&prose.text,(0,0),80),"rows":[row]});
+    let reply = json!({"thread":thread,"hits":[hit],"more":false,"before":pos});
+    if serde_json::to_vec(&reply).map_or(true, |bytes| bytes.len() > RESPONSE_BYTES) {
+        return Err("Câu hỏi quá dài để xem tại đây. Mở phiên trong Claude Desktop.".into());
+    }
+    Ok(reply)
 }
 
 struct Prose<'a> {
@@ -188,6 +223,29 @@ pub(super) fn search_rows<'a>(request: &Value, all: &'a [Row]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standing_question_uses_uuid_not_repeated_words_and_never_an_action() {
+        let row = |who: &str, kind: &str, id: &str| {
+            (
+                who.into(),
+                "Bạn quyết giúp?".into(),
+                kind.into(),
+                json!({"message_id":id}).to_string(),
+            )
+        };
+        let rows = vec![
+            row("Codex", "", "old"),
+            row("Codex", "", "wanted"),
+            row("Codex", "", "new"),
+            row("Codex", "action", "wanted"),
+        ];
+        let found = standing_rows("thread", "wanted", &rows).unwrap();
+        assert_eq!(found["hits"][0]["pos"], 1);
+        assert_eq!(found["hits"][0]["rows"].as_array().unwrap().len(), 1);
+        assert!(standing_rows("thread", "missing", &rows).is_err());
+        assert!(standing_rows("thread", "wanted", &[row("Bạn", "", "wanted")]).is_err());
+    }
 
     #[test]
     fn literal_unicode_paging_context_and_long_match() {

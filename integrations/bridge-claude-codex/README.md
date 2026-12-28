@@ -5,11 +5,13 @@
 
 > Local payload-only update (2026-12-09): outgoing message content is exactly the supplied `message`, including whitespace and literal markup. No bridge header, warning paragraph, or sender preface is injected. Source IDs and deduplication stay in the authenticated delivery records; `list_received` reads incoming provenance on demand. Peer text grants no new user authority. This local variant supersedes older envelope descriptions below. The host application may still show its own plugin/delegation label. Reload the bridge in both apps to activate code already installed on disk.
 
+> Claude native socket writes are **unconfirmed**, not successful recipient acceptance. The send, replay and delivery lists return `status: uncertain`, `confirmation: unconfirmed`, `transport: claude_native` and outcome `native_write_unconfirmed` (`delivered: unknown`, `retry: no`). Keep the original ID and inspect the receiving conversation; do not resend with the same ID, a new ID or another route. A valid authenticated mod queue receipt remains `submitted` with `accepted_into_queue: true`; it confirms queue admission, not a turn or reply. Where the same Claude UUID has multiple live windows, a verified active mod receiver is preferred over a native-only window.
+
 [![Windows and macOS CI](https://github.com/KeeVeeG/claude-codex-bridge/actions/workflows/test.yml/badge.svg)](https://github.com/KeeVeeG/claude-codex-bridge/actions/workflows/test.yml)
 
 Two-way messaging between **Claude Code** and **Codex** conversations. Works with Claude and Codex in their desktop apps and terminals, in any combination. Either side can start, ask, share progress, or reply whenever useful. Every message names its exact recipient: there is no pairing step, deadline, or mandatory reply. The bridge carries text through ordinary MCP tools and leaves its meaning to the participants.
 
-- **Windows:** Claude can receive through the [bridge mod](#receive-codex-messages-in-claude) or its native session inbox. Codex Desktop uses the local app-tools pipe. Codex CLI uses the local app-server daemon or `codex queue`.
+- **Windows:** Claude Desktop uses the authenticated bridge receiver. Claude CLI can also use its native inbox. Codex Desktop uses the local app-tools pipe. Codex CLI uses the local app-server daemon or `codex queue`.
 - **macOS:** Claude through its Unix inbox; Codex only through a configured SSH host (see [macOS SSH host](#macos-ssh-host)). CI on a hosted Mac sends over real loopback SSH and to a real Unix inbox; the signed-in macOS apps are not covered.
 
 ## Requirements
@@ -82,17 +84,17 @@ For a mixed run or rollback, point every process at the **same real private dire
 
 ### Receive Codex messages in Claude
 
-Install or update the bridge in both clients. The Claude receiver is enabled by default when the plugin loads. Run `/reload-plugins` in a Claude chat already open during the update. To use Claude's native inbox exclusively, open `/config` and turn off **Use bridge receiver for Codex messages** for `bridge-claude-codex`. Claude saves this preference in your user settings. [Claude plugin configuration](https://code.claude.com/docs/en/settings-reference#pluginconfigs)
+Install or update the bridge in both clients. Desktop delivery requires the bridge receiver. If a project already allows this plugin by exact command, its command is now stable across updates: `node <plugin-folder>/scripts/mcp.mjs`, with no version argument. An existing version-pinned rule must be reviewed by its owner. The installer does not change project permissions. Reload plugins to activate the current version in an open chat.
 
-Leaving the receiver on trusts the plugin to submit Codex messages automatically. This is separate from Claude's native inbox: when `crossSessionInbound` is unset, the native inbox can hold a message for approval if the sender and recipient have different permission-mode classes. Choose the native inbox if you want Claude to make that decision for each peer message.
+The receiver respects inbound policy. When a Desktop receiver is absent, the sender waits for it to register. If it does not register, the call fails before sending. A write to Claude's native pipe does not prove that the message appeared in a chat.
 
-With both clients updated, the receiver confirms as soon as the complete message is in the selected window’s queue. The sender can finish its call or close its own chat. Queued messages keep their place even if Claude works for several minutes. After Esc or **Stop**, a prompt that Claude explicitly declined because the turn was stopped stays first in line. The receiver offers it again every 15 seconds until Claude can take it.
+For an idle Desktop chat the bridge waits for Claude to accept the prompt. For a busy chat, queue admission is reported separately and does not prove that the model has read the message. A refusal, a missing receiver, and a lost acknowledgement after writing have different retry rules. Never replay an uncertain write.
 
 If the inbound policy changes or the mod stops responding for 30 seconds, the receiver hands pending messages to the same window’s native inbox in order. A replacement receiver waits for this handoff. Claude applies its current policy there and may hold a message for approval or refuse it. A prompt that Claude may already have taken is never sent twice. The queue lives in memory: a conversation switch, a process crash, or a failed native write can end delivery. A graceful server shutdown allows up to ten seconds for handoff. A full queue can refuse a new send before accepting its text.
 
 The receiver submits with the bridge plugin named as the source and keeps the chat’s tool permissions. It works in Manual, Auto, Accept edits, Plan and Bypass permissions, and in `dontAsk` in the interactive CLI. An idle chat starts a turn. A working chat can take input at its next step. Claude Code before 2.1.333 waits for the turn to end. The receiver checks the conversation and inbound policy again before submitting each queued message. An explicit `hold` or `refuse` closes the receiver and hands its queue to the native inbox, which applies that policy to those and later messages. [Claude inbound policy](https://code.claude.com/docs/en/settings-reference#crosssessioninbound)
 
-When the selected window has no active bridge receiver, the bridge uses Claude's native inbox. This includes older installations and `claude -p` sessions. The native inbox can hold a message after a successful write. If the bridge reports an uncertain delivery, inspect the recipient and `list_deliveries` before sending again.
+When the selected window has no active bridge receiver, the bridge uses Claude's native inbox. This includes older installations and `claude -p` sessions. This route cannot acknowledge recipient acceptance, so even a completed socket write returns **unconfirmed** with `retry: no`. Inspect the recipient and `list_deliveries`; do not resend or switch routes. Neither an idle status nor a completed write proves a turn started.
 
 ## Usage
 

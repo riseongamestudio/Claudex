@@ -107,7 +107,7 @@ pub fn conversation(app: &App) {
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
                 *paging.borrow_mut() = Some(tx);
                 a.set_anchor_height(0.);
-                a.set_session_readonly(!s.control);
+                a.set_session_readonly(!s.control && !s.reconnecting);
                 a.set_selected_title(s.title.clone());
                 a.set_selected_id(s.id.clone());
                 context_window::clear(&a);
@@ -285,6 +285,12 @@ pub fn conversation(app: &App) {
                             .into_iter()
                             .map(|(a, b, c, d)| {
                                 let paths = display::apk_paths(&a, &b, &c);
+                                // Keep disk access off the event loop, including during pagination.
+                                let summaries = paths
+                                    .iter()
+                                    .take(12)
+                                    .map(|path| crate::transport::document_summary(path))
+                                    .collect::<Vec<_>>();
                                 let (formatted, parts) = if c.starts_with("action") {
                                     (b, Vec::new())
                                 } else {
@@ -298,7 +304,7 @@ pub fn conversation(app: &App) {
                                     (a, formatted, c, d, String::new()),
                                     attachments,
                                     parts,
-                                    paths,
+                                    (paths, summaries),
                                 )
                             })
                             .collect::<Vec<_>>();
@@ -318,7 +324,11 @@ pub fn conversation(app: &App) {
                                         |(row, attachments, parts, paths)| {
                                             let mut message = display::formatted_message(row);
                                             display::attach_parts(&mut message, parts);
-                                            display::attach_apks(&mut message, paths);
+                                            display::attach_documents(
+                                                &mut message,
+                                                paths.0,
+                                                paths.1,
+                                            );
                                             #[cfg(any(windows, target_os = "macos"))]
                                             let message =
                                                 desktop_media::attach(&ui, message, attachments);
@@ -412,6 +422,21 @@ pub fn conversation(app: &App) {
             a.set_connection_status("Chưa chọn phiên".into());
             return;
         }
+        if let Some(session) = a
+            .get_sessions()
+            .iter()
+            .find(|session| session.id == thread.as_str())
+        {
+            if session.reconnecting && !session.control {
+                a.invoke_queue_message(text.into());
+                return;
+            }
+            if !session.control {
+                return;
+            }
+        } else {
+            return;
+        }
         let text = composer::wire_text(&a, &text);
         if !a.invoke_begin_send(thread.clone().into(), text.clone().into()) {
             return;
@@ -432,7 +457,11 @@ pub fn conversation(app: &App) {
             };
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak_done.upgrade() {
-                    ui.invoke_finish_send(thread.into(), result.err().unwrap_or_default().into());
+                    let (message, error) = match result {
+                        Ok(id) => (id, String::new()),
+                        Err(error) => (String::new(), error),
+                    };
+                    ui.invoke_finish_send(thread.into(), message.into(), error.into());
                 }
             });
         });

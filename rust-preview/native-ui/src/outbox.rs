@@ -1,4 +1,4 @@
-//! Per-thread FIFO for explicit desktop Ctrl+Enter. Queue data is private to
+//! Per-thread FIFO for desktop Ctrl+Enter and explicit reconnecting sends. Queue data is private to
 //! this installation. Sending always uses the existing ledger and operation ID.
 use super::*;
 use crate::App;
@@ -196,6 +196,12 @@ impl Queue {
 
 fn idle_epoch(id: &str) -> Option<String> {
     let relay = Relay::of(id).ok()?;
+    // A running Claude without its plugin is reconnecting, not a sleeping
+    // Desktop session that the established wake route may control.
+    if relay.claude && !crate::claude_host::linked(id) && crate::data::claude::asleep(id).is_none()
+    {
+        return None;
+    }
     let state = relay.state(id).ok()?;
     (state["status"]["type"] == "idle" && state["epoch"] == relay.epoch).then_some(relay.epoch)
 }
@@ -277,6 +283,7 @@ pub fn bind(ui: &App, path: PathBuf, after_enqueue: impl Fn(&App) + 'static) -> 
 
 /// A window on the queue. However many there are, only the one queue sends.
 pub fn join(ui: &App, outbox: &Outbox, after_enqueue: impl Fn(&App) + 'static) {
+    ui.set_durable_queue(true);
     let Some(shared) = outbox.queue.clone() else {
         let weak = ui.as_weak();
         ui.on_queue_message(move |_| {
@@ -292,7 +299,23 @@ pub fn join(ui: &App, outbox: &Outbox, after_enqueue: impl Fn(&App) + 'static) {
     let weak = ui.as_weak();
     ui.on_queue_message(move |text| {
         let Some(ui) = weak.upgrade() else { return };
-        if !ui.get_history_ready() || !ui.get_outgoing().is_empty() || ui.get_session_readonly() {
+        let id = ui.get_selected_id();
+        let reconnecting = ui.get_sessions().iter().any(|session| {
+            session.id == id
+                && session.reconnecting
+                && !session.control
+                && matches!(session.kind.as_str(), "Claude" | "Claude CLI")
+        });
+        let allowed = reconnecting
+            || ui
+                .get_sessions()
+                .iter()
+                .any(|session| session.id == id && session.control);
+        if !allowed
+            || !ui.get_history_ready()
+            || !ui.get_outgoing().is_empty()
+            || (ui.get_session_readonly() && !reconnecting)
+        {
             return;
         }
         let files = ui

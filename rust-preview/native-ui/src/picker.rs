@@ -54,6 +54,7 @@ fn inspect(rpc: &Rpc, id: &str, action: &str) -> Result<Value, String> {
     Ok(result)
 }
 fn set_state(ui: &App, v: &Value) {
+    crate::composer::held(ui, &ui.get_selected_id(), &v["held_messages"]);
     if v.is_null() || v.get("context").is_some() {
         crate::context_window::publish(ui, &v["context"]);
     }
@@ -554,6 +555,21 @@ fn submit_turn(
 }
 
 /// Takes a message back that Claude has not read yet, to be written again.
+fn unsend_receipt(reply: &Value, operation: &str) -> Result<(), String> {
+    if reply["operation"] == operation && reply["receipt"] == "accepted" {
+        return match reply["native"]["queue_status"].as_str() {
+            Some("removed") => Ok(()),
+            Some("already_delivered") => Err("claudex:already_delivered".into()),
+            // An accepted operation alone does not prove it removed a message.
+            // A recovered receipt may have lost the typed plugin result.
+            _ => Err("claudex:unsend_unconfirmed".into()),
+        };
+    }
+    Err(reply["error"]
+        .as_str()
+        .unwrap_or("Chưa rút lại được tin này.")
+        .to_owned())
+}
 fn bind_unsend(ui: &App, rpc: Rpc) {
     let weak = ui.as_weak();
     ui.on_unsend(move |index| {
@@ -567,12 +583,8 @@ fn bind_unsend(ui: &App, rpc: Rpc) {
             let done = inspect(&rpc, &id, "state").and_then(|state| {
                 let operation = uuid::Uuid::new_v4().to_string();
                 let reply = rpc(&json!({"action":"unsend","thread":id,"operation":operation,
-                    "epoch":state["epoch"],"text":said}))?;
-                if reply["operation"] == operation && reply["receipt"] == "accepted" {
-                    return Ok(());
-                }
-                let why = reply["error"].as_str();
-                Err(why.unwrap_or("Chưa rút lại được tin này.").to_owned())
+                    "epoch":state["epoch"],"message_id":said}))?;
+                unsend_receipt(&reply, &operation)
             });
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
@@ -693,6 +705,21 @@ fn bind_turn(ui: &App, rpc: Rpc) {
 mod turn_tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn a_draft_is_restored_only_for_a_typed_removed_delivery_receipt() {
+        let receipt = |status: Option<&str>| json!({"operation":"op","receipt":"accepted","native":{"queue_status":status}});
+        assert!(unsend_receipt(&receipt(Some("removed")), "op").is_ok());
+        assert_eq!(
+            unsend_receipt(&receipt(Some("already_delivered")), "op").unwrap_err(),
+            "claudex:already_delivered"
+        );
+        assert_eq!(
+            unsend_receipt(&receipt(None), "op").unwrap_err(),
+            "claudex:unsend_unconfirmed"
+        );
+        assert!(unsend_receipt(&receipt(Some("removed")), "another-operation").is_err());
+    }
 
     #[test]
     fn turn_preflight_rejects_changed_resume_active_compact_and_uncertain_operation() {

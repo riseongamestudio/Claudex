@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readSession } from './store.mjs';
 import { throwIfStopped } from './call-time.mjs';
+import { publicDelivery } from './delivery.mjs';
 
 export async function listReceived(stateDir, recipient, { limit = 10, messageId, signal } = {}) {
   const rows = []; let bytes = 0, checked = 0, incomplete = false;
@@ -22,8 +23,7 @@ export async function listReceived(stateDir, recipient, { limit = 10, messageId,
         if (row.route?.to?.kind !== recipient.kind || row.route.to.id !== recipient.id ||
             row.route.to.host_id || (messageId && row.id !== messageId) ||
             !['submitted', 'uncertain', 'sending'].includes(row.status)) continue;
-        rows.push({ message_id: row.id, from: { app: row.route.from.kind, id: row.route.from.id, ...(row.route.from.host_id ? {host_id:row.route.from.host_id} : {}) }, to: { app: row.route.to.kind, id: row.route.to.id },
-          message: row.message, status: row.status, created_at: row.createdAt });
+        rows.push(publicDelivery(row));
       }
     } catch (e) { if (e.code !== 'ENOENT') incomplete = true; }
   }

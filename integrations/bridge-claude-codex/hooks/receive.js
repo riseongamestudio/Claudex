@@ -198,11 +198,26 @@ async function activate($, state) {
   schedule($, run, state, 1);
 }
 
+// A module reloaded into an existing Desktop window may first see load or
+// idle state, without start/attach. Only bind an interactive host, and leave
+// the normal inbound-policy check in receive() on every take.
+async function followDesktop($, state, event) {
+  if (state.ended || event.agentId !== undefined) return;
+  if (!state.interactive) {
+    const entry = await $.env.get("CLAUDE_CODE_ENTRYPOINT");
+    if (!["claude-desktop", "claude-desktop-3p", "claude-vscode"].includes(entry)) return;
+    if (state.ended) return;
+    state.interactive = true;
+  }
+  await activate($, state);
+}
+
 export function register(on, { receiveCodexMessages = true } = {}) {
   if (receiveCodexMessages !== true) return;
   const state = { current: null, submitting: null, generation: 0, interactive: false };
   on("session.start", async ($, event, next) => {
     const result = await next(event);
+    state.ended = false;
     state.interactive = event.isInteractive || ["desktop", "vscode"].includes(event.surface) ||
       ["claude-desktop", "claude-desktop-3p", "claude-vscode"].includes(await $.env.get("CLAUDE_CODE_ENTRYPOINT"));
     if (state.interactive) await activate($, state);
@@ -211,6 +226,7 @@ export function register(on, { receiveCodexMessages = true } = {}) {
   on("session.attach", async ($, event, next) => {
     const result = await next(event);
     if (["desktop", "vscode"].includes(event.surface)) {
+      state.ended = false;
       state.interactive = true;
       await activate($, state);
     }
@@ -219,12 +235,21 @@ export function register(on, { receiveCodexMessages = true } = {}) {
   on("session.load", async ($, event, next) => {
     const result = await next(event);
     // A /clear or /resume can bind a new session in the same process.
-    if (state.interactive) await activate($, state);
+    state.ended = false;
+    await followDesktop($, state, event).catch(() => {});
+    return result;
+  });
+  on("session.state", async ($, event, next) => {
+    const result = await next(event);
+    if (!state.current && event.status === "idle") {
+      await followDesktop($, state, event).catch(() => {});
+    }
     return result;
   });
   on("session.end", async ($, event, next) => {
     const run = state.current;
     if (!run || run.sessionId === event.sessionId) {
+      state.ended = true;
       state.generation++;
       state.current = null;
       if (run) stop($, run);

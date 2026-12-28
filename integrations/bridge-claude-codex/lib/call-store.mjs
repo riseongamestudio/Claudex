@@ -13,6 +13,18 @@ import { isWindowsSharingError } from './state-files.mjs';
 
 let worker, startup, workerFailure, sequence = 0;
 const jobs = new Map();
+const storageWork = new Set();
+function trackStorage(work) {
+  const promise = Promise.resolve(work);
+  storageWork.add(promise);
+  void promise.finally(() => storageWork.delete(promise)).catch(() => {});
+  return promise;
+}
+// A tool can finish before its terminal receipt is durably repaired. Reloading
+// must wait for those writes too, rather than considering the MCP call alone.
+export function ledgerQuiescent() {
+  return jobs.size === 0 && storageWork.size === 0 && deferred.size === 0 && !draining;
+}
 const largeBytes = 512 * 1024;
 export function warmLedgerWorker() {
   if (workerFailure) return Promise.reject(workerFailure);
@@ -100,9 +112,9 @@ export function recordMessage(session, input, { signal } = {}) {
 export function finishMessage(session, id, result) {
   // Do not abandon a known terminal outcome because the client disconnected. Only the state write
   // is attempted; it cannot touch either transport again.
-  return store.withStateLockAsync(session.dir, () => large(session.stateFile)
+  return trackStorage(store.withStateLockAsync(session.dir, () => large(session.stateFile)
     ? offThread('finish', [session, id, result])
-    : store.finishMessage(session, id, result, { lock: unlocked, save: saveJson }));
+    : store.finishMessage(session, id, result, { lock: unlocked, save: saveJson })));
 }
 export function listMessages(session, limit, from, signal) {
   throwIfStopped(signal);
@@ -160,7 +172,8 @@ export async function repairSettlement(session, prior, signal) {
     } catch { /* keep the positive transport evidence below */ }
     throw new Error();
   }
-  try { return await (signal ? waitForSettlement(repair(), signal) : repair()); }
+  const repairing = trackStorage(repair());
+  try { return await (signal ? waitForSettlement(repairing, signal) : repairing); }
   catch {
     if (pending.terminal.status === 'failed') throw Object.assign(new Error('This attempt sent nothing, but its receipt still cannot be saved. Restore write access and inspect list_deliveries before retrying.'),
       { outcome: outcome(pending.terminal.reason, { record: prior, retry: 'inspect' }) });

@@ -124,11 +124,13 @@ fn typed_page(chats: &[history::Chat], cursor: &str) -> Result<Value, String> {
             .and_then(crate::data::claude::known)
         {
             event["source_kind"] = row.host.kind().into();
+            event["app_owner"] = "claude".into();
             if let Some(name) = public_preview(&row.title) {
                 event["session_name"] = name.chars().take(120).collect::<String>().into();
             }
         } else if let Some(chat) = chats.iter().find(|chat| event["thread"] == chat.id) {
             event["source_kind"] = chat.source_kind.into();
+            event["app_owner"] = crate::avatar::app_owner(chat.source_kind).into();
             if let Some(name) = public_preview(&chat.name) {
                 event["session_name"] = name.chars().take(120).collect::<String>().into();
             }
@@ -310,6 +312,7 @@ mod tests {
         file.flush().unwrap();
         let update = typed_page(&chats, baseline["cursor"].as_str().unwrap()).unwrap();
         assert_eq!(update["events"][0]["source_kind"], "Desktop");
+        assert_eq!(update["events"][0]["app_owner"], "codex");
         assert_eq!(update["events"][0]["kind"], "completed");
         assert_eq!(update["events"][0]["thread"], id);
         assert_eq!(update["events"][0]["session_name"], "Notices");

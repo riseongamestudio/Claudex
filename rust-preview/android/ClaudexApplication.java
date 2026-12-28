@@ -409,6 +409,9 @@ public final class ClaudexApplication extends Application {
         catch (Exception unavailable) { pairingOwner = ""; }
         // A bubble only draws. The app's own process keeps the rest.
         if (inBubble()) return;
+        // Long-lived shortcuts survive APK updates. Refresh metadata in place;
+        // never recreate/open a conversation or alert merely because of update.
+        NativeBubbleBridge.refreshAllAvatars(this);
         SharedPreferences prefs=getSharedPreferences(PREFS,MODE_PRIVATE);
         if(!prefs.contains("imported")){
             SharedPreferences old=getSharedPreferences("native-notifications-v1",MODE_PRIVATE);
@@ -514,6 +517,7 @@ public final class ClaudexApplication extends Application {
         try {
             org.json.JSONArray rows = new org.json.JSONArray(raw);
             if (rows.length() > 10000) return;
+            java.util.ArrayList<String> changedBrands = new java.util.ArrayList<>();
             synchronized (noticeLock) {
                 if (!acceptsNoticeOwner(owner)) return;
                 SharedPreferences store = getSharedPreferences("native-cockdex-notice-source-cache-v1", MODE_PRIVATE);
@@ -525,9 +529,12 @@ public final class ClaudexApplication extends Application {
                     String thread = canonicalSession(row.optString("id"));
                     int source = noticeSourceBit(row.optString("kind"));
                     if (thread != null) { if (source != 0) edit.putInt(thread, source); else edit.remove(thread); }
+                    if (thread != null && row.has("app_owner") && ConversationBrand.remember(this, owner, thread, row.optString("app_owner")))
+                        changedBrands.add(thread);
                 }
                 edit.apply();
             }
+            for (String thread : changedBrands) NativeBubbleBridge.refreshAvatar(this, thread);
         } catch (org.json.JSONException invalid) { /* Retain last authenticated inventory. */ }
     }
 
@@ -784,6 +791,14 @@ public final class ClaudexApplication extends Application {
     }
     public void notifyFeed(String id,String thread,String title,String body,boolean question,String owner,String sourceKind){
         if(feedRequested())postNotice(id,title,body,question,thread,owner,sourceKind);
+    }
+
+    /** appOwner comes only from authenticated feed/fetched payload, never an FCM hint. */
+    public void notifyFeed(String id,String thread,String title,String body,boolean question,String owner,String sourceKind,String appOwner){
+        if (!acceptsNoticeOwner(owner)) return;
+        if (appOwner != null && ConversationBrand.remember(this, owner, thread, appOwner))
+            NativeBubbleBridge.refreshAvatar(this, thread);
+        notifyFeed(id,thread,title,body,question,owner,sourceKind);
     }
 
     public static String peerOwner(String secret) {
@@ -1126,7 +1141,8 @@ public final class ClaudexApplication extends Application {
                                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
                         PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
                 manager.notify("cockdex-completed-" + session, 1, new Notification.Builder(this, SILENT_CHANNEL)
-                        .setSmallIcon(notificationIcon()).setContentTitle(name).setContentText(said)
+                        .setSmallIcon(chatNotificationIcon(session)).setContentTitle(name).setContentText(said)
+                        .setLargeIcon(sender.getIcon())
                         .setContentIntent(tap).setAutoCancel(true).setOnlyAlertOnce(true).setShortcutId(shortcut)
                         .setCategory(Notification.CATEGORY_MESSAGE)
                         .setStyle(new Notification.MessagingStyle(new android.app.Person.Builder().setName("Bạn").build())
@@ -1146,7 +1162,8 @@ public final class ClaudexApplication extends Application {
     private android.app.Person chatShortcut(String session, String title, String owner, String preview) {
         String shortcutId = CHAT + session;
         Icon avatar = NativeBubbleBridge.avatarIcon(this, session, title);
-        android.app.Person sender = new android.app.Person.Builder().setName(title).setKey(shortcutId).setIcon(avatar).build();
+        android.app.Person sender = new android.app.Person.Builder().setName(title).setKey(shortcutId)
+                .setIcon(NativeBubbleBridge.notificationAvatarIcon(this, session, title)).build();
         org.json.JSONObject payload = new org.json.JSONObject();
         try {
             payload.put("session", session).put("owner", owner).put("posted", System.currentTimeMillis())
@@ -1407,7 +1424,7 @@ public final class ClaudexApplication extends Application {
             if (safeBody.isEmpty()) safeBody = question
                     ? "Mở Claudex để trả lời câu hỏi đang chờ." : "Tác vụ Claudex đã hoàn thành.";
             Notification.Builder builder = new Notification.Builder(this, channel)
-                    .setSmallIcon(notificationIcon())
+                    .setSmallIcon(chatNotificationIcon(sessionId))
                     .setContentTitle(safeTitle.isEmpty() ? "Claudex" : safeTitle)
                     .setContentText(safeBody)
                     .setContentIntent(tap)
@@ -1422,6 +1439,8 @@ public final class ClaudexApplication extends Application {
             // (26+). Keep exact-session dismissal on Android 8-10 as well;
             // actual shortcut creation and bubble metadata remain Android 11+.
             if (sessionId != null) builder.setShortcutId("cockdex-chat-" + sessionId);
+            if (sessionId != null) builder.setLargeIcon(NativeBubbleBridge.notificationAvatarIcon(this, sessionId,
+                    safeTitle.isEmpty() ? "Claudex" : safeTitle));
             final String tag = "cockdex-" + kind + "-" + (question || sessionId == null ? keyId : sessionId);
             // Before the bubble's own record is written: this forgets the old one.
             if (!question && sessionId != null) clearQuestion(sessionId);
@@ -1435,6 +1454,9 @@ public final class ClaudexApplication extends Application {
                 String preview = safeBody;
                 android.app.Person sender = chatShortcut(session, safeTitle.isEmpty() ? "Claudex" : safeTitle, owner,
                         preview.isEmpty() ? "Mở phiên để xem câu hỏi và trả lời." : preview);
+                // The avatar JNI may have supplied its authenticated owner on
+                // this first render, before an inventory refresh reached Java.
+                builder.setSmallIcon(chatNotificationIcon(session));
                 android.app.Person me = new android.app.Person.Builder().setName("Bạn").build();
                 say = text -> builder.setStyle(new Notification.MessagingStyle(me)
                         .addMessage(text, System.currentTimeMillis(), sender));
@@ -1607,6 +1629,10 @@ public final class ClaudexApplication extends Application {
     int notificationIcon() {
         int icon = getResources().getIdentifier("ic_claudex_notice", "drawable", getPackageName());
         return icon == 0 ? android.R.drawable.ic_dialog_info : icon;
+    }
+
+    int chatNotificationIcon(String session) {
+        return ConversationBrand.smallIcon(this, session, notificationIcon());
     }
 
     private void ensureChannels() {

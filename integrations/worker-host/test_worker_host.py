@@ -62,7 +62,7 @@ class Tests(unittest.TestCase):
                 host.event(self.fake, {'method': 'turn/started', 'params': {'threadId': TID, 'turn': {'id': 'turn-one'}}})
                 self.assertEqual(host.status, 'active')
                 self.assertEqual(host.send(str(uuid.uuid4()), 'during turn')['status'], 'accepted')
-                host.event(self.fake, {'method': 'turn/completed', 'params': {'threadId': TID, 'turn': {'id': 'turn-one'}}})
+                host.event(self.fake, {'method': 'turn/completed', 'params': {'threadId': TID, 'turn': {'id': 'turn-one', 'status': 'completed'}}})
                 self.assertEqual(host.status, 'idle')
                 self.assertFalse(self.fake.closed)
                 sent = next(p for m, p in self.fake.calls if m == 'turn/start')
@@ -89,8 +89,8 @@ class Tests(unittest.TestCase):
             with self.subTest(state=state, claim=claim), tempfile.TemporaryDirectory() as directory:
                 with self.assertRaises(RuntimeError):
                     self.make(directory, thread_id=TID, claim_unowned=claim, loaded=state)
-                self.assertFalse(any(m == 'thread/resume' for m, _ in self.fake.calls))
-                self.assertTrue(self.fake.closed)
+                # External threads now require runner consent before connecting.
+                self.assertIsNone(self.fake)
 
     def test_approval_never_autoanswered(self):
         with tempfile.TemporaryDirectory() as directory:

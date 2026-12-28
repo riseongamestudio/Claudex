@@ -11,6 +11,7 @@ struct Job {
     query: String,
     before: Option<u64>,
     advance: bool,
+    standing: bool,
 }
 
 #[derive(Default)]
@@ -129,6 +130,9 @@ fn receive(ui: &App, state: &mut State, job: Job, response: Result<Value, String
     if job.advance && ui.get_find_selected() == first as i32 - 1 {
         choose(ui, state, first as i32);
     }
+    if job.standing && !state.rows.is_empty() {
+        choose(ui, state, 0);
+    }
 }
 
 pub fn bind(app: &App, read: impl Fn(&Value) -> Result<Value, String> + Send + 'static) {
@@ -142,6 +146,9 @@ pub fn bind(app: &App, read: impl Fn(&Value) -> Result<Value, String> + Send + '
                 job = newer;
             }
             let mut req = json!({"action":"search_history","thread":job.thread,"session":true,"query":job.query});
+            if job.standing {
+                req["standing"] = true.into();
+            }
             if let Some(cursor) = job.before {
                 req["before"] = cursor.into();
             }
@@ -157,9 +164,12 @@ pub fn bind(app: &App, read: impl Fn(&Value) -> Result<Value, String> + Send + '
     let poll = Rc::new(slint::Timer::default());
     let timer = poll.clone();
     let pending = Rc::new(replies);
-    let start = Rc::new(move |advance: bool| {
+    let start = Rc::new(move |advance: bool, standing: bool| {
         let Some(ui) = view.upgrade() else { return };
-        if !ui.get_find_open() || ui.get_selected_id().is_empty() || needle(&ui).is_empty() {
+        if !ui.get_find_open()
+            || ui.get_selected_id().is_empty()
+            || (!standing && needle(&ui).is_empty())
+        {
             return;
         }
         let mut s = store.borrow_mut();
@@ -170,6 +180,7 @@ pub fn bind(app: &App, read: impl Fn(&Value) -> Result<Value, String> + Send + '
             query: needle(&ui),
             before: s.before,
             advance,
+            standing,
         };
         ui.set_find_busy(true);
         ui.set_find_error("".into());
@@ -226,7 +237,7 @@ pub fn bind(app: &App, read: impl Fn(&Value) -> Result<Value, String> + Send + '
             delay.start(
                 slint::TimerMode::SingleShot,
                 Duration::from_millis(220),
-                move || submit(false),
+                move || submit(false, false),
             );
         }
     });
@@ -237,17 +248,27 @@ pub fn bind(app: &App, read: impl Fn(&Value) -> Result<Value, String> + Send + '
             && ui.get_find_more()
             && !ui.get_find_busy()
         {
-            load(false);
+            load(false, false);
         }
     });
     let view = app.as_weak();
+    let question = start.clone();
+    let view_question = app.as_weak();
+    app.on_find_standing(move || {
+        if let Some(ui) = view_question.upgrade() {
+            // Reuse the isolated context viewer; preserve the live chat's
+            // reading position and cancel any pending ordinary query.
+            ui.invoke_find_edited("".into());
+            question(false, true);
+        }
+    });
     app.on_find_choose(move |index| {
         let Some(ui) = view.upgrade() else { return };
         if index == ui.get_find_hits().row_count() as i32
             && ui.get_find_more()
             && !ui.get_find_busy()
         {
-            start(true);
+            start(true, false);
         } else if index >= 0 {
             choose(&ui, &state.borrow(), index);
         }

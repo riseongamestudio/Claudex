@@ -61,7 +61,8 @@ fn reveal(path: &str) -> Result<String, String> {
     let web = path.starts_with("https://");
     if !web
         && (!std::path::Path::new(path).is_absolute()
-            || crate::display::file_links::kind(path).is_none()
+            || (crate::display::file_links::kind(path).is_none()
+                && !crate::display::file_links::report(path))
             || !std::path::Path::new(path).is_file())
     {
         return Err("Không tìm thấy tệp trên máy này".into());

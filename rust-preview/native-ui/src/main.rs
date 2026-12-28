@@ -410,6 +410,7 @@ fn fixture_sessions() -> Vec<Session> {
             compacting: false,
             failure: Default::default(),
             control: true,
+            reconnecting: false,
             behind: false,
             task: Default::default(),
             id: "abook-lead".into(),
@@ -426,6 +427,7 @@ fn fixture_sessions() -> Vec<Session> {
             compacting: false,
             failure: Default::default(),
             control: true,
+            reconnecting: false,
             behind: false,
             task: Default::default(),
             id: "fish-sort".into(),
@@ -442,6 +444,7 @@ fn fixture_sessions() -> Vec<Session> {
             compacting: false,
             failure: Default::default(),
             control: true,
+            reconnecting: false,
             behind: false,
             task: Default::default(),
             id: "model-research".into(),
@@ -458,6 +461,7 @@ fn fixture_sessions() -> Vec<Session> {
             compacting: false,
             failure: Default::default(),
             control: true,
+            reconnecting: false,
             behind: false,
             task: Default::default(),
             id: "package-tools".into(),
@@ -474,6 +478,7 @@ fn fixture_sessions() -> Vec<Session> {
             compacting: false,
             failure: Default::default(),
             control: true,
+            reconnecting: false,
             behind: false,
             task: Default::default(),
             id: "ui-review".into(),
@@ -617,7 +622,11 @@ fn actual_sessions_uncached() -> Vec<Session> {
                 } else {
                     format!("{} ngày trước", age / 86400)
                 };
-                let control = kind == "Desktop" || reachable(&id);
+                let (control, reconnecting) = if kind == "Claude" || kind == "Claude CLI" {
+                    reachable(&id)
+                } else {
+                    (kind == "Desktop", false)
+                };
                 Session {
                     unread,
                     id: id.into(),
@@ -630,6 +639,7 @@ fn actual_sessions_uncached() -> Vec<Session> {
                     pending: needs_answer,
                     compacting,
                     control,
+                    reconnecting,
                     failure: failure.into(),
                     updated_epoch: stamp as i32,
                     behind: false,
@@ -699,6 +709,7 @@ mod tests {
                 compacting: false,
                 failure: Default::default(),
                 control: true,
+                reconnecting: false,
                 behind: false,
                 task: Default::default(),
                 id: "idle-old".into(),
@@ -715,6 +726,7 @@ mod tests {
                 compacting: false,
                 failure: Default::default(),
                 control: true,
+                reconnecting: false,
                 behind: false,
                 task: Default::default(),
                 id: "active".into(),
@@ -731,6 +743,7 @@ mod tests {
                 compacting: false,
                 failure: Default::default(),
                 control: true,
+                reconnecting: false,
                 behind: false,
                 task: Default::default(),
                 id: "idle-new".into(),

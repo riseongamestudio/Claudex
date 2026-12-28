@@ -76,6 +76,37 @@ struct Session {
     usage: Value,
     /// What was just picked here: the session's own card says so a little later.
     picked: Option<Picked>,
+    held: Option<Value>,
+    retired_held: HashSet<String>,
+}
+impl Session {
+    fn held(&mut self, snapshot: &Value, announce: bool) {
+        let (Some(instance), Some(revision), Some(ids)) = (
+            snapshot["instance"].as_str(),
+            snapshot["revision"].as_u64(),
+            snapshot["ids"].as_array(),
+        ) else {
+            return;
+        };
+        if instance.is_empty() || ids.len() > 1024 || ids.iter().any(|id| !id.is_string()) {
+            return;
+        }
+        if let Some(old) = &self.held {
+            if old["instance"] == instance {
+                if old["revision"].as_u64().is_some_and(|old| old > revision) {
+                    return;
+                }
+            } else {
+                if !announce || self.retired_held.contains(instance) {
+                    return;
+                }
+                if let Some(old) = old["instance"].as_str() {
+                    self.retired_held.insert(old.into());
+                }
+            }
+        }
+        self.held = Some(snapshot.clone());
+    }
 }
 struct Ask {
     session: String,
@@ -177,19 +208,21 @@ pub(crate) fn linked(id: &str) -> bool {
 
 /// The sessions a message can reach: those listening, and those of Claude
 /// Desktop that no process runs, which a message starts again.
-pub(crate) fn reachable() -> impl Fn(&str) -> bool {
+pub(crate) fn reachable() -> impl Fn(&str) -> (bool, bool) {
     let listening: HashSet<String> = HOST.get().map_or_else(HashSet::new, |host| {
         let state = host.lock();
         let open = state.sessions.iter().filter(|(_, s)| s.linked());
         open.map(|(id, _)| id.clone()).collect()
     });
-    let running: HashSet<String> = if listening.is_empty() {
-        HashSet::new()
-    } else {
-        claude::turns().into_keys().collect()
-    };
+    // A live Claude process without a poll is not a sleeping Desktop session.
+    let running: HashSet<String> = claude::turns().into_keys().collect();
+    let installed = crate::addons::in_claude();
     let desktop = |id: &str| claude::known(id).is_some_and(|row| row.desktop_id.is_some());
-    reach(listening, running, desktop, crate::addons::in_claude())
+    let ready = reach(listening, running.clone(), desktop, installed);
+    move |id| {
+        let control = ready(id);
+        (control, installed && !control && running.contains(id))
+    }
 }
 fn reach(
     listening: HashSet<String>,
@@ -368,6 +401,9 @@ impl Host {
         match path {
             "/claude/next" => Ok(self.next(request, wait)),
             "/claude/result" => {
+                if let Some(session) = self.lock().sessions.get_mut(&text(request, "id")) {
+                    session.held(&request["held"], false);
+                }
                 if let Some(slot) = request["n"].as_u64()
                     && let Some(place) = self.lock().results.get_mut(&slot)
                 {
@@ -379,6 +415,7 @@ impl Host {
             "/claude/turn" => {
                 let mut state = self.lock();
                 let session = state.sessions.entry(text(request, "id")).or_default();
+                session.held(&request["held"], false);
                 session.turn = request["turn"]
                     .as_str()
                     .map(|turn| (turn.to_owned(), Instant::now()));
@@ -391,6 +428,12 @@ impl Host {
                 }
                 drop(state);
                 self.news.notify_all();
+                Ok(json!({}))
+            }
+            "/claude/held" => {
+                if let Some(session) = self.lock().sessions.get_mut(&text(request, "id")) {
+                    session.held(&request["held"], false);
+                }
                 Ok(json!({}))
             }
             "/claude/compacting" => {
@@ -455,6 +498,7 @@ impl Host {
         let call = {
             let mut state = self.lock();
             let session = state.sessions.entry(id.clone()).or_default();
+            session.held(&request["held"], true);
             session.polling += 1;
             session.calls += 1;
             session.release = false;
@@ -660,7 +704,7 @@ impl Host {
             );
         }
         let active = self.active(id, claude::busy(id));
-        let (usage, picked) = {
+        let (usage, picked, held) = {
             let mut state = self.lock();
             let session = state.sessions.get_mut(id).ok_or(UNLINKED)?;
             if let Some(picked) = &mut session.picked
@@ -673,7 +717,7 @@ impl Host {
             // Nothing else tells the effort of a session on the command line.
             let fresh = |at: &Instant| at.elapsed() < POLL || row.effort.is_empty();
             let picked = picked.filter(|picked| fresh(&picked.at));
-            (session.usage.clone(), picked)
+            (session.usage.clone(), picked, session.held.clone())
         };
         let kind = if active { "active" } else { "idle" };
         let waits = picked.as_ref().filter(|picked| picked.waits);
@@ -687,7 +731,7 @@ impl Host {
             .unwrap_or(&row.effort);
         Ok(
             json!({"thread_id":id,"status":{"type":kind},"model":model,"effort":effort,"goal":null,
-            "access":self.access(&row, &usage),
+            "access":self.access(&row, &usage),"held_messages":held,
             "observed":{"token_usage":{"last":{"totalTokens":usage["context"]["tokens"]},
                 "model_context_window":usage["context"]["window"]}}}),
         )
@@ -817,10 +861,10 @@ impl Host {
                     reply["reason"] = json!("queued_thread_active");
                     return Ok(reply);
                 }
-                json!({"do":"send","text":message(request)?,"now":busy})
+                json!({"do":"send","text":message(request)?,"now":busy,"message_id":operation})
             }
             ("/v1/interrupt", _) => json!({"do":"stop"}),
-            (_, Some("unsend")) => json!({"do":"unsend","text":text(request, "text")}),
+            (_, Some("unsend")) => json!({"do":"unsend","message_id":text(request, "message_id")}),
             (_, Some("now")) => json!({"do":"now"}),
             (_, Some("compact")) => json!({"do":"compact"}),
             (_, Some("configure")) => {
@@ -889,7 +933,11 @@ impl Host {
         }
         Ok(match done {
             Ok(done) if !waits && unknown(&done) => settled("uncertain"),
-            Ok(_) => settled("accepted"),
+            Ok(done) => {
+                let mut reply = settled("accepted");
+                reply["native"] = done;
+                reply
+            }
             Err(error) => {
                 let mut reply = settled("rejected");
                 reply["reason"] = json!(plainly(&error));
@@ -1315,6 +1363,21 @@ fn sweep() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_snapshots_cannot_resurrect_released_messages_or_a_retired_plugin() {
+        let mut session = Session::default();
+        let snapshot = |instance: &str, revision: u64, ids: &[&str]| json!({"instance":instance,"revision":revision,"ids":ids});
+        session.held(&snapshot("first", 1, &["quoted", "picture"]), true);
+        session.held(&snapshot("first", 2, &[]), false);
+        session.held(&snapshot("first", 1, &["quoted", "picture"]), false);
+        assert_eq!(session.held.as_ref().unwrap()["ids"], json!([]));
+        session.held(&snapshot("second", 0, &[]), true);
+        session.held(&snapshot("first", 100, &["quoted"]), true);
+        session.held(&snapshot("unannounced", 100, &["picture"]), false);
+        assert_eq!(session.held.as_ref().unwrap()["instance"], "second");
+        assert_eq!(session.held.as_ref().unwrap()["ids"], json!([]));
+    }
 
     fn ask(tool: &str, input: Value, suggestions: Value) -> Ask {
         let request =

@@ -12,14 +12,14 @@ import { CALL_DEADLINE_MS, WRITE_RESERVE_MS, startCall, throwIfStopped } from '.
 import { OUTCOME_SCHEMA, REASONS, errorOutcome, outcome, sendErrorText, tagged } from '../lib/outcome.mjs';
 import { MAX_CODEX_CHAT_LIMIT } from '../lib/codex-desktop.mjs';
 // Load tool modules at startup: late imports could mix versions after an in-place update.
-import { warmLedgerWorker } from '../lib/call-store.mjs';
+import { warmLedgerWorker, ledgerQuiescent } from '../lib/call-store.mjs';
 import { PANEL_CATALOG, executeBridgeTool, hasCodexCallerMetadata } from '../lib/bridge-service.mjs';
 import { publishCodexHost, getCodexHosts } from '../lib/codex-host.mjs';
 
 const versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const manifestUrl = ['../plugin.json', '../config/plugin-source.json', '../.claude-plugin/plugin.json']
   .map(relative => new URL(relative, import.meta.url)).find(url => fs.existsSync(url));
-const runtimeVersion = JSON.parse(fs.readFileSync(manifestUrl, 'utf8')).version;
+export const runtimeVersion = JSON.parse(fs.readFileSync(manifestUrl, 'utf8')).version;
 const maxLineBytes = 2 * 1024 * 1024;
 const maxQueuedBytes = 8 * 1024 * 1024;
 const maxOutstanding = 64;
@@ -39,6 +39,9 @@ const endpoint = schema({ app: { type: 'string', enum: ['claude', 'codex', 'serv
 const delivery = schema({
   message_id: outputText, from: endpoint, to: endpoint, message: outputText, manual: { type: 'boolean' },
   accepted_into_queue: { type: 'boolean', description: 'The recipient confirmed queue admission at send time. This receipt remains true after processing.' },
+  confirmation: { type: 'string', enum: ['unconfirmed'], description: 'Native Claude socket write only; recipient acceptance is not confirmed. Do not resend.' },
+  transport: { type: 'string', enum: ['claude_native'] }, warning: outputText,
+  read_when: { type: 'string', enum: ['next_turn'] },
   created_at: { type: 'integer' }, updated_at: { type: 'integer' },
   status: { type: 'string', enum: ['sending', 'submitted', 'failed', 'uncertain'] }, error: outputText,
 }, ['message_id', 'from', 'to', 'message', 'created_at', 'status']);
@@ -47,7 +50,7 @@ const claudeSession = schema({ session_id: outputText, title: outputText, cwd: o
 }, ['session_id', 'title', 'cwd', 'entrypoint', 'status']);
 const codexChat = schema({ thread_id: outputText, title: outputText, status: outputText,
   cwd: outputText, host_id: outputText, source: { type: 'string', enum: ['desktop', 'terminal', 'ssh'], description: 'Discovery transport only: Desktop app, local daemon store, or configured SSH host. Local discovery does not establish the current client or prove a session is open.' } }, ['thread_id', 'title', 'status', 'cwd', 'host_id', 'source']);
-const outcomeProperty = { ...OUTCOME_SCHEMA, description: 'retry: same_id = repeat unchanged; after_fix = fix the cause first; new_id = use a fresh ID; inspect = check the recipient and list_deliveries; no = done.' };
+const outcomeProperty = { ...OUTCOME_SCHEMA, description: 'retry: same_id = repeat unchanged; after_fix = fix the cause first; new_id = use a fresh ID; inspect = check the recipient and list_deliveries; no = do not resend. native_write_unconfirmed means socket write only, not recipient acceptance.' };
 const issues = (key, keyProperty) => ({ type: 'array', items: schema({ [key]: keyProperty, ...(key === 'check' ? { status: { type: 'string', enum: ['fail', 'warning'] } } : {}), reason: { type: 'string', enum: Object.keys(REASONS) } }, key === 'check' ? [key, 'status', 'reason'] : [key, 'reason']) });
 // Only the public send echo is optional. A ledger row and a panel receipt still require the text.
 const sendDelivery = { ...delivery, required: delivery.required.filter(key => key !== 'message') };
@@ -117,7 +120,7 @@ export const TOOLS = [
   {
     name: 'send_to_claude',
     title: 'Send message to Claude Code',
-    description: 'Send from Codex to one Claude conversation. Sleeping Desktop sessions open in Desktop and must register a verified inbox before delivery.',
+    description: 'Send once from Codex to one Claude conversation. Sleeping Desktop sessions must register a verified inbox. Native socket writes return unconfirmed, not accepted; keep the ID and do not resend. A mod queue receipt confirms queue admission only.',
     inputSchema: schema({
       session_id: textProperty('Exact Claude session UUID from discovery or list_received metadata.'),
       message: messageText,
@@ -225,7 +228,7 @@ export const TOOLS = [
       message: messageText, message_id: idField('Required stable ID for this manual send.'), retry_failed: retryFailed }, ['session_id', 'message', 'message_id']),
     outputSchema: schema({ delivery, manual: { type: 'boolean', const: true }, notice_retryable: { type: 'boolean' }, notice_retry_action: noticeRetryAction, notice_error: outputText, notice_omitted: noticeOmitted,
       notice_status: { type: 'string', enum: ['submitted', 'failed', 'uncertain', 'pending'] },
-      outcome: outcomeProperty, notice_outcome: outcomeProperty }, ['delivery', 'manual', 'notice_status']),
+      outcome: outcomeProperty, notice_outcome: outcomeProperty, summary: outputText }, ['delivery', 'manual', 'notice_status']),
     _meta: appToolMeta,
   },
   {
@@ -235,7 +238,7 @@ export const TOOLS = [
     inputSchema: schema({ session_id: textProperty('Exact original Claude recipient.'), message_id: idField('Original manual send ID.') }, ['session_id', 'message_id']),
     outputSchema: schema({ delivery, manual: { type: 'boolean', const: true }, notice_retry_action: noticeRetryAction, notice_retryable: { type: 'boolean' }, notice_error: outputText, notice_omitted: noticeOmitted,
       notice_status: { type: 'string', enum: ['submitted', 'failed', 'uncertain', 'pending'] },
-      outcome: outcomeProperty, notice_outcome: outcomeProperty }, ['delivery', 'manual', 'notice_status']),
+      outcome: outcomeProperty, notice_outcome: outcomeProperty, summary: outputText }, ['delivery', 'manual', 'notice_status']),
     _meta: appToolMeta,
   },
 ];
@@ -383,7 +386,10 @@ function publishHostOnInitialize(env) {
 }
 
 /** Standard MCP stdio only: no channel capability, HTTP listener, or shell tool. */
-export async function runMcpServer({ input = process.stdin, output = process.stdout, executor = executeDefault, env = process.env, deadlineMs } = {}) {
+export const runtimeContract = { versions, tools: TOOLS, modInboxTool, panelUris, panelHtml, capabilities: { tools: {}, resources: {} } };
+export const prepareMcpRuntime = warmLedgerWorker;
+
+export async function runMcpServer({ input = process.stdin, output = process.stdout, executor = executeDefault, env = process.env, deadlineMs, lifecycle } = {}) {
   let protocolVersion;
   let claudeClient = false;
   const receiver = claudeModReceiver({
@@ -412,7 +418,32 @@ export async function runMcpServer({ input = process.stdin, output = process.std
   let partial;
   let partialBytes = 0;
   let resolveDone;
+  let suspended = false, preparing = false, manualMutation = false;
   const done = new Promise(resolve => { resolveDone = resolve; });
+  const quiet = () => !stopped && initialized && outstanding === 0 && requests.size === 0 && sends.size === 0 &&
+    !activeSend && !sendTick && !replies.length && !blocked && !reading && !chunk?.length && !partialBytes &&
+    !input.readableLength && !output.writableLength && ledgerQuiescent() && !manualMutation;
+  const checkpoint = () => { if (!suspended && quiet()) lifecycle?.idle?.(); };
+  const resume = () => {
+    if (!suspended || stopped) return;
+    suspended = false;
+    input.on('readable', readInput);
+    readInput();
+  };
+  lifecycle?.attach?.({
+    inspect: quiet,
+    resume,
+    async prepare() {
+      if (preparing || suspended || !quiet()) return false;
+      preparing = true;
+      suspended = true;
+      input.off('readable', readInput);
+      try {
+        if (!await receiver.quiesce() || !quiet()) { resume(); return false; }
+        return true;
+      } finally { preparing = false; }
+    },
+  });
 
   function stop() {
     if (stopped) return;
@@ -536,6 +567,9 @@ export async function runMcpServer({ input = process.stdin, output = process.std
       if (tool === modInboxTool && hasCodexCallerMetadata(context.metadata)) {
         throw tagged(new Error('Codex callers cannot claim a Claude receiver.'), 'access_denied');
       }
+      // Manual-panel settlements have their own private repair state. Until
+      // they expose a quiescence fence, retain this healthy runtime after use.
+      if (['panel_send', 'panel_retry_notice'].includes(tool.name)) manualMutation = true;
       const value = tool === modInboxTool ? await receiver.call(args, context) : await executor(tool.name, args, context);
       return rpcResult(id, toolResult(value, tool.name));
     } catch (error) {
@@ -660,6 +694,7 @@ export async function runMcpServer({ input = process.stdin, output = process.std
       for (const id of ids) requests.delete(id);
       queuedBytes -= bytes;
       outstanding -= count;
+      checkpoint();
     };
     if (batch) {
       const responses = new Array(count);
@@ -674,7 +709,7 @@ export async function runMcpServer({ input = process.stdin, output = process.std
   }
 
   function readInput() {
-    if (reading) return;
+    if (reading || suspended) return;
     reading = true;
     try {
       // Pull bounded chunks. Normally a blocked stdout stops input even inside the current chunk;
@@ -715,7 +750,7 @@ export async function runMcpServer({ input = process.stdin, output = process.std
       // Reading exactly the buffered length does not emit end by itself.
       // Let Node surface EOF even if stdout is blocked and stdin has no more bytes.
       if (!stopped && !input.readableLength) input.read(0);
-    } finally { reading = false; }
+    } finally { reading = false; checkpoint(); }
   }
 
   input.on('end', stop);
@@ -739,8 +774,7 @@ if (isMainModule(import.meta.url)) {
     process.stderr.write('Claude–Codex Bridge did not start: disable NODE_DEBUG child_process tracing, which logs message text and environments.\n');
     process.exitCode = 1;
   } else {
-    // Pin this worker's modules before an in-place plugin update can replace them.
-    await warmLedgerWorker();
-    await runMcpServer();
+    const { runMcpLauncher } = await import('./mcp-launcher.mjs');
+    await runMcpLauncher({ moduleUrl: import.meta.url });
   }
 }

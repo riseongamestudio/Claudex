@@ -18,7 +18,7 @@ export { ChipItem, ChipLine, Fleet, FleetBar, FleetLine, Menu, Pool, Pools, Usag
 import { Button, LineEdit, TextEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
 export struct MediaTile {kind:string,ref-id:string,preview:image,label:string}
 export struct DraftFile { name:string, path:string, tile:MediaTile }
-export struct Session { id: string, title: string, kind: string, task: string, updated: string, active: bool, updated_epoch: int, since:int, pending:bool, unread:bool, compacting:bool, failure:string, control:bool, behind:bool }
+export struct Session { id: string, title: string, kind: string, task: string, updated: string, active: bool, updated_epoch: int, since:int, pending:bool, unread:bool, compacting:bool, failure:string, control:bool, reconnecting:bool, behind:bool }
 export struct ChatPlace {path:string,name:string,title:string}
 export struct InspectorRow {id:string,title:string,subtitle:string,meta:string,active:bool,failed:bool,output:string,chat:bool,kind:string,updated:int,
  // What still runs: its start, from which the time is counted here, and that start in words.
@@ -36,7 +36,7 @@ export global ToolDetail {
 }
 export struct ReplyPair { quote:string, answer:string }
 export struct MessagePart { text:string, copy-text:string, language:string, family:string, code:bool, offset:int, heading:int, columns:int, cells:[string], widths:[float], aligns:[int], rows:[ToolBlock] }
-export struct ApkLink {name:string,path:string,web:bool,tag:string}
+export struct ApkLink {name:string,path:string,web:bool,tag:string,summary:string}
 export global ApkActions {
  in-out property <bool> mobile;
  in-out property <bool> busy;
@@ -45,7 +45,7 @@ export global ApkActions {
  in-out property <string> status;
  callback activate(string,string);
 }
-export struct Message { apks:[ApkLink],communication:bool,peer-label:string,sender:string,recipient:string,direction:string,brief:string,app:int, parts:[MessagePart], replies:[ReplyPair], wire-body:string, media:[MediaTile], actions:[ActionRow],update:bool,duration:string,status:string, local-echo:bool, author: string, body: string, time: string, media_kind: string, media_label: string }
+export struct Message { queue-id:string, apks:[ApkLink],communication:bool,peer-label:string,peer-thread:string,sender:string,recipient:string,direction:string,brief:string,app:int, parts:[MessagePart], replies:[ReplyPair], wire-body:string, media:[MediaTile], actions:[ActionRow],update:bool,duration:string,status:string, local-echo:bool, author: string, body: string, time: string, media_kind: string, media_label: string }
 // Android closes the app on a Back key nobody takes, and without a focused
 // element no element gets it. So focus is handed back, never just dropped.
 // `place` tells where the selection lies; `serial` moves when another text has it.
@@ -572,7 +572,7 @@ component PageHeading inherits Rectangle {
  in property <int> app;
  private property <length> lead:root.app>0 ? 23px : 0px;
  min-width:0px;horizontal-stretch:1;clip:true;
- if root.app>0 : OwnerMark {x:0px;width:16px;height:root.mobile ? 21px : 25px;y:(root.height - self.height - root.caption-height)/2;claude:root.app==2;}
+ if root.app>0 : OwnerMark {x:0px;width:16px;height:16px;y:(root.height - self.height)/2;claude:root.app==2;ink:root.app==2 ? Theme.accent : Theme.codex;}
  private property <length> caption-height:root.caption=="" ? 0px : 15px;
  animate caption-height {duration:Theme.motion-layout;easing:Theme.ease;}
  Text {
@@ -804,7 +804,7 @@ component ApkAttachment inherits Rectangle {
  }
  VerticalLayout {x:54px;width:max(1px,parent.width - 64px);height:parent.height;alignment:center;spacing:3px;
    Text {text:root.file.name;color:Theme.text;font-weight:600;font-size:13px;overflow:elide;min-width:0px;}
-   Text {text:root.selected && ApkActions.status!="" ? ApkActions.status : root.action;color:Theme.text-secondary;font-size:11px;overflow:elide;min-width:0px;}
+   Text {text:root.selected && ApkActions.status!="" ? ApkActions.status : file.summary!="" && !opener.has-hover ? file.summary : root.action;color:Theme.text-secondary;font-size:11px;overflow:elide;min-width:0px;}
  }
  opener:=ControlHit {x:0px;width:parent.width;height:parent.height;label:root.action+" · "+root.file.name;enabled:!ApkActions.busy;
    activated=>{ApkActions.activate(root.thread,root.file.path);}
@@ -1156,7 +1156,7 @@ component FoldableMessage inherits Rectangle {
       x:root.incoming ? stamp.width + 10px : 31px;
       width:max(0px,parent.width - stamp.width - 41px);height:parent.height;
       alignment:root.incoming ? end : start;spacing:6px;
-      direction-label:=Text {text:root.scheduled ? "Hẹn giờ" : root.m.status=="failed" ? "Gửi lỗi tới" : root.m.direction=="outbound" ? "Gửi đến" : "Nhận từ";color:root.m.status=="failed" ? Theme.danger : Theme.text-secondary;vertical-alignment:center;font-size:12px;horizontal-stretch:0;}
+      direction-label:=Text {text:root.scheduled ? "Hẹn giờ" : root.m.status=="failed" ? "Gửi lỗi tới" : root.m.status=="unacknowledged" ? "Chưa xác nhận" : root.m.status=="queued" ? "Đã xếp hàng" : root.m.direction=="outbound" ? "Gửi đến" : "Nhận từ";color:root.m.status=="failed" ? Theme.danger : root.m.status=="unacknowledged" ? Theme.accent : Theme.text-secondary;vertical-alignment:center;font-size:12px;horizontal-stretch:0;}
       // Only the displayed name is interactive. Even a very short name must
       // not let its hit box stretch over the label, timestamp or unused space.
       peer-name:=Rectangle {
@@ -1214,6 +1214,7 @@ component MessageBubble inherits Rectangle {
  in property <bool> can-reply; callback quote(string,int,int);
  callback anchor();
  in property <Message> m;callback open(string,string);
+ callback unlisted-peer(string,string);
  in property <bool> at-work;in property <bool> handing-over;callback hand-over();callback unsend();
  in property <bool> can-view;
  in property <bool> session-pending;
@@ -1246,10 +1247,14 @@ component MessageBubble inherits Rectangle {
     background:root.card ? (root.inbound && !root.scheduled ? Theme.success-fill : Theme.input) : root.m.actions.length>0 ? Theme.elevated : transparent;}
  layout:=VerticalLayout {x:root.right-side ? root.width - self.width : 0px;y:(1 - root.enter)*12px;width:root.bubble-width;padding:0px;
   if root.m.actions.length==0 : FoldableMessage {
-    window-width:root.window-width;window-height:root.window-height;thread:root.thread;m:root.m;peer-title:root.caption;peer-id:root.peer.id;
+    window-width:root.window-width;window-height:root.window-height;thread:root.thread;m:root.m;peer-title:root.caption;peer-id:root.peer.id!="" ? root.peer.id : root.m.peer-thread;
     at-work:root.at-work;handing-over:root.handing-over;hand-over=>{root.hand-over();}unsend=>{root.unsend();}
     can-reply:root.can-reply;quote(t,a,b)=>{root.quote(t,a,b);}
-    anchor=>{root.anchor();}open(kind,label)=>{root.open(kind,label);}
+    anchor=>{root.anchor();}open(kind,label)=>{
+      if kind=="peer" && root.peer.id=="" && label!="" && label==root.m.peer-thread {
+        root.unlisted-peer(label,root.caption);
+      } else {root.open(kind,label);}
+    }
   }
   if root.grouped : ActionLine {corner:13px;label:root.m.body;open-label:root.m.actions.length + " thao tác";kind:"group";duration:root.m.duration;status:root.m.status;can-open:true;expanded:root.expanded;toggle=>{root.anchor();root.expanded=!root.expanded;if root.expanded {Motion.unfolded+="|"+root.first-id;}}}
   if root.m.actions.length==1 : ActionItem {corner:13px;thread:root.thread;can-view:root.can-view;open(kind,label)=>{root.open(kind,label);}anchor=>{root.anchor();}operation:root.m.actions[0];session-pending:root.session-pending;}
@@ -1279,6 +1284,7 @@ component CardHistory inherits Rectangle {
  in property <bool> enabled;
  callback fetch(bool);
  callback reading(bool);
+ callback unlisted-peer(string,string);
  callback open(string,string);
  // The retained original delegate measures only the prepended section.
  private property <length> anchor-y:5px;
@@ -1319,7 +1325,7 @@ component CardHistory inherits Rectangle {
       root.fetch(true);
    }}
    stack:=VerticalLayout {x:0px;y:root.page.more ? max(0px,history.visible-height - self.preferred-height) : 0px;width:history.visible-width;height:self.preferred-height;padding:5px;spacing:5px;
-      for msg[index] in root.page.messages : MessageBubble {window-width:root.window-width;window-height:root.window-height; changed y=>{root.anchor-moved(index,self.y);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);} thread:root.item.id;peer-state(id)=>{return root.peer-state(id);}session-pending:root.item.pending;anchor=>{root.follow=false;}m:msg;open(kind,label)=>{root.open(kind,label);}}
+      for msg[index] in root.page.messages : MessageBubble {window-width:root.window-width;window-height:root.window-height; changed y=>{root.anchor-moved(index,self.y);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);} thread:root.item.id;peer-state(id)=>{return root.peer-state(id);}session-pending:root.item.pending;anchor=>{root.follow=false;}m:msg;unlisted-peer(id,title)=>{root.unlisted-peer(id,title);}open(kind,label)=>{root.open(kind,label);}}
       if root.item.failure!="" && !root.item.active && !root.item.pending : FailureNotice {reason:root.item.failure;}
       if root.item.active || root.item.pending : HorizontalLayout {height:24px;alignment:start;spacing:5px;
         TurnState {size:11px;item:root.item;now:root.now;}
@@ -1483,6 +1489,12 @@ export component App inherits Window {
  pure function session-of(id:string) -> Session {
     return id!="" && id==root.worker.id && root.selected-state(root.sessions,id).id=="" ? root.worker : root.selected-state(root.sessions,id);
  }
+ function open-unlisted-peer(id:string,title:string) {
+    if id=="" || id==root.selected-id {return;}
+    root.worker={id:id,title:title,kind:"Agent",control:false};
+    root.worker-of=root.selected-id;
+    root.open-peer(id);
+ }
  function open-worker(row:InspectorRow) {
     root.worker={id:row.id,title:row.title,kind:row.kind,active:row.active,since:row.updated,updated_epoch:row.updated};
     root.worker-of=root.selected-id;
@@ -1524,9 +1536,11 @@ export component App inherits Window {
  // A Claude session can be acted on while its plugin listens, which may start
  // or end with the chat open.
  private property <bool> session-control:root.current-session.id!="" && root.current-session.control;
+ private property <bool> session-editable:root.session-control || root.current-session.reconnecting;
+ changed session-editable=>{if root.selected-id!="" && root.current-session.id==root.selected-id {root.session-readonly=!root.session-editable;}}
  changed session-control => {
    if root.selected-id!="" && root.current-session.id==root.selected-id {
-     root.session-readonly=!root.session-control;
+     root.session-readonly=!root.session-control && !root.current-session.reconnecting;
      if root.session-control {root.read-settings();} else {root.picker-visible=false;}
    }
  }
@@ -1547,7 +1561,7 @@ export component App inherits Window {
  // Routine reads belong to the chat pane. In the list they would insert a line
  // and push every row down each time a chat opens.
  property <bool> connection-notice:root.connection-status!="Đã kết nối" && root.connection-status!="Đã kết nối · đang cập nhật danh sách" && root.connection-status!="Đang đọc lịch sử…" && root.connection-status!="Đang đọc đầy đủ lịch sử…" && root.connection-status!="Đang cập nhật lịch sử…" && root.connection-status!="Đã tải toàn bộ lịch sử" && (root.mobile-layout || (!root.compact-sidebar && root.connection-status!="Chưa ghép nối"));
- private property <string> page-caption: root.offline ? "Mất kết nối · đang kết nối lại" : root.session-readonly && root.selected-id!=""
+ private property <string> page-caption: root.offline ? "Mất kết nối · đang kết nối lại" : root.current-session.reconnecting && root.selected-id!="" && root.current-view=="sessions" ? "Đang nối lại" : root.session-readonly && root.selected-id!=""
      && (root.current-view=="sessions")
      ? (root.current-session.kind=="CLI" || root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI" ? root.current-session.kind + " · Chỉ đọc"
         : root.current-session.kind=="Agent" || root.current-session.kind=="Claude Agent" || root.current-session.kind=="agent" ? "Agent · Chỉ đọc" : "Chỉ đọc")
@@ -1640,6 +1654,7 @@ export component App inherits Window {
  callback find-edited(string);
  callback find-choose(int);
  callback find-next-page();
+ callback find-standing();
  private property <bool> find-available:root.selected-id!="" && (root.current-view=="sessions");
  private property <float> find-progress:root.find-open ? 1 : 0;
  animate find-progress {duration:Theme.motion-screen;easing:Theme.ease;}
@@ -1682,7 +1697,7 @@ export component App inherits Window {
  // The keyboard ends the two-pane landscape view. Keep the chat being typed
  // in on screen instead of falling back to the list.
  function typing-started() {if root.split {root.sidebar-collapsed=true;}}
- private property <string> draft-preedit;
+ in-out property <string> draft-preedit;
  private property <bool> onboarding:root.mobile-layout && !root.paired;
  private property <bool> split:root.mobile-layout && !root.bubble && root.paired && root.width>=760px && root.height>=300px && root.width>root.height && root.virtual-keyboard-size.height==0px;
  out property <bool> chat-exposed: root.current-view=="sessions" && root.selected-id!="" && !root.onboarding
@@ -1853,8 +1868,14 @@ export component App inherits Window {
  pure callback has-message(string) -> bool;
  has-message(text)=>{return text!="";}
  private property <bool> draft-ready:root.has-message(root.draft) || root.has-message(root.draft-preedit) || root.draft-files.length>0 || root.draft-replies.length>0;
- private property <bool> can-submit:root.history-ready && root.outgoing=="" && root.draft-ready;
- private property <bool> composer-stop:root.turn-active && !root.draft-ready;
+ private property <bool> can-submit:root.history-ready && root.outgoing=="" && root.draft-ready && (root.session-control || root.current-session.reconnecting) && (!root.session-readonly || root.current-session.reconnecting);
+ private property <bool> composer-stop:root.turn-active && !root.draft-ready && root.session-control && !root.current-session.reconnecting;
+ in-out property <bool> durable-queue:false;
+ in-out property <bool> reconnect-pending:false;
+ callback wait-for-control(string);
+ callback resume-reconnect-message();
+ private property <bool> control-ready:root.session-control && !root.current-session.reconnecting && root.history-ready && root.outgoing=="";
+ changed control-ready=>{if root.control-ready {root.resume-reconnect-message();}}
  in property <int> queued-count:0;
  in property <string> queued-preview:"";
  private property <int> queue-display-count:root.queued-count;
@@ -1871,7 +1892,7 @@ export component App inherits Window {
  callback edit-reply(int,string);
  callback remove-reply(int);
  callback paste-image() -> bool;
- out property <bool> accepts-drop:!root.find-open && root.selected-id!="" && !root.session-readonly && root.history-ready && root.outgoing=="" && (root.current-view=="sessions") && !root.picker-visible && !root.goal-visible && !root.inspector-open && !root.turn-menu && !root.media-viewer-visible && Menu.owner=="" && !root.pairing-open;
+ out property <bool> accepts-drop:!root.find-open && root.selected-id!="" && (!root.session-readonly || root.current-session.reconnecting) && root.history-ready && root.outgoing=="" && (root.current-view=="sessions") && !root.picker-visible && !root.goal-visible && !root.inspector-open && !root.turn-menu && !root.media-viewer-visible && Menu.owner=="" && !root.pairing-open;
 
  in-out property <string> attachment-notice:"";
  in-out property <bool> choosing-file:false;
@@ -1903,7 +1924,7 @@ export component App inherits Window {
  callback set-draft-owner(string);
  callback edit-draft(string,string);
  callback begin-send(string,string) -> bool;
- callback finish-send(string,string);
+ callback finish-send(string,string,string);
  callback recover-text();
  callback select-session(string); callback send-message(string); callback unsend(int); callback unsent(string,string,string); callback toggle-monitor; callback toggle-sidebar;
  in-out property <bool> goal-visible;
@@ -1954,6 +1975,7 @@ export component App inherits Window {
  private property <bool> slash-hidden;
  private property <int> slash-index;
  pure function slash-allowed(name:string)->bool {
+   if (name=="/stop" || name=="/compact" || name=="/resume" || name=="/model" || name=="/effort") && (!root.session-control || root.current-session.reconnecting) {return false;}
    if name=="/stop" {return root.turn-active && !root.turn-busy;}
    if name=="/compact" {return !root.turn-active && !root.turn-busy;}
    if name=="/resume" {return !root.turn-active && !root.turn-busy && root.resume-turn!="";}
@@ -1978,8 +2000,16 @@ export component App inherits Window {
    else {root.slash-index=mod(root.slash-index + step + root.slash-rows.length,root.slash-rows.length);}
  }
  function submit-draft() {
-   if root.slash-open {root.slash-key(0);}
+   if root.current-session.reconnecting && root.can-submit {
+     root.queue-draft();
+   }
+   else if root.slash-open {root.slash-key(0);}
    else if root.can-submit {root.send-message(root.draft);}
+ }
+ function queue-draft() {
+   if !root.can-submit {return;}
+   if root.current-session.reconnecting && !root.durable-queue {root.wait-for-control(root.draft);}
+   else {root.queue-message(root.draft);}
  }
  private property <bool> renaming;
  private property <float> turn-progress:turn-menu ? 1 : 0;
@@ -2267,6 +2297,7 @@ export component App inherits Window {
       Rectangle {clip:true;
         for i in slots : CardHistory {window-width:root.width;window-height:root.height;
           peer-state(id)=>{return root.selected-state(root.sessions,id);}
+          unlisted-peer(id,title)=>{root.open-unlisted-peer(id,title);}
           property <int> idx:start-index + i;
           property <SessionLine> line:root.visible-rows[idx];
           x:5px;y:outer.content-y + idx*pitch + line.groups*28px + head;width:outer.visible-width - 10px;height:152px;
@@ -2334,9 +2365,11 @@ export component App inherits Window {
                 x:parent.width - 16px;y:0px;width:16px;height:16px;border-radius:8px;background:Theme.panel;
                 BehindRing {x:3.2px;y:3.2px;width:10px;height:10px;border-radius:5px;}
               }
-              if entry.item.active || entry.item.pending || entry.item.failure!="" : Rectangle {
+              Rectangle {
+                opacity:entry.item.active || entry.item.pending || entry.item.failure!="" ? 1 : 0;
+                animate opacity {duration:Theme.motion-screen;easing:Theme.ease;}
                 x:parent.width - 16px;y:0px;width:16px;height:16px;border-radius:8px;background:Theme.panel;
-                if entry.item.pending : Text {width:parent.width;height:parent.height;text:"?";color:Theme.text-secondary;font-size:11px;font-weight:700;horizontal-alignment:center;vertical-alignment:center;}
+                Text {width:parent.width;height:parent.height;text:"?";opacity:entry.item.pending ? 1 : 0;animate opacity {duration:Theme.motion-screen;easing:Theme.ease;}color:Theme.text-secondary;font-size:11px;font-weight:700;horizontal-alignment:center;vertical-alignment:center;}
                 if !entry.item.active && !entry.item.pending && entry.item.failure!="" : FailureIcon {x:0px;y:0px;}
                 if entry.item.active && !entry.item.pending : ActiveDot {x:(parent.width - self.width)/2;y:0px;height:16px;}
               }
@@ -2408,7 +2441,7 @@ export component App inherits Window {
  TouchArea {enabled:root.mobile-layout;width:history.visible-width;height:max(stack.y + stack.height,history.visible-height);clicked=>{focus-sink.focus();}}
  // The newest rows arrive first. While older ones are still to come they
  // already sit where they will stay, at the bottom.
- stack := VerticalLayout { x:0px; y:root.history-more ? max(0px,history.visible-height - self.preferred-height) : 0px; width:history.visible-width; height:self.preferred-height; padding:10px;padding-left:12px;padding-right:2px; spacing:10px; for m[index] in root.messages : MessageBubble {can-view:true;at-work:root.turn-active;handing-over:root.turn-busy;hand-over=>{root.turn-action("now");}unsend=>{root.unsend(index);}arriving:index>=root.messages.length - Motion.appending;window-width:root.width;window-height:root.height; init=>{root.report-reading-row(index,self.y,self.height);} changed height=>{root.report-reading-row(index,self.y,self.height);} changed y=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} thread:root.selected-id;peer-state(id)=>{return root.selected-state(root.sessions,id);}can-reply:!root.session-readonly && root.outgoing=="";quote(t,a,b)=>{root.add-reply(t,a,b);}session-pending:root.current-session.pending;anchor=>{root.follow-end=false;}m:m;open(kind,label)=>{if kind=="peer" {root.open-peer(label);} else {root.open-media(kind,label);}}}
+ stack := VerticalLayout { x:0px; y:root.history-more ? max(0px,history.visible-height - self.preferred-height) : 0px; width:history.visible-width; height:self.preferred-height; padding:10px;padding-left:12px;padding-right:2px; spacing:10px; for m[index] in root.messages : MessageBubble {can-view:true;at-work:root.turn-active;handing-over:root.turn-busy;hand-over=>{root.turn-action("now");}unsend=>{root.unsend(index);}arriving:index>=root.messages.length - Motion.appending;window-width:root.width;window-height:root.height; init=>{root.report-reading-row(index,self.y,self.height);} changed height=>{root.report-reading-row(index,self.y,self.height);} changed y=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} thread:root.selected-id;peer-state(id)=>{return root.selected-state(root.sessions,id);}can-reply:!root.session-readonly && root.outgoing=="";quote(t,a,b)=>{root.add-reply(t,a,b);}session-pending:root.current-session.pending;anchor=>{root.follow-end=false;}m:m;unlisted-peer(id,title)=>{root.open-unlisted-peer(id,title);}open(kind,label)=>{if kind=="peer" {root.open-peer(label);} else {root.open-media(kind,label);}}}
     // On its way it already sits where the sent message will.
     if root.outgoing!="" : VerticalLayout { spacing:5px;
       pending := MessageBubble {m:root.outgoing-message;window-width:root.width;window-height:root.height;thread:root.selected-id;peer-state(id)=>{return root.selected-state(root.sessions,id);}}
@@ -2424,6 +2457,7 @@ export component App inherits Window {
     if root.answering || root.running-tasks>0 || root.running-agents>0 : HorizontalLayout {
       height:root.mobile-layout && (root.running-tasks>0 || root.running-agents>0) ? 36px : 28px; spacing:7px; alignment:start;
       if root.answering : TurnState {brief:root.mobile-layout && root.running-tasks>0 && root.running-agents>0 && parent.width<330px;item:root.current-session;now:root.now;}
+      if root.current-session.pending && (root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI") && root.question-cards.length==0 : PillButton {label:"Xem câu hỏi";clicked=>{root.find-open=true;root.find-standing();}}
       if root.running-tasks>0 : StillRunning {touch:root.mobile-layout;many:root.running-tasks;what:"tác vụ nền";name:root.running-task;clicked=>{root.inspect-session(3);}}
       if root.running-agents>0 : StillRunning {touch:root.mobile-layout;many:root.running-agents;what:"agent";name:root.running-agent;clicked=>{root.inspect-session(0);}}
     }
@@ -2592,7 +2626,7 @@ export component App inherits Window {
    } } }
    if root.current-view=="stats" : UsageBoard {vertical-stretch:1;}
    // Nothing can be sent, but how the chat runs is still there to see.
-   if root.selected-id!="" && root.session-readonly && root.current-view=="sessions" : Rectangle {
+   if root.selected-id!="" && root.session-readonly && !root.current-session.reconnecting && root.current-view=="sessions" : Rectangle {
      height:root.mobile-layout ? 52px : 44px;background:Theme.canvas;
      Rectangle {x:12px;y:2px;width:parent.width - 24px;height:parent.height - 8px;border-radius:self.height/2;clip:true;
        background:seen-hit.pressed ? Theme.pressed : seen-hit.has-hover ? Theme.hover : Theme.panel;
@@ -2605,7 +2639,7 @@ export component App inherits Window {
        seen-hit:=ControlHit {label:"Thông tin phiên. "+root.seen-line;activated=>{root.context-open=true;}}
      }
    }
-   if root.selected-id!="" && !root.session-readonly && (root.current_view=="sessions") : Rectangle {
+   if root.selected-id!="" && (!root.session-readonly || root.current-session.reconnecting) && (root.current_view=="sessions") : Rectangle {
      // Measure the complete stack, including editor, controls, attachments and insets.
      // A fixed parent clips the last lines as soon as the IME appears.
      height:composer-stack.preferred-height;
@@ -2615,6 +2649,14 @@ export component App inherits Window {
      // End the history viewport exactly at this panel: a top inset here
      // paints an opaque empty band above the composer (6px became ~9px at140%).
      composer-stack := VerticalLayout {padding-left:12px;padding-right:12px;padding-top:0px;padding-bottom:root.cramped ? 2px : 8px;spacing:0px;
+       reconnect-note:=Rectangle {
+         height:root.current-session.reconnecting ? 26px : 0px;clip:true;
+         animate height {duration:Theme.motion-screen;easing:Theme.ease;}
+         HorizontalLayout {spacing:7px;padding-left:6px;padding-right:6px;
+           Spinner {width:12px;height:12px;indeterminate:true;}
+           Text {text:root.reconnect-pending ? "Đang nối lại · tin sẽ gửi khi sẵn sàng" : "Đang nối lại · bạn vẫn có thể soạn tin";color:Theme.text-secondary;font-size:12px;vertical-alignment:center;overflow:elide;horizontal-stretch:1;}
+         }
+       }
        reply-strip:=Rectangle {
          private property <string> selected:root.reply-index>=0 && root.reply-index<root.draft-replies.length ? root.draft-replies[root.reply-index].quote : "";
          private property <length> extra:root.cramped ? 0px : quote-measure.preferred-width>clamp(root.width * 0.53,170px,254px) - 63px || quote-measure.preferred-height>20px ? clamp(root.height * 0.085,34px,74px) : 0px;
@@ -2654,7 +2696,7 @@ export component App inherits Window {
              focus-session:root.reply-index<0 ? "" : root.selected-id+"-"+root.reply-index;
              edited(value)=>{root.edit-reply(root.reply-index,value);}
              enter-sends:!root.mobile-layout || root.panel;submit=>{root.reply-index=-1;editor-box.focus();}
-             queue=>{if root.can-submit {root.queue-message(root.draft);}}
+             queue=>{root.queue-draft();}
            }
            PillButton {x:parent.width - 64px;y:5px;width:58px;height:40px;label:"Xong";clicked=>{root.reply-index=-1;editor-box.focus();}}
          }
@@ -2754,7 +2796,7 @@ export component App inherits Window {
            paste-image()=>{return root.paste-image();}
            limit:root.mobile-layout ? clamp((root.height - root.safe-top - root.bottom-inset)*0.28,40px,132px) : clamp(root.height * 0.25,64px,176px);
            submit=>{root.submit-draft();}
-           queue=>{if root.can-submit {root.queue-message(root.draft);}}
+           queue=>{root.queue-draft();}
          }
          ToolButton {x:5px;y:parent.toolbar-y;width:parent.slot;height:self.width;kind:"photo";title:"Đính kèm ảnh hoặc video";enabled:!root.choosing-file && root.outgoing=="";clicked=>{if MediaState.supported {root.toggle-media();} else {root.choose-file(true);}}}
          ToolButton {x:5px + parent.slot;y:parent.toolbar-y;width:parent.slot;height:self.width;kind:"file";title:"Đính kèm tệp";enabled:!root.choosing-file && root.outgoing=="";clicked=>{root.choose-file(false);}}
@@ -2786,7 +2828,7 @@ export component App inherits Window {
            rest-size:=Text {visible:false;text:root.effort-name+(parent.access=="" ? "" : " · "+parent.access);font-size:11px;}
            access-size:=Text {visible:false;text:parent.access;font-size:11px;}
            model-size:=Text {visible:false;text:parent.caption;font-size:compose.model-available<150px ? 12px : 13px;}
-           model-tap:=ControlHit {label:"Model, mức suy luận và quyền · "+parent.caption+(parent.access=="" ? "" : " · "+parent.access);activated=>{root.open-picker();}}
+           model-tap:=ControlHit {enabled:root.session-control && !root.current-session.reconnecting;label:"Model, mức suy luận và quyền · "+parent.caption+(parent.access=="" ? "" : " · "+parent.access);activated=>{root.open-picker();}}
          }
          context-button:=Rectangle {
            x:model-pick.x - self.width;y:parent.toolbar-y;width:parent.slot;height:self.width;border-radius:self.width/2;
@@ -2938,9 +2980,9 @@ export component App inherits Window {
              SheetTile {kind:"requests";label:"Yêu cầu";about:"Các lượt gọi model";clicked=>{if !root.turn-busy {root.turn-menu=false;root.inspect-session(2);}}}
            }
          }
-         if root.acted-id=="" && !root.session-readonly && root.turn-active : SheetRow {kind:"stop";label:"Dừng phản hồi";enabled:!root.turn-busy;clicked=>{root.turn-action("stop");}}
-         if root.acted-id=="" && !root.session-readonly && !root.turn-active && root.resume-turn!="" : SheetRow {kind:"resume";label:"Tiếp tục lượt bị ngắt";enabled:!root.turn-busy;clicked=>{root.turn-action("resume");}}
-         if root.acted-id=="" && !root.session-readonly : SheetRow {kind:"compact";label:"Nén ngữ cảnh";value:root.turn-active ? "Khi phản hồi xong" : root.context-ratio>=0 ? "Đã dùng "+round(root.context-ratio*100)+"%" : "";enabled:!root.turn-busy && !root.turn-active;clicked=>{root.turn-action("compact");}}
+         if root.acted-id=="" && !root.session-readonly && root.session-control && !root.current-session.reconnecting && root.turn-active : SheetRow {kind:"stop";label:"Dừng phản hồi";enabled:!root.turn-busy;clicked=>{root.turn-action("stop");}}
+         if root.acted-id=="" && !root.session-readonly && root.session-control && !root.current-session.reconnecting && !root.turn-active && root.resume-turn!="" : SheetRow {kind:"resume";label:"Tiếp tục lượt bị ngắt";enabled:!root.turn-busy;clicked=>{root.turn-action("resume");}}
+         if root.acted-id=="" && !root.session-readonly && root.session-control && !root.current-session.reconnecting : SheetRow {kind:"compact";label:"Nén ngữ cảnh";value:root.turn-active ? "Khi phản hồi xong" : root.context-ratio>=0 ? "Đã dùng "+round(root.context-ratio*100)+"%" : "";enabled:!root.turn-busy && !root.turn-active;clicked=>{root.turn-action("compact");}}
          if root.can-rename : SheetRow {kind:"rename";label:"Đổi tên";enabled:!root.turn-busy;clicked=>{root.renamed=root.menu-session.title;root.renaming=true;}}
          SheetRow {kind:"photo";label:"Đổi ảnh đại diện";value:root.avatar-busy ? "Đang lưu…" : "";enabled:!root.avatar-busy;clicked=>{if !root.choosing-file {root.avatar-error="";root.choose-avatar();}}}
          Fold {open:root.chat-avatar.photo.width>0;SheetRow {kind:"letters";label:"Bỏ ảnh, dùng chữ cái";enabled:!root.avatar-busy;clicked=>{root.avatar-error="";root.reset-avatar();}}}
@@ -3103,7 +3145,7 @@ export component App inherits Window {
          }
          if root.goal-error!="" : Text {text:root.goal-error;color:Theme.danger;wrap:word-wrap;font-size:12px;}
          if root.goal-busy : HorizontalLayout {height:34px;alignment:center;Spinner {indeterminate:true;}}
-         if !root.goal-busy && (root.goal-status=="active" || root.goal-status=="paused" || root.goal-status=="blocked" || root.goal-status=="usageLimited" || root.goal-status=="usage_limited") : PillButton {label:root.goal-status=="active" ? "Tạm dừng mục tiêu" : "Tiếp tục mục tiêu"; clicked=>{root.change-goal();}}
+         if !root.goal-busy && (root.goal-status=="active" || root.goal-status=="paused" || root.goal-status=="blocked" || root.goal-status=="usageLimited" || root.goal-status=="usage_limited") : PillButton {enabled:root.session-control && !root.current-session.reconnecting;label:root.goal-status=="active" ? "Tạm dừng mục tiêu" : "Tiếp tục mục tiêu"; clicked=>{root.change-goal();}}
        }
      }
    }

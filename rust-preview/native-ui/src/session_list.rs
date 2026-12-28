@@ -36,6 +36,13 @@ pub fn apply_activity(
     let behind = ids("behind_ids");
     for row in rows {
         let id = row.id.as_str();
+        if matches!(row.kind.as_str(), "Claude" | "Claude CLI")
+            && let Some(route @ ("ready" | "reconnecting" | "readonly")) =
+                metrics["claude_control"][id].as_str()
+        {
+            row.control = route == "ready";
+            row.reconnecting = route == "reconnecting";
+        }
         if let Some(ids) = &unread {
             row.unread = reconcile(id, ids.contains(id), &metrics["read_revisions"][id]);
         }
@@ -621,6 +628,31 @@ pub fn view(name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn claude_route_changes_survive_mobile_metrics_refresh() {
+        let mut rows = [Session {
+            id: "one".into(),
+            kind: "Claude".into(),
+            ..Default::default()
+        }];
+        for (route, expected) in [
+            ("reconnecting", (false, true)),
+            ("ready", (true, false)),
+            ("readonly", (false, false)),
+        ] {
+            apply_activity(
+                &mut rows,
+                &serde_json::json!({"claude_control":{"one":route}}),
+                |_, v, _| v,
+            );
+            apply_activity(
+                &mut rows,
+                &serde_json::json!({"active_ids":[]}),
+                |_, v, _| v,
+            );
+            assert_eq!((rows[0].control, rows[0].reconnecting), expected);
+        }
+    }
     #[test]
     fn a_chat_with_work_left_behind_it_is_not_at_rest() {
         let row = Session {

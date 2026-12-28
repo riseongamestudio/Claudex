@@ -2130,18 +2130,41 @@ impl Actions {
         } else {
             self.communications.process(record)
         };
-        if handled {
-            // One script can send a message and also do other work.
+        if handled || !messages.is_empty() {
+            // A sender can report one or more receipts and also do other work.
+            // Collapse only the matching command, never a failure or an adjacent
+            // action. A call on another page still needs its terminal update.
             let p = &record["payload"];
-            let mixed = match p["type"].as_str() {
-                Some("function_call" | "custom_tool_call") => {
-                    steps(p).iter().any(|step| step.0 != "message")
-                }
-                Some("function_call_output" | "custom_tool_call_output") => p["call_id"]
-                    .as_str()
-                    .is_some_and(|id| self.calls.contains_key(id)),
-                _ => false,
-            };
+            if handled
+                && messages
+                    .iter()
+                    .any(|(m, _)| m.message_type == "claudex_stdout")
+                && matches!(
+                    p["type"].as_str(),
+                    Some("function_call_output" | "custom_tool_call_output")
+                )
+                && let Some(id) = p["call_id"].as_str()
+                && self.calls.contains_key(id)
+                && let Some(index) = rows.iter().rposition(|row| {
+                    row.2 == "action"
+                        && serde_json::from_str::<Value>(&row.3)
+                            .ok()
+                            .is_some_and(|meta| meta["id"] == id)
+                })
+            {
+                rows.remove(index);
+                self.calls.remove(id);
+            }
+            let mixed = !handled
+                || match p["type"].as_str() {
+                    Some("function_call" | "custom_tool_call") => {
+                        steps(p).iter().any(|step| step.0 != "message")
+                    }
+                    Some("function_call_output" | "custom_tool_call_output") => p["call_id"]
+                        .as_str()
+                        .is_some_and(|id| self.calls.contains_key(id)),
+                    _ => false,
+                };
             for (message, update) in messages {
                 let mut metadata = message.metadata();
                 super::communications::resolve_origin(

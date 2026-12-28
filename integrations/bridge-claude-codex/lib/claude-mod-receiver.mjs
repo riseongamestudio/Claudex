@@ -148,6 +148,18 @@ export function claudeModReceiver({ resolve, open, forward }) {
 
   return {
     call,
+    async quiesce() {
+      if (stopped || handing.size) return false;
+      const current = binding;
+      if (!current) return true;
+      if (current.taking || current.claim || current.declinedId) return false;
+      // No take is cancelled and no claim is handed off. An incomplete upload
+      // also refuses this atomic intake fence in the inbox implementation.
+      const closing = current.inbox.quiesce?.();
+      if (!closing) return false;
+      await retire(current);
+      return !binding && !handing.size;
+    },
     // A stopping server hands its queue over too, within a bound: a closing Claude may never answer.
     async close() {
       stopped = true;

@@ -1,9 +1,12 @@
 # Claudex worker host
 
 Headless Codex workers use a shared, already-running **Codex app-server daemon**.
-This tool never starts/restarts that daemon. No WebView, third-party Python
+This tool never starts/restarts that daemon. A worker requiring a Windows memory
+limit instead owns a private stdio app-server; see the guard section below.
+No WebView, third-party Python
 packages, app source checkout or Codex database changes are required. Package
-`worker_host.py` and `transport.py` together; Python 3.10+ and a native Codex CLI
+`worker_host.py`, `transport.py`, `owner_handoff.py`, `worker_guard.py`,
+`private_server.py`, `worker_rpc.py` and lifecycle modules together; Python 3.10+ and a native Codex CLI
 with `app-server proxy` are required. Transport is adapted from Claudex's
 `app/external_cli.py`, including its RFC6455 proxy implementation.
 
@@ -50,23 +53,133 @@ idle boundary before stopping if ownership will be transferred.
 
 ## Existing worker / ownership handoff
 
-Close the old worker's app-server cleanly and establish its owner has relinquished
-the thread. Then supply `--thread-id UUID --claim-unowned` to run/launch.
-Saved state automatically reuses the same thread ID and also requires
-`--claim-unowned` after a restart. An explicit UUID different from saved state is
-refused. A daemon `thread/read` reporting active/idle/systemError is refused;
-only notLoaded proceeds to resume. The Codex writer lock is the final authority.
+Existing external threads use the framework's two-phase runner handoff, not a
+bare `--claim-unowned`. Nothing is added to individual worker prompts. Integrate
+the release call **once in the old runner**, at a natural terminal-turn boundary,
+while its standalone app-server child is still alive. The CLI verifies OS ancestry:
+the app-server must belong to this runner; a model tool below any app-server cannot
+release it. It records the exact PID/creation token of both server and runner.
+The old runner then closes its server normally, saves its report and exits without
+retrying/resuming that UUID. An outside supervisor adopts after both have exited.
 
-**notLoaded alone is not proof of no writer in another server/Desktop.** The
-caller must perform owner handoff before setting claim-unowned; this tool never
-steals a writer, kills another server, or retries rejected resume through another
-route. Initial new-thread creation needs no claim.
+Use `scripts/worker-handoff.mjs` from the installed bridge root (the source checkout
+works too). Preserve the same `CODEX_HOME` and bridge state-directory settings in
+both processes. Persist one operation UUID before release and reuse it for adopt.
+Example runner integration, after a terminal completion notification and before
+its `finally: server.close()`; `thread_id`, `server_pid`, model and effort come
+from the runner's existing state, never from text a model supplied:
+
+```python
+import json, subprocess, uuid
+from pathlib import Path
+handoff = Path.home() / 'plugins/bridge-claude-codex/scripts/worker-handoff.mjs'
+operation_file = runner_state / 'handoff-operation.txt'
+if not operation_file.exists():
+    operation_file.write_text(str(uuid.uuid4()), encoding='utf-8')
+operation = operation_file.read_text('utf-8').strip()
+answer = subprocess.run(['node', str(handoff), 'release', '--thread-id', thread_id,
+    '--operation-id', operation, '--owner-pid', str(server_pid), '--cwd', str(workdir),
+    '--name', worker_name, '--model', current_model, '--effort', current_effort],
+    capture_output=True, text=True, timeout=55, creationflags=0x08000000)
+if answer.returncode or json.loads(answer.stdout).get('status') != 'release-recorded':
+    raise RuntimeError('Runner handoff was refused; preserve its diagnostic and old owner')
+# Mark this UUID transferred so no retry loop or keeper starts the old runner.
+# Now close the private app-server, save the normal result, and exit this runner.
+```
+
+The supervisor later runs exactly one adoption with those saved IDs:
+
+```powershell
+$handoff = Join-Path $HOME 'plugins/bridge-claude-codex/scripts/worker-handoff.mjs'
+node $handoff adopt --thread-id $threadId --operation-id $savedOperationId
+```
+
+Adopt refuses while the exact server **or runner** remains alive, on unverifiable
+OS identities, on another CODEX_HOME, and without that runner's release ticket.
+Windows and Linux process proof are implemented; unsupported platforms refuse.
+Only then may a daemon notLoaded read and the native writer lock permit resume.
+It never creates a replacement thread or sends any task. The resume response must
+confirm the same model/effort recorded by the runner; a mismatch stops without
+silently changing them. This path preserves an existing Lead's model, including
+models other than the new-worker default. The managed registration is a handoff
+record, never a fabricated delivery receipt. Subsequent messages and system events
+use ordinary `send_to_codex` / `worker-event.mjs` with verified framework sources.
+
+Duplicate adopt of a completed operation only returns the saved result. A single
+per-UUID claim prevents competing operations. An interrupted launch is inspect-only:
+keep its original IDs/state; do not retry under another ID, delete its claim, stop
+the daemon or force a writer lock. Consent tickets remain in
+`<bridge-state>/worker-handoffs/<thread-id>/<operation-id>.json`; managed host state
+is under `<bridge-state>/worker-starts/`. No user keys or message bodies are stored
+in these tickets. Nothing is migrated automatically, including pending project
+inbox letters; reconcile those separately before activating the new keeper path.
+
+Saved host state reuses the same thread ID and requires `--claim-unowned` after a
+restart. An explicit UUID different from saved state is refused. A direct external
+UUID now also requires `--handoff-file` from the framework path above. A daemon
+thread/read reporting active/idle/systemError is refused. Initial new-thread
+creation needs no claim. **notLoaded alone is never ownership consent.**
 
 The daemon may reply `thread not loaded: <exact UUID>` instead of returning a
 notLoaded status; only that structured -32600 reply qualifies for the same
 explicit handoff path. A newly created thread disconnected before its first turn
 may have no durable rollout, so resume can fail with no-rollout. The host reports
 that error and does not create a replacement without the caller's decision.
+
+## Worker environment and memory guards
+
+Both launchers and both connection transports remove environment-variable names
+containing `KEY`, `TOKEN`, `PASSW`, `CREDENTIAL` or `SECRET`, case-insensitively,
+before spawning a child. Direct Python `run` also clears those entries locally.
+The parent process environment and shared daemon are never modified.
+Native `thread/start.config` / `thread/resume.config` apply
+`shell_environment_policy` to the worker's own shell tools, with a final
+include-only list, explicit exclusions and no login shell. A private server's
+thread configuration contains only safe variable names, not copied values.
+This removes inherited environment credentials; it does not claim to hide files,
+OS credential stores, explicit credentials in MCP configuration or secrets
+deliberately supplied in task text from same-user programs.
+
+Use `--process-memory-bytes 25769803776` (24 GiB) on Windows when tool descendants
+need the old runner's per-process memory protection. This route launches only
+the framework-owned `codex app-server` with stdio, assigns it to a private Windows
+Job Object **before initialize**, and then permits thread creation/resume. The
+same per-process committed-memory limit is inherited by ordinary descendant
+processes. It is not a combined tree budget, an RSS limit, or a limit on remote
+SSH programs or external services. No cap is attached to the proxy/shared daemon.
+The private connection must attest successful Job assignment before Host sends
+initialize. Unsupported platforms or assignment failures refuse this route.
+Without the flag, the shared-daemon route reports memory as not enforced.
+A private host's saved state refuses a restart without its memory-limit flag;
+it never silently falls back to a shared daemon. Adoption metadata remains intact.
+
+```powershell
+python -B $hostScript launch --state $state --codex $codex --cwd D:/project --name 'Worker có giới hạn' --model gpt-6.1-sol --effort high --process-memory-bytes 25769803776
+```
+
+For framework routing to a private owner, invoke
+`python -B worker_host.py rpc --state <state>` and pass one UTF-8 JSON object on
+stdin: `{"method":"thread/read","params":{"threadId":"<owned-uuid>","includeTurns":true}}`.
+It returns `{result}` or `{error:{code,message,data}}`; no input text is printed
+or logged. The authenticated IPC accepts only that owner's `thread/read`,
+`turn/start`, and `thread/queue/add`. Sends require a stable client message UUID;
+model/effort must match the owner and configuration/approval overrides are refused.
+The caller remains responsible for its operation ledger and must never blindly
+repeat an uncertain mutation. A native Compact/Review NotSubmitted refusal is
+preserved for the framework's exact queue fallback; this adapter never retries.
+Limits are 900000 bytes for stdin/request/response, within the 1 MiB IPC bound.
+Read responses include only thread id/status, turn id/status, user text messages,
+and final assistant answers. Tool data, reasoning and commentary are discarded
+before IPC. The router must still verify the native message ID against its
+recorded source; the adapter does not invent sender provenance.
+
+Offline validation additionally includes `test_worker_guard.py`,
+`test_worker_rpc.py`, `test_private_server.py` and `node --test test_launch.mjs`.
+The Windows Job test starts only synthetic Python processes, proving that a
+256 MiB cap blocks 512 MiB allocations in both the server fixture and its child.
+No real Codex/model job is run by these tests. Native tool process ancestry,
+including any brokered sandbox execution, still needs its own disposable runtime
+check before claiming every real tool path is protected.
 
 ## Sending / approvals / failure handling
 
@@ -108,6 +221,7 @@ as a retry. No historic inbox replay or project-specific ledger is needed here.
 
 ```powershell
 python -B -m unittest -v test_worker_host.py
+python -B -m unittest -v test_owner_handoff.py
 ```
 
 Tests inject fake RPC and a fake proxy subprocess and use temporary directories.

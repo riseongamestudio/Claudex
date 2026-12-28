@@ -15,6 +15,15 @@ use std::{
 
 #[path = "apk_host.rs"]
 mod apk_host;
+pub(crate) fn document_summary(path: &str) -> String {
+    apk_host::summary(path).unwrap_or_default()
+}
+pub(crate) fn document_image_bytes(path: &str) -> Result<Vec<u8>, String> {
+    apk_host::image_bytes(path)
+}
+pub(crate) fn linked_image_bytes(thread: &str, reference: &str) -> Result<Vec<u8>, String> {
+    apk_host::linked_image_bytes(thread, reference)
+}
 #[path = "history_search_host.rs"]
 mod history_search_host;
 #[path = "host.rs"]
@@ -373,7 +382,9 @@ pub fn reconcile(rows: &mut [crate::Session]) {
                 .ok()
                 .and_then(|s| match s["status"]["type"].as_str() {
                     Some("active") => Some(true),
-                    Some("idle" | "systemError" | "notLoaded") => Some(false),
+                    Some("idle" | "systemError") => Some(false),
+                    // Creation in Desktop does not imply it still owns the turn.
+                    Some("notLoaded") => None,
                     _ => None,
                 });
             let mut cache = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -770,8 +781,11 @@ fn unsend(thread: &str, request: &Value) -> Result<Value, String> {
         .as_str()
         .filter(|epoch| !epoch.is_empty())
         .ok_or("Cần tải lại phiên")?;
-    let text = request["text"].as_str().ok_or("Thiếu tin cần rút lại")?;
-    let body = json!({"action":"unsend","text":text,"user_action":true});
+    let message = request["message_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("Thiếu mã tin cần rút lại")?;
+    let body = json!({"action":"unsend","message_id":message,"user_action":true});
     let payload = body.to_string();
     let path = "/v1/chat-controls/action";
     perform(thread, &operation, epoch, path, body, &payload)
@@ -1004,7 +1018,9 @@ fn validate_turn_action(path: &str, body: &Value, fresh: &Value) -> Result<(), S
             Some("resume_interrupted") => resume_turn(fresh)
                 .is_some_and(|turn| body["expected_turn_id"].as_str() == Some(turn)),
             Some("compact" | "archive" | "delete") => !active,
-            Some("now") => active,
+            // Claude's plugin owns the held queue and returns already_delivered
+            // if it crossed the boundary while this deliberate action travelled.
+            Some("now") => true,
             _ => true,
         }
     };
@@ -1109,6 +1125,9 @@ fn perform_inner(
     )
     .map_err(|_| UNKNOWN)?;
     let mut settled = receipt_reply(thread, operation, Some(state));
+    if relay.claude && reply["native"].is_object() {
+        settled["native"] = reply["native"].clone();
+    }
     if relay.claude && state == "rejected" && reply["reason"].is_string() {
         settled["error"] = reply["reason"].clone();
     }
@@ -1304,7 +1323,7 @@ pub fn answer(request: &Value) -> Value {
                         let context = crate::context_host::read(id, &state);
                         Ok(
                             json!({"thread":id,"epoch":state["epoch"],"status":state["status"]["type"],
-                            "model":state["model"],"effort":state["effort"],"goal":state["goal"],"resume_turn":resume_turn(&state),"pending":pending,"context":context,"access":access(id, &state)}),
+                            "model":state["model"],"effort":state["effort"],"goal":state["goal"],"resume_turn":resume_turn(&state),"pending":pending,"context":context,"access":access(id, &state),"held_messages":state["held_messages"]}),
                         )
                     }
                     "send" => send(id, request),
@@ -1347,7 +1366,7 @@ pub fn answer(request: &Value) -> Value {
                     json!({"id":r.id.as_str(),"name":r.title.as_str(),"task":r.task.as_str(),
              "updated":r.updated.as_str(),"updated_epoch":r.updated_epoch,"since":r.since,
              "read_revision":crate::read_state::cached_evidence(r.id.as_str()),"unread":r.unread,
-             "active":r.active,"pending":r.pending,"kind":r.kind.as_str(),"failure":r.failure.as_str(),"compacting":r.compacting,"control":r.control})
+             "active":r.active,"pending":r.pending,"kind":r.kind.as_str(),"app_owner":crate::avatar::app_owner(&r.kind),"failure":r.failure.as_str(),"compacting":r.compacting,"control":r.control,"reconnecting":r.reconnecting})
                 })
                 .collect::<Vec<_>>();
             crate::list_delta::reply(chats, request)
@@ -1507,6 +1526,8 @@ pub fn answer(request: &Value) -> Value {
               "failures":rows.iter().filter(|r|!r.failure.is_empty()).map(|r|(r.id.to_string(),json!(r.failure.as_str()))).collect::<serde_json::Map<String,Value>>(),
               "pending_ids":rows.iter().filter(|r|r.pending).map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "claude_ids":rows.iter().filter(|r|(r.active || r.behind || r.pending || r.unread) && r.kind.starts_with("Claude")).map(|r|r.id.as_str()).collect::<Vec<_>>(),
+              "claude_control":rows.iter().filter(|r|matches!(r.kind.as_str(), "Claude" | "Claude CLI"))
+                  .map(|r|(r.id.to_string(),json!(if r.control { "ready" } else if r.reconnecting { "reconnecting" } else { "readonly" }))).collect::<serde_json::Map<String,Value>>(),
               "active_ids":active.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "behind_ids":rows.iter().filter(|r|r.behind).map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "compacting_ids":rows.iter().filter(|r|r.compacting).map(|r|r.id.as_str()).collect::<Vec<_>>(),

@@ -28,6 +28,53 @@ fn is_hash(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn authorized_image_path(rows: &[crate::data::Row], wanted: &str) -> Option<String> {
+    rows.iter()
+        .filter(|row| row.0 == "Codex" && row.2.is_empty())
+        .flat_map(|row| crate::display::file_links::links(&row.1))
+        .find(|path| crate::display::linked_images::image(path) && reference(path) == wanted)
+}
+
+/// Same authorization and no-follow local open as a document download, bounded
+/// to an image preview. Never accepts the caller's filesystem path or a URL.
+pub(super) fn linked_image_bytes(thread: &str, wanted: &str) -> Result<Vec<u8>, String> {
+    super::valid_thread(thread)?;
+    if !is_hash(wanted) {
+        return Err("Mã ảnh không hợp lệ".into());
+    }
+    let rows = super::remote_history::try_rows(thread)?;
+    let path = authorized_image_path(&rows, wanted)
+        .ok_or("Ảnh không có trong tin assistant của phiên này")?;
+    image_bytes(&path)
+}
+
+pub(super) fn image_bytes(raw: &str) -> Result<Vec<u8>, String> {
+    if !crate::display::linked_images::image(raw) {
+        return Err("Tệp không phải ảnh cục bộ được hỗ trợ".into());
+    }
+    let path = local_path(raw)?;
+    let mut opened = open_local(path)?;
+    let before = stamp(&opened.file)?;
+    let size = opened.file.metadata().map_err(|_| CHANGED)?.len();
+    if size == 0 || size > 32 * 1024 * 1024 {
+        return Err("Ảnh vượt giới hạn xem trước".into());
+    }
+    let mut bytes = Vec::new();
+    opened
+        .file
+        .by_ref()
+        .take(size + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Không đọc được ảnh")?;
+    if bytes.len() as u64 != size
+        || stamp(&opened.file)? != before
+        || stamp(&open_local(path)?.file)? != before
+    {
+        return Err(CHANGED.into());
+    }
+    Ok(bytes)
+}
+
 pub(super) fn dispatch(request: &Value) -> Result<Value, String> {
     let thread = request["thread"].as_str().ok_or("Thiếu phiên")?;
     super::valid_thread(thread)?;
@@ -53,6 +100,9 @@ pub(super) fn dispatch(request: &Value) -> Result<Value, String> {
 }
 
 fn local_path(raw: &str) -> Result<&Path, String> {
+    checked_path(raw, false)
+}
+fn checked_path(raw: &str, for_display: bool) -> Result<&Path, String> {
     if raw.is_empty()
         || raw.len() > 32_768
         || raw.chars().any(char::is_control)
@@ -95,7 +145,8 @@ fn local_path(raw: &str) -> Result<&Path, String> {
         || path
             .components()
             .any(|p| matches!(p, Component::ParentDir | Component::CurDir))
-        || crate::display::file_links::kind(raw).is_none()
+        || (crate::display::file_links::kind(raw).is_none()
+            && !(for_display && crate::display::file_links::report(raw)))
     {
         return Err("Loại tệp này không tải về được".into());
     }
@@ -212,6 +263,114 @@ fn open_local(path: &Path) -> Result<Opened, String> {
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn open_local(_: &Path) -> Result<Opened, String> {
     Err("Nền tảng chưa hỗ trợ tải tệp an toàn".into())
+}
+
+/// A compact local preview, never returned by apk_chunk. Do not load remote
+/// targets, render HTML, decompress archives or display JSON field values.
+pub(super) fn summary(raw: &str) -> Option<String> {
+    use crate::display::file_links::{kind, report};
+    if raw.starts_with("https://") {
+        return None;
+    }
+    let path = checked_path(raw, true).ok()?;
+    let Ok(opened) = open_local(path) else {
+        return Some("Không tìm thấy hoặc không thể mở tệp".into());
+    };
+    let info = opened.file.metadata().ok()?;
+    if !info.is_file() {
+        return None;
+    }
+    let n = info.len();
+    let size = if n >= 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / 1048576.)
+    } else if n >= 1024 {
+        format!("{:.1} KB", n as f64 / 1024.)
+    } else {
+        format!("{n} B")
+    };
+    let ext = kind(raw);
+    let json = report(raw);
+    let text = if (json && n <= 65536) || matches!(ext, Some("csv" | "md")) {
+        let mut bytes = Vec::new();
+        opened
+            .file
+            .take(if json { 65536 } else { 4096 })
+            .read_to_end(&mut bytes)
+            .ok()?;
+        document_excerpt(&bytes, json)
+    } else {
+        None
+    };
+    Some(match text {
+        Some(t) => format!("{size} · {t}"),
+        None => format!("{size} · Mở vị trí"),
+    })
+}
+
+fn document_excerpt(bytes: &[u8], json: bool) -> Option<String> {
+    if json {
+        let report: Value = serde_json::from_slice(bytes).ok()?;
+        let fields = report.as_object()?;
+        let labels = [
+            ("build", "Bản dựng"),
+            ("device", "Thiết bị"),
+            ("proof", "Bằng chứng"),
+            ("tests", "Kiểm thử"),
+            ("results", "Kết quả"),
+            ("logChecks", "Nhật ký"),
+            ("store", "Cửa hàng"),
+        ];
+        let titles: Vec<_> = labels
+            .into_iter()
+            .filter(|(key, _)| fields.contains_key(*key))
+            .map(|(_, name)| name)
+            .collect();
+        return Some(if titles.is_empty() {
+            format!("Báo cáo · {} mục", fields.len())
+        } else {
+            titles.join(" · ")
+        });
+    }
+    let s = String::from_utf8_lossy(bytes);
+    if s.contains('\0') {
+        return None;
+    }
+    let first = s
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && *line != "---")?;
+    let clean: String = first
+        .trim_start_matches('#')
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(140)
+        .collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
+#[cfg(test)]
+#[test]
+fn report_preview_does_not_grant_download_or_expose_values() {
+    use crate::display::file_links::{links, visible_links};
+    let raw = "[Report](/D:/Temp/check/receipt.json) [Settings](/D:/Temp/settings.json)";
+    assert_eq!(visible_links(raw), ["D:/Temp/check/receipt.json"]);
+    assert!(links(raw).is_empty());
+    assert!(local_path("D:/Temp/check/receipt.json").is_err());
+    assert_eq!(
+        document_excerpt(
+            br#"{"build":"private","credential":"private","proof":[]}"#,
+            true
+        )
+        .as_deref(),
+        Some("Bản dựng · Bằng chứng")
+    );
+    assert_eq!(
+        document_excerpt(b"\n# Heading\nbody", false).as_deref(),
+        Some("Heading")
+    );
+    assert!(document_excerpt(b"broken-json", true).is_none());
 }
 
 fn stamp(file: &File) -> Result<String, String> {
@@ -483,4 +642,61 @@ fn chunk(
     Ok(
         json!({"thread":thread,"ref":reference,"offset":offset,"version":version,"size":size,"data":STANDARD.encode(data)}),
     )
+}
+
+#[cfg(test)]
+mod linked_image_tests {
+    use super::*;
+
+    #[test]
+    fn linked_image_authority_is_exact_assistant_prose_not_user_or_tool_text() {
+        let path = "D:/Temp/sample-output/screen.png";
+        let markdown = format!("[Ảnh gameplay](/{path})");
+        let row = |author: &str, body: String, kind: &str| {
+            (author.into(), body, kind.into(), String::new())
+        };
+        let wanted = reference(path);
+        assert_eq!(
+            authorized_image_path(&[row("Codex", markdown.clone(), "")], &wanted),
+            Some(path.into())
+        );
+        for row in [
+            row("Bạn", markdown.clone(), ""),
+            row("Codex", markdown.clone(), "action"),
+            row("Codex", markdown.clone(), "communication"),
+            row("Codex", format!("```\n{markdown}\n```"), ""),
+            row("Codex", "[web](https://example.com/a.png)".into(), ""),
+        ] {
+            assert!(authorized_image_path(&[row], &wanted).is_none());
+        }
+        assert!(
+            authorized_image_path(&[row("Codex", markdown, "")], &reference("C:/other.png"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn linked_image_local_reader_fails_closed_and_keeps_missing_file_fallback() {
+        let path = {
+            let dir = std::env::temp_dir();
+            #[cfg(target_os = "macos")]
+            let dir = dir.canonicalize().unwrap();
+            dir.join(format!("claudex-linked-{}.png", uuid::Uuid::new_v4()))
+        };
+        let raw = path.to_string_lossy().replace('\\', "/");
+        let bytes = b"bounded bytes; codec validation happens before preview";
+        std::fs::write(&path, bytes).unwrap();
+        let got = image_bytes(&raw);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(got.unwrap(), bytes);
+        assert!(image_bytes(&raw).is_err());
+        for raw in [
+            "https://example.com/a.png",
+            "//server/share/a.png",
+            "C:/x/../a.png",
+            "C:/x/a.pdf",
+        ] {
+            assert!(image_bytes(raw).is_err(), "{raw}");
+        }
+    }
 }

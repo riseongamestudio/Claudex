@@ -512,7 +512,7 @@ fn last_complete(file: &mut std::fs::File, len: u64) -> std::io::Result<u64> {
 // Only user-visible turn progress resets the clock. Metadata and token updates do not.
 fn action_time(prefix: &[u8]) -> Option<i64> {
     static RE: std::sync::OnceLock<regex::bytes::Regex> = std::sync::OnceLock::new();
-    let re=RE.get_or_init(||regex::bytes::Regex::new(r#"^\s*\{\s*"timestamp"\s*:\s*"([^"]+)"\s*,\s*(?:"ordinal"\s*:\s*\d+\s*,\s*)?"type"\s*:\s*"(?:response_item|event_msg)"\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"(?:task_started|user_message|agent_message|function_call|custom_tool_call|function_call_output|custom_tool_call_output|web_search_call|message"\s*,\s*"role"\s*:\s*"(?:user|assistant))""#).unwrap());
+    let re=RE.get_or_init(||regex::bytes::Regex::new(r#"^\s*\{\s*"timestamp"\s*:\s*"([^"]+)"\s*,\s*(?:"ordinal"\s*:\s*\d+\s*,\s*)?"type"\s*:\s*"(?:response_item|event_msg)"\s*,\s*"payload"\s*:\s*\{\s*"type"\s*:\s*"(?:task_started|user_message|agent_message|function_call|custom_tool_call|function_call_output|custom_tool_call_output|web_search_call|message"\s*,\s*(?:"id"\s*:\s*(?:"[^"]*"|null)\s*,\s*)?"role"\s*:\s*"(?:user|assistant))""#).unwrap());
     let cap = re.captures(prefix)?;
     Some(
         chrono::DateTime::parse_from_rfc3339(std::str::from_utf8(&cap[1]).ok()?)
@@ -1545,6 +1545,8 @@ fn handoff_matches(compacted: &str, previous: &str) -> bool {
 
 // Only the canonical writer's prefix is eligible. Unknown/partial headers,
 // alternate field orders and all MCP events take the ordinary decoding path.
+// SubAgentActivity.started binds the spawn call to its real child thread. Its
+// id is not present in the function result, which only contains a task path.
 // Never search inside a message for a discriminator.
 fn bookkeeping(header: &[u8]) -> bool {
     static SKIP: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
@@ -1553,7 +1555,7 @@ fn bookkeeping(header: &[u8]) -> bool {
             r#"token_usage_record"|world_state"|response_item","payload":\{"type":"reasoning"|"#,
             r#"event_msg","payload":\{"type":"(?:token_count"|item_completed","#,
             r#"(?:"thread_id":"[a-f0-9-]+",)?(?:"turn_id":"[a-f0-9-]+",)?"#,
-            r#""item":\{"type":"(?:Reasoning|CommandExecution|AgentMessage|SubAgentActivity|FileChange|UserMessage|Extension)"))"#,
+            r#""item":\{"type":"(?:Reasoning|CommandExecution|AgentMessage|FileChange|UserMessage|Extension)"))"#,
         )).unwrap()
     });
     SKIP.is_match(header)
@@ -1742,7 +1744,7 @@ fn message(record: &Value, source_pos: u64) -> Option<Row> {
     };
     let (media_kind, mut media_label) = media.unwrap_or_default();
     if media_kind.is_empty() {
-        media_label = serde_json::json!({"at": record["timestamp"],"images":images,"files":files,"source_pos":source_pos,"local_videos":local_videos}).to_string();
+        media_label = serde_json::json!({"at": record["timestamp"],"images":images,"files":files,"source_pos":source_pos,"local_videos":local_videos,"message_id":p["id"]}).to_string();
     }
     Some((role.to_owned(), text, media_kind, media_label))
 }
@@ -2470,6 +2472,13 @@ mod handoff_tests {
     use super::*;
 
     #[test]
+    fn native_peer_message_id_before_role_still_updates_the_activity_clock() {
+        let prefix=br#"{"timestamp":"2026-12-28T10:53:20.154Z","type":"response_item","payload":{"type":"message","id":"msg_example","role":"user","content":[]}}"#;
+        assert_eq!(action_time(prefix), record_time(prefix));
+        assert!(action_time(prefix).is_some());
+    }
+
+    #[test]
     fn a_killed_terminal_turn_is_not_kept_alive_by_the_desktop_server() {
         let both = Engines::of(Some(vec![(100, true), (500, false)]));
         assert_eq!(both.owning("Desktop"), Some(100));
@@ -2505,7 +2514,12 @@ mod handoff_tests {
         let prefix = r#"{"timestamp":"2026-12-22T00:00:00.000Z","ordinal":86,"type":"event_msg","payload":{"type":"item_completed","thread_id":"ab-01","turn_id":"cd-02","item":{"type":""#;
         let known = format!("{prefix}Reasoning\"}}}}}}");
         assert!(bookkeeping(known.as_bytes()));
-        for ty in ["McpToolCall", "Unknown", "ReasoningExtra"] {
+        for ty in [
+            "McpToolCall",
+            "SubAgentActivity",
+            "Unknown",
+            "ReasoningExtra",
+        ] {
             assert!(!bookkeeping(format!("{prefix}{ty}\"").as_bytes()));
         }
         assert!(!bookkeeping(prefix.as_bytes()));
@@ -2636,6 +2650,20 @@ mod handoff_tests {
         }
     }
 
+    #[test]
+    fn claude_prose_keeps_exact_message_uuid_for_the_pending_question() {
+        let id = "00000000-0000-4000-8000-000000000041";
+        let records = claude::records(&serde_json::json!({
+            "type":"assistant","uuid":id,"timestamp":"2026-12-28T10:00:00Z",
+            "message":{"content":[{"type":"text","text":"Cần bạn quyết việc này."}]}
+        }));
+        let row = message(&records[0], 73).unwrap();
+        let meta: Value = serde_json::from_str(&row.3).unwrap();
+        assert_eq!(meta["message_id"], id);
+        assert_eq!(meta["source_pos"], 73);
+        assert_eq!(row.1, "Cần bạn quyết việc này.");
+    }
+
     fn reader(file: File, offset: u64) -> Rollout {
         Rollout {
             file,
@@ -2645,6 +2673,76 @@ mod handoff_tests {
             last_prose: None,
             claude: false,
             follows: None,
+        }
+    }
+
+    #[test]
+    fn fast_history_uses_agent_start_even_before_the_session_list_refreshes() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = std::env::temp_dir().join(format!("claudex-spawn-{id}.jsonl"));
+        let start = format!(
+            r#"{{"timestamp":"2026-12-28T09:48:39.815Z","ordinal":86,"type":"event_msg","payload":{{"type":"item_completed","thread_id":"ab-01","turn_id":"cd-02","item":{{"type":"SubAgentActivity","id":"start1","kind":"started","agent_thread_id":"{id}","agent_path":"/root/check"}}}}}}"#
+        );
+        let call = r#"{"type":"response_item","payload":{"type":"function_call","name":"spawn_agent","call_id":"start1","arguments":{"task_name":"check","message":"Check receiver"}}}"#;
+        let done = r#"{"type":"response_item","payload":{"type":"function_call_output","call_id":"start1","output":"{\"task_name\":\"/root/check\"}"}}"#;
+        std::fs::write(&path, format!("{call}\n{start}\n{done}\n")).unwrap();
+        let mut history = reader(File::open(&path).unwrap(), 0);
+        let result = history.next_batch();
+        drop(history);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].2, "communication");
+        let metadata: Value = serde_json::from_str(&result[0].3).unwrap();
+        assert_eq!(metadata["recipient"], id);
+    }
+
+    #[test]
+    #[ignore = "requires original MCP event and its local native write receipt"]
+    fn real_bridge_ack() {
+        let mut log = Rollout::open(&std::env::var("CLAUDEX_QA_PARENT").unwrap()).unwrap();
+        log.offset = std::env::var("CLAUDEX_QA_RECEIPT_OFFSET")
+            .unwrap()
+            .parse()
+            .unwrap();
+        log.file.seek(std::io::SeekFrom::Start(log.offset)).unwrap();
+        let rows = log.read_to(16 * 1024);
+        assert!(rows.iter().any(|row| {
+            serde_json::from_str::<Value>(&row.3).is_ok_and(|v| {
+                v["message_type"] == "send_to_claude" && v["status"] == "unacknowledged"
+            })
+        }));
+    }
+
+    #[test]
+    #[ignore = "requires a local Codex parent history and verified child ids"]
+    fn real_agent_links() {
+        let parent = std::env::var("CLAUDEX_QA_PARENT").unwrap();
+        let mut log = Rollout::open(&parent).unwrap();
+        log.offset = std::env::var("CLAUDEX_QA_OFFSET").unwrap().parse().unwrap();
+        log.file.seek(std::io::SeekFrom::Start(log.offset)).unwrap();
+        let rows = log.next_batch();
+        for id in std::env::var("CLAUDEX_QA_CHILDREN").unwrap().split(',') {
+            let row = rows
+                .iter()
+                .find(|r| {
+                    r.2 == "communication"
+                        && serde_json::from_str::<Value>(&r.3).is_ok_and(|v| {
+                            v["recipient_thread_id"] == id && v["message_type"] == "spawn_agent"
+                        })
+                })
+                .expect("resolved child");
+            let m = crate::display::message((
+                row.0.clone(),
+                row.1.clone(),
+                row.2.clone(),
+                row.3.clone(),
+                String::new(),
+            ));
+            assert_eq!(m.peer_thread.as_str(), id);
+            assert_ne!(m.peer_label.as_str(), "Agent");
+            let mut child = Rollout::open(id).expect("child history");
+            assert!(!child.next_batch().is_empty());
+            eprintln!("agent_link {} {}", m.peer_label, id);
         }
     }
 

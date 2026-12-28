@@ -72,6 +72,16 @@ fn worker_key(sender: &str, id: &str, body: &str) -> u64 {
     ("worker-out", sender, id, body.replace("\r\n", "\n")).hash(&mut h);
     h.finish()
 }
+fn write_key(sender: &str, recipient: &str, id: &str, text: &str) -> u64 {
+    let mut hash = DefaultHasher::new();
+    ("native-write", sender, recipient, id, text).hash(&mut hash);
+    hash.finish()
+}
+
+pub fn unconfirmed_write(sender: &str, recipient: &str, id: &str, text: &str) -> bool {
+    matches!(lookup(write_key(sender, recipient, id, text)), Some(Origin::Codex(who)) if who == sender)
+}
+
 fn routes(state: &Value) -> Routes {
     let mut found = Routes::new();
     for row in state["messages"].as_object().into_iter().flatten() {
@@ -88,6 +98,22 @@ fn routes(state: &Value) -> Routes {
         ) else {
             continue;
         };
+        // Old bridge versions called a native pipe write "submitted" even
+        // when the receiving process never acknowledged it. Match all four
+        // fields, never just the text (which can be sent more than once).
+        if sent
+            && from["kind"] == "codex"
+            && to["kind"] == "claude"
+            && row["receipt"]["status"] == "written"
+            && row["receipt"]["acknowledged"] == false
+            && let Some(id) = row["id"].as_str()
+        {
+            add(
+                &mut found,
+                write_key(sender, recipient, id, text),
+                Some((false, sender.into())),
+            );
+        }
         // A local event cannot acquire chat attribution by matching plain text.
         if sent
             && from["kind"] == "service"

@@ -1,6 +1,7 @@
 //! Read-only media from catalog-bound genuine user rollout records.
-//! No RPC path, URL fetch or arbitrary disk access. Pictures come from what the
-//! user attached or a tool returned, always as bytes already in the rollout.
+//! No RPC path, URL fetch or arbitrary disk access. Inline pictures come from
+//! user/tool records; linked pictures use the same history-authorized, no-follow
+//! local file reader as downloads and return only bounded decoded pixels.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::io::{BufRead, Read, Seek, SeekFrom};
@@ -90,6 +91,9 @@ pub(crate) fn clipboard_name(name: &str) -> bool {
 }
 
 pub(super) fn dispatch(request: &Value) -> Result<Value, String> {
+    if request["action"] == "photo" && request.get("ref").is_some() {
+        return linked_photo(request);
+    }
     let thread = request["thread"].as_str().ok_or("Thiếu phiên")?;
     super::valid_thread(thread)?;
     // Native history has always used display-row indices. Do not reinterpret
@@ -217,6 +221,28 @@ pub(super) fn dispatch(request: &Value) -> Result<Value, String> {
         .nth(index)
         .ok_or("Không tìm thấy video đính kèm")?;
     Ok(json!({"video":video(Path::new(path), name, thread)?}))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn linked_photo(request: &Value) -> Result<Value, String> {
+    let thread = request["thread"].as_str().ok_or("Thiếu phiên")?;
+    let reference = request["ref"].as_str().ok_or("Thiếu mã ảnh")?;
+    let bytes = super::apk_host::linked_image_bytes(thread, reference)?;
+    let pixels = crate::desktop_photos::linked_bytes(&bytes, 3072, false)?;
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(pixels)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .map_err(|_| "Không mã hoá được ảnh xem trước")?;
+    if encoded.get_ref().len() > 8 * 1024 * 1024 {
+        return Err("Ảnh vượt giới hạn xem trước".into());
+    }
+    Ok(
+        json!({"thread":thread,"ref":reference,"images":[format!("data:image/png;base64,{}",STANDARD.encode(encoded.into_inner()))],"next":null}),
+    )
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+fn linked_photo(_: &Value) -> Result<Value, String> {
+    Err("Máy tính chưa hỗ trợ ảnh liên kết".into())
 }
 
 /// The opt-in single-image API is explicitly scoped; legacy pagination keeps

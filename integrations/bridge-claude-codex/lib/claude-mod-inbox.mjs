@@ -193,6 +193,11 @@ export function createClaudeModInbox(stateDir, endpoint) {
       socket.setTimeout(55_000, () => socket.destroy());
     });
     server.on('request', (req, res) => {
+      // Readiness proves that this exact window still has an actively polling
+      // receiver. It neither takes a claim nor renews an expired receiver.
+      if (req.method === 'GET' && req.url === '/ready' && req.headers['x-bridge-window'] === window) {
+        return reply(res, !closed && !closing && !yielded && performance.now() <= lease ? 204 : 404);
+      }
       if (req.method !== 'POST' || req.url !== '/yield' || req.headers['x-bridge-window'] !== window) return reply(res, 400);
       if (closing || queue.size) return reply(res, 429);
       // Grant takeover only after stopping intake, so a body cannot queue between consent and publication.
@@ -269,6 +274,12 @@ export function createClaudeModInbox(stateDir, endpoint) {
   return {
     ready,
     hasPending,
+    // Called only between MCP polls. The test and intake shutdown share this
+    // tick, so even a reserved upload with no complete text prevents takeover.
+    quiesce() {
+      if (closing || queue.size || waiter) return null;
+      return this.close();
+    },
     renew() { if (!closing) lease = performance.now() + LEASE_MS; },
     async take({ signal } = {}) {
       throwIfStopped(signal);
@@ -329,9 +340,44 @@ export function createClaudeModInbox(stateDir, endpoint) {
   };
 }
 
+/** A registration alone can outlive its mod. Authenticate a read-only readiness
+ * request before preferring it over another window of the same conversation. */
+export async function hasLiveClaudeModInbox({ stateDir, endpoint, signal, timeoutMs = 750 }) {
+  if (!stateDir) return false;
+  throwIfStopped(signal);
+  const dir = directory(stateDir, false);
+  if (!dir) return false;
+  const record = registration(dir, endpoint.pid);
+  if (!record || record.window !== windowIdentity(endpoint) || !processAlive(record.owner)) return false;
+  return new Promise(resolve => {
+    let finished = false;
+    const req = https.request({ ...transport, agent: false, host: HOST, port: record.port, method: 'GET', path: '/ready',
+      pskCallback: () => ({ identity: record.generation, psk: secret(endpoint) }), checkServerIdentity: () => undefined,
+      headers: { 'X-Bridge-Window': record.window } }, res => {
+      res.resume();
+      let unchanged = false;
+      try { unchanged = registration(dir, endpoint.pid)?.generation === record.generation; } catch { /* Unverifiable. */ }
+      finish(res.statusCode === 204 && unchanged);
+    });
+    const finish = value => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      req.destroy();
+      resolve(value);
+    };
+    const abort = () => finish(false);
+    const timer = setTimeout(abort, Math.max(1, Math.min(timeoutMs, remainingMs(signal))));
+    req.on('error', abort);
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort(); else req.end();
+  });
+}
+
 /** A missing live receiver may use the native route. After the body is written only an
  * authenticated positive or negative reply settles it. A disconnect never triggers fallback. */
-export async function sendToClaudeMod({ stateDir, endpoint, message, from, signal, verify, timeoutMs = 50_000 }) {
+export async function sendToClaudeMod({ stateDir, endpoint, message, from, signal, verify, waitForPrompt = false, timeoutMs = 50_000 }) {
   throwIfStopped(signal);
   const dir = directory(stateDir, false);
   if (!dir) return null;
@@ -346,7 +392,10 @@ export async function sendToClaudeMod({ stateDir, endpoint, message, from, signa
       pskCallback: () => ({ identity: record.generation, psk: key }),
       // PSK authentication proves the peer. There is intentionally no X.509 hostname/certificate.
       checkServerIdentity: () => undefined,
-      headers: { Expect: '100-continue', 'Content-Length': length, 'X-Bridge-Window': record.window, 'X-Bridge-Receipt': 'queued',
+      headers: { Expect: '100-continue', 'Content-Length': length, 'X-Bridge-Window': record.window,
+        // Without the queue header the receiver replies only after prompt.submit
+        // settles. Older mods already implement this authenticated handshake.
+        ...(waitForPrompt ? {} : { 'X-Bridge-Receipt': 'queued' }),
         ...(from === undefined ? {} : { 'X-Bridge-From': Buffer.from(from).toString('base64url') }) } });
     const failConnection = () => failure('Could not authenticate the selected Claude mod inbox.', 'target_unverified');
     const abort = () => finish(writing ? uncertain() : stopError(signal));

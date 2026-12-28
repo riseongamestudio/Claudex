@@ -633,6 +633,7 @@ fn overlays(out: &Path, mobile: bool) {
             path: "build/Claudex-arm64.apk".into(),
             tag: "APK".into(),
             web: false,
+            summary: "24 MB · Mở vị trí".into(),
         },
         ApkLink {
             name: "Báo cáo kiểm thử đầy đủ trên cả hai nền tảng, bản dựng ngày 22 tháng 12.html"
@@ -640,6 +641,7 @@ fn overlays(out: &Path, mobile: bool) {
             path: "https://example.com/report.html".into(),
             tag: "WEB".into(),
             web: true,
+            summary: Default::default(),
         },
     ]);
     s.ui.set_messages(model(vec![mine, reply]));

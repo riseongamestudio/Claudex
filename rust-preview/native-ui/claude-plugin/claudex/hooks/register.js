@@ -1,6 +1,21 @@
 // Lets the Claudex app on this computer act on this session, for the person
 // who runs both. Claudex says where it listens in a file only they can read.
-const state = { run: null, turn: null, place: null, sent: new Map(), held: [], open: null, asked: 0, born: null, asking: null, room: null };
+const state = { run: null, binding: null, generation: 0, sample: null, measuring: false, turn: null, place: null, sent: new Map(), held: [], open: null, asked: 0, born: null, asking: null };
+const deliveries = { instance: crypto.randomUUID(), revision: 0, known: new Map() };
+function heldSnapshot() {
+  return { instance: deliveries.instance, revision: deliveries.revision, ids: state.held.map((message) => message.id) };
+}
+function heldChanged($) {
+  deliveries.revision++;
+  const held = heldSnapshot();
+  const id = state.run?.id;
+  // The revision makes a late HTTP result harmless after a release or unsend.
+  if (id) void post($, "/claude/held", { id, held }).catch(() => {});
+  for (const [id, status] of deliveries.known) {
+    if (deliveries.known.size <= 256) break;
+    if (status !== "held") deliveries.known.delete(id);
+  }
+}
 
 async function place($, again) {
   if (state.place && !again) return state.place;
@@ -10,10 +25,12 @@ async function place($, again) {
   return (state.place = { url, token });
 }
 
-async function post($, path, body) {
+async function post($, path, body, live = () => true) {
   for (const again of [false, true]) {
+    if (!live()) return;
     try {
       const { url, token } = await place($, again);
+      if (!live()) return;
       const reply = await $.http.fetch(url + path, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
@@ -30,56 +47,95 @@ async function post($, path, body) {
 
 // The person may give a session less room than its model has. Only the fuller
 // account tells, and that one takes work, so it is asked for once a minute.
-async function room($, model) {
+async function room($, model, sample, live) {
   const now = await $.clock.now();
-  if (state.room?.model !== model || now - state.room.at > 60000) {
+  if (!live()) return;
+  if (sample.room?.model !== model || now - sample.room.at > 60000) {
     const { context } = await $.session.usage({ breakdown: "summary" });
-    state.room = { model, at: now, window: context.breakdown?.rawMaxTokens };
+    if (!live()) return;
+    sample.room = { model, at: now, window: context.breakdown?.rawMaxTokens };
   }
-  return state.room.window;
+  return sample.room.window;
 }
 
-async function usage($) {
+async function measure($, sample, live) {
   try {
     const { context } = await $.session.usage();
+    if (!live()) return null;
     const model = await $.session.model();
-    const window = await room($, model);
+    if (!live()) return null;
+    const window = await room($, model, sample, live);
+    if (!live()) return null;
     const mode = await $.state.get({ plugin: "engine", key: "mode" }).catch(() => undefined);
-    return { context: { ...context, window: window ?? context.window }, model, mode: mode?.value ?? null, asking: state.asking };
+    return live() ? { context: { ...context, window: window ?? context.window }, model, mode: mode?.value ?? null } : null;
   } catch {
     return null;
   }
 }
 
+// Telemetry must never hold a command or its acknowledgement. Keep one sample
+// in flight, including after its deadline: timing out an RPC does not cancel it.
+// If it eventually returns, stop that expired chain before making another RPC.
+function usage($) {
+  const sample = (state.sample ??= { value: null, cooling: false });
+  if (!state.measuring && !sample.cooling) {
+    state.measuring = true;
+    let expired = false;
+    const deadline = $.clock.after(1500, () => { expired = true; });
+    const live = () => !expired && state.sample === sample;
+    void measure($, sample, live).then((value) => {
+      if (live() && value) sample.value = value;
+    }).finally(() => {
+      deadline.cancel();
+      state.measuring = false;
+      sample.cooling = true;
+      if (state.sample === sample) $.clock.after(1000, () => { sample.cooling = false; });
+    });
+  }
+  return sample.value ? { ...sample.value, asking: state.asking } : null;
+}
+
 // Claude reads what is sent during a turn after the step under way. Until that
 // step ends it is kept here, where the person can still take it back.
-function hold($, text) {
-  state.held.push(text);
-  if (state.open) return;
+function hold($, id, text) {
+  const known = deliveries.known.get(id);
+  if (known) return { message_id: id, queue_status: known };
+  state.held.push({ id, text });
+  deliveries.known.set(id, "held");
+  heldChanged($);
+  if (state.open) return { message_id: id, queue_status: "held" };
   // Claude refuses a message from inside the hook of a tool. So the hook only
   // opens the way, and this goes on where it was asked for.
-  void new Promise((done) => (state.open = done)).then(() => {
-    for (const said of state.held.splice(0)) void say($, said, true).catch(() => {});
+  void new Promise((done) => (state.open = done)).then((batch) => {
+    for (const message of batch) void say($, message.text, true).catch(() => {});
   });
+  return { message_id: id, queue_status: "held" };
 }
 // The step is over, or the turn: what is held goes now, ahead of the next one.
 async function release($) {
   if (!state.open) return;
-  state.open();
+  const batch = state.held.splice(0);
+  for (const message of batch) deliveries.known.set(message.id, "delivered");
+  heldChanged($);
+  state.open(batch);
   state.open = null;
   await new Promise((done) => $.clock.after(80, done));
 }
 // Pictures sent along stand before the words.
-function unsend({ text }) {
-  const at = state.held.findLastIndex((said) => said.trim().endsWith(text.trim()));
-  if (at < 0) throw new Error("Claude đã nhận tin này rồi, không rút lại được.");
+function unsend($, { message_id: id }) {
+  const at = state.held.findIndex((message) => message.id === id);
+  if (!id || at < 0) return { message_id: id, queue_status: "already_delivered" };
   state.held.splice(at, 1);
+  deliveries.known.set(id, "removed");
+  heldChanged($);
+  return { message_id: id, queue_status: "removed" };
 }
 
 // What Claudex sends is what the person typed there. It counts as sent once
 // the session has it, which is long before its turn ends.
-function send($, { text, now }) {
-  if (now && state.turn && !text.startsWith("/")) return hold($, text);
+function send($, { text, now, message_id: id }) {
+  if (!id) throw new Error("Thiếu mã tin nhắn.");
+  if (now && state.turn && !text.startsWith("/")) return hold($, id, text);
   return new Promise((done, failed) => {
     const words = plain(text);
     state.sent.set(words, done);
@@ -87,7 +143,7 @@ function send($, { text, now }) {
       .then(done, failed)
       .finally(() => state.sent.delete(words));
     if (now || text.startsWith("/")) $.clock.after(1500, done);
-  });
+  }).then(() => ({ message_id: id, queue_status: "delivered" }));
 }
 
 // A line that names a command runs it, as when typed in Claude.
@@ -282,13 +338,17 @@ async function models($) {
 
 async function run($, command) {
   switch (command.do) {
-    case "send": await send($, command); return {};
+    case "send": return send($, command);
     case "wake": await wake($, command); return {};
-    case "unsend": unsend(command); return {};
+    case "unsend": return unsend($, command);
     // What Claude does itself when a message is sent now: the command under way
     // goes on in the background, one that had not begun is put off, and the
     // message is read at once. The message goes first, so that it is next.
-    case "now": await release($); if (state.turn) await $.turn.abort({ turnId: state.turn }); return {};
+    case "now":
+      if (!state.held.length) return { queue_status: "already_delivered" };
+      await release($);
+      if (state.turn) await $.turn.abort({ turnId: state.turn });
+      return { queue_status: "released" };
     case "stop": await release($); await $.turn.abort({ turnId: state.turn }); return {};
     case "compact": void $.command.run({ command: "compact" }).catch(() => {}); return {};
     case "configure": await configure($, command); return {};
@@ -303,26 +363,79 @@ async function run($, command) {
 }
 async function answer($, command) {
   let reply;
-  try { reply = { result: await run($, command), usage: await usage($) }; }
+  try { reply = { result: await run($, command), usage: usage($) }; }
   catch (error) { reply = { error: String(error?.message ?? error) }; }
-  try { await post($, "/claude/result", { n: command.n, ...reply }); } catch {}
+  try { await post($, "/claude/result", { id: await $.session.id(), n: command.n, held: heldSnapshot(), ...reply }); } catch {}
 }
 
 // A session counts as busy while a request made during its turn is open. So
 // the end of a turn also ends the wait, and the next one begins once idle.
+// An unfinished host call must not own the command stream forever. Renewal
+// changes only the listener. Held user messages and receipts belong to the session.
+const WATCH_MS = 5000, POLL_LIMIT = 32000, BIND_LIMIT = 4000;
+function bounded($, work, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = $.clock.after(ms, () => reject(new Error("Claudex listener timeout")));
+  });
+  return Promise.race([work, timeout]).finally(() => timer.cancel());
+}
+function retire(run) {
+  if (!run || run !== state.run) return;
+  run.timer?.cancel();
+  state.run = null;
+  state.place = null;
+  state.generation++;
+  state.binding = null;
+}
+function guard($) {
+  if (state.guard) return;
+  const watch = $.clock.every(WATCH_MS, async () => {
+    if (state.guard !== watch) return;
+    const run = state.run;
+    if (run && (await $.clock.now()) - run.beat <= POLL_LIMIT) return;
+    if (state.guard !== watch || run !== state.run) return;
+    if (run) retire(run);
+    await follow($).catch(() => {});
+  });
+  state.guard = watch;
+}
 function listen($, run, delay) {
+  if (state.run !== run || run.timer || run.polling || run.swapping) return;
   run.timer = $.clock.after(delay, async () => {
     run.timer = null;
     if (state.run !== run) return;
+    run.polling = true;
     let wait = 0;
     try {
-      const command = await post($, "/claude/next", { id: run.id, usage: await usage($) });
-      if (command?.n) $.clock.after(0, () => answer($, command));
+      if (run.swapping) await bounded($, run.swapping, BIND_LIMIT);
+      if (state.run !== run) return;
+      run.beat = await $.clock.now();
+      const poll = post($, "/claude/next", { id: run.id, held: heldSnapshot(), usage: usage($) }, () => state.run === run);
+      const command = await bounded($, poll, POLL_LIMIT);
+      if (state.run !== run) return;
+      run.beat = await $.clock.now();
+      if (run.swapping) await bounded($, run.swapping, BIND_LIMIT);
+      if (state.run !== run) return;
+      if (command?.n) $.clock.after(0, () => {
+        if (state.run === run) return answer($, command);
+      });
     } catch {
+      if (state.run !== run) return;
+      // Discard an unresolved old request before rebinding. A late response
+      // must not execute a command against the replacement conversation.
+      if (run.swapping || (await $.clock.now()) - run.beat >= POLL_LIMIT) {
+        retire(run);
+        void follow($).catch(() => {});
+        return;
+      }
       // Claudex is closed. Look again now and then; its address changes.
       state.place = null;
       wait = 5000;
+    } finally {
+      run.polling = false;
     }
+    if (state.run !== run) return;
     if (state.ended) {
       state.ended = false;
       run.resting = true;
@@ -333,14 +446,40 @@ function listen($, run, delay) {
 }
 
 // /clear and /resume put another session in the same process.
-async function follow($) {
-  const id = await $.session.id();
-  if (state.run?.id !== id) listen($, (state.run = { id }), 0);
+function stopListening() {
+  state.guard?.cancel();
+  state.guard = null;
+  state.run?.timer?.cancel();
+  state.run = null;
+  state.sample = null;
+  state.binding = null;
+  state.generation++;
+}
+function main(e) {
+  return e.agentId === undefined && e.agent_id === undefined;
+}
+function follow($) {
+  guard($);
+  if (state.binding) return state.binding;
+  const generation = state.generation;
+  const work = (async () => {
+    const [id, now] = await bounded($, Promise.all([$.session.id(), $.clock.now()]), BIND_LIMIT);
+    if (!id || generation !== state.generation) return;
+    if (state.run?.id !== id || now - state.run.beat > POLL_LIMIT) {
+      state.run?.timer?.cancel();
+      state.sample = null;
+      state.run = { id, beat: now };
+    }
+    listen($, state.run, 0);
+  })();
+  state.binding = work;
+  void work.finally(() => { if (state.binding === work) state.binding = null; }).catch(() => {});
+  return work;
 }
 
 async function turn($, id) {
   state.turn = id;
-  try { await post($, "/claude/turn", { id: await $.session.id(), turn: id, usage: await usage($) }); } catch {}
+  try { await post($, "/claude/turn", { id: await $.session.id(), turn: id, held: heldSnapshot(), usage: usage($) }); } catch {}
 }
 
 // PermissionRequest has no call id in the classic schema. The enclosing
@@ -537,15 +676,39 @@ export function register(on) {
     });
   }
   on("session.start", async ($, e, next) => {
+    if (!main(e)) return next(e);
     state.born = await $.clock.now();
     const result = await next(e);
-    await follow($);
+    await follow($).catch(() => {});
     return result;
   });
   on("session.load", async ($, e, next) => {
+    if (!main(e)) return next(e);
+    // A refused load keeps the existing long poll. Hold its response until the
+    // authoritative id is known, rather than consuming it in another session
+    // or starting a second inbox for a conversation that never changed.
+    state.generation++;
+    state.binding = null;
+    const run = state.run;
+    let settled;
+    const swapping = new Promise((done) => { settled = done; });
+    if (run) run.swapping = swapping;
+    try { return await next(e); }
+    finally {
+      await follow($).catch(() => {});
+      if (run?.swapping === swapping) run.swapping = null;
+      settled();
+      if (state.run === run && run) listen($, run, 0);
+    }
+  });
+  on("session.attach", async ($, e, next) => {
     const result = await next(e);
-    await follow($);
+    if (main(e)) await follow($);
     return result;
+  });
+  on("session.end", ($, e, next) => {
+    if (main(e)) stopListening();
+    return next(e);
   });
   on("prompt.submit", async ($, e, next) => {
     composer.accepted = null;
@@ -569,6 +732,7 @@ export function register(on) {
   on("turn.start", async ($, e, next) => {
     permissionTurn($, e, false);
     if (e.agentId === undefined) {
+      void follow($).catch(() => {});
       void turn($, e.turnId);
       await offerChat($, e).catch(() => {});
     }
@@ -618,6 +782,10 @@ export function register(on) {
     finally { await tell(false); }
   });
   on("session.state", ($, e, next) => {
+    if (!main(e)) return next(e);
+    // session.start also fires for an idle plugin reload; attach and state
+    // recover a listener after a surface reconnects without another turn.
+    void follow($).catch(() => {});
     const { run } = state;
     if (e.status === "idle") void release($);
     if (e.status === "idle" && run?.resting && run.timer) {

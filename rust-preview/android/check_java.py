@@ -38,13 +38,18 @@ def main():
         return 0
     path = [platform, ANDROID / 'deps/zxing-core-3.5.4.jar', *jars]
     sources = [ANDROID / name for name in JAVA_SOURCES + ['NativePushService.java']]
+    sources.append(ANDROID / 'tests/ConversationBrandTest.java')
     with tempfile.TemporaryDirectory() as out:
         options = Path(out) / 'options'
         quoted = os.pathsep.join(map(str, path)).replace('\\', '/')
         options.write_text(f'-classpath "{quoted}"', encoding='utf-8')
         (Path(out) / 'R.java').write_text(ids(sources), encoding='utf-8')
         command = [jdk / 'bin/javac', '-nowarn', '-encoding', 'UTF-8', '--release', '17', '-d', out, f'@{options}']
-        return subprocess.run([*map(str, command), *map(str, sources), str(Path(out) / 'R.java')]).returncode
+        compiled = subprocess.run([*map(str, command), *map(str, sources), str(Path(out) / 'R.java')]).returncode
+        if compiled:
+            return compiled
+        return subprocess.run([str(jdk / 'bin/java'), '-cp', os.pathsep.join([out,str(platform)]),
+                               'com.riseon.cockdex.ConversationBrandTest']).returncode
 
 
 if __name__ == '__main__':

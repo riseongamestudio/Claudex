@@ -4,7 +4,13 @@ use crate::App;
 use sha2::{Digest, Sha256};
 use slint::{ComponentHandle, Model};
 use std::{
-    cell::RefCell, collections::HashMap, io::Write, path::PathBuf, rc::Rc, sync::mpsc, thread,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    io::Write,
+    path::PathBuf,
+    rc::Rc,
+    sync::mpsc,
+    thread,
 };
 
 #[derive(Clone, Default)]
@@ -23,11 +29,37 @@ struct Entry {
     // A scoped empty entry is a tombstone over a legacy draft. Deleting it
     // would make the old draft reappear on the next app launch.
     scoped: bool,
+    // This is an in-process send intent, never restored as permission to send
+    // after an app restart. The ordinary draft/files remain persisted.
+    reconnect: Option<ReconnectDraft>,
+}
+#[derive(Clone, PartialEq)]
+struct ReconnectDraft {
+    draft: String,
+    replies: Vec<(String, String)>,
+    files: Vec<PathBuf>,
 }
 impl Entry {
+    fn draft_snapshot(&self) -> ReconnectDraft {
+        ReconnectDraft {
+            draft: self.draft.clone(),
+            replies: self.replies.clone(),
+            files: self.files.clone(),
+        }
+    }
+    fn reconnect_pending(&self) -> bool {
+        self.reconnect
+            .as_ref()
+            .is_some_and(|intent| intent == &self.draft_snapshot())
+    }
+    fn take_reconnect(&mut self) -> Option<String> {
+        let unchanged = self.reconnect_pending();
+        self.reconnect = None;
+        (unchanged && self.pending.is_empty()).then(|| self.draft.clone())
+    }
     /// A message of it is on its way, or failed and is still told of.
     fn busy(&self) -> bool {
-        !self.pending.is_empty() || !self.error.is_empty()
+        !self.pending.is_empty() || !self.error.is_empty() || self.reconnect.is_some()
     }
     fn same_words(&self, other: &Self) -> bool {
         self.draft == other.draft && self.replies == other.replies && self.files == other.files
@@ -38,6 +70,7 @@ impl Entry {
 /// that shows it: it is kept here to stand below the history each time that is
 /// read, and in a file until it is part of it, for when the app is closed.
 struct Waiting {
+    id: String,
     row: crate::Message,
     /// When it was sent, in minutes.
     at: i64,
@@ -57,6 +90,7 @@ impl Waiting {
         let mut row = as_sent(&said, files_only, &files, tiles(&files));
         row.local_echo = true;
         let mut this = Self {
+            id: String::new(),
             row,
             at,
             said,
@@ -72,6 +106,7 @@ impl Waiting {
     }
     /// Says in the row how it stands.
     fn tell(&mut self) {
+        self.row.queue_id = self.id.as_str().into();
         let asked = |at: i64| chrono::Utc::now().timestamp() - at < HANDING.as_secs() as i64;
         self.row.status = match (self.queued, self.handed) {
             (false, _) => "",
@@ -89,13 +124,14 @@ impl Waiting {
             v["at"].as_i64()?,
         );
         this.handed = v["handed"].as_i64();
+        this.id = v["message_id"].as_str().unwrap_or_default().to_owned();
         this.draft = v["draft"].as_str().unwrap_or_default().to_owned();
         this.replies = serde_json::from_value(v["replies"].clone()).unwrap_or_default();
         this.tell();
         Some(this)
     }
     fn written(&self) -> serde_json::Value {
-        serde_json::json!({"said":self.said,"files_only":self.files_only,"files":self.files,
+        serde_json::json!({"message_id":self.id,"said":self.said,"files_only":self.files_only,"files":self.files,
             "queued":self.queued,"at":self.at,"handed":self.handed,
             "draft":self.draft,"replies":self.replies})
     }
@@ -104,8 +140,112 @@ impl Waiting {
 pub const HANDING: std::time::Duration = std::time::Duration::from_secs(30);
 thread_local! {
     static WAITING: RefCell<HashMap<String, Vec<Waiting>>> = RefCell::new(HashMap::new());
+    static HELD: RefCell<HashMap<String, Held>> = RefCell::new(HashMap::new());
+    static WATCH_HELD: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Where what waits is written down.
     static KEPT: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+#[derive(Default)]
+struct Held {
+    available: bool,
+    instance: String,
+    revision: u64,
+    ids: HashSet<String>,
+    retired: HashSet<String>,
+    terminal: HashSet<String>,
+}
+impl Held {
+    fn update(&mut self, snapshot: &serde_json::Value) -> bool {
+        if snapshot.is_null() {
+            self.available = false;
+            return true;
+        }
+        let (Some(instance), Some(revision), Some(ids)) = (
+            snapshot["instance"].as_str(),
+            snapshot["revision"].as_u64(),
+            snapshot["ids"].as_array(),
+        ) else {
+            return false;
+        };
+        if self.instance == instance && revision < self.revision {
+            return false;
+        }
+        if self.instance != instance {
+            if self.retired.contains(instance) {
+                return false;
+            }
+            if !self.instance.is_empty() {
+                self.retired.insert(self.instance.clone());
+            }
+        }
+        self.available = true;
+        self.instance = instance.into();
+        self.revision = revision;
+        self.ids = ids
+            .iter()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .filter(|id| !self.terminal.contains(id))
+            .collect();
+        true
+    }
+}
+fn still_held(thread: &str, message: &str) -> bool {
+    !message.is_empty()
+        && HELD.with_borrow(|all| {
+            all.get(thread)
+                .is_some_and(|held| held.available && held.ids.contains(message))
+        })
+}
+fn watch_held(ui: &App, id: &str) {
+    let pending = HELD.with_borrow(|all| {
+        all.get(id)
+            .is_some_and(|held| held.available && !held.ids.is_empty())
+    });
+    if !pending
+        || ui.get_selected_id() != id
+        || !WATCH_HELD.with_borrow_mut(|all| all.insert(id.into()))
+    {
+        return;
+    }
+    let weak = ui.as_weak();
+    let id = id.to_owned();
+    slint::Timer::single_shot(std::time::Duration::from_millis(750), move || {
+        WATCH_HELD.with_borrow_mut(|all| all.remove(&id));
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.get_selected_id() != id || ui.get_current_view() != "sessions" {
+            return;
+        }
+        ui.invoke_refresh_goal();
+        watch_held(&ui, &id);
+    });
+}
+/// Only the plugin knows which messages have not crossed its delivery boundary.
+pub fn held(ui: &App, id: &str, snapshot: &serde_json::Value) {
+    if !HELD.with_borrow_mut(|all| all.entry(id.into()).or_default().update(snapshot)) {
+        return;
+    }
+    let mut waiting = kept(id);
+    for sent in &mut waiting {
+        sent.queued = still_held(id, &sent.id);
+        if !sent.queued {
+            sent.handed = None;
+        }
+        sent.tell();
+    }
+    if ui.get_selected_id() == id {
+        let model = ui.get_messages();
+        for (i, mut row) in model.iter().enumerate() {
+            if !row.local_echo || row.queue_id.is_empty() || row.status == "gone" {
+                continue;
+            }
+            if let Some(sent) = waiting.iter().find(|sent| sent.id == row.queue_id.as_str()) {
+                row.status = sent.row.status.clone();
+                model.set_row_data(i, row);
+            }
+        }
+    }
+    keep(id, waiting);
+    watch_held(ui, id);
 }
 fn kept_at(id: &str) -> Option<PathBuf> {
     KEPT.with_borrow(|root| Some(root.as_ref()?.join(file_name(id))))
@@ -186,7 +326,10 @@ pub fn stand_again(ui: &App) {
     if waiting.is_empty() {
         return;
     }
-    waiting.iter_mut().for_each(Waiting::tell);
+    for sent in &mut waiting {
+        sent.queued = still_held(&id, &sent.id);
+        sent.tell();
+    }
     let before = waiting.len();
     let chats = ui.get_sessions();
     // Not listed yet, it may well be at work.
@@ -220,35 +363,30 @@ pub fn stand_again(ui: &App) {
 /// Marks what waits in a chat as being handed over at once, or as waiting again.
 /// Claude has the order long before the words are part of its history.
 pub fn handing(ui: &App, id: &str, on: bool) {
-    let (from, to) = if on {
-        ("queued", "handed")
-    } else {
-        ("handed", "queued")
-    };
     let mut waiting = kept(id);
-    for sent in waiting.iter_mut().filter(|sent| sent.queued) {
-        sent.handed = on.then(|| chrono::Utc::now().timestamp());
+    for sent in &mut waiting {
+        sent.queued = still_held(id, &sent.id);
+        sent.handed = (on && sent.queued).then(|| chrono::Utc::now().timestamp());
         sent.tell();
     }
-    if !waiting.is_empty() {
-        keep(id, waiting);
-    }
     if ui.get_selected_id() != id {
+        keep(id, waiting);
         return;
     }
     let model = ui.get_messages();
     for i in crate::display::settled(&model)..model.row_count() {
         if let Some(mut row) = model.row_data(i)
             && row.local_echo
-            && row.status == from
+            && let Some(sent) = waiting.iter().find(|sent| sent.id == row.queue_id.as_str())
         {
-            row.status = to.into();
+            row.status = sent.row.status.clone();
             model.set_row_data(i, row);
         }
     }
+    keep(id, waiting);
 }
 /// Finds the waiting message a row of the open chat shows, to be taken back, and
-/// gives the words Claude knows it by.
+/// gives its delivery ID, independent of quotes, pictures or repeated text.
 pub fn leaving(ui: &App, index: i32) -> Option<String> {
     let model = ui.get_messages();
     let index = usize::try_from(index).ok()?;
@@ -257,20 +395,16 @@ pub fn leaving(ui: &App, index: i32) -> Option<String> {
         return None;
     }
     let id = ui.get_selected_id();
-    let said = WAITING.with_borrow(|all| {
+    let message = WAITING.with_borrow(|all| {
         let waiting = all.get(id.as_str())?;
-        let same = |sent: &&Waiting| crate::display::same_message(&sent.row, &row);
-        let sent = waiting.iter().rev().find(same)?;
-        // Its names are no part of a message of files alone.
-        Some(if sent.files_only {
-            String::new()
-        } else {
-            sent.said.clone()
-        })
+        let sent = waiting
+            .iter()
+            .find(|sent| !sent.id.is_empty() && sent.id == row.queue_id.as_str())?;
+        still_held(&id, &sent.id).then(|| sent.id.clone())
     })?;
     row.status = "leaving".into();
     model.set_row_data(index, row);
-    Some(said)
+    Some(message)
 }
 /// New rows came to the open chat: what they took the place of waits no more.
 pub fn settle(ui: &App) {
@@ -378,6 +512,7 @@ impl Store {
                 pending: v["unconfirmed"].as_str().unwrap_or_default().to_owned(),
                 error: "Chưa rõ tin đã gửi chưa. Kiểm tra lịch sử trước khi gửi lại.".into(),
                 scoped,
+                reconnect: None,
             }
         })
     }
@@ -473,6 +608,7 @@ fn on_its_way(ui: &App, e: &Entry) -> crate::Message {
     as_sent(&e.pending, e.files_only, &e.files, tiles)
 }
 fn render(ui: &App, e: &Entry) {
+    ui.set_reconnect_pending(e.reconnect_pending());
     render_replies(ui, e);
     let items = drafts(&e.files);
     ui.set_draft_files(slint::ModelRc::new(slint::VecModel::from(items)));
@@ -530,6 +666,19 @@ fn chat_is_claude(ui: &App, id: &str) -> bool {
     chats
         .iter()
         .any(|chat| chat.id == id && chat.kind.starts_with("Claude"))
+}
+fn control_ready(ui: &App, id: &str) -> bool {
+    ui.get_sessions()
+        .iter()
+        .any(|chat| chat.id == id && chat.control && !chat.reconnecting)
+}
+fn reconnecting(ui: &App, id: &str) -> bool {
+    ui.get_sessions().iter().any(|chat| {
+        chat.id == id
+            && chat.reconnecting
+            && !chat.control
+            && matches!(chat.kind.as_str(), "Claude" | "Claude CLI")
+    })
 }
 pub fn bind(ui: &App, root: PathBuf) -> Writer {
     #[cfg(not(target_os = "android"))]
@@ -631,6 +780,55 @@ fn attach(
     ui.on_has_message(|text| !text.trim().is_empty());
     let store = shared.clone();
     let weak = ui.as_weak();
+    ui.on_wait_for_control(move |_| {
+        let Some(ui) = weak.upgrade() else { return };
+        let id = ui.get_selected_id();
+        if !reconnecting(&ui, &id) || !ui.get_history_ready() {
+            return;
+        }
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        if !e.pending.is_empty() {
+            return;
+        }
+        e.reconnect = Some(e.draft_snapshot());
+        ui.set_reconnect_pending(true);
+        s.persist(&id);
+    });
+    let store = shared.clone();
+    let weak = ui.as_weak();
+    ui.on_resume_reconnect_message(move || {
+        let store = store.clone();
+        let weak = weak.clone();
+        // A Slint property change can run while render() borrows the store.
+        // Resume on the next UI tick, rechecking actual control at dispatch.
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let id = ui.get_selected_id();
+            if !control_ready(&ui, &id) || !ui.get_history_ready() || !ui.get_outgoing().is_empty()
+            {
+                return;
+            }
+            let text = {
+                let mut s = store.borrow_mut();
+                let e = s.get(&id);
+                if !ui.get_draft_preedit().is_empty() {
+                    e.reconnect = None;
+                }
+                let text = e.take_reconnect();
+                ui.set_reconnect_pending(false);
+                text
+            };
+            // Consume the local intent before invoking application code, so repeated
+            // list/control updates cannot dispatch it twice. On failure the normal
+            // unconfirmed-send path retains the text; it is never auto-replayed.
+            if let Some(text) = text {
+                ui.invoke_send_message(text.into());
+            }
+        });
+    });
+    let store = shared.clone();
+    let weak = ui.as_weak();
     let initial_owner = owner.clone();
     ui.on_set_draft_owner(move |owner| {
         // This callback is used by Android's verified pairing commit only.
@@ -654,6 +852,7 @@ fn attach(
             ui.set_draft_files(Default::default());
             ui.set_outgoing("".into());
             ui.set_send_error("".into());
+            ui.set_reconnect_pending(false);
         }
     });
     let store = shared.clone();
@@ -690,12 +889,19 @@ fn attach(
         render(&ui, e);
     });
     let store = shared.clone();
+    let weak = ui.as_weak();
     ui.on_edit_draft(move |id, text| {
         if id.is_empty() {
             return;
         }
         let mut s = store.borrow_mut();
-        s.get(&id).draft = text.to_string();
+        let e = s.get(&id);
+        e.draft = text.to_string();
+        if let Some(ui) = weak.upgrade()
+            && ui.get_selected_id() == id
+        {
+            ui.set_reconnect_pending(e.reconnect_pending());
+        }
         s.persist(&id);
     });
     let store = shared.clone();
@@ -703,7 +909,11 @@ fn attach(
     ui.on_add_reply(move |text, start, end| {
         let Some(ui) = weak.upgrade() else { return };
         let id = ui.get_selected_id();
-        if id.is_empty() || ui.get_session_readonly() || start < 0 || end < 0 {
+        if id.is_empty()
+            || (ui.get_session_readonly() && !reconnecting(&ui, &id))
+            || start < 0
+            || end < 0
+        {
             return;
         }
         // Slint 1.19 exposes byte positions. Never reinterpret them as scalar or UTF-16 indices.
@@ -816,6 +1026,7 @@ fn attach(
         };
         if id.is_empty()
             || ui.get_selected_id() != id
+            || !control_ready(&ui, &id)
             || (text.trim().is_empty() && ui.get_draft_files().row_count() == 0)
             || !ui.get_history_ready()
         {
@@ -852,7 +1063,7 @@ fn attach(
     });
     let weak = ui.as_weak();
     let store = shared.clone();
-    ui.on_finish_send(move |id, error| {
+    ui.on_finish_send(move |id, message_id, error| {
         let Some(ui) = weak.upgrade() else { return };
         let mut s = store.borrow_mut();
         let e = s.get(&id);
@@ -868,6 +1079,9 @@ fn attach(
                 e.queued,
                 e.sent_at,
             );
+            waiting.id = message_id.to_string();
+            waiting.queued = still_held(&id, &waiting.id);
+            waiting.tell();
             waiting.replies = e.replies.clone();
             if !e.files_only {
                 waiting.draft = e.pending_body.clone().unwrap_or_else(|| e.pending.clone());
@@ -905,47 +1119,77 @@ fn attach(
             render(&ui, e);
         }
         s.persist(&id);
+        if error.is_empty() && current {
+            ui.invoke_refresh_goal();
+        }
     });
     let weak = ui.as_weak();
     let store = shared.clone();
-    ui.on_unsent(move |id, said, error| {
+    ui.on_unsent(move |id, message_id, error| {
         let Some(ui) = weak.upgrade() else { return };
         let current = ui.get_selected_id() == id;
         let model = ui.get_messages();
         if !error.is_empty() {
+            let uncertain = error == "claudex:unsend_unconfirmed";
+            let delivered =
+                uncertain || error == "claudex:already_delivered" || !still_held(&id, &message_id);
+            if delivered && !uncertain {
+                HELD.with_borrow_mut(|all| {
+                    if let Some(held) = all.get_mut(id.as_str()) {
+                        held.ids.remove(message_id.as_str());
+                        held.terminal.insert(message_id.to_string());
+                    }
+                });
+            }
+            let mut waiting = kept(&id);
+            if let Some(sent) = waiting
+                .iter_mut()
+                .find(|sent| sent.id == message_id.as_str())
+            {
+                sent.queued = !delivered;
+                sent.handed = None;
+                sent.tell();
+            }
+            keep(&id, waiting);
             if current {
                 for (i, mut row) in model.iter().enumerate() {
-                    if row.status == "leaving" {
-                        row.status = "queued".into();
+                    if row.local_echo && row.queue_id == message_id {
+                        row.status = if delivered { "" } else { "queued" }.into();
                         model.set_row_data(i, row);
                     }
                 }
-                ui.set_attachment_notice(error);
+                if !delivered {
+                    ui.set_attachment_notice(error);
+                }
+                ui.invoke_refresh_goal();
             }
             return;
         }
         let mut waiting = kept(&id);
-        let same = |sent: &Waiting| {
-            if sent.files_only {
-                said.is_empty()
-            } else {
-                sent.said == said.as_str()
-            }
-        };
-        let Some(sent) = waiting.iter().rposition(same).map(|i| waiting.remove(i)) else {
+        let Some(sent) = waiting
+            .iter()
+            .position(|sent| sent.id == message_id.as_str())
+            .map(|i| waiting.remove(i))
+        else {
+            keep(&id, waiting);
             return;
         };
         keep(&id, waiting);
         let row = (0..model.row_count()).rev().find_map(|i| {
             let row = model.row_data(i).filter(|row| current && row.local_echo)?;
-            crate::display::same_message(&sent.row, &row).then_some((i, row))
+            (row.queue_id == message_id).then_some((i, row))
         });
         if let Some((i, mut row)) = row {
             row.status = "gone".into();
             model.set_row_data(i, row);
             // Once it has folded away.
+            let removed_id = message_id.clone();
             slint::Timer::single_shot(std::time::Duration::from_millis(400), move || {
-                let gone = |i: &usize| model.row_data(*i).is_some_and(|row| row.status == "gone");
+                let gone = |i: &usize| {
+                    model
+                        .row_data(*i)
+                        .is_some_and(|row| row.status == "gone" && row.queue_id == removed_id)
+                };
                 if let Some(i) = (0..model.row_count()).rev().find(gone) {
                     crate::history_model::remove(&model, i);
                 }
@@ -1005,6 +1249,64 @@ fn attach(
 }
 
 #[cfg(test)]
+mod reconnect_tests {
+    use super::*;
+
+    #[test]
+    fn a_reconnect_intent_keeps_quotes_files_and_is_consumed_once() {
+        let mut entry = Entry {
+            draft: "Tin tiếng Việt".into(),
+            replies: vec![("trích dẫn".into(), "đồng ý".into())],
+            files: vec![PathBuf::from("ảnh.png")],
+            ..Default::default()
+        };
+        entry.reconnect = Some(entry.draft_snapshot());
+        assert!(entry.reconnect_pending());
+        assert_eq!(entry.take_reconnect().as_deref(), Some("Tin tiếng Việt"));
+        assert!(entry.take_reconnect().is_none());
+        assert_eq!(entry.replies.len(), 1);
+        assert_eq!(entry.files, [PathBuf::from("ảnh.png")]);
+        assert_eq!(entry.draft, "Tin tiếng Việt");
+    }
+
+    #[test]
+    fn editing_a_waiting_draft_or_an_unconfirmed_send_does_not_auto_dispatch_it() {
+        let mut entry = Entry {
+            draft: "first".into(),
+            ..Default::default()
+        };
+        entry.reconnect = Some(entry.draft_snapshot());
+        entry.draft = "edited".into();
+        assert!(!entry.reconnect_pending());
+        assert!(entry.take_reconnect().is_none());
+        assert_eq!(entry.draft, "edited");
+        entry.reconnect = Some(entry.draft_snapshot());
+        entry.pending = "unconfirmed".into();
+        assert!(entry.take_reconnect().is_none());
+        assert_eq!(entry.pending, "unconfirmed");
+    }
+
+    #[test]
+    fn app_restart_preserves_the_draft_without_recreating_permission_to_auto_send() {
+        let root =
+            std::env::temp_dir().join(format!("claudex-reconnect-draft-{}", uuid::Uuid::new_v4()));
+        let file = root.join("draft.json");
+        let mut entry = Entry {
+            draft: "keep me".into(),
+            ..Default::default()
+        };
+        entry.reconnect = Some(entry.draft_snapshot());
+        save(&file, &entry).unwrap();
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(written["draft"], "keep me");
+        assert!(written.get("reconnect").is_none());
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod waiting_tests {
     use super::*;
 
@@ -1057,6 +1359,41 @@ mod waiting_tests {
 #[cfg(test)]
 mod keeping_tests {
     use super::*;
+
+    #[test]
+    fn held_identity_survives_quotes_pictures_and_a_release_race() {
+        let files = vec![PathBuf::from("/a/ảnh.png")];
+        let mut sent = Waiting::new(
+            "> trích dẫn\n\ntrả lời".into(),
+            false,
+            files.clone(),
+            true,
+            this_minute(),
+        );
+        sent.id = "quoted-picture".into();
+        sent.draft = "trả lời".into();
+        sent.replies = vec![("trích dẫn".into(), "đồng ý".into())];
+        let read = Waiting::read(&sent.written()).unwrap();
+        assert_eq!(read.id, "quoted-picture");
+        assert_eq!(read.row.queue_id, "quoted-picture");
+        assert_eq!(read.files, files);
+        assert_eq!(read.replies, sent.replies);
+
+        let mut held = Held::default();
+        let snapshot = |revision, ids: &[&str]| serde_json::json!({"instance":"plugin","revision":revision,"ids":ids});
+        assert!(held.update(&snapshot(1, &["quoted-picture"])));
+        held.ids.remove("quoted-picture");
+        held.terminal.insert("quoted-picture".into());
+        // The late unsend receipt wins over an older state response even if
+        // its revision is equal to the last state the UI had seen.
+        assert!(held.update(&snapshot(1, &["quoted-picture"])));
+        assert!(held.ids.is_empty());
+        assert!(held.update(&snapshot(2, &[])));
+        assert!(!held.update(&snapshot(1, &["quoted-picture"])));
+        assert!(held.ids.is_empty());
+        assert!(held.update(&serde_json::Value::Null));
+        assert!(!held.available);
+    }
 
     #[test]
     fn what_waits_outlives_the_app_and_ends_with_its_arrival() {

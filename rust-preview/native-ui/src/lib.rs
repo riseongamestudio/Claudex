@@ -462,6 +462,7 @@ fn sessions_from_reply(reply: &Value) -> Vec<Session> {
                 failure: row["failure"].as_str().unwrap_or_default().into(),
                 // A computer that does not say so knows only Codex sessions.
                 behind: row["behind"] == true,
+                reconnecting: row["reconnecting"] == true,
                 control: row["control"]
                     .as_bool()
                     .unwrap_or(row["kind"].as_str().unwrap_or("Desktop") == "Desktop"),
@@ -2355,7 +2356,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
         ui_now.set_anchor_height(0.);
         read_state::forget(id.as_str());
         ui_now.set_messages(ModelRc::default());
-        ui_now.set_session_readonly(!session.control);
+        ui_now.set_session_readonly(!(session.control || session.reconnecting));
         ui_now.set_selected_title(session.title.clone());
         ui_now.set_selected_id(id.clone().into());
         context_window::clear(&ui_now);
@@ -2560,7 +2561,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
             .map(|f| std::path::PathBuf::from(f.path.as_str()))
             .collect::<Vec<_>>();
         thread::spawn(move || {
-            let result = (|| -> Result<(), String> {
+            let result = (|| -> Result<String, String> {
                 let state = peer_request(&code, &json!({"action":"state","thread":thread}))?;
                 if let Some(error) = state["error"].as_str() {
                     return Err(error.to_owned());
@@ -2584,7 +2585,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
                         return None;
                     }
                     match v["receipt"].as_str() {
-                        Some("accepted") => Some(Ok(())),
+                        Some("accepted") => Some(Ok(operation.clone())),
                         Some("rejected") => Some(Err(v["error"]
                             .as_str()
                             .unwrap_or("Máy tính từ chối gửi tin.")
@@ -2629,7 +2630,11 @@ pub fn android_main(app: slint::android::AndroidApp) {
             let _ = slint::invoke_from_event_loop(move || {
                 sending.store(false, Ordering::Release);
                 if let Some(ui) = weak.upgrade() {
-                    ui.invoke_finish_send(thread.into(), result.err().unwrap_or_default().into());
+                    let (message, error) = match result {
+                        Ok(id) => (id, String::new()),
+                        Err(error) => (String::new(), error),
+                    };
+                    ui.invoke_finish_send(thread.into(), message.into(), error.into());
                 }
             });
         });

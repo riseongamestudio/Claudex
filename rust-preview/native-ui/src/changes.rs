@@ -28,7 +28,7 @@ fn of_list(rows: &[crate::Session]) -> String {
             (
                 (r.id.as_str(), r.title.as_str(), r.kind.as_str()),
                 (r.active, r.pending, r.unread, r.behind, r.compacting),
-                (r.failure.as_str(), r.control, r.since),
+                (r.failure.as_str(), r.control, r.reconnecting, r.since),
             )
         })
         .collect();

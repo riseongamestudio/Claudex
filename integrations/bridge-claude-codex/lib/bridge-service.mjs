@@ -1,7 +1,7 @@
 import { asChats, resolveOrWake, sleepingChats } from './claude-desktop-chats.mjs';
 import { listReceived } from './received-messages.mjs';
 import crypto from 'node:crypto';
-import { publicDelivery } from './delivery.mjs';
+import { publicDelivery, nativeClaudeWriteUnconfirmed, NATIVE_WRITE_WARNING } from './delivery.mjs';
 import { inspectStateLocks } from './state-lock.mjs';
 import { ensureStateDirectory, stateDirectoryWarning, stateDirectoryPrivacyWarning } from './state-directory.mjs';
 import { legacyEnvironmentWarnings } from './legacy-environment.mjs';
@@ -24,7 +24,7 @@ import { openDaemon, listTerminalThreads, readDaemonVersions, readTerminalThread
 import { codexPeerContent, collaboratorNotice, quoted } from './codex-peer.mjs';
 import { validateSshHostAlias } from './codex-ssh.mjs';
 import { withDeliveryProvenance } from './delivery-provenance.mjs';
-import { startWorker, managedRoute, workerIndex, readWorkerReply } from './worker-launch.mjs';
+import { startWorker, managedRoute, workerIndex, readWorkerReply, privateConnection, privateWorkerStatus } from './worker-launch.mjs';
 
 /** Result metadata key for the panel's full catalog; MCP hosts give `_meta` to the UI, not the model. */
 export const PANEL_CATALOG = 'bridge-claude-codex/catalog';
@@ -76,6 +76,7 @@ function settings(context) {
     daemonVersion: context.daemonVersion,
     desktop: context.desktop,
     queue: context.queue,
+    workerRuntime: context.workerRuntime ?? context.workerLaunch,
   };
 }
 
@@ -583,7 +584,7 @@ async function doctorCodexChecks(config, who, signal) {
 async function doctorClaudeChecks(context, config, who, callerProbeError, signal) {
   const checks = [];
   const add = (name, status, detail, reason) => checks.push({ name, status, detail, ...(status === 'pass' ? {} : { reason }) });
-  const result = await verifiedClaudeSessions({ registryDir: config.registryDir, signal, probe: context.processProbe,
+  const result = await verifiedClaudeSessions({ registryDir: config.registryDir, stateDir: config.stateDir, signal, probe: context.processProbe,
     skipPid: callerProbeError ? context.parentPid ?? process.ppid : undefined, known: who?.endpoint,
     firstOnly: true, budgetMs: DOCTOR_BUDGETS.claudeInboxMs });
   const registryIssue = result.issues.find(item => item.reason === 'state_unavailable');
@@ -753,6 +754,7 @@ const explicitRouteAdvice = 'Confirm with the user whether the session is open i
 
 /** The answer for an exact earlier attempt with this message_id; only a submitted one is a result. */
 function replay(record) {
+  if (nativeClaudeWriteUnconfirmed(record)) return unconfirmedResult(record);
   if (record.status === 'submitted') return { delivery: publicDelivery(record), outcome: outcome('already_submitted', { record }) };
   if (record.status === 'failed' && REASONS[record.reason]?.delivered === false) {
     const repair = record.retry === 'new_id' ? explicitRouteAdvice : record.reason === 'queued_message_too_long' ? 'Shorten the message and use a new ID.' : 'To retry after fixing the cause, use retry_failed: true with the original ID, route and text.';
@@ -766,6 +768,11 @@ function replay(record) {
   throw Object.assign(new Error(text), { reason, outcome: outcome(reason, { record }) });
 }
 
+function unconfirmedResult(record) {
+  const delivery = publicDelivery(record);
+  return { delivery, outcome: outcome('native_write_unconfirmed', { record: delivery }), summary: NATIVE_WRITE_WARNING };
+}
+
 async function sendMessage(name, args, context, config, who) {
   // A loaded terminal thread's routing connection is kept for its send, and always closed here (O02).
   const held = { connection: null };
@@ -775,6 +782,8 @@ async function sendMessage(name, args, context, config, who) {
 /** Repeat only the final read-only routing proof. Keep its connection for a single dispatch outside
  * the inquiry, leaving the write reserve intact. A timeout never authorizes the queue. */
 async function terminalPlan(held, config, threadId, signal) {
+  if (held.connection?.privateOwner)
+    return readTerminalPlan(held.connection, { threadId, signal });
   beforeWrite(signal); // Pre-proof gate: too little time to prove and write is the call's deadline.
   // A timed-out read or an abnormally lost proxy leaves the route unexplained: what follows it is never queued.
   let fenced = false, reconnecting = false;
@@ -859,10 +868,16 @@ async function deliver(name, args, context, config, who, held) {
   }
   const endpoint = direction === 'to_claude'
     ? await resolveOrWake(args.session_id, () => resolveClaudeSession(args.session_id,
-      { registryDir: config.registryDir, signal, probe: context.processProbe }), { env: config.env, signal }) : null;
+      { registryDir: config.registryDir, stateDir: config.stateDir, signal, probe: context.processProbe }), { env: config.env, signal }) : null;
   // Framework-owned worker routing may insert an exact live owner proof here,
   // before ordinary daemon/Desktop discovery. Discovery `source` is not proof.
-  const managed = direction === 'to_codex' && !ssh && !context.workerTurn
+  const launched = context.workerTurn?.privateWorker;
+  if (launched) {
+    if (direction !== 'to_codex' || ssh || targetThreadId !== launched.thread_id)
+      throw failure('The new worker does not own this target.', 'route_unverified');
+    held.connection = privateConnection(launched, config);
+  }
+  const managed = launched ? { queueRoute: false, allowQueue: false } : direction === 'to_codex' && !ssh && !context.workerTurn
     ? await managedRoute(targetThreadId, config, signal, held, transport,
       () => desktopRoute(who, config, signal, { targetId: targetThreadId, limit: MAX_CODEX_CHAT_LIMIT,
         requireLoaded: true, checkWorker: true })) : null;
@@ -968,16 +983,22 @@ async function deliver(name, args, context, config, who, held) {
     if (!saved) error.message = (terminal.retry === 'new_id' ? 'No message was sent. Inspect the original ID with list_deliveries before considering a route change.' : error.message) + ' The outcome could not be saved in the delivery record.';
     throw error;
   }
+  const nativeUnconfirmed = nativeClaudeWriteUnconfirmed({ route, receipt });
+  const finalStatus = nativeUnconfirmed ? 'uncertain' : 'submitted';
   try {
-    const settled = await waitForSettlement(finishMessage(session, messageId, { status: 'submitted', route, attemptId: reserved.message.attemptId, ...(receipt ? { receipt } : {}) }), signal);
+    const settled = await waitForSettlement(finishMessage(session, messageId, { status: finalStatus, route, attemptId: reserved.message.attemptId, ...(receipt ? { receipt } : {}) }), signal);
+    if (nativeUnconfirmed) return unconfirmedResult(settled);
     return { delivery: publicDelivery(settled), outcome: outcome('submitted', { record: settled }) };
   } catch {
     // A rename can have committed before lock or temp cleanup failed. Return the authoritative
     // submission if it is readable; otherwise never claim a stale record state we have not seen.
     let saved;
     try { saved = (await waitForSettlement(lookupMessage({ stateDir: config.stateDir, threadId: senderLedgerId(who) }, { id: messageId, ...draft }, { signal }), signal)).prior; } catch {}
+    if (saved && nativeClaudeWriteUnconfirmed(saved)) return unconfirmedResult(saved);
     if (saved?.status === 'submitted') return { delivery: publicDelivery(saved), outcome: outcome('submitted', { record: saved }) };
-    retainSettlement(session, reserved.message, { status: 'submitted', route, ...(receipt ? { receipt } : {}) });
+    retainSettlement(session, reserved.message, { status: finalStatus, route, ...(receipt ? { receipt } : {}) });
+    if (nativeUnconfirmed) throw Object.assign(new Error(`${NATIVE_WRITE_WARNING} The receipt could not be saved.`),
+      { reason: 'native_write_unconfirmed', outcome: outcome('native_write_unconfirmed', { record: saved ?? { id: messageId, status: 'sending' } }) });
     // The transport took the message; only its record is missing or stale (R01).
     throw Object.assign(new Error('The message was submitted, but its delivery record could not be saved. Do not send it again; list_deliveries may show it as sending or uncertain.'),
       { reason: 'settlement_failed', outcome: outcome('settlement_failed', { record: saved }) });
@@ -990,8 +1011,27 @@ async function listCodexThreads(args, context, config, who) {
   const ssh = sshHost(config);
   if (ssh) return { threads: (await listCodexChats({ ...ssh, limit, signal }))
     .map(chat => publicThread({ ...chat, source: 'ssh' })), warnings: [], issues: [] };
+  // Private owners are not loaded in Desktop or the shared daemon. Their
+  // verified registration is discovery; only authenticated owner IPC supplies
+  // live status. An unavailable owner stays unknown, never a stale daemon idle.
+  const registeredWorkers = workerIndex(config.stateDir);
+  const privateWorkers = [...registeredWorkers.values()].filter(worker => worker.privateOwner).slice(0, limit);
+  const privateIssues = [];
+  const privateCatalog = async () => {
+    const rows = [];
+    for (let offset = 0; offset < privateWorkers.length; offset += 4) {
+      const batch = await Promise.all(privateWorkers.slice(offset, offset + 4).map(async worker => {
+        let status = 'unknown';
+        try { status = (await privateWorkerStatus(worker, config, { signal })).status; }
+        catch (error) { throwIfStopped(signal); privateIssues.push({ source: 'terminal', reason: transportReason(error) }); }
+        return { thread_id: worker.thread_id, title: worker.name, cwd: worker.cwd, status, source: 'terminal' };
+      }));
+      rows.push(...batch);
+    }
+    return rows;
+  };
   // Desktop and daemon discovery are independent; the merge keeps Desktop first (O03).
-  const [desktop, terminal] = await Promise.allSettled([
+  const [desktop, terminal, owned] = await Promise.allSettled([
     (async () => {
       // The listing itself proves the context; a separate one-chat probe would double the wait.
       const found = await desktopRoute(who, config, signal, { limit, collect: true });
@@ -1001,6 +1041,7 @@ async function listCodexThreads(args, context, config, who) {
     })(),
     daemonInquiry(config, signal, (connection, attempt) =>
       listTerminalThreads(connection, { limit, signal: attempt.signal, timeoutMs: attempt.timeoutMs })),
+    privateCatalog(),
   ]);
   throwIfStopped(signal);
   const warnings = [];
@@ -1039,18 +1080,26 @@ async function listCodexThreads(args, context, config, who) {
     if (shouldReportTerminalUnavailable(terminal.reason, desktop.status === 'fulfilled')) warnings.push(`Codex terminal sessions unavailable: ${terminal.reason.message}`);
     issues.push({ source: 'terminal', reason: terminal.reason.inconclusive ? 'route_unverified' : transportReason(terminal.reason) });
   }
-  if (desktop.status === 'rejected' && terminal.status === 'rejected') {
+  const ownedChats = owned.status === 'fulfilled' ? owned.value : [];
+  if (owned.status === 'rejected') {
+    issues.push({ source: 'terminal', reason: transportReason(owned.reason) });
+  }
+  issues.push(...privateIssues);
+  if (privateIssues.length) warnings.push('Some registered private worker owners did not confirm their live status; those workers are shown as unknown.');
+  if (desktop.status === 'rejected' && terminal.status === 'rejected' && !ownedChats.length) {
     throw failure(warnings.join(' '), issues[0]?.reason ?? transportReason(desktop.reason));
   }
+  const discovered = new Set(chats.map(chat => chat.thread_id));
+  chats.push(...ownedChats.filter(chat => !discovered.has(chat.thread_id)));
   // Desktop can also list daemon-owned histories. A discovery label must
   // never cause a caller to open our registered worker in a second runtime.
   const local = new Map((terminal.status === 'fulfilled' ? terminal.value : []).map(t => [t.thread_id, t]));
-  const registered = workerIndex(config.stateDir, chats.map(chat => chat.thread_id));
+  const ownedStatus = new Map(ownedChats.map(chat => [chat.thread_id, chat.status]));
   for (const chat of chats) {
-    const worker = registered.get(chat.thread_id);
+    const worker = registeredWorkers.get(chat.thread_id);
     if (worker) {
       chat.source = 'terminal';
-      chat.status = local.get(chat.thread_id)?.status ?? chat.status;
+      chat.status = worker.privateOwner ? ownedStatus.get(chat.thread_id) ?? 'unknown' : local.get(chat.thread_id)?.status ?? chat.status;
       chat.title ||= worker.name;
     }
   }
@@ -1115,7 +1164,7 @@ async function runBridgeTool(name, args, context) {
   }
   if (name === 'bridge_doctor') return bridgeDoctor(context, config);
   if (name === 'list_claude_sessions') {
-    const list = await verifiedClaudeSessions({ registryDir: config.registryDir, signal: context.signal, probe: context.processProbe });
+    const list = await verifiedClaudeSessions({ registryDir: config.registryDir, stateDir: config.stateDir, signal: context.signal, probe: context.processProbe });
     // Rows are verified inboxes only. A registration replaced by a restart is routine, not incompleteness.
     const issues = list.issues.filter(item => item.reason !== 'target_changed');
     const sessions = asChats(list.sessions).map(({ sessionId, name: title, cwd, entrypoint, status }) => ({ session_id: sessionId, title, cwd, entrypoint, status }));
@@ -1179,7 +1228,7 @@ async function runBridgeTool(name, args, context) {
   if (context.manual) return sent;
   // The public projection is fresh: change no reserved row, transport body, or panel receipt.
   if (args.include_message === false) delete sent.delivery.message;
-  return { ...sent, summary: sent.delivery.read_when === 'next_turn'
+  return { ...sent, summary: sent.delivery.confirmation === 'unconfirmed' ? NATIVE_WRITE_WARNING : sent.delivery.read_when === 'next_turn'
     ? 'Stored in the Codex CLI queue, not read yet: the session takes it when its present turn ends, or when it is next opened. No resend needed.'
     : sent.delivery.accepted_into_queue
     ? 'Accepted into the recipient’s queue. No resend needed.'

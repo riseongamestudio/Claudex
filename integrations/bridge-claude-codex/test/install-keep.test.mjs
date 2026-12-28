@@ -8,6 +8,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { main, prepareInstallation, PLUGIN_NAME } from '../scripts/install.mjs';
 
+const release = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version;
+const currentStamp = new RegExp('^' + release.replaceAll('.', '\\.') + '\\+codex\\.');
 const legacy = 'mcp__plugin_codex-claude-desktop-bridge_codex-claude-desktop-bridge';
 const current = `mcp__plugin_${PLUGIN_NAME}_${PLUGIN_NAME}`;
 
@@ -30,6 +32,7 @@ function fixture(t) {
   fs.cpSync(prepared.destination, bundle, { recursive: true });
   // Match the released 1.2.3 stage: these worker files first ship in 1.2.4.
   for (const file of ['lib/claude-desktop-chats.mjs', 'lib/worker-launch.mjs',
+    'scripts/worker-handoff.mjs', 'worker-host/owner_handoff.py', 'worker-host/private_server.py', 'worker-host/worker_guard.py', 'worker-host/worker_lifecycle.py', 'worker-host/worker_recovery.py', 'worker-host/worker_rpc.py',
     'worker-host/worker_host.py', 'worker-host/transport.py', 'worker-host/launch.mjs']) {
     fs.unlinkSync(path.join(prepared.destination, file));
   }
@@ -92,8 +95,8 @@ for (const selection of ['--all', '--claude', '--codex']) test(`Settings ${selec
   await f.run([selection, '--keep-permissions'], true);
   assert.deepEqual(fs.readFileSync(f.settings), before);
   assert.deepEqual(fs.readFileSync(f.config), codexBefore);
-  assert.match(JSON.parse(fs.readFileSync(path.join(f.prepared.destination, 'package.json'))).version, /^1\.2\.5\+codex\./);
-  assert.match(fs.readdirSync(f.cache)[0], selection === '--claude' ? /^1\.2\.3\+codex\./ : /^1\.2\.5\+codex\./);
+  assert.match(JSON.parse(fs.readFileSync(path.join(f.prepared.destination, 'package.json'))).version, currentStamp);
+  assert.match(fs.readdirSync(f.cache)[0], selection === '--claude' ? /^1\.2\.3\+codex\./ : currentStamp);
   assert.equal(f.calls.filter(([app, ...args]) => app === 'claude' && args[1] === 'update').length, selection === '--codex' ? 0 : 1);
   assert.ok(f.logs.some(text => text === 'Apps were not restarted. Tool permissions were not changed.'));
 });

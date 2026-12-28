@@ -193,6 +193,14 @@ pub fn dispatch(request: &Value) -> Res<Value> {
         )
     } else {
         let mut reply = read(id)?;
+        if reply["requests"].as_array().is_some_and(Vec::is_empty)
+            && reply["has_other_pending"] != true
+            && crate::data::claude::known(id).is_some()
+            && let Some(ask) = crate::data::claude::standing(id)
+        {
+            reply["standing_id"] = ask.into();
+            reply["has_other_pending"] = true.into();
+        }
         for row in reply["requests"].as_array_mut().unwrap() {
             let questions=question_schema(row).unwrap_or_default().into_iter().map(|q|json!({
                 "id":q.id,"question":q.title,"header":q.header,"isSecret":q.secret,"isOther":q.other,"multiSelect":q.multiple,
