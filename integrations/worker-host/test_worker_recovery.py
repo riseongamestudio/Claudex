@@ -119,6 +119,49 @@ class Tests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 confirm_native_terminal(Native(), proof, {**response, 'model': 'different'})
 
+    def test_recovery_restores_the_configured_pair_and_preserves_the_native_title(self):
+        from worker_host import Host
+        for upgraded in (False, True):
+            with self.subTest(v2=upgraded), tempfile.TemporaryDirectory() as root:
+                expected = self.fixture(root)
+                pair = {'model':'gpt-6.3-astra','effort':'low'}
+                saved = Path(root, 'status.json')
+                record = json.loads(saved.read_text())
+                if upgraded:
+                    record['registration'] = {k: record[k] for k in pair}
+                    record.update(pair)
+                record['turn_settings'] = pair
+                saved.write_text(json.dumps(record))
+                proof = verify_recovery(root, expected, absent=lambda _: True)
+                file = Path(root, 'proof.json')
+                file.write_text(json.dumps(proof))
+                calls = []
+                class Native:
+                    process_memory_bytes, memory_guard_verified = CAP, True
+                    def rpc(self, method, params):
+                        calls.append((method,params))
+                        if method == 'thread/read': return {'thread': {'id': expected['thread_id'], 'status': {'type':'notLoaded'}}}
+                        if method == 'model/list': return {'data':[{'model':pair['model'],'supportedReasoningEfforts':[{'reasoningEffort':'low'}]}]}
+                        if method == 'thread/resume':
+                            return {'thread':{'id':expected['thread_id']},'model':params['model'],
+                                    'reasoningEffort':params['config']['model_reasoning_effort']}
+                        if method == 'thread/turns/list': return {'data':[{'id':'completed-turn','status':'completed'}]}
+                        return {}
+                    def send(self, _): pass
+                    def close(self): pass
+                with patch('worker_host.validate_proof', side_effect=lambda state, path, **kw: validate_proof(state, path, absent=lambda _: True, **kw)):
+                    host = Host(root, expected['name'], expected['model'], expected['effort'], root, lambda _: Native(),
+                                thread_id=expected['thread_id'], claim_unowned=True, process_memory_bytes=CAP, recovery_file=file)
+                try:
+                    current = json.loads(saved.read_text())
+                    self.assertEqual({k:current[k] for k in pair}, pair)
+                    self.assertEqual(current['registration']['model'], expected['model'])
+                    self.assertEqual(current['turn_settings'],pair)
+                    self.assertFalse(any(m.startswith('turn/') or m == 'thread/name/set' for m,_ in calls))
+                    with self.assertRaises(RuntimeError):
+                        confirm_native_terminal(Native(),proof,{'thread':{'id':expected['thread_id']},'model':expected['model'],'reasoningEffort':expected['effort']})
+                finally: host.close()
+
     def test_host_recovery_keeps_uuid_model_effort_and_never_replays_the_old_task(self):
         from worker_host import Host
         with tempfile.TemporaryDirectory() as root:

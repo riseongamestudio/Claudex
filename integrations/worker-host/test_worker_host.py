@@ -43,7 +43,8 @@ class ModelTests(unittest.TestCase):
                 self.assertEqual(host.configure(dict(change, thread_id=str(uuid.uuid4())))['error'], 'wrong_owner')
                 self.assertTrue(host.configure(change)['configured'])
                 self.assertFalse(any(m.startswith('turn/') for m, _ in fake.calls))
-                self.assertEqual(host.snapshot()['effort'], 'high')
+                self.assertEqual(host.snapshot()['effort'], 'low')
+                self.assertEqual(host.snapshot()['registration']['effort'], 'high')
                 self.assertEqual(json.loads((Path(directory)/'status.json').read_text())['turn_settings']['effort'], 'low')
                 _, params = validated_request(host, {'method':'turn/start','params':{'threadId':TID,
                     'clientUserMessageId':str(uuid.uuid4()),'input':[{'type':'text','text':'task'}]}})

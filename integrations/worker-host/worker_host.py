@@ -146,7 +146,8 @@ class Host:
         self.operations_file = self.path / 'operations.json'
         self.operations = json.loads(self.operations_file.read_text('utf-8')) if self.operations_file.exists() else {}
         self.name, self.model, self.effort = name, model, effort
-        self.turn_settings = {'model': model, 'effort': effort}
+        self.registration = {'model': model, 'effort': effort}
+        self.turn_settings = dict(self.registration)
         saved = self.path / 'status.json'
         saved_id = None
         if saved.exists():
@@ -157,8 +158,6 @@ class Host:
                 self.lock_file.close()
                 raise RuntimeError('Private worker restart requires its explicit process-memory guard; no daemon fallback')
             saved_id = prior_status.get('thread_id')
-            if saved_id and prior_status.get('turn_settings') and recovery_file:
-                self.turn_settings = {key: prior_status['turn_settings'][key] for key in ('model', 'effort')}
             if saved_id and thread_id and saved_id != thread_id:
                 raise RuntimeError('State belongs to a different thread')
             thread_id = thread_id or saved_id
@@ -210,11 +209,13 @@ class Host:
                     raise RuntimeError('Refusing resume: target is loaded, unavailable, or has another owner')
                 resume = {'threadId': thread_id, 'excludeTurns': True, 'config': execution_config}
                 if recovery and prior_status.get('turn_settings'):
-                    if self.turn_settings != {'model': model, 'effort': effort}:
-                        verify_model(self.connection, self.turn_settings['model'], self.turn_settings['effort'])
-                    # Preserve registration identity for the existing proof. The
-                    # effective pair is applied to every subsequent turn/start.
-                    resume.update(model=model, config={**execution_config, 'model_reasoning_effort': effort})
+                    # The signed-off registration is immutable. The validated
+                    # snapshot contains the live settings, also for 1.2.16.
+                    self.turn_settings = dict(recovery['turn_settings'])
+                    self.model, self.effort = self.turn_settings['model'], self.turn_settings['effort']
+                    if self.turn_settings != self.registration:
+                        verify_model(self.connection, self.model, self.effort)
+                    resume.update(model=self.model, config={**execution_config, 'model_reasoning_effort': self.effort})
                 response = self.connection.rpc('thread/resume', resume)
                 resumed = response['thread']
                 if resumed.get('id') != thread_id:
@@ -233,7 +234,9 @@ class Host:
                                                                      'config': {**execution_config, 'model_reasoning_effort': effort}})['thread']['id']
                 atomic(self.lifecycle, {'status': 'created', 'thread_id': self.thread_id})
             self.save()
-            self.connection.rpc('thread/name/set', {'threadId': self.thread_id, 'name': name})
+            # A native title may have been renamed after initial registration.
+            if not recovery and not handoff:
+                self.connection.rpc('thread/name/set', {'threadId': self.thread_id, 'name': name})
             self.status = 'idle'
             self.monitor = WorkerLifecycle(self.path, self.thread_id, dispatch=FrameworkContinuation(),
                 ready=lambda: not self.closed and self.status == 'idle' and not self.pending)
@@ -265,6 +268,7 @@ class Host:
             return {'name': self.name, 'thread_id': self.thread_id, 'turn_id': self.turn_id,
                 'status': self.status, 'model': self.model, 'effort': self.effort, 'pid': os.getpid(),
                 'pending_requests': list(self.pending.values()), 'turn_settings': dict(self.turn_settings),
+                'registration': dict(self.registration), 'configuration_version': 2,
                 'execution_route': self.execution_route,
                 'execution_guard': guard_status(self.process_memory_bytes),
                 'process_identity': self.process_identity, 'engine_identity': self.engine_identity, 'activity': self.activity,
@@ -394,7 +398,8 @@ class Host:
     def configure(self, body):
         # The sole IPC listener serializes configuration with every write.
         # Never block the event reader while performing engine RPC.
-        if self.execution_route != 'private' or body.get('thread_id') != self.thread_id:
+        if (self.execution_route != 'private' or body.get('thread_id') != self.thread_id
+                or body.get('expected_pid', os.getpid()) != os.getpid()):
             return {'error': 'wrong_owner'}
         pair = {'model': body.get('model'), 'effort': body.get('effort')}
         def idle():
@@ -418,10 +423,12 @@ class Host:
             if not idle():
                 return {'error': 'not_idle'}
             previous, self.turn_settings = self.turn_settings, pair
+            self.model, self.effort = pair['model'], pair['effort']
             try:
                 self.save()
             except Exception:
                 self.turn_settings = previous
+                self.model, self.effort = previous['model'], previous['effort']
                 return {'error': 'configuration_not_saved'}
             return {'configured': True, 'thread_id': self.thread_id, 'pid': os.getpid(), **pair}
 
@@ -556,6 +563,10 @@ def serve_listener(host, listener):
                     response = host.control(control)
                 else:
                     response = host.snapshot()
+                    # Before v2, bridge clients validate top-level fields against
+                    # immutable registration. Their UI uses turn_settings.
+                    if command == 'status' and body.get('configuration_version') != 2:
+                        response.update(host.registration)
                 send_json(pipe, response)
                 if command == 'stop':
                     return
@@ -584,6 +595,8 @@ def main():
     parser.add_argument('--model', default='gpt-6.1-sol')
     parser.add_argument('--effort', default='high')
     parser.add_argument('--thread-id')
+    parser.add_argument('--expected-pid', type=int)
+    parser.add_argument('--json-result', action='store_true')
     parser.add_argument('--claim-unowned', action='store_true')
     parser.add_argument('--handoff-file')
     parser.add_argument('--recovery-file')
@@ -611,15 +624,19 @@ def main():
                                      for flag in ('--model', '--effort')):
             parser.error('configure requires --thread-id, --model and --effort')
         uuid.UUID(args.thread_id)
-        reply = request(state, {'command': 'configure', 'thread_id': args.thread_id, 'model': args.model, 'effort': args.effort})
+        reply = request(state, {'command': 'configure', 'thread_id': args.thread_id,
+                                'model': args.model, 'effort': args.effort,
+                                **({'expected_pid': args.expected_pid} if args.expected_pid else {})})
         if not (reply.get('configured') is True and reply.get('thread_id') == args.thread_id
                 and reply.get('model') == args.model and reply.get('effort') == args.effort):
             print(json.dumps({'error': reply.get('error', 'owner_upgrade_required')}))
-            raise SystemExit(1)
+            raise SystemExit(0 if args.json_result else 1)
         print(json.dumps(reply))
         return
     if args.command in ('send', 'status', 'events', 'stop', 'rpc', 'pause-retries', 'resume-retries', 'cancel-retries'):
         body = {'command': args.command}
+        if args.command == 'status':
+            body['configuration_version'] = 2
         if args.command == 'rpc':
             try:
                 body['request'] = parse_rpc_request(sys.stdin.buffer.read(MAX_RPC_BYTES + 1))

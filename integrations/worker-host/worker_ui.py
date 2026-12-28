@@ -67,7 +67,8 @@ def execute(value, ipc=bounded_ipc):
     if value.get('epoch') not in (None, epoch): raise ValueError('epoch')
     status = ipc(state, {'command': 'status'}, 2)
     if (status.get('thread_id') != thread or status.get('pid') != worker['pid'] or status.get('execution_route') != 'private'
-            or any(status.get(key) != worker.get(key) for key in ('name', 'model', 'effort'))):
+            or status.get('name') != worker.get('name')
+            or any(status.get('registration', status).get(key) != worker.get(key) for key in ('model', 'effort'))):
         raise ValueError('owner changed')
     ready = status.get('status') in ('idle', 'active') and status.get('host_closed') is not True
     if value['action'] == 'state':

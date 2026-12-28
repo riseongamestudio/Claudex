@@ -60,6 +60,10 @@ Ví dụ cấu trúc, các giá trị trong dấu `<…>` phải được thay t
 
 Với host riêng từ bridge 1.2.15, người vận hành có thể chạy lệnh sau từ thư mục plugin đã cài. Dùng state_dir và thread_id của chính worker đó.
 
+Trong chat, dùng công cụ `configure_worker` với đúng ba trường `thread_id`, `model` và `effort` theo yêu cầu của người dùng. Nếu worker đang bận, chờ hết lượt. Công cụ không tự gửi tin hay ngắt lượt.
+
+Lệnh quản trị tương đương
+
     python -B worker-host/worker_host.py configure --state "<state_dir>" --thread-id "<thread_id>" --model "<model>" --effort "<effort>"
 
 Lệnh xác minh UUID và kiểm tra cả host lẫn engine đang nghỉ. Worker giữ cấu hình này cho các lượt tiếp theo và khi tự hồi. Lệnh từ chối nếu còn lượt chạy, yêu cầu quyền, lệnh tạm dừng hoặc lịch thử lại. Nó không gửi tin hay mở lượt. Nếu thấy owner_upgrade_required, host cũ vẫn giữ nguyên và cần được nâng cấp vào lúc nghỉ. Cấu hình đăng ký gốc được giữ để kiểm tra danh tính. Trường turn_settings trong status cho biết lựa chọn đang có hiệu lực.

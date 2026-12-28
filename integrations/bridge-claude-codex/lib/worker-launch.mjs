@@ -103,7 +103,9 @@ export async function privateWorkerStatus(worker, config, { signal, run, timeout
     throw failure('The registered private worker owner did not answer status. No other route was used.', 'target_unavailable');
   }
   if (status?.thread_id !== worker.thread_id || status.pid !== worker.pid || status.execution_route !== 'private' ||
-      status.name !== worker.name || status.model !== worker.model || status.effort !== worker.effort ||
+      status.name !== worker.name || (status.registration ?? status).model !== worker.model ||
+      (status.registration ?? status).effort !== worker.effort ||
+      (status.registration && (status.model !== status.turn_settings?.model || status.effort !== status.turn_settings?.effort)) ||
       !['idle', 'active', 'starting', 'disconnected'].includes(status.status) ||
       status.execution_guard?.process_memory_bytes !== privateLimit ||
       status.execution_guard?.process_memory_limit !== 'windows-private-job-per-process-commit' ||
@@ -322,6 +324,36 @@ export async function replacePrivateOwner({ threadId, ticketFile, config, signal
   return { status: 'owner-replaced', thread_id: threadId, previous_pid: ticket.old_pid, pid: replaced.pid,
     recovery_id: ticket.recovery_id, terminal_turn_id: ticket.terminal_turn_id, terminal_status: ticket.terminal_status,
     model: replaced.model, effort: replaced.effort, sent: false, input_replayed: false };
+}
+
+// Local, authenticated owner IPC only. Do not wake, replace, interrupt or
+// infer a different thread. The host checks the exact PID again under its lock.
+export async function configureWorker({args, config, signal}) {
+  const {thread_id:id, model, effort} = args;
+  if (!UUID.test(id ?? '') || typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(model) ||
+      !EFFORTS.includes(effort) || Object.keys(args).some(k=>!['thread_id','model','effort'].includes(k)))
+    throw invalid('Specify only the exact worker thread_id, account model ID and effort.');
+  const worker=workerIndex(config.stateDir,[id]).get(id.toLowerCase());
+  if (!worker?.privateOwner) throw failure('This thread has no verified local private owner.', 'target_unverified');
+  const status=await privateWorkerStatus(worker,config,{signal});
+  const busy=()=>failure('The worker is busy, held or retrying. Wait for the turn to finish. No settings changed.', 'target_busy');
+  if(status.status!=='idle' || status.turn_id || status.pending_requests?.length) throw busy();
+  if(status.configuration_version!==2)
+    throw failure('This worker needs an idle owner upgrade before its settings can change.', 'setup_incomplete');
+  const runtime=privateRuntime(config);
+  beforeWrite(signal);
+  let result;
+  try {
+    result=JSON.parse(await runtime.run(runtime.python,['-B',runtime.script,'configure','--state',worker.state_dir,
+      '--thread-id',worker.thread_id,'--expected-pid',String(worker.pid),'--model',model,'--effort',effort,'--json-result'],
+      {signal,env:config.env,timeoutMs:20000,cwd:path.dirname(runtime.script)}));
+  } catch { throw unknown('Worker configuration receipt unavailable. Check its current settings before trying again.'); }
+  if(result?.error==='not_idle') throw busy();
+  if(result?.error==='unsupported_model_effort') throw invalid('This account does not offer that model and effort. No settings changed.');
+  if(result?.error) throw failure('Owner or model catalog unavailable. No settings changed.', 'target_unavailable');
+  if(result?.configured!==true || result.thread_id!==worker.thread_id || result.pid!==worker.pid ||
+      result.model!==model || result.effort!==effort) throw unknown('Worker did not confirm the requested settings.');
+  return {configured:true,thread_id:worker.thread_id,model,effort};
 }
 
 export function privateConnection(worker, config, run) {

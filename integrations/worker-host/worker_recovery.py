@@ -149,6 +149,20 @@ def operations_metadata(state):
     return read_json(file, 1048576)
 
 
+def registered(status):
+    return status.get('registration', status)
+
+
+def effective_settings(status):
+    pair = status.get('turn_settings', {key: status.get(key) for key in ('model', 'effort')})
+    if (not isinstance(pair, dict) or set(pair) != {'model', 'effort'}
+            or not isinstance(pair['model'], str) or not 0 < len(pair['model']) <= 100
+            or pair['effort'] not in ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+            or ('registration' in status and any(status.get(k) != v for k, v in pair.items()))):
+        raise RuntimeError('Saved effective turn configuration is inconsistent')
+    return pair
+
+
 def prepare_replacement(state, expected, *, authorize=False, tree=process_tree, terminal=rollout_terminal,
                         probe=None, owner=None):
     """Explicit maintenance intent before CLI stop, never a terminal receipt."""
@@ -160,7 +174,7 @@ def prepare_replacement(state, expected, *, authorize=False, tree=process_tree, 
     operations, operations_hash = operations_metadata(state)
     if (status.get('pid') != expected['old_pid'] or status.get('thread_id') != expected['thread_id']
             or status.get('execution_route') != 'private' or status.get('name') != expected['name']
-            or status.get('model') != expected['model'] or status.get('effort') != expected['effort']
+            or registered(status).get('model') != expected['model'] or registered(status).get('effort') != expected['effort']
             or status.get('execution_guard', {}).get('process_memory_bytes') != expected['process_memory_bytes']
             or status.get('execution_guard', {}).get('process_memory_limit') != 'windows-private-job-per-process-commit'
             or status.get('status') not in ('idle', 'disconnected') or status.get('pending_requests') != []
@@ -330,8 +344,8 @@ def recovery_metadata(state, expected, absent=process_absent, *, tree=process_tr
     extra = {}
     if (status.get('pid') != expected['old_pid'] or status.get('thread_id') != expected['thread_id']
             or status.get('execution_route') != 'private'
-            or status.get('name') != expected['name'] or status.get('model') != expected['model']
-            or status.get('effort') != expected['effort']
+            or status.get('name') != expected['name'] or registered(status).get('model') != expected['model']
+            or registered(status).get('effort') != expected['effort']
             or status.get('status') not in (('idle', 'disconnected', 'closed') if replacing else ('idle', 'disconnected', 'active'))
             or not replacing and not active and (status.get('turn_id') is not None or status.get('status') == 'active')
             or status.get('pending_requests') != []):
@@ -380,7 +394,8 @@ def recovery_metadata(state, expected, absent=process_absent, *, tree=process_tr
                 raise RuntimeError('Previous engine still owns this thread')
         elif status.get('process_identity') and tree(expected['old_pid']):
             raise RuntimeError('Cannot exclude surviving children of legacy worker')
-    return {'status_sha256': status_hash, 'lifecycle_sha256': life_hash, 'operations_sha256': operations_hash,
+    return {'turn_settings': effective_settings(status),
+            'status_sha256': status_hash, 'lifecycle_sha256': life_hash, 'operations_sha256': operations_hash,
             **({'terminal_turn_id': turn_id, 'terminal_status': expected['replacement_ticket']['terminal_status'],
                 'prior_hold': life.get('hold')} if replacing else {**extra, **({} if 'interrupted_turn_id' in extra else {'completed_turn_id': turn_id})})}
 
@@ -412,8 +427,9 @@ def validate_proof(state, file, *, thread_id, name, model, effort, process_memor
 
 
 def confirm_native_terminal(connection, proof, response):
+    settings = proof.get('turn_settings', proof)
     if (response.get('thread', {}).get('id') != proof['thread_id']
-            or response.get('model') != proof['model'] or response.get('reasoningEffort') != proof['effort']):
+            or response.get('model') != settings['model'] or response.get('reasoningEffort') != settings['effort']):
         raise RuntimeError('Native recovered model/effort/UUID changed; no input was sent')
     # Current CLI schema: metadata-only newest turn, no history hydration.
     page = connection.rpc('thread/turns/list', {'threadId': proof['thread_id'], 'limit': 1,

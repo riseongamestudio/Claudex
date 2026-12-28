@@ -24,7 +24,7 @@ import { openDaemon, listTerminalThreads, readDaemonVersions, readTerminalThread
 import { codexPeerContent, collaboratorNotice, quoted } from './codex-peer.mjs';
 import { validateSshHostAlias } from './codex-ssh.mjs';
 import { withDeliveryProvenance } from './delivery-provenance.mjs';
-import { startWorker, managedRoute, workerIndex, readWorkerReply, privateConnection, privateWorkerStatus } from './worker-launch.mjs';
+import { startWorker, configureWorker, managedRoute, workerIndex, readWorkerReply, privateConnection, privateWorkerStatus } from './worker-launch.mjs';
 
 /** Result metadata key for the panel's full catalog; MCP hosts give `_meta` to the UI, not the model. */
 export const PANEL_CATALOG = 'bridge-claude-codex/catalog';
@@ -1174,6 +1174,10 @@ async function runBridgeTool(name, args, context) {
   }
   const publishesHost = name === 'panel_retry_notice';
   const who = await caller(context, config, { publish: publishesHost });
+  if (name === 'configure_worker') {
+    if (sshHost(config)) throw failure('Change settings on the host that owns the worker.', 'route_unverified');
+    return configureWorker({args,config,signal:context.signal});
+  }
   if (name === 'start_worker') {
     if (sshHost(config)) throw failure('This installation is pinned to a remote host. Create the worker on that host, or use a local installation.', 'setup_incomplete');
     const result = await startWorker({ args, actor: sender(who), config, context,

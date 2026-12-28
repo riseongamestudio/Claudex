@@ -158,6 +158,15 @@ export const TOOLS = [
     delivery: sendDelivery, outcome: outcomeProperty, summary: outputText }, ['worker', 'delivery']),
   },
   {
+    name: 'configure_worker', title: 'Change an idle worker’s model and effort',
+    description: 'Change model and effort for future turns of a specific idle Claudex worker only when requested. Never changes the parent, stops a turn, or sends a message. Respect the operator’s worker policy. Wait if busy.',
+    inputSchema: schema({ thread_id: textProperty('Exact managed worker UUID.',36),
+      model: textProperty('Model ID from the current Codex account.',100),
+      effort:{type:'string',enum:['low','medium','high','xhigh','max','ultra']} },['thread_id','model','effort']),
+    outputSchema: schema({configured:{type:'boolean'},thread_id:outputText,model:outputText,effort:outputText},
+      ['configured','thread_id','model','effort']),
+  },
+  {
     name: 'read_worker_reply', title: 'Read the reply to one worker task',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
     description: 'Read once, on demand, the final reply to your exact outgoing message_id from a Claudex-created worker. Returns completed with a final answer, waiting during work or a scheduled continuation, failed for an accepted task whose turn failed, or unknown when not proven. Never resend a failed turn automatically. Never sends, opens a chat, or polls. Keep message_id from start_worker/send_to_codex.',
@@ -247,7 +256,7 @@ export const TOOLS = [
 // registers the calling task, which a repeat leaves unchanged.
 const SENDING = ['send_to_claude', 'send_to_codex', 'start_worker', 'panel_send', 'panel_retry_notice'];
 for (const tool of TOOLS) {
-  const sending = SENDING.includes(tool.name);
+  const sending = SENDING.includes(tool.name) || tool.name === 'configure_worker';
   tool.annotations = { readOnlyHint: !sending && tool.name !== 'bridge_doctor', destructiveHint: sending,
     openWorldHint: false, idempotentHint: !sending };
 }

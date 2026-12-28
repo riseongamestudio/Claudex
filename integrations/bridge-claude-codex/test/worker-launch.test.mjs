@@ -7,7 +7,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { checkWorkerPython, managedRoute, startWorker, workerIndex, readWorkerReply } from '../lib/worker-launch.mjs';
+import { configureWorker, checkWorkerPython, managedRoute, startWorker, workerIndex, readWorkerReply } from '../lib/worker-launch.mjs';
 import { codexPeerContent } from '../lib/codex-peer.mjs';
 import { createSession, recordMessage, finishMessage } from '../lib/store.mjs';
 import { executeBridgeTool } from '../lib/bridge-service.mjs';
@@ -45,6 +45,46 @@ function fixture(t) {
   return { root, args, actor, target, config, context, calls, sends, send,
     launch: override => startWorker({ args, actor, config, context, send, ...override }) };
 }
+
+test('configure_worker verifies the registered live process and refuses busy or stale owners without dispatch', async t => {
+  const f=fixture(t);
+  const {worker}=await f.launch();
+  fs.writeFileSync(path.join(worker.state_dir,'lifecycle.json'),JSON.stringify({status:'created',thread_id:f.target}));
+  const state=path.join(worker.state_dir,'operation.json');
+  const op=JSON.parse(fs.readFileSync(state));
+  op.execution_route='private';
+  fs.writeFileSync(state,JSON.stringify(op));
+  const args={thread_id:f.target,model:'gpt-6.3-astra',effort:'low'};
+  const owner={...worker,execution_route:'private',status:'idle',configuration_version:2,
+    execution_guard:{process_memory_bytes:24*1024**3,process_memory_limit:'windows-private-job-per-process-commit'}};
+  const writes=[];
+  let error;
+  f.config.workerRuntime={script:f.context.workerLaunch.script,command:async(_file,argv)=>{
+    if(argv[2]==='status') return JSON.stringify(owner);
+    assert.equal(argv[2],'configure');
+    assert.equal(argv[argv.indexOf('--expected-pid')+1],String(worker.pid));
+    writes.push(argv);
+    return JSON.stringify(error ? {error} : {configured:true,pid:worker.pid,...args});
+  }};
+  const run=(input=args)=>configureWorker({args:input,config:f.config,signal:AbortSignal.timeout(30000)});
+  assert.deepEqual(await run(),{configured:true,...args});
+  owner.status='active';
+  await assert.rejects(run(),{reason:'target_busy'});
+  owner.status='idle';
+  owner.configuration_version=1;
+  await assert.rejects(run(),{reason:'setup_incomplete'});
+  await assert.rejects(run({...args,state_dir:'unexpected'}),{reason:'invalid_argument'});
+  assert.equal(writes.length,1);
+  owner.configuration_version=2;
+  error='not_idle';
+  await assert.rejects(run(),{reason:'target_busy'});
+  error='unsupported_model_effort';
+  await assert.rejects(run(),{reason:'invalid_argument'});
+  assert.equal(f.sends.length,1);
+  const tool=TOOLS.find(t=>t.name==='configure_worker');
+  assert.deepEqual(tool.inputSchema.required,['thread_id','model','effort']);
+  assert.equal(tool.annotations.readOnlyHint,false);
+});
 
 test('one launch and standard send with explicit configuration; unchanged operation returns saved target', async t => {
   const f = fixture(t);
