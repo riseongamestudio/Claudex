@@ -10,6 +10,10 @@ use std::{
 
 use crate::{App, Session};
 use slint::Model;
+use slint::{
+    LogicalPosition,
+    platform::{PointerEventButton, WindowEvent},
+};
 
 const WIDTH: u32 = 1060;
 const HEIGHT: u32 = 800;
@@ -18,7 +22,23 @@ thread_local! {
     static WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
 }
 struct Offscreen;
+type FixtureEvent = Box<dyn FnOnce() + Send>;
+static FIXTURE_EVENTS: std::sync::Mutex<std::collections::VecDeque<FixtureEvent>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+struct FixtureProxy;
+impl slint::platform::EventLoopProxy for FixtureProxy {
+    fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+        Ok(())
+    }
+    fn invoke_from_event_loop(&self, event: FixtureEvent) -> Result<(), slint::EventLoopError> {
+        FIXTURE_EVENTS.lock().unwrap().push_back(event);
+        Ok(())
+    }
+}
 impl Platform for Offscreen {
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+        Some(Box::new(FixtureProxy))
+    }
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         WINDOW.with(|slot| *slot.borrow_mut() = Some(window.clone()));
@@ -28,6 +48,18 @@ impl Platform for Offscreen {
         CLOCK.with(Cell::get)
     }
 }
+fn click(ui: &App, x: f32, y: f32) {
+    let position = LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    ui.window()
+        .dispatch_event(WindowEvent::PointerPressed { position, button });
+    ui.window()
+        .dispatch_event(WindowEvent::PointerReleased { position, button });
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+}
+
 fn settle(window: &MinimalSoftwareWindow) -> Vec<u8> {
     let mut pixels = vec![Rgb8Pixel::default(); (WIDTH * HEIGHT) as usize];
     for _ in 0..12 {
@@ -94,6 +126,7 @@ fn local_linked_image_render() {
         vec![],
     );
     crate::display::attach_documents(&mut msg, paths, notes);
+    super::bind(&ui);
     ui.show().unwrap();
     let window = WINDOW.with(|s| s.borrow().clone().unwrap());
     window.set_size(PhysicalSize::new(WIDTH, HEIGHT));
@@ -121,4 +154,33 @@ fn local_linked_image_render() {
         );
     }
     image(&out, "linked-preview", &window);
+    for (index, x) in [135., 260.].into_iter().enumerate() {
+        click(&ui, x, 124.);
+        assert_eq!(
+            ui.get_media_viewer_label(),
+            tiles.row_data(index).unwrap().ref_id
+        );
+        for _ in 0..1500 {
+            let jobs = std::mem::take(&mut *FIXTURE_EVENTS.lock().unwrap());
+            for job in jobs {
+                job();
+            }
+            CLOCK.with(|c| c.set(c.get() + Duration::from_millis(10)));
+            slint::platform::update_timers_and_animations();
+            if ui.get_media_viewer_ready() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        assert!(ui.get_media_viewer_ready() && ui.get_media_viewer_visible());
+        assert!(ui.get_media_viewer_error().is_empty());
+        assert!(ui.get_media_viewer_image().size().height > 0);
+        image(&out, &format!("linked-open-{index}"), &window);
+        ui.invoke_close_media();
+        // Wait for the actual close animation and the image release timer.
+        for _ in 0..3 {
+            settle(&window);
+        }
+        assert!(ui.get_media_viewer_label().is_empty());
+    }
 }
