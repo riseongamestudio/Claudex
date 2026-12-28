@@ -1438,7 +1438,10 @@ fn call(name: &str, input: &Value) -> (String, &'static str, String) {
                 "send_message"
             };
             let to = session.as_deref().unwrap_or(to);
-            arguments(name, json!({"target":to,"message":input["message"]}))
+            arguments(
+                name,
+                json!({"target":to,"message":input["message"],"peer_app":"claude"}),
+            )
         }
         "AskUserQuestion" => arguments(
             "request_user_input_async",
@@ -1976,6 +1979,36 @@ mod tests {
             "Lỗi kết nối"
         );
         assert_eq!(reason("new", "?"), "Phiên dừng do lỗi");
+    }
+
+    #[test]
+    fn a_live_worker_launch_keeps_the_whole_task_and_links_its_confirmed_thread() {
+        let operation = "00000000-0000-4000-8000-000000000001";
+        let target = "00000000-0000-4000-8000-000000000002";
+        let body = "  Kiểm giao nhận\n\nGiữ nguyên mọi dòng và khoảng trắng.  ";
+        let launch = assistant(json!({"type":"tool_use","id":"worker-call",
+            "name":"mcp__bridge_claude_codex__start_worker",
+            "input":{"operation_id":operation,"name":"Kiểm giao nhận","message":body,
+                "model":"gpt-6.1-sol","effort":"high","cwd":"/scratch"}}));
+        // No ledger entry exists yet when the live tool call first arrives.
+        let mut parser = super::super::communications::Parser::default();
+        let (_, sent) = parser.process(&records(&launch)[0]);
+        assert_eq!(sent.len(), 1);
+        assert!(!sent[0].1);
+        assert_eq!(sent[0].0.body, body);
+        assert_eq!(sent[0].0.recipient, "Kiểm giao nhận");
+        let receipt = json!({"worker":{"thread_id":target,"name":"Kiểm giao nhận"},
+            "delivery":{"message_id":operation,"to":{"app":"codex","id":target},"status":"submitted"}});
+        // include_message=false omits the body from a receipt, not from the chat.
+        let returned = user(json!([{"type":"tool_result","tool_use_id":"worker-call",
+            "content":[{"type":"text","text":receipt.to_string()}]}]));
+        let (_, updated) = parser.process(&records(&returned)[0]);
+        assert_eq!(updated.len(), 1);
+        assert!(updated[0].1);
+        assert_eq!(updated[0].0.id, sent[0].0.id);
+        assert_eq!(updated[0].0.body, body);
+        assert_eq!(updated[0].0.recipient, target);
+        assert_eq!(updated[0].0.status, "submitted");
     }
 
     #[test]

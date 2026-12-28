@@ -11,8 +11,10 @@ use std::{
     },
 };
 
+#[path = "addons/bridge.rs"]
+mod bridge;
+
 const OURS: &str = "claudex@claudex";
-const BRIDGE: &str = "https://github.com/KeeVeeG/multi-agent-bridge";
 const COCKPIT: &str = "https://github.com/jlcodes99/cockpit-tools/releases/latest";
 const NEW_SESSIONS: &str =
     "Đã xong. Phiên Claude mở sau lúc này dùng được ngay; phiên đang mở thì gõ /reload-plugins.";
@@ -46,13 +48,6 @@ fn ours(home: &Path) -> Option<String> {
 pub(crate) fn in_claude() -> bool {
     ours(&claude_home()).is_some()
 }
-fn bridged(home: &Path) -> bool {
-    plugin(home, |name| {
-        name.starts_with("bridge-claude-codex@") || name.starts_with("multi-agent-bridge@")
-    })
-    .is_some()
-}
-
 /// A program by name, from where it usually is and then from PATH.
 fn find(name: &str, usual: &[PathBuf]) -> Option<PathBuf> {
     let file = if cfg!(windows) {
@@ -84,9 +79,14 @@ fn run(program: &Path, arguments: &[&std::ffi::OsStr], folder: &Path) -> Result<
         .args(arguments)
         .current_dir(folder)
         .stdin(std::process::Stdio::null());
-    if let Ok(path) = std::env::join_paths(usual().into_iter().chain(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ))) {
+    let bundled = bundled(&desktop_folders());
+    let directories = bundled
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_owned);
+    if let Ok(path) = std::env::join_paths(directories.into_iter().chain(usual()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    )) {
         command.env("PATH", path);
     }
     #[cfg(windows)]
@@ -239,33 +239,7 @@ fn remove_ours() -> Result<String, String> {
 }
 
 fn install_bridge() -> Result<String, String> {
-    let (Some(git), Some(node)) = (find("git", &usual()), find("node", &usual())) else {
-        return Err("Cần Git và Node.js để cài cầu nối.".into());
-    };
-    let plugins = std::env::home_dir().unwrap_or_default().join("plugins");
-    let folder = plugins.join("multi-agent-bridge");
-    std::fs::create_dir_all(&plugins).map_err(|e| e.to_string())?;
-    if folder.join(".git").is_dir() {
-        run(
-            &git,
-            &["pull", "--ff-only"].map(std::ffi::OsStr::new),
-            &folder,
-        )?;
-    } else {
-        run(
-            &git,
-            &[
-                "clone".as_ref(),
-                "--depth".as_ref(),
-                "1".as_ref(),
-                BRIDGE.as_ref(),
-                folder.as_os_str(),
-            ],
-            &plugins,
-        )?;
-    }
-    run(&node, &["scripts/install.mjs".as_ref()], &folder)?;
-    Ok("Đã xong. Thoát hẳn rồi mở lại Claude và Codex để dùng cầu nối.".into())
+    bridge::install()
 }
 
 /// What the last press came to, until the next one.
@@ -279,10 +253,18 @@ pub fn reply() -> Value {
             "action":if busy == at { "Đang làm…" } else { action }})
     };
     let ours = ours(&home).is_some();
-    let bridge = bridged(&home);
+    let bridge = bridge::status();
     let cockpit = crate::claude_accounts::program().is_some();
     let codex = crate::codex_relay::installed();
     let outcome = OUTCOME.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // The row elides long detail on a phone. A missing/outdated side must also
+    // remain readable in the wrapped notice below the list.
+    let notice = outcome
+        .as_ref()
+        .map(|done| done.as_ref().unwrap_or_else(|error| error).clone())
+        .or_else(|| {
+            (!bridge.ready || bridge.detail.starts_with("Thiếu ")).then(|| bridge.detail.clone())
+        });
     let mut addons = vec![
         row(
             0,
@@ -294,9 +276,9 @@ pub fn reply() -> Value {
         row(
             1,
             "Cầu nối Claude và Codex",
-            "Cho phiên Claude và phiên Codex nhắn cho nhau",
-            bridge,
-            if bridge { "" } else { "Cài" },
+            &bridge.detail,
+            bridge.ready,
+            bridge.action,
         ),
         row(
             2,
@@ -324,7 +306,7 @@ pub fn reply() -> Value {
     }
     json!({"busy":busy >= 0,
     "failed":matches!(outcome, Some(Err(_))),
-    "notice":outcome.map(|done| done.unwrap_or_else(|error| error)),
+    "notice":notice,
     "addons":addons})
 }
 
@@ -340,7 +322,7 @@ pub fn press(request: &Value) -> Value {
         Some(0) if ours(&home).is_some() != there => return reply(),
         Some(0) if there => remove_ours,
         Some(0) => install_ours,
-        Some(1) if bridged(&home) => return reply(),
+        Some(1) if bridge::status().ready => return reply(),
         Some(1) => install_bridge,
         Some(2) => {
             done(Some(if crate::apk_client::open_app(COCKPIT) {
@@ -413,7 +395,6 @@ mod tests {
             "bridge-claude-codex@any":[{"scope":"user"}]}}"#,
         );
         assert_eq!(ours().as_deref(), Some("2"));
-        assert!(bridged(&home));
         std::fs::remove_dir_all(home).unwrap();
     }
 

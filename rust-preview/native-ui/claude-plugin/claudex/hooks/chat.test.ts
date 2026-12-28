@@ -45,6 +45,30 @@ test('a refused chat says why', async ($, on) => {
   expect(seen.result.error).toBe('No.')
 })
 
+test('a start without a confirmed chat id keeps the Desktop refusal', async ($, on) => {
+  const reason = "The user is working over Remote Control, and this turn didn't begin with a message from them"
+  const seen = await carried($, on, { do: 'create', folder: '/w', text: 'a', title: 'a' }, () => said(reason))
+  expect(seen.calls.length).toBe(1)
+  expect(seen.result.error).toBe(reason)
+  expect(seen.result.result).toBe(undefined)
+})
+
+test('a Desktop refusal includes every returned text block', async ($, on) => {
+  const seen = await carried($, on, { do: 'create', folder: '/w', text: 'a', title: 'a' }, () => ({
+    value: { isError: true, content: [{ type: 'text', text: 'Claude Desktop refused.' },
+      { type: 'text', text: 'This turn did not begin with a message from the user.' }] },
+  }))
+  expect(seen.calls.length).toBe(1)
+  expect(seen.result.error).toBe('Claude Desktop refused.\nThis turn did not begin with a message from the user.')
+})
+
+test('an empty start reply cannot close the new-chat form as success', async ($, on) => {
+  const seen = await carried($, on, { do: 'create', folder: '/w', text: 'a', title: 'a' }, () => said(''))
+  expect(seen.calls.length).toBe(1)
+  expect(seen.result.error).toMatch(/Claude Desktop chưa xác nhận tạo chat/)
+  expect(seen.result.result).toBe(undefined)
+})
+
 test('deleting names only that chat, and does not wait for the person', async ($, on) => {
   const seen = await carried($, on, { do: 'delete', session: NEW }, () => new Promise(() => {}))
   expect(seen.calls.length).toBe(1)

@@ -82,6 +82,7 @@ pub fn resolve_origin(metadata: &mut Value, body: &str, current: &str) {
 fn apply_origin(metadata: &mut Value, origin: Option<bridge_origin::Origin>, current: &str) {
     use bridge_origin::Origin;
     match origin {
+        Some(Origin::Service) => {}
         Some(Origin::Codex(id)) => {
             metadata["sender"] = json!(id);
             metadata["sender_app"] = json!("codex");
@@ -203,7 +204,18 @@ impl Communication {
         let mut metadata = json!({"id":self.id,"sender":self.sender,"recipient":self.recipient,
             "direction":self.direction,"transport":self.transport,
             "message_type":self.message_type,"status":self.status});
+        if self.transport == "agent" && self.from.is_none() {
+            let peer = if self.direction == "inbound" {
+                "sender_app"
+            } else {
+                "recipient_app"
+            };
+            metadata[peer] = json!("codex");
+        }
         if let Some((name, claude)) = &self.from {
+            if self.transport == "agent" {
+                metadata["sender_app"] = json!("claude");
+            }
             metadata["sender_label"] = json!(name);
             if !claude.is_empty() {
                 metadata["sender_label"] = json!(claude_label(name));
@@ -248,6 +260,8 @@ pub fn sends(name: &str) -> bool {
             | "send_message_to_thread"
             | "send_to_claude"
             | "send_to_codex"
+            | "start_worker"
+            | "spawn_agent"
     )
 }
 
@@ -256,23 +270,37 @@ pub fn outgoing(name: &str, args: &Value, current: &str, id: &str) -> Option<Com
     if !sends(name) {
         return None;
     }
-    let recipient = ["target", "threadId", "thread_id", "session_id", "recipient"]
-        .iter()
-        .find_map(|key| args[*key].as_str().and_then(endpoint))?;
     let body = ["message", "prompt", "input"]
         .iter()
         .find_map(|key| args[*key].as_str())?;
     if body.trim().is_empty() {
         return None;
     }
+    let recipient = if name == "spawn_agent" {
+        args["task_name"].as_str().and_then(endpoint)?
+    } else if name == "start_worker" {
+        let id = args["operation_id"].as_str()?;
+        bridge_origin::worker_target(current, id, body)
+            .or_else(|| {
+                super::claude::known(current).and_then(|session| {
+                    bridge_origin::worker_target(session.path.file_stem()?.to_str()?, id, body)
+                })
+            })
+            .or_else(|| args["name"].as_str().and_then(endpoint))?
+    } else {
+        ["target", "threadId", "thread_id", "session_id", "recipient"]
+            .iter()
+            .find_map(|key| args[*key].as_str().and_then(endpoint))?
+    };
     Some(Communication {
         body: body.into(),
         sender: current.into(),
         recipient,
         direction: "outbound",
         transport: match name {
-            "send_message_to_thread" | "send_to_codex" => "desktop",
+            "send_message_to_thread" | "send_to_codex" | "start_worker" => "desktop",
             "send_to_claude" => "claude",
+            "send_message" if args["peer_app"] == "claude" => "claude",
             _ => "agent",
         },
         message_type: name.into(),
@@ -400,6 +428,28 @@ pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
     }
     if typ == "message" && p["role"] == "user" {
         let raw = text(&p["content"])?;
+        if let Some((origin, peer_id, body)) = bridge_origin::terminal(&raw, current) {
+            let (sender, transport, from) = match origin {
+                bridge_origin::Origin::Claude(id, name) => (id.clone(), "claude", Some((name, id))),
+                bridge_origin::Origin::Service => (
+                    String::new(),
+                    "service",
+                    Some(("Sự kiện nền".into(), String::new())),
+                ),
+                bridge_origin::Origin::Codex(id) => (id, "desktop", None),
+            };
+            return Some(Communication {
+                body,
+                sender,
+                recipient: current.into(),
+                direction: "inbound",
+                transport,
+                message_type: "terminal_peer".into(),
+                status: "received",
+                id: peer_id,
+                from,
+            });
+        }
         let raw = raw
             .strip_prefix("Tool output from codex_app__send_message_to_thread:")
             .and_then(|rest| {
@@ -521,6 +571,49 @@ fn receipt_status(value: &Value) -> &'static str {
         }
     }
     "unconfirmed"
+}
+
+// Read only the structured receipt for this exact launch. Claude tool results
+// wrap JSON in `output`; MCP results may instead carry it in a text part.
+// Never infer the worker address from its human-readable name or stdout prose.
+fn worker_receipt(value: &Value, operation: &str, depth: u8) -> Option<String> {
+    if depth > 8 || value["isError"] == true || value["success"] == false {
+        return None;
+    }
+    if let Some(raw) = value.as_str() {
+        return worker_receipt(
+            &serde_json::from_str::<Value>(raw).ok()?,
+            operation,
+            depth + 1,
+        );
+    }
+    if !value.is_object() && !value.is_array() {
+        return None;
+    }
+    let target = value["worker"]["thread_id"].as_str();
+    let delivery = &value["delivery"];
+    if let Some(target) = target
+        && uuid::Uuid::parse_str(target).is_ok()
+        && delivery["to"]["app"] == "codex"
+        && delivery["to"]["id"] == target
+        && delivery["message_id"]
+            .as_str()
+            .is_some_and(|id| id.eq_ignore_ascii_case(operation))
+        && delivery["status"] == "submitted"
+    {
+        return Some(target.into());
+    }
+    for key in ["output", "structuredContent"] {
+        if let Some(target) = worker_receipt(&value[key], operation, depth + 1) {
+            return Some(target);
+        }
+    }
+    let parts = value["content"].as_array().or_else(|| value.as_array())?;
+    parts.iter().find_map(|part| {
+        matches!(part["type"].as_str(), Some("text" | "input_text"))
+            .then(|| worker_receipt(&part["text"], operation, depth + 1))
+            .flatten()
+    })
 }
 
 // Decode only literal source arguments; dynamic JS and quoted examples stay
@@ -702,6 +795,7 @@ pub struct Parser {
     pub current: String,
     pending: HashMap<String, Vec<Communication>>,
     outcomes: HashMap<String, &'static str>,
+    worker_operations: HashMap<String, String>,
 }
 impl Parser {
     pub fn cache_bytes(&self) -> usize {
@@ -724,6 +818,11 @@ impl Parser {
                 })
                 .sum::<usize>()
             + self.outcomes.keys().map(String::capacity).sum::<usize>()
+            + self
+                .worker_operations
+                .iter()
+                .map(|(id, operation)| id.capacity() + operation.capacity())
+                .sum::<usize>()
     }
     /// Returns handled and display rows; update=true replaces an earlier call.
     pub fn process(&mut self, record: &Value) -> (bool, Vec<(Communication, bool)>) {
@@ -733,6 +832,18 @@ impl Parser {
         }
         if record["type"] == "event_msg" && p["type"] == "item_completed" {
             let item = &p["item"];
+            if item["type"] == "SubAgentActivity"
+                && item["kind"] == "started"
+                && let Some(call_id) = item["id"].as_str()
+                && let Some(target) = item["agent_thread_id"].as_str()
+                && uuid::Uuid::parse_str(target).is_ok()
+                && let Some(rows) = self.pending.get_mut(call_id)
+                && let Some(sent) = rows.iter_mut().find(|r| r.message_type == "spawn_agent")
+            {
+                sent.recipient = target.into();
+                sent.status = "submitted";
+                return (true, vec![(sent.clone(), true)]);
+            }
             if item["type"] != "McpToolCall" {
                 return (false, vec![]);
             }
@@ -751,6 +862,13 @@ impl Parser {
                 } else {
                     receipt_status(&item["result"])
                 };
+                if row.message_type == "start_worker"
+                    && let Some(operation) = args["operation_id"].as_str()
+                    && let Some(target) = worker_receipt(&item["result"], operation, 0)
+                {
+                    row.recipient = target;
+                }
+                self.worker_operations.remove(id);
                 let previous = self.pending.remove(id).is_some();
                 // Code that sends a message is a call of its own; this event
                 // tells how that same message went, not about a second one.
@@ -790,7 +908,9 @@ impl Parser {
                 if rows.is_empty() && matches!(method(name), "exec" | "js") {
                     rows = wrapped(args["code"].as_str().unwrap_or(raw), &self.current, id);
                 }
-                let handled = !rows.is_empty() || sends(name);
+                // Claude also emits a generic spawn action with a title only.
+                // Keep it as an action when there is no actual task message.
+                let handled = !rows.is_empty() || (sends(name) && method(name) != "spawn_agent");
                 if let Some(status) = self.outcomes.remove(id) {
                     for row in &mut rows {
                         row.status = status;
@@ -798,6 +918,12 @@ impl Parser {
                 } else if !rows.is_empty() && !id.is_empty() && id.len() <= 512 {
                     if self.pending.len() >= 512 {
                         self.pending.clear();
+                        self.worker_operations.clear();
+                    }
+                    if method(name) == "start_worker"
+                        && let Some(operation) = args["operation_id"].as_str()
+                    {
+                        self.worker_operations.insert(id.into(), operation.into());
                     }
                     self.pending.insert(id.into(), rows.clone());
                 }
@@ -808,11 +934,20 @@ impl Parser {
                     return (false, vec![]);
                 }
                 let status = receipt_status(&p["output"]);
+                let worker = self
+                    .worker_operations
+                    .remove(id)
+                    .and_then(|operation| worker_receipt(&p["output"], &operation, 0));
                 if let Some(rows) = self.pending.remove(id) {
                     return (
                         true,
                         rows.into_iter()
                             .map(|mut row| {
+                                if row.message_type == "start_worker"
+                                    && let Some(target) = &worker
+                                {
+                                    row.recipient = target.clone();
+                                }
                                 if row.status == "unconfirmed" {
                                     row.status = status;
                                 }
@@ -837,6 +972,185 @@ mod tests {
     use super::*;
     fn call(name: &str, args: Value) -> Value {
         json!({"type":"response_item","payload":{"type":"function_call","call_id":"c1","name":name,"arguments":args.to_string()}})
+    }
+    #[test]
+    fn worker_receipt_requires_the_matching_successful_launch_not_a_generic_reply() {
+        let operation = "00000000-0000-4000-8000-0000000000ab";
+        let target = "00000000-0000-4000-8000-000000000002";
+        let receipt = json!({"worker":{"thread_id":target,"name":"Kiểm giao nhận"},
+            "delivery":{"message_id":operation,"to":{"app":"codex","id":target},"status":"submitted"}});
+        assert_eq!(
+            worker_receipt(&receipt, &operation.to_uppercase(), 0).as_deref(),
+            Some(target)
+        );
+        let wrapped = json!({"success":true,"output":receipt.to_string()});
+        assert_eq!(
+            worker_receipt(&wrapped, operation, 0).as_deref(),
+            Some(target)
+        );
+        let mcp = json!({"content":[{"type":"text","text":receipt.to_string()}]});
+        assert_eq!(worker_receipt(&mcp, operation, 0).as_deref(), Some(target));
+        for (path, wrong) in [
+            ("/delivery/to/id", json!(operation)),
+            ("/delivery/to/app", json!("claude")),
+            ("/delivery/message_id", json!(target)),
+            ("/delivery/status", json!("failed")),
+            ("/worker/thread_id", json!("Kiểm giao nhận")),
+        ] {
+            let mut bad = receipt.clone();
+            *bad.pointer_mut(path).unwrap() = wrong;
+            assert_eq!(worker_receipt(&bad, operation, 0), None, "{path}");
+        }
+        assert_eq!(
+            worker_receipt(
+                &json!({"success":false,"output":receipt.to_string()}),
+                operation,
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            worker_receipt(&json!(format!("Worker started: {target}")), operation, 0),
+            None
+        );
+    }
+    #[test]
+    #[ignore = "requires two opt-in local scratch transcripts and their bridge receipt"]
+    fn paired_worker_history() {
+        use std::io::{BufRead, BufReader};
+        let read = |key: &str| std::env::var(key).unwrap();
+        let from = read("CLAUDEX_QA_SOURCE_ID");
+        let to = read("CLAUDEX_QA_TARGET_ID");
+        let needle = read("CLAUDEX_QA_CONTENT");
+        for (key, current, direction) in [
+            ("CLAUDEX_QA_SOURCE", &from, "outbound"),
+            ("CLAUDEX_QA_TARGET", &to, "inbound"),
+        ] {
+            let mut parser = Parser {
+                current: current.clone(),
+                ..Default::default()
+            };
+            let mut seen = HashMap::new();
+            let mut inserted = 0;
+            for line in BufReader::new(std::fs::File::open(read(key)).unwrap()).lines() {
+                let record: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                for (row, update) in parser.process(&record).1 {
+                    if row.body.contains(&needle) && row.direction == direction {
+                        if !update {
+                            inserted += 1;
+                        }
+                        seen.insert(row.id.clone(), row);
+                    }
+                }
+            }
+            assert_eq!(seen.len(), 1, "{direction} records");
+            assert_eq!(inserted, 1, "{direction} insertions");
+            let row = seen.into_values().next().unwrap();
+            assert_eq!(row.sender, from);
+            assert_eq!(row.recipient, to);
+            assert_eq!(
+                row.status,
+                if direction == "inbound" {
+                    "received"
+                } else {
+                    "submitted"
+                }
+            );
+            assert!(!row.body.contains("[Claudex peer "));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires two local, opt-in scratch histories and their bridge receipts"]
+    fn paired_desktop_history() {
+        use std::io::{BufRead, BufReader};
+        let read = |name: &str| std::env::var(name).expect("missing scratch parameter");
+        let codex = read("CLAUDEX_QA_CODEX_ID");
+        let claude = read("CLAUDEX_QA_CLAUDE_ID");
+        let codes = read("CLAUDEX_QA_CODES");
+        for (key, current, peer, app) in [
+            ("CLAUDEX_QA_CODEX_FILE", &codex, &claude, "claude"),
+            ("CLAUDEX_QA_CLAUDE_FILE", &claude, &codex, "codex"),
+        ] {
+            let mut parser = Parser {
+                current: current.clone(),
+                ..Default::default()
+            };
+            let mut counts = HashMap::new();
+            for line in BufReader::new(std::fs::File::open(read(key)).unwrap()).lines() {
+                let raw: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let records = if current == &claude {
+                    super::super::claude::records(&raw)
+                } else {
+                    vec![raw]
+                };
+                for record in records {
+                    for (row, update) in parser.process(&record).1 {
+                        let Some(code) = codes.split(',').find(|code| row.body.contains(code))
+                        else {
+                            continue;
+                        };
+                        let mut meta = row.metadata();
+                        resolve_origin(&mut meta, &row.body, current);
+                        let field = if row.direction == "inbound" {
+                            "sender"
+                        } else {
+                            "recipient"
+                        };
+                        assert_eq!(meta[field], peer.as_str(), "{key} {code} {field}");
+                        if row.direction == "inbound" {
+                            if row.message_type == "terminal_peer" {
+                                // Verified terminal envelopes encode the source in transport.
+                                assert_eq!(
+                                    row.transport,
+                                    if app == "claude" { "claude" } else { "desktop" }
+                                );
+                            } else {
+                                assert_eq!(meta["sender_app"], app);
+                            }
+                        }
+                        let wire = json!({"who":"Chat","text":row.body,"communication":meta});
+                        let model = crate::display::message(crate::display::wire(&wire).unwrap());
+                        assert_eq!(
+                            model.app,
+                            if app == "claude" { 2 } else { 1 },
+                            "wrong rendered peer badge: {key} {code} {field}"
+                        );
+                        if !update {
+                            *counts.entry((row.direction, code)).or_insert(0usize) += 1;
+                        }
+                    }
+                }
+            }
+            for code in codes.split(',') {
+                for direction in ["outbound", "inbound"] {
+                    assert_eq!(
+                        counts.get(&(direction, code)),
+                        Some(&1),
+                        "{key} {code} {direction}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn native_task_delivery_links_the_real_child_and_keeps_generic_actions() {
+        let mut parser = Parser::default();
+        assert!(
+            !parser
+                .process(&call("spawn_agent", json!({"title":"Only a title"})))
+                .0
+        );
+        let (_, sent) = parser.process(&call(
+            "spawn_agent",
+            json!({"task_name":"read","message":"one task"}),
+        ));
+        assert_eq!(sent[0].0.body, "one task");
+        let target = uuid::Uuid::new_v4().to_string();
+        let (_,confirmed)=parser.process(&json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"SubAgentActivity","kind":"started","id":"c1","agent_thread_id":target}}}));
+        assert!(confirmed[0].1);
+        assert_eq!(confirmed[0].0.recipient, target);
+        assert_eq!(confirmed[0].0.status, "submitted");
     }
     #[test]
     fn direct_traffic_keeps_lines_and_endpoints() {

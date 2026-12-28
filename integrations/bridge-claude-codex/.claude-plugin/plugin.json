@@ -1,7 +1,7 @@
 {
   "name": "bridge-claude-codex",
-  "version": "1.2.3+cockdex.20261212",
-  "description": "Asynchronous two-way messaging between Claude Code and Codex conversations.",
+  "version": "1.2.5",
+  "description": "Claudex chat messaging and persistent workers for Claude and Codex. Nhắn cho chat, giao việc và tạo worker chạy nền.",
   "author": {
     "name": "KeeVeeG",
     "url": "https://github.com/KeeVeeG"
@@ -23,7 +23,7 @@
       "command": "node",
       "args": [
         "${CLAUDE_PLUGIN_ROOT}/scripts/mcp.mjs",
-        "--plugin-version=1.2.3+cockdex.20261212"
+        "--plugin-version=1.2.5"
       ],
       "env": {
         "CLAUDE_CODE_MESSAGING_SOCKET": "${CLAUDE_CODE_MESSAGING_SOCKET:-}",

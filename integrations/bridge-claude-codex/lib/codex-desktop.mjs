@@ -80,10 +80,11 @@ function request(pipePath, method, params, { timeoutMs = 30000, mutating = false
         return;
       }
       const code = error.code ? ` (${error.code})` : '';
-      fail(new Error(`Could not communicate with Codex Desktop${code}.`));
+      // Preserve the OS code for diagnosis; the OS message can contain a private pipe path.
+      fail(Object.assign(new Error(`Could not communicate with Codex Desktop${code}.`), { code: error.code }));
     });
     socket.on('close', () => {
-      if (!finished) fail(new Error('Codex Desktop closed its local connection before replying.'));
+      if (!finished) fail(Object.assign(new Error('Codex Desktop closed its local connection before replying.'), { code: 'DESKTOP_CLOSED' }));
     });
     socket.on('data', chunk => {
       if (finished) return;
@@ -149,13 +150,59 @@ function appToolResult(result) {
   });
 }
 
+// Catalog membership (including pinned/history rows) is not runtime ownership.
+// Accept only an explicit loaded assertion from the responding Desktop endpoint.
+// Generic status="idle" and creation/discovery `source` remain insufficient.
+export function desktopLoadedEvidence(item) {
+  const owner = item?.ownerClient ?? item?.owner?.client;
+  if (owner !== undefined && !['desktop', 'codex-desktop'].includes(owner)) return 'other-owner';
+  const flags = [item?.loaded, item?.isLoaded, item?.loadedInDesktop].filter(value => value !== undefined);
+  if (flags.some(value => typeof value !== 'boolean')) return 'unknown';
+  const state = typeof item?.status === 'object' ? item.status?.type : item?.status;
+  if (flags.includes(false) || state === 'notLoaded') return 'notLoaded';
+  if (flags.includes(true)) return 'loaded';
+  return 'unknown';
+}
+
+// New Desktop versions expose runtime state through read_thread, not
+// loaded flags on list_threads. Read only metadata for the exact target;
+// a pinned history row, summary, title or inferred source cannot supply this.
+async function desktopThreadState(tool, pipePath, contextThreadId, id, signal, timeoutMs) {
+  const result = await request(pipePath, 'tools/call', {
+    arguments: { threadId: id, includeTurns: false }, callerSource: 'codex',
+    namespace: tool.namespace, tool: tool.name, threadId: contextThreadId,
+    callId: `bridge-owner-${randomUUID()}`, turnId: `bridge-owner-${randomUUID()}`,
+  }, { signal, timeoutMs });
+  if (!appToolResult(result) || !result.success)
+    throw failure('Desktop did not confirm the thread state. Retry discovery without sending again.', 'route_unverified');
+  for (const item of result.contentItems) {
+    if (item.type !== 'inputText') continue;
+    let data;
+    try { data = JSON.parse(item.text); } catch { continue; }
+    const thread = data?.thread;
+    if (!thread) continue;
+    if (thread.id !== id || thread.kind !== 'codex' || thread.hostId !== 'local')
+      throw failure('Desktop reported a different thread or host. No message was sent.', 'route_unverified');
+    const state = thread.status?.type;
+    const proof = desktopLoadedEvidence(thread);
+    if (proof === 'other-owner' || (proof === 'notLoaded' && state !== 'notLoaded') ||
+        !['idle', 'active', 'notLoaded'].includes(state))
+      throw failure('Desktop returned conflicting or unknown thread state. No message was sent.', 'route_unverified');
+    return [{ thread_id: id, desktop_loaded: state !== 'notLoaded',
+      desktop_load_evidence: state === 'notLoaded' ? state : 'loaded' }];
+  }
+  throw failure('No thread metadata in the Desktop response. No message was sent.', 'route_unverified');
+}
+
 /** Discover actual local Codex chats through the running Desktop app. */
-async function listNativeCodexChats({ pipePath, contextThreadId, limit = 30, pinnedIds, signal, timeoutMs = 10000, catalog }) {
+async function listNativeCodexChats({ pipePath, contextThreadId, limit = 30, pinnedIds, signal, timeoutMs = 10000, catalog, includeOwnership = false, ownerTarget }) {
   throwIfAborted(signal);
   requiredText(contextThreadId, 'Registered Codex context task id');
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_CODEX_CHAT_LIMIT) {
     throw new Error(`limit must be between 1 and ${MAX_CODEX_CHAT_LIMIT}`);
   }
+  const reader = includeOwnership && ownerTarget && catalog?.find(t => t.name === 'read_thread' && t.namespace);
+  if (reader) return desktopThreadState(reader, pipePath, contextThreadId, ownerTarget, signal, timeoutMs);
   const tool = (catalog ?? await listCodexTools(pipePath, { signal, timeoutMs })).find(item => item?.name === 'list_threads');
   if (typeof tool?.namespace !== 'string' || !tool.namespace) {
     throw failure('This Codex Desktop version does not expose chat discovery', 'protocol_incompatible');
@@ -175,18 +222,28 @@ async function listNativeCodexChats({ pipePath, contextThreadId, limit = 30, pin
     } catch { /* Other text items are not the structured listing. */ }
   }
   if (!listing || (listing.pinnedThreads != null && !Array.isArray(listing.pinnedThreads))) throw failure('Codex Desktop returned an unsupported chat listing.', 'protocol_incompatible');
-  const seen = new Set(), rows = [];
+  const seen = new Map(), rows = [];
   for (const [items, cap] of [[listing.pinnedThreads ?? [], MAX_CODEX_CHAT_LIMIT], [listing.threads, limit]]) {
     let count = 0;
     for (const item of items) {
       const id = item?.id || item?.threadId;
       if (item?.kind !== 'codex' || (item.hostId != null && item.hostId !== 'local')) continue;
       if (typeof id !== 'string' || !id.trim()) throw failure('Codex Desktop returned a chat without a usable ID.', 'protocol_incompatible');
-      if (seen.has(id)) continue;
-      seen.add(id);
+      const evidence = desktopLoadedEvidence(item);
+      if (seen.has(id)) {
+        if (!includeOwnership) continue;
+        const prior = seen.get(id);
+        // A contradictory pinned/history mirror cannot establish ownership.
+        if (['notLoaded', 'other-owner'].includes(evidence)) prior.desktop_loaded = false;
+        else if (prior.desktop_load_evidence === 'unknown' && evidence === 'loaded') prior.desktop_loaded = true;
+        if (evidence !== 'unknown') prior.desktop_load_evidence = evidence;
+        continue;
+      }
       if (items === listing.pinnedThreads) pinnedIds?.add(id);
-      rows.push({ thread_id: id, title: typeof item.title === 'string' ? item.title.slice(0, 512) : '',
-        status: typeof item.status === 'string' ? item.status : 'unknown', cwd: typeof item.cwd === 'string' ? item.cwd.slice(0, 4096) : '', host_id: 'local' });
+      const row = { thread_id: id, title: typeof item.title === 'string' ? item.title.slice(0, 512) : '',
+        status: typeof item.status === 'string' ? item.status : 'unknown', cwd: typeof item.cwd === 'string' ? item.cwd.slice(0, 4096) : '', host_id: 'local',
+        ...(includeOwnership ? { desktop_loaded: evidence === 'loaded', desktop_load_evidence: evidence } : {}) };
+      rows.push(row); seen.set(id, row);
       if (++count >= cap) break;
     }
   }

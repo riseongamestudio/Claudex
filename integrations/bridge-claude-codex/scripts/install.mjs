@@ -322,7 +322,7 @@ export function grantClaudeSendPermission({ homeDir = os.homedir(), env = proces
 }
 
 /** Migrate user choices before applying the normal narrow send grant. */
-function migrateClaudeSettings({ homeDir, env, log, retired, keepLegacyRules }) {
+function migrateClaudeSettings({ homeDir, env, log, retired, keepLegacyRules, keepPermissions = false }) {
   const configDir = path.resolve(env.CLAUDE_CONFIG_DIR || path.join(homeDir, '.claude'));
   const filename = path.join(configDir, 'settings.json');
   if (!fs.existsSync(filename)) return;
@@ -331,7 +331,8 @@ function migrateClaudeSettings({ homeDir, env, log, retired, keepLegacyRules }) 
     const settings = JSON.parse(previous.replace(/^\uFEFF/, ''));
     if (!object(settings)) throw new Error('Claude settings.json must contain an object. No migration was made.');
     let changed = false;
-    for (const field of ['allow', 'ask', 'deny']) {
+    // Settings updates preserve approvals even when an older namespace remains.
+    for (const field of keepPermissions ? [] : ['allow', 'ask', 'deny']) {
       const rules = settings.permissions?.[field];
       if (!Array.isArray(rules)) continue;
       settings.permissions[field] = rules.flatMap(rule => {
@@ -351,7 +352,7 @@ function migrateClaudeSettings({ homeDir, env, log, retired, keepLegacyRules }) 
     }
     if (!changed) return;
     const backup = writeJsonAtomic(filename, settings, { expectedPrevious: previous, label: 'Claude settings' });
-    log(`Migrated Claude bridge permission rules and enabled-plugin entries in ${filename}`);
+    log(`Migrated Claude bridge ${keepPermissions ? 'enabled-plugin entries' : 'permission rules and enabled-plugin entries'} in ${filename}`);
     if (backup) log(`Previous Claude settings backup: ${backup}`);
   });
 }
@@ -578,7 +579,7 @@ const pluginSelector = entry => entry.id || entry.pluginId || (entry.name?.inclu
 
 /** Retire verified user registrations only. An unknown source, scope, or dependent keeps its registration. */
 export function migrateLegacyInstallation({ homeDir = os.homedir(), env = process.env,
-  execute = run, log = console.log, claude = true, codex = true, onPending = () => {} } = {}) {
+  execute = run, log = console.log, claude = true, codex = true, keepPermissions = false, onPending = () => {} } = {}) {
   checkEnvironment(env);
   for (const app of ['claude', 'codex']) if (app === 'claude' ? claude : codex) execute(app, ['--version']);
   const removals = [], retired = new Set(), local = legacyLocalStage(homeDir);
@@ -637,7 +638,7 @@ export function migrateLegacyInstallation({ homeDir = os.homedir(), env = proces
       fallback(error);
     }
   }
-  if (claude) migrateClaudeSettings({ homeDir, env, log, keepLegacyRules: keepLegacyRules || !retired.size, retired });
+  if (claude) migrateClaudeSettings({ homeDir, env, log, keepLegacyRules: keepLegacyRules || !retired.size, retired, keepPermissions });
   if (pending) { onPending(); log('Legacy cleanup is incomplete. Unverified registrations or other scopes were preserved; review them in the owning application.'); }
   // No legacy release marked its directories. Removing registrations does not prove ownership of source or backups.
 
@@ -668,6 +669,11 @@ function codexMarketplacePlan(filename, content = readRawIfPresent(filename)) {
 }
 
 function checkedSource(root, relative) {
+  // In the source checkout the host is a sibling. The embedded distribution
+  // ships the same files directly inside the bridge.
+  if (relative.startsWith('worker-host/') && !fs.existsSync(path.join(root, 'worker-host'))) {
+    root = path.dirname(root);
+  }
   const filename = path.join(root, relative);
   if (!contained(root, filename) || !contained(root, fs.realpathSync(filename)) || !fs.lstatSync(filename).isFile()) {
     throw new Error(`Runtime file must be a regular file inside the source tree: ${relative}`);
@@ -924,11 +930,21 @@ const codexCacheDirectory = ({ homeDir, env, marketplaceName }) => path.join(cod
 
 /** Codex's add replaces its cached copy of a plugin. Hand it over only when a stage here holds the same bytes. Returns each copy with the stage holding it. */
 function checkCodexCache({ homeDir, env, marketplaceName, stagedCopy, preflight = true, stages = stageFiles(homeDir) }) {
-  return directories(codexCacheDirectory({ homeDir, env, marketplaceName })).map(copy => {
+  return directories(codexCacheDirectory({ homeDir, env, marketplaceName })).flatMap(copy => {
     if (fs.lstatSync(copy).isDirectory()) {
-      if (stagedCopy?.(copy)) return { copy, held: null };
-      const held = stageHolding(treeFiles(copy), stages);
-      if (held) return { copy, held };
+      if (stagedCopy?.(copy)) return [{ copy, held: null }];
+      const files = treeFiles(copy);
+      const version = path.basename(copy);
+      // Codex can retain an empty version directory after replacing a cache.
+      // It contains no running copy or user bytes to preserve. Accept it only
+      // with a verified retained stage for that exact stamped version. Even a
+      // hidden file or empty subdirectory must still pass the exact-tree fence.
+      if (files?.length === 0 && stageStamp.test(version) && stages.some(([, read]) => {
+        const pkg = read()?.find(([name]) => name === 'package.json')?.[1];
+        try { return JSON.parse(pkg?.toString('utf8')).version === version; } catch { return false; }
+      })) return [];
+      const held = stageHolding(files, stages);
+      if (held) return [{ copy, held }];
     }
     throw new Error(`Codex keeps a copy of the bridge in ${copy} that differs from every installer stage, and updating replaces that folder. ${preflight ? 'Nothing was changed.' : 'The cache was left alone.'} To keep its contents, move the folder out of the Codex cache; otherwise delete it. Then run the installer again.`);
   });
@@ -1076,19 +1092,21 @@ export function installApplications(prepared, { execute = run, homeDir = os.home
     }
     if (!installed) undoNew.push(remove);
     log(`Claude plugin ${installed ? 'updated' : 'installed'}.`);
-    const granted = grantPermission({ homeDir, env });
-    log(granted.added ? `Allowed Claude outbound bridge tool: ${granted.rule}` : `Claude outbound bridge tool was already allowed: ${granted.rule}`);
-    if (granted.backup) log(`Previous Claude settings backup: ${granted.backup}`);
+    if (!prepared.keepPermissions) {
+      const granted = grantPermission({ homeDir, env });
+      log(granted.added ? `Allowed Claude outbound bridge tool: ${granted.rule}` : `Claude outbound bridge tool was already allowed: ${granted.rule}`);
+      if (granted.backup) log(`Previous Claude settings backup: ${granted.backup}`);
+    }
   }
 }
 
 export async function main(args = process.argv.slice(2), { homeDir = os.homedir(), env = process.env,
   execute = (app, argv, options) => run(app, argv, { ...options, env }), log = console.log } = {}) {
   if (args.includes('--help') || args.includes('-h')) {
-    log('Usage: node scripts/install.mjs [--all | --claude | --codex] [--prepare-only]\nDefault: install for both apps. A normal Claude installation grants only its send_to_codex MCP tool in user permissions.allow. --prepare-only stages files and local catalogs without invoking either app CLI or changing tool permissions.');
+    log('Usage: node scripts/install.mjs [--all | --claude | --codex] [--prepare-only] [--keep-permissions]\n--keep-permissions preserves all existing tool permissions.\nDefault: install for both apps. A normal Claude installation grants only its send_to_codex MCP tool in user permissions.allow. --prepare-only stages files and local catalogs without invoking either app CLI or changing tool permissions.');
     return;
   }
-  for (const arg of args) if (!['--all', '--codex', '--claude', '--prepare-only'].includes(arg)) throw new Error(`Unknown option: ${arg}`);
+  for (const arg of args) if (!['--all', '--codex', '--claude', '--prepare-only', '--keep-permissions'].includes(arg)) throw new Error(`Unknown option: ${arg}`);
   const selected = args.filter(arg => ['--all', '--codex', '--claude'].includes(arg));
   if (selected.length > 1) throw new Error('Choose exactly one of --all, --claude, or --codex.');
   checkEnvironment(env);
@@ -1153,7 +1171,7 @@ function installSelected(args, { homeDir, env, execute, log, selection }) {
   if (env.CLAUDE_CODEX_BRIDGE_SSH_HOST !== undefined) validateSshHostAlias(env.CLAUDE_CODEX_BRIDGE_SSH_HOST);
   if (!args.includes('--prepare-only')) {
     for (const app of ['claude', 'codex']) if (selection[app]) execute(app, ['--version']);
-    if (selection.claude) grantClaudeSendPermission({ homeDir, env, preview: true });
+    if (selection.claude && !args.includes('--keep-permissions')) grantClaudeSendPermission({ homeDir, env, preview: true });
     prior = checkRegistrations({ homeDir, env, execute, selection });
   }
   const prepared = prepareInstallation({ homeDir, env, log, ...selection });
@@ -1166,7 +1184,7 @@ function installSelected(args, { homeDir, env, execute, log, selection }) {
     return prepared;
   }
   const undoNew = [], restorePrior = [];
-  try { installApplications(prepared, { homeDir, env, execute, log, undoNew, restorePrior }); }
+  try { installApplications({ ...prepared, keepPermissions: args.includes('--keep-permissions') }, { homeDir, env, execute, log, undoNew, restorePrior }); }
   catch (error) {
     const failures = [], pending = new Set(restorePrior);
     for (const undo of undoNew.reverse()) { try { undo(); } catch (e) { failures.push(e); } }
@@ -1195,7 +1213,7 @@ function installSelected(args, { homeDir, env, execute, log, selection }) {
   }
   // Cut over only after the replacement works. A cleanup failure is not a failed installation.
   try {
-    migrateLegacyInstallation({ homeDir, env, execute, log, ...selection, onPending: () => { prepared.cleanupPending = true; } });
+    migrateLegacyInstallation({ homeDir, env, execute, log, ...selection, keepPermissions: args.includes('--keep-permissions'), onPending: () => { prepared.cleanupPending = true; } });
     if (prepared.codex) withInstallerLock(path.join(path.dirname(prepared.marketplacePath), `.${PLUGIN_NAME}-marketplace-lock`), prepared.marketplacePath, () => {
       const previous = readRawIfPresent(prepared.marketplacePath), catalog = JSON.parse(previous.replace(/^\uFEFF/, ''));
       const rows = catalog.plugins.filter(entry => entry?.name === LEGACY_PLUGIN);
@@ -1213,7 +1231,7 @@ function installSelected(args, { homeDir, env, execute, log, selection }) {
   } catch (error) { prepared.cleanupPending = true; log(`Bridge installed; legacy cleanup is incomplete. ${error.message}`); }
   if (prepared.claude) log('In Claude CLI, run /reload-plugins and check /mcp. If it warns that the conversation would be re-read, the reload is held: run /reload-plugins --force. In Claude Desktop, fully quit and reopen the app when convenient so its MCP process loads this version.');
   if (prepared.codex) log('Fully quit Codex Desktop, not only its window, and reopen it: until then new tasks still start the old version. Restart terminal Codex sessions when convenient to load updated tools.');
-  log(`Apps were not restarted.${prepared.claude ? ' Only the exact Claude send_to_codex tool received a user-level allow rule.' : ' Claude tool permissions were not changed.'}`);
+  log(`Apps were not restarted.${prepared.claude && !args.includes('--keep-permissions') ? ' Only the exact Claude send_to_codex tool received a user-level allow rule.' : ' Tool permissions were not changed.'}`);
   finishCleanup(prepared, homeDir, env, log);
   return prepared;
 }

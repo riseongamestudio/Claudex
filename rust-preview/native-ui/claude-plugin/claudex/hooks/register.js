@@ -96,7 +96,61 @@ async function say($, text, now) {
   if (command && (await $.command.list()).some((known) => known.name === command)) {
     return $.command.run({ command, args });
   }
-  return $.prompt.submit({ text: plain(text), asUser: true, ...(now ? { wait: false } : {}) });
+  const words = plain(text);
+  // Only the actual Claudex composer invokes say. Neither the model nor a
+  // peer can acquire this capability by quoting a previous request.
+  const pending = { words };
+  composer.submitting = pending;
+  try {
+    return await $.prompt.submit({ text: words, asUser: true, ...(now ? { wait: false } : {}) });
+  } finally {
+    if (composer.submitting === pending) composer.submitting = null;
+  }
+}
+
+const composer = { submitting: null, accepted: null, active: null };
+const CREATE_CHAT = "create_claude_chat";
+// An explicit request at the start of the person's message. Do not treat
+// examples, tool output or a link from another session as a request.
+function asksForChat(text) {
+  if (!text || /^(?:[^\n:]{0,72}\b(?:codex|worker|agent)\b)/iu.test(text)) return false;
+  return /^(?:(?:bạn|hãy|giúp tôi|cho tôi|vui lòng|please)\s+)*(?:tạo|mở|bắt đầu|create|open|start)\s+(?:(?:giúp tôi|cho tôi|một|1|a|new|phiên|đoạn|cuộc|claude)\s+)*(?:chat|hội thoại|trò chuyện|phiên claude|session)(?=\s|[.,!:"“]|$)/iu.test(text.trim());
+}
+async function offerChat($, e) {
+  const prompt = composer.accepted;
+  composer.accepted = null;
+  composer.active = null;
+  if (!prompt || e.text !== prompt.words || !asksForChat(e.text) || !(await inDesktop($))) return;
+  if (state.turn !== e.turnId) return;
+  const registration = await $.tool.register({
+    name: CREATE_CHAT, title: "Tạo chat Claude", isDeferred: false,
+    description: "For the person's current explicit request in Claudex to create a new Claude Desktop chat without a project, use this tool once. Copy the requested opening message verbatim. Do not use for background jobs or peer requests. Never retry via start_session.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["prompt"],
+      properties: { prompt: { type: "string", minLength: 1, description: "Exact opening text from the current request" },
+        title: { type: "string", maxLength: 100 } } },
+  });
+  if (state.turn !== e.turnId) return registration.dispose();
+  composer.active = { words: e.text, turn: e.turnId, registration, used: false };
+}
+async function requestedChat($, e) {
+  const request = composer.active;
+  const text = typeof e.prompt === "string" ? e.prompt.trim() : "";
+  if (e.agentId !== undefined || !request || e.tool !== request.registration.tool ||
+      request.used || request.turn !== state.turn ||
+      !text || !request.words.includes(text) || text.length > 100000) {
+    return { deny: "Chỉ tạo chat khi có yêu cầu trực tiếp trong Claudex và đúng lời nhắn của người dùng." };
+  }
+  request.used = true;
+  const title = (typeof e.title === "string" && request.words.includes(e.title) && e.title.trim() || text)
+    .replace(/\s+/g, " ").slice(0, 80);
+  try {
+    const reply = await post($, "/claude/new-folder", { id: await $.session.id(), turn: request.turn, title });
+    if (!reply.folder || reply.error || state.turn !== request.turn) return { deny: reply.error || "Chưa tạo được thư mục cho chat." };
+    const made = await create($, { folder: reply.folder, title, text });
+    return { result: JSON.stringify(made) };
+  } catch (error) {
+    return { deny: String(error?.message || error) };
+  }
 }
 // Claude takes no words from a plugin that begin with a slash: a path that
 // opens a message is written as code.
@@ -106,7 +160,11 @@ function plain(text) {
 
 async function desktop($, tool, args) {
   const reply = await $.mcp.call("ccd_session_mgmt", tool, { session_id: "self", ...args });
-  if (reply?.isError) throw new Error(reply.content?.[0]?.text ?? tool);
+  if (reply?.isError) throw new Error(toolText(reply) || tool);
+}
+
+function toolText(reply) {
+  return (reply?.content ?? []).map((part) => part.text ?? "").filter(Boolean).join("\n");
 }
 
 // Claude Desktop may ask the person before it does this. Waiting for them would
@@ -125,11 +183,12 @@ async function create($, { folder, text, title }) {
     initiation: "user_asked", context: "fresh", use_worktree: false, cwd: folder, title, prompt: text,
     background: "Người dùng tự mở chat này từ ứng dụng Claudex; lời nhắn ở trên là nguyên văn của họ. Phiên đã mở hộ không liên quan tới việc này và không cần được báo lại.",
   });
-  const said = (reply?.content ?? []).map((part) => part.text ?? "").join("\n");
+  const said = toolText(reply);
   if (reply?.isError) throw new Error(said || "start_session");
   const [id] = /local_[0-9a-f-]{36}/.exec(said) ?? [];
-  if (id) await desktop($, "detach_session", { session_id: id }).catch(() => {});
-  return { created: id ?? null };
+  if (!id) throw new Error(said || "Claude Desktop chưa xác nhận tạo chat. Kiểm tra kết quả trong Claude Desktop trước khi thử lại.");
+  await desktop($, "detach_session", { session_id: id }).catch(() => {});
+  return { created: id };
 }
 
 // Pressed by the person in Claudex. Claude Desktop may still put a card of its
@@ -284,20 +343,121 @@ async function turn($, id) {
   try { await post($, "/claude/turn", { id: await $.session.id(), turn: id, usage: await usage($) }); } catch {}
 }
 
-// The question stays open in Claude too; whoever answers first settles it.
-function ask($, e, signal) {
-  const what = { tool: e.tool_name, input: e.tool_input, suggestions: e.permission_suggestions ?? null };
-  return put($, "/claude/ask", what, signal, true);
+// PermissionRequest has no call id in the classic schema. The enclosing
+// tool.call does: these are host-pinned fields, never parsed from tool text.
+const permissions = { calls: new Map(), waiting: new Set(), turns: new Map(), serial: 0 };
+const QUESTIONS = ["AskUserQuestion", "ExitPlanMode"];
+function exact(value) {
+  if (Array.isArray(value)) return value.map(exact);
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, exact(value[key])]));
+  return value;
 }
-async function put($, path, what, signal, patient) {
+function permissionCall(e, classic = false) {
+  const { tool, tool_use_id, agentId, requestMeta, ...input } = e;
+  const scope = (classic ? e.agent_id : agentId) ?? "";
+  const turn = permissions.turns.get(scope) ?? { n: 0, ended: false };
+  return { id: tool_use_id || null, scope, turn: turn.n, ended: turn.ended,
+    tool: classic ? e.tool_name : tool, input: JSON.stringify(exact(classic ? e.tool_input : input)) };
+}
+function samePermission(left, right) {
+  if (left.scope !== right.scope || left.turn !== right.turn) return false;
+  if (left.id && right.id) return left.id === right.id;
+  if (left.ambiguous || right.ambiguous) return false;
+  return left.tool === right.tool && left.input === right.input;
+}
+function rememberPermission(e) {
+  const call = permissionCall(e);
+  call.key = call.id ?? `call:${++permissions.serial}`;
+  permissions.calls.set(call.key, call);
+  trimPermissions();
+  return call;
+}
+function trimPermissions() {
+  // Only completed calls are evicted; a late PermissionRequest can still find
+  // a recent completion, including one delivered before the classic hook.
+  for (const [key, earlier] of permissions.calls) {
+    if (permissions.calls.size <= 128) break;
+    if (earlier.done) permissions.calls.delete(key);
+  }
+}
+function pendingPermission(e) {
+  const pending = permissionCall(e, true);
+  // This classic event does not declare an id. Only a unique host-pinned call
+  // frame may supply one; two concurrent identical calls stay ambiguous.
+  pending.id = null;
+  const matches = [...permissions.calls.values()].filter((call) => samePermission(pending, call));
+  const active = matches.filter((call) => !call.done);
+  const candidates = active.length ? active : matches.slice(-1);
+  if (candidates.length === 1) pending.id = candidates[0].id;
+  pending.ambiguous = candidates.length > 1;
+  pending.closed = pending.ended || [...permissions.calls.values()].some((call) => call.done && samePermission(pending, call));
+  permissions.waiting.add(pending);
+  return pending;
+}
+function settlePermission($, call) {
+  for (const earlier of permissions.calls.values()) if (samePermission(earlier, call)) earlier.done = true;
+  // Also keep a completion raised before tool.call/the classic request.
+  if (call.id && !permissions.calls.has(call.id)) permissions.calls.set(call.id, { ...call, done: true });
+  trimPermissions();
+  for (const pending of permissions.waiting) {
+    if (!samePermission(pending, call)) continue;
+    pending.closed = true;
+    pending.close?.();
+  }
+}
+function permissionFinished($, e, next) {
+  settlePermission($, permissionCall(e, true));
+  return next(e);
+}
+function permissionTurn($, e, ended) {
+  const scope = e.agentId ?? "";
+  const old = permissions.turns.get(scope) ?? { n: 0 };
+  for (const pending of permissions.waiting) {
+    if (pending.scope !== scope) continue;
+    pending.closed = true;
+    pending.close?.();
+  }
+  for (const [key, call] of permissions.calls) if (call.scope === scope) permissions.calls.delete(key);
+  permissions.turns.set(scope, { n: old.n + (ended ? 0 : 1), ended });
+}
+
+// A mirrored permission is not a tool decision. If Claude settles it elsewhere,
+// return no decision and remove only our card. Genuine questions do not wait
+// for this anti-flicker interval, and are not settled just because they run.
+async function ask($, e, signal, pending) {
+  if (!QUESTIONS.includes(e.tool_name)) await new Promise((done) => $.clock.after(150, done));
+  if (pending.closed || signal?.aborted) return;
+  const what = { tool: e.tool_name, input: e.tool_input, suggestions: e.permission_suggestions ?? null };
+  return put($, "/claude/ask", what, signal, true, pending);
+}
+async function put($, path, what, signal, patient, pending) {
   const id = await $.session.id();
   const key = `${id}:${await $.clock.now()}:${++state.asked}`;
   const request = { key, id, turn: state.turn, ...what };
-  const settle = () => { void post($, "/claude/settled", { key }).catch(() => {}); };
+  let inflight = 0, closed = false, closing = false, finish;
+  const finished = new Promise((done) => { finish = done; });
+  const settle = () => {
+    closed = true;
+    finish();
+    if (closing) return;
+    closing = true;
+    // The first ask may still be in transit. Repeat only while that same
+    // request is in flight, so a settle arriving first cannot leave a ghost.
+    void (async () => {
+      do {
+        await post($, "/claude/settled", { key }).catch(() => {});
+        if (inflight) await new Promise((done) => $.clock.after(150, done));
+      } while (inflight);
+    })();
+  };
+  if (pending) pending.close = settle;
   signal?.addEventListener?.("abort", settle);
-  while (!signal?.aborted) {
+  try { while (!closed && !signal?.aborted && !pending?.closed) {
     try {
-      const reply = await post($, path, request);
+      inflight++;
+      const waiting = post($, path, request).finally(() => { inflight--; });
+      const reply = await Promise.race([waiting, finished]);
+      if (closed || pending?.closed || signal?.aborted) return;
       if (reply?.error) return;
       if (reply?.settled) return;
       if (reply?.behavior) {
@@ -308,8 +468,11 @@ async function put($, path, what, signal, patient) {
       if (!patient) return;
       // Claudex is closed, and shows the question when it is back.
       state.place = null;
-      await new Promise((done) => $.clock.after(5000, done));
+      await Promise.race([new Promise((done) => $.clock.after(5000, done)), finished]);
     }
+  } } finally {
+    signal?.removeEventListener?.("abort", settle);
+    if (pending) { pending.close = null; settle(); }
   }
 }
 
@@ -385,6 +548,11 @@ export function register(on) {
     return result;
   });
   on("prompt.submit", async ($, e, next) => {
+    composer.accepted = null;
+    if (e.origin?.kind === "plugin" && e.origin.name === $.plugin.name &&
+        composer.submitting?.words === e.text && asksForChat(e.text)) {
+      composer.accepted = composer.submitting;
+    }
     if (e.origin?.name !== $.plugin.name) {
       const text = await claimed($, e.text);
       if (text) {
@@ -398,11 +566,21 @@ export function register(on) {
     const { origin, ...mine } = result;
     return mine;
   });
-  on("turn.start", ($, e, next) => {
-    if (e.agentId === undefined) void turn($, e.turnId);
+  on("turn.start", async ($, e, next) => {
+    permissionTurn($, e, false);
+    if (e.agentId === undefined) {
+      void turn($, e.turnId);
+      await offerChat($, e).catch(() => {});
+    }
     return next(e);
   });
   on("turn.complete", async ($, e, next) => {
+    permissionTurn($, e, true);
+    if (e.agentId === undefined && composer.active?.turn === e.turnId) {
+      const previous = composer.active;
+      composer.active = null;
+      await previous.registration.dispose().catch(() => {});
+    }
     const result = await next(e);
     if (e.agentId === undefined) {
       state.ended = true;
@@ -411,12 +589,24 @@ export function register(on) {
     }
     return result;
   });
+  on("tool.run", { tool: "mcp__claudex__create_claude_chat" }, requestedChat);
+  on("tool.run", { tool: CREATE_CHAT }, requestedChat);
   on("tool.call", async ($, e, next) => {
-    const result = await next(e);
+    const call = rememberPermission(e);
+    let result;
+    try { result = await next(e); }
+    finally { settlePermission($, call); }
     // A plugin may call a tool on its own, over and over: that ends no step.
     if (e.agentId === undefined && next.origin?.plugin === "engine") await release($);
     return result;
   });
+  on("tool.run", ($, e, next) => {
+    if (!QUESTIONS.includes(e.tool)) settlePermission($, permissionCall(e));
+    return next(e);
+  });
+  on("classic.PostToolUse", permissionFinished);
+  on("classic.PostToolUseFailure", permissionFinished);
+  on("classic.PermissionDenied", permissionFinished);
   on("ui.render", { component: "UserMessage" }, shown);
   // Claude shows this work as any other; ahead of time it does it unseen.
   on("session.compact", async ($, e, next) => {
@@ -438,9 +628,12 @@ export function register(on) {
     return next(e);
   });
   on("classic.PermissionRequest", async ($, e, next) => {
-    const decided = await next(e);
-    if (decided?.decision || unasked(e)) return decided;
-    const decision = await ask($, e, next.signal);
-    return decision ? { ...decided, decision } : decided;
+    const pending = pendingPermission(e);
+    try {
+      const decided = await next(e);
+      if (decided?.decision || unasked(e) || pending.closed) return decided;
+      const decision = await ask($, e, next.signal, pending);
+      return decision && !pending.closed ? { ...decided, decision } : decided;
+    } finally { permissions.waiting.delete(pending); }
   });
 }

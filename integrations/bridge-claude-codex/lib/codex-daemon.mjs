@@ -48,7 +48,9 @@ export const NOT_RUNNING_MESSAGE = 'No Codex daemon is running; `codex app-serve
 export const ABNORMAL_CLOSE = 'DAEMON_ABNORMAL_CLOSE';
 const CMD_SHIM_MESSAGE ='CLAUDE_CODEX_BRIDGE_CODEX_BIN must point to a native Codex .exe, not a script or another file.';
 // Node cannot spawn a .cmd/.bat shim without a shell, and this module never uses one.
-const isDirectExecutable = executable => /\.exe$/i.test(executable);
+// macOS resolution already verifies a real executable Mach-O image, including
+// Homebrew/npm symlinks. Only Windows requires the .exe suffix (no cmd shim).
+const isDirectExecutable = executable => process.platform === 'darwin' || /\.exe$/i.test(executable);
 
 // Accept the usual spellings of "off", so an opt-out is never silently ignored.
 const DISABLED = /^(off|0|false|no|disabled?)$/i;
@@ -349,8 +351,11 @@ export async function readTerminalPlan(connection, { threadId, signal, timeoutMs
 }
 
 /** Ordinary app-server input starts or joins a turn atomically, even when the thread changes state after the read. */
-export async function submitAppServerInput(connection, { threadId, text, messageId = randomUUID(), signal }, source = 'Codex daemon') {
-  const params = { threadId, input: [{ type: 'text', text }], clientUserMessageId: messageId };
+export async function submitAppServerInput(connection, { threadId, text, messageId = randomUUID(), signal, model, effort }, source = 'Codex daemon') {
+  // Only new-worker creation supplies explicit configuration. Ordinary messages to
+  // existing sessions omit these fields and preserve the recipient's settings.
+  const params = { threadId, input: [{ type: 'text', text }], clientUserMessageId: messageId,
+    ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) };
   const options = { mutating: true, signal };
   try {
     const result = await connection.request('turn/start', params, options);

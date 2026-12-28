@@ -141,6 +141,12 @@ def prepare(output: Path, candidate: str) -> None:
     collected = {p.relative_to(ROOT).as_posix(): p.read_bytes() for p in paths()}
     # What the package carries from the top of the project.
     top = {name: ROOT.parent / name for name in ("LICENSE", "README.md")}
+    runtime = ROOT.parent / "integrations"
+    for item in (ROOT / "native-ui/tools/bridge-files.txt").read_text(encoding="utf-8").splitlines():
+        path = runtime / item
+        if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(runtime.resolve()):
+            raise ValueError(f"Invalid plugin runtime path: {item}")
+        top["integrations/" + item] = path
     assert not top.keys() & collected.keys()
     collected.update((name, path.read_bytes()) for name, path in top.items())
     required = {"native-ui/spikes/stats-blur/Cargo.toml",

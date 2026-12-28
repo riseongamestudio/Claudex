@@ -921,7 +921,6 @@ fn chat_new(request: &Value) -> Result<Value, String> {
         return Err(OLD_RELAY.into());
     }
     let folder = match request["folder"].as_str().unwrap_or_default() {
-        "" if claude => return Err("Chọn thư mục làm việc".into()),
         "" => crate::chats::fresh_folder(text)?,
         folder => folder.to_owned(),
     };

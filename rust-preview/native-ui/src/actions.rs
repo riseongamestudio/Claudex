@@ -47,6 +47,8 @@ struct Action {
 #[derive(Clone)]
 struct Outcome {
     status: &'static str,
+    /// A bounded, masked refusal, visible even while the tool is folded.
+    failure: String,
     exit_code: Option<i64>,
     output_size: Option<(usize, usize)>,
     image_count: usize,
@@ -491,7 +493,7 @@ fn outcome(data: &Value, at: Option<i64>) -> Outcome {
                 )
             })
         });
-    // Count only the returned text, never send its contents or retain a copy.
+    // Retain only a bounded, masked failure; ordinary stdout stays on demand.
     // A protocol header, an image or the requested range isn't command output.
     let output = field("output").and_then(Value::as_str).or_else(|| {
         let rest = text.get(header.len()..)?;
@@ -502,9 +504,27 @@ fn outcome(data: &Value, at: Option<i64>) -> Outcome {
         )
         .then_some(body)
     });
+    // A nonzero shell exit can carry arbitrary stdout, including secrets.
+    // Never reuse command output as a collapsed error message.
+    let failure = if failed
+        && exit.is_none()
+        && (field("success") == Some(&Value::Bool(false))
+            || field("isError") == Some(&Value::Bool(true))
+            || field("error").is_some())
+    {
+        let reason = field("error")
+            .and_then(|error| error.as_str().or_else(|| error["message"].as_str()))
+            .or_else(|| field("message").and_then(Value::as_str))
+            .or_else(|| field("output").and_then(Value::as_str))
+            .unwrap_or(text);
+        super::action_detail::shorten(&super::action_detail::mask(reason.trim()), 6, 600)
+    } else {
+        String::new()
+    };
     Outcome {
         place: None,
         status,
+        failure,
         exit_code: exit,
         output_size: output.map(|body| (body.lines().count(), body.len())),
         image_count,
@@ -1849,6 +1869,11 @@ impl Action {
             detail.push_str("Lượt dừng trước khi có kết quả");
         }
         let mut label = json!({"id":self.id,"kind":kind,"method":self.method,"seconds":seconds,"status":status,"detail":detail});
+        if let Some(result) = result.filter(|result| {
+            status == "failed" && !result.failure.is_empty() && matches!(self.kind, "tool" | "mcp")
+        }) {
+            label["failure"] = json!(result.failure);
+        }
         if !self.brief.is_empty() {
             label["brief"] = json!(self.brief);
         }
@@ -1940,13 +1965,18 @@ impl Actions {
             + self
                 .results
                 .values()
-                .map(|row| row.job.as_ref().map_or(0, String::capacity))
+                .map(|row| row.failure.capacity() + row.job.as_ref().map_or(0, String::capacity))
                 .sum::<usize>()
             + self
                 .finished
                 .capacity()
                 .saturating_mul(std::mem::size_of::<(String, (Outcome, bool))>() + 32)
             + self.finished.keys().map(String::capacity).sum::<usize>()
+            + self
+                .finished
+                .values()
+                .map(|(row, _)| row.failure.capacity())
+                .sum::<usize>()
             + self
                 .jobs
                 .capacity()
@@ -2190,6 +2220,7 @@ impl Actions {
                 };
                 let result = Outcome {
                     status,
+                    failure: String::new(),
                     exit_code: None,
                     output_size: None,
                     image_count: 0,
@@ -2802,6 +2833,40 @@ text(await tools.exec_command({cmd:"git status --short"}));"#;
         ] {
             assert_eq!(outcome(&json!(text), None).status, "failed");
         }
+    }
+    #[test]
+    fn a_refused_tool_keeps_its_reason_for_a_folded_row() {
+        let reason = "The user is working over Remote Control, and this turn didn't begin with a message from them";
+        let begin = call(
+            "create",
+            "mcp__ccd_session__start_session",
+            json!({"title":"New chat"}),
+        );
+        // Claude normalizes a tool_result to this success/output envelope.
+        let end = output("create", json!({"success":false,"output":reason}));
+        for records in [[&begin, &end], [&end, &begin]] {
+            let mut actions = Actions::default();
+            let mut rows = Vec::new();
+            for record in records {
+                actions.process(record, &mut rows);
+            }
+            let meta: Value = serde_json::from_str(&rows[0].3).unwrap();
+            assert_eq!(meta["status"], "failed");
+            assert_eq!(meta["failure"], reason);
+        }
+        let masked = outcome(
+            &json!({"isError":true,"content":[{"type":"text","text":"Refused: token=private-value"}]}),
+            None,
+        );
+        assert!(masked.failure.contains("Refused"));
+        assert!(!masked.failure.contains("private-value"));
+        assert!(
+            outcome(&json!({"success":true,"output":reason}), None)
+                .failure
+                .is_empty()
+        );
+        let bounded = outcome(&json!({"success":false,"output":"x".repeat(20_000)}), None);
+        assert!(bounded.failure.chars().count() < 650);
     }
     #[test]
     fn protocol_status_is_not_command_output() {

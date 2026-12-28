@@ -4,6 +4,7 @@
 // the alias names below (its optionalDependencies), which codex.js finds with Node's node_modules walk.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 
 const PLATFORMS = {
   x64: ['codex-win32-x64', 'x86_64-pc-windows-msvc'],
@@ -58,10 +59,11 @@ function vendored(root, arch, { exists, realpath }) {
 }
 
 export function resolveCodexExecutable({ env = process.env, exists = fs.existsSync, read = readShim, realpath = fs.realpathSync,
-  arch = process.arch } = {}) {
+  arch = process.arch, platform = process.platform, homeDir = os.homedir(), nativeMac = nativeMacExecutable } = {}) {
   const override = env.CLAUDE_CODEX_BRIDGE_CODEX_BIN;
+  if (platform === 'darwin') return resolveMacExecutable({ env, override, exists, realpath, arch, homeDir, nativeMac });
   if (override) return exists(override) ? override : null;
-  const directories = String(env.PATH ?? env.Path ?? env[Object.keys(env).find(key => key.toUpperCase() === 'PATH')] ?? '').split(path.delimiter).filter(Boolean);
+  const directories = String(env.PATH ?? env.Path ?? env[Object.keys(env).find(key => key.toUpperCase() === 'PATH')] ?? '').split(platform === 'win32' ? ';' : path.delimiter).filter(Boolean);
   for (const directory of directories) {
     const direct = path.join(directory, 'codex.exe');
     if (exists(direct)) return direct;
@@ -70,6 +72,69 @@ export function resolveCodexExecutable({ env = process.env, exists = fs.existsSy
       const found = vendored(root, arch, { exists, realpath });
       if (found) return found;
     }
+  }
+  return null;
+}
+
+// Accept real executable Mach-O/universal images, never a shell or node shim.
+// Symlinks are resolved first so Homebrew and npm links can be inspected safely.
+const MACHO = new Set(['cffaedfe', 'feedfacf', 'cefaedfe', 'feedface', 'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca']);
+export function nativeMacExecutable(filename) {
+  let fd;
+  try {
+    const stat = fs.statSync(filename);
+    if (!stat.isFile()) return false;
+    fs.accessSync(filename, fs.constants.X_OK);
+    fd = fs.openSync(filename, 'r');
+    const magic = Buffer.alloc(4);
+    return fs.readSync(fd, magic, 0, 4, 0) === 4 && MACHO.has(magic.toString('hex'));
+  } catch { return false; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
+function resolveMacExecutable({ env, override, exists, realpath, arch, homeDir, nativeMac }) {
+  const native = filename => {
+    try { const resolved = realpath(filename); return path.posix.isAbsolute(resolved) && nativeMac(resolved) ? resolved : null; }
+    catch { return null; }
+  };
+  // An explicit invalid override is an error condition, never a license to use
+  // another installation or home. Match Windows' no-fallback override contract.
+  if (override) return path.posix.isAbsolute(override) ? native(override) : null;
+  const directories = String(env.PATH ?? env.Path ?? '').split(':').filter(directory => path.posix.isAbsolute(directory));
+  const targets = [arch, ...['arm64', 'x64'].filter(value => value !== arch)].filter(value => ['arm64', 'x64'].includes(value));
+  for (const directory of directories) {
+    const direct = path.posix.join(directory, 'codex');
+    const executable = native(direct);
+    if (executable) return executable;
+    // npm exposes bin/codex.js through a symlink. Search only conventional
+    // package ancestors; do not parse or execute the wrapper as shell code.
+    const roots = [path.posix.join(directory, 'node_modules/@openai/codex'),
+      path.posix.join(path.posix.dirname(directory), 'lib/node_modules/@openai/codex')];
+    try { roots.unshift(path.posix.dirname(path.posix.dirname(realpath(direct)))); } catch {}
+    for (const root of roots) {
+      let current;
+      try { current = realpath(root); } catch { current = root; }
+      for (;;) {
+        if (path.posix.basename(current) !== 'node_modules') {
+          for (const cpu of targets) {
+            const triple = cpu === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
+            for (const packageRoot of [path.posix.join(current, `node_modules/@openai/codex-darwin-${cpu}`), current]) {
+              for (const leaf of ['bin/codex', 'codex/codex']) {
+                const candidate = path.posix.join(packageRoot, 'vendor', triple, leaf);
+                if (exists(candidate)) { const found = native(candidate); if (found) return found; }
+              }
+            }
+          }
+        }
+        const parent = path.posix.dirname(current);
+        if (parent === current) break;
+        current = parent;
+      }
+    }
+  }
+  for (const filename of ['/Applications/Codex.app/Contents/Resources/codex',
+    path.posix.join(homeDir.replaceAll('\\', '/'), 'Applications/Codex.app/Contents/Resources/codex')]) {
+    const found = native(filename); if (found) return found;
   }
   return null;
 }

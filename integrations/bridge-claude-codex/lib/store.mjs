@@ -156,7 +156,8 @@ function validateEndpoint(endpoint, name) {
   if (!endpoint || typeof endpoint !== 'object' || Array.isArray(endpoint) ||
       Object.keys(endpoint).some(key => !['kind', 'id', 'host_id'].includes(key)) ||
       !Object.hasOwn(endpoint, 'kind') || !Object.hasOwn(endpoint, 'id') ||
-      !['codex', 'claude'].includes(endpoint.kind)) throw new Error('Invalid message route');
+      (!['codex', 'claude'].includes(endpoint.kind) &&
+        !(name === 'route.from' && endpoint.kind === 'service' && endpoint.id === 'claudex-events'))) throw new Error('Invalid message route');
   const hosted = Object.hasOwn(endpoint, 'host_id');
   if (hosted && (endpoint.kind !== 'codex' || typeof endpoint.host_id !== 'string' ||
       !/^ssh:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(endpoint.host_id) || /[\r\n]/.test(endpoint.host_id))) {
@@ -174,7 +175,11 @@ function validateRoute(route) {
     throw new Error('Invalid message route');
   }
   const endpoints = ['from', 'to'].map(name => validateEndpoint(route[name], `route.${name}`));
-  if (endpoints[0].kind === endpoints[1].kind) throw new Error('Invalid message route');
+  if (endpoints[0].kind === 'service' && (endpoints[1].kind !== 'codex' || endpoints[1].host_id))
+    throw new Error('Invalid event destination');
+  // Codex peers share one app kind but remain independently addressed.
+  // Claude-to-Claude has no verified transport in this adapter.
+  if (endpoints[0].kind === endpoints[1].kind && endpoints[0].kind !== 'codex') throw new Error('Invalid message route');
   return { from: endpoints[0], to: endpoints[1] };
 }
 

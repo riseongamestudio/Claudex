@@ -1179,7 +1179,16 @@ fn lists(out: &Path, mobile: bool) {
         place("b-n-ti-p-nh-n-2", "OrganiCat"),
     ]));
     s.ui.set_new_chat_open(true);
+    assert!(s.ui.get_new_chat_folder().is_empty());
     s.shot("new-chat");
+    s.ui.set_new_chat_claude(true);
+    s.ui.set_claude_places(model(vec![
+        place("ABook", "ABook Lead"),
+        place("Claudex", "Claudex"),
+    ]));
+    // Loading Claude projects must leave the default choice as no project.
+    assert!(s.ui.get_new_chat_folder().is_empty());
+    s.shot("new-chat-claude");
     let s = shot();
     s.ui.set_turn_active(false);
     s.ui.set_turn_menu(true);

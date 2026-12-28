@@ -1,4 +1,4 @@
-import { asChats } from './claude-desktop-chats.mjs';
+import { asChats, resolveOrWake, sleepingChats } from './claude-desktop-chats.mjs';
 import { listReceived } from './received-messages.mjs';
 import crypto from 'node:crypto';
 import { publicDelivery } from './delivery.mjs';
@@ -24,6 +24,7 @@ import { openDaemon, listTerminalThreads, readDaemonVersions, readTerminalThread
 import { codexPeerContent, collaboratorNotice, quoted } from './codex-peer.mjs';
 import { validateSshHostAlias } from './codex-ssh.mjs';
 import { withDeliveryProvenance } from './delivery-provenance.mjs';
+import { startWorker, managedRoute, workerIndex, readWorkerReply } from './worker-launch.mjs';
 
 /** Result metadata key for the panel's full catalog; MCP hosts give `_meta` to the UI, not the model. */
 export const PANEL_CATALOG = 'bridge-claude-codex/catalog';
@@ -80,7 +81,7 @@ function settings(context) {
 
 function sshHost(config) {
   if (config.platform !== 'darwin') return null;
-  if (!config.env.CLAUDE_CODEX_BRIDGE_SSH_HOST) throw failure('No SSH route is configured on macOS. Set CLAUDE_CODEX_BRIDGE_SSH_HOST to the intended SSH alias.', 'setup_incomplete');
+  if (!config.env.CLAUDE_CODEX_BRIDGE_SSH_HOST) return null;
   return { sshHostAlias: validateSshHostAlias(config.env.CLAUDE_CODEX_BRIDGE_SSH_HOST),
     ...(config.sshSpawn ? { spawnImpl: config.sshSpawn } : {}) };
 }
@@ -142,7 +143,7 @@ async function resolveTerminalTarget(threadId, transport, config, signal, held) 
       return false;
     }
     const queueRoute = thread.status?.type === 'notLoaded';
-    if (queueRoute && transport === 'auto') throw failure('The selected Codex session is not loaded in the daemon, so the bridge cannot tell where it is open. Ask the user whether it is open in Codex Desktop (transport desktop) or Codex CLI (transport terminal); a listing’s source does not show this.', 'invalid_argument');
+    if (queueRoute && transport === 'auto') return false;
     return { queueRoute, allowQueue: transport === 'terminal' };
   } catch (error) {
     checkCancellation(signal);
@@ -207,6 +208,7 @@ function publicThread({ thread_id, title = '', status = 'unknown', cwd = '', hos
 }
 
 function sender(who) {
+  if (who.kind === 'service') return { kind: 'service', id: 'claudex-events' };
   return who.kind === 'codex'
     ? { kind: 'codex', id: who.threadId }
     : { kind: 'claude', id: who.endpoint.sessionId };
@@ -219,6 +221,7 @@ function senderLabel(id) {
 }
 
 function senderLedgerId(who) {
+  if (who.kind === 'service') return 'service:claudex-events';
   // Preserve existing Codex task ledgers. Prefix Claude IDs so their ledgers
   // cannot collide with a Codex task or depend on a prior one-to-one pairing.
   return who.kind === 'codex' ? who.threadId : `claude:${who.endpoint.sessionId}`;
@@ -243,7 +246,7 @@ const acceptedContexts = new Map();
  * longer exist are skipped without a connection, and a pipe that stalls is not retried with its
  * other contexts. Returns { host, catalog, chats } on success and always a report of the rest.
  */
-async function selectDesktopHost(hosts, config, signal, { limit = 1, targetId, collect = false, compatible = desktopCompatible } = {}) {
+async function selectDesktopHost(hosts, config, signal, { limit = 1, targetId, collect = false, requireLoaded = false, checkWorker = false, compatible = desktopCompatible } = {}) {
   const timeouts = { ...DESKTOP_TIMEOUTS, ...(config.desktop ?? {}) };
   const deadline = monotonicNow() + Math.min(timeouts.budgetMs, remainingMs(signal));
   // A wait the budget cut short proves nothing about the app: its timeout counts as unchecked, not stalled.
@@ -254,9 +257,11 @@ async function selectDesktopHost(hosts, config, signal, { limit = 1, targetId, c
     }
   }, { signal, until: deadline, attemptMs: cap });
   const report = { budgetMs: timeouts.budgetMs, gone: 0, stalled: 0, incompatible: 0, compatible: 0,
-    unchecked: 0, errors: [] };
+    unchecked: 0, errors: [], errorCodes: [] };
   const pipes = new Map();
   let empty, chosen;
+  const loadedOwners = [];
+  let conflictingOwner = false, unknownOwner = false;
   const listed = new Map(), pinnedIds = new Set();
   for (const host of hosts) {
     const pipePath = host && canonicalLocalSocket(host.pipePath);
@@ -271,6 +276,10 @@ async function selectDesktopHost(hosts, config, signal, { limit = 1, targetId, c
   const failed = error => {
     if (error.reason === 'access_denied' && targetId) throw error;
     checkCancellation(signal);
+    // Keep fixed transport/RPC codes, never the peer's free-form error message or endpoint.
+    const code = error.code;
+    if ((Number.isSafeInteger(code) || (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code))) &&
+        !report.errorCodes.includes(code)) report.errorCodes.push(code);
     if (error.code === 'ENDPOINT_GONE') report.gone++;
     else if (error.inconclusive || error.code === 'DESKTOP_TIMEOUT') report[monotonicNow() >= deadline - 1 ? 'unchecked' : 'stalled']++;
     else if (error.reason === 'protocol_incompatible') report.incompatible++;
@@ -288,11 +297,22 @@ async function selectDesktopHost(hosts, config, signal, { limit = 1, targetId, c
     }
     report.compatible++;
     const accepted = contexts.includes(acceptedContexts.get(pipePath)) ? acceptedContexts.get(pipePath) : undefined;
-    if (targetId && pipes.size === 1 && accepted) return { host: { pipePath, threadId: accepted }, catalog, report };
+    if (targetId && pipes.size === 1 && accepted && !requireLoaded) return { host: { pipePath, threadId: accepted }, catalog, report };
     for (const threadId of accepted ? [accepted, ...contexts.filter(id => id !== accepted)] : contexts) {
       if (monotonicNow() >= deadline) { report.unchecked++; continue; }
       try {
-        const chats = await read(timeouts.listMs, attempt => listCodexChats({ pipePath, contextThreadId: threadId, limit, pinnedIds, signal: attempt.signal, catalog, timeoutMs: attempt.timeoutMs }));
+        const chats = await read(timeouts.listMs, attempt => listCodexChats({ pipePath, contextThreadId: threadId, limit, pinnedIds, signal: attempt.signal, catalog, timeoutMs: attempt.timeoutMs,
+          includeOwnership: requireLoaded, ownerTarget: targetId }));
+        if (requireLoaded) {
+          // Inspect the exact runtime assertion from each Desktop endpoint, not
+          // its saved registration, title, generic idle status or source label.
+          if (chats.some(chat => chat.thread_id === targetId && chat.desktop_loaded === true)) {
+            loadedOwners.push({ host: { pipePath, threadId }, catalog, chats, report });
+          }
+          unknownOwner ||= !chats.some(chat => chat.thread_id === targetId && ['loaded', 'notLoaded'].includes(chat.desktop_load_evidence));
+          conflictingOwner ||= chats.some(chat => chat.thread_id === targetId && chat.desktop_load_evidence === 'other-owner');
+          break;
+        }
         // An empty listing proves this context but says nothing about another running app, so the
         // search goes on and settles for it only when no other app lists a chat (F02).
         if (!chats.length) { empty ??= { host: { pipePath, threadId }, catalog, chats, report }; break; }
@@ -319,6 +339,14 @@ async function selectDesktopHost(hosts, config, signal, { limit = 1, targetId, c
       }
     }
   }
+  if (requireLoaded) {
+    if (loadedOwners.length && conflictingOwner) throw failure('Desktop discovery returned conflicting owners for the selected thread. Resolve the actual owner before sending.', 'route_unverified');
+    if (loadedOwners.length > 1) throw failure('Multiple Desktop endpoints claim the selected thread is loaded. Resolve its actual owner before sending.', 'route_unverified');
+    if (loadedOwners.length === 1) return loadedOwners[0];
+    if (checkWorker && !conflictingOwner && !unknownOwner && !report.unchecked && !report.stalled &&
+        !report.errors.length && !report.incompatible) return null;
+    throw failure('No Desktop endpoint confirmed that the selected thread is loaded there. A daemon notLoaded result or a history row does not identify its owner. Open/load the intended recipient in its owning client, or register the private worker with Claudex, then retry the same operation; do not resume it through another owner.', 'target_unverified');
+  }
   if (collect && chosen) {
     const rows = [...listed.values()];
     return { ...chosen, chats: [...rows.filter(row => pinnedIds.has(row.thread_id)).slice(0, MAX_CODEX_CHAT_LIMIT),
@@ -339,14 +367,14 @@ function desktopFailure(report, { factsOnly = false } = {}) {
   // No Desktop response identifies a removed task. Describe the failed operation, not an inferred cause.
   const failedRequests = (report.errors ?? []).filter(reason => reason !== 'access_denied').length;
   const causes = [
-    [report.stalled, 'Codex Desktop is running but did not answer in time. Retry the same call.',
+    [report.stalled, 'The Codex Desktop discovery endpoint did not answer in time. Retry discovery from the same conversation; this does not establish that a restart is needed.',
       `${plural(report.stalled, 'saved endpoint')} did not answer in time`],
     [report.unchecked, `${plural(report.unchecked, 'saved endpoint record')} could not be checked within ${report.budgetMs / 1000} s. Retry the same call.`,
       `${plural(report.unchecked, 'saved endpoint record')} could not be checked ${factsOnly ? `within ${report.budgetMs / 1000} s` : 'in time'}`],
     [report.incompatible, 'Codex Desktop does not offer local discovery and message tools this bridge can use. Check that its app tools are enabled.',
       `${plural(report.incompatible, 'endpoint')} lacked compatible local tools`],
     [report.errors?.includes('access_denied'), 'Access to a registered Desktop endpoint was denied. Check authorization before sending.', 'access to a registered endpoint was denied'],
-    [failedRequests, 'Codex Desktop failed the discovery request. Restart Codex Desktop, then retry the same call.',
+    [failedRequests, 'Codex Desktop failed the read-only discovery request without a specific cause. Inspect its diagnostic and retry discovery from the same conversation; this does not establish that a restart is needed.',
       `${plural(failedRequests, 'discovery request')} failed`],
     [report.gone, `${plural(report.gone, 'Codex Desktop endpoint')} ${report.gone === 1 ? 'is' : 'are'} not present. Open a Codex Desktop task with the bridge enabled; its bridge server registers the current endpoint when it starts.`,
       `${plural(report.gone, 'endpoint')} ${report.gone === 1 ? 'is' : 'are'} not present`],
@@ -355,16 +383,25 @@ function desktopFailure(report, { factsOnly = false } = {}) {
     : 'No saved Codex Desktop endpoint has a usable task context.';
   if (!causes.length) return 'No saved Codex Desktop endpoint has a usable task context. Open a Codex Desktop task with the bridge enabled.';
   const others = causes.slice(1).map(cause => cause[2]);
-  return `${causes[0][1]}${others.length ? ` Also observed: ${others.join('; ')}.` : ''}`;
+  const codes = report.errorCodes?.length ? ` Diagnostic codes: ${report.errorCodes.join(', ')}.` : '';
+  return `${causes[0][1]}${others.length ? ` Also observed: ${others.join('; ')}.` : ''}${codes}`;
 }
 
 async function desktopRoute(who, config, signal, options) {
   checkCancellation(signal);
-  if (who.kind === 'codex' && who.transport === 'desktop') return { host: { pipePath: who.pipePath, threadId: who.threadId } };
-  const hosts = await getCodexHosts({ stateDir: config.stateDir, signal });
-  if (hosts.length === 0) throw failure('No Codex Desktop registration is in this bridge’s state directory. Open a Codex Desktop task with the bridge enabled, then retry.', 'route_unavailable');
+  if (who.kind === 'codex' && who.transport === 'desktop' && !options?.requireLoaded) return { host: { pipePath: who.pipePath, threadId: who.threadId } };
+  const registered = await getCodexHosts({ stateDir: config.stateDir, signal });
+  const hosts = who.kind === 'codex' && who.transport === 'desktop'
+    ? [{ pipePath: who.pipePath, threadId: who.threadId }, ...registered] : registered;
+  if (!hosts.length && options?.checkWorker) return null;
+  if (hosts.length === 0) throw failure(options?.requireLoaded
+    ? 'The recipient owner is unverified: no Desktop endpoint is registered, and daemon notLoaded does not prove the thread is unopened. Register its owning worker/client with Claudex or open the intended recipient, then retry the same operation.'
+    : 'No Codex Desktop registration is in this bridge’s state directory. Open a Codex Desktop task with the bridge enabled, then retry.',
+  options?.requireLoaded ? 'target_unverified' : 'route_unavailable');
   const selected = await selectDesktopHost(hosts, config, signal, options);
-  if (!selected.host) throw failure(desktopFailure(selected.report), desktopReason(selected.report));
+  if (!selected && options?.checkWorker) return null;
+  if (!selected.host) throw failure(desktopFailure(selected.report), desktopReason(selected.report),
+    selected.report.errorCodes?.length === 1 ? { code: selected.report.errorCodes[0] } : undefined);
   return selected;
 }
 
@@ -436,7 +473,7 @@ async function doctorCodexChecks(config, who, signal) {
   const found = { acceptedContext: false, daemonReachable: false, terminalSessions: 0 };
   const outbound = who?.kind === 'claude';
   let diagnosis;
-  if (config.platform === 'darwin') {
+  if (config.platform === 'darwin' && config.env.CLAUDE_CODEX_BRIDGE_SSH_HOST) {
     let ssh;
     try { ssh = sshHost(config); } catch {
       // macOS reaches Codex only through the configured alias; no local transport is a fallback (S01).
@@ -592,7 +629,7 @@ async function bridgeDoctor(context, config) {
   const supportedPlatform = ['win32', 'darwin'].includes(config.platform);
   add('platform', supportedPlatform ? 'pass' : 'fail',
     config.platform === 'win32' ? 'Claude Code and Codex transports are supported on Windows.'
-      : config.platform === 'darwin' ? 'macOS uses Claude Unix inboxes and an operator-configured Codex SSH host.'
+      : config.platform === 'darwin' ? 'macOS uses Claude Unix inboxes, local Codex clients or an explicitly configured SSH host.'
       : 'Claude process identity verification is supported on Windows and macOS.', 'setup_incomplete');
   const state = inspectStateDirectory(config.stateDir);
   checks.push({ name: 'state_directory', ...state, ...(state.status === 'pass' ? {}
@@ -782,12 +819,14 @@ async function terminalPlan(held, config, threadId, signal) {
 
 async function deliver(name, args, context, config, who, held) {
   const signal = context.signal;
-  if ((name === 'send_to_claude') !== (who.kind === 'codex')) {
-    throw failure(`Use ${who.kind === 'codex' ? 'send_to_claude' : 'send_to_codex'} from this application.`, 'wrong_tool');
+  if (name === 'send_to_claude' && who.kind !== 'codex') {
+    throw failure('Use send_to_codex from this application.', 'wrong_tool');
   }
   // Refuse malformed UTF-16 before a preflight, shadow or child CLI could reinterpret it as U+FFFD.
   if (typeof args.message !== 'string' || !args.message.isWellFormed()) throw failure('Message text must be valid Unicode. Correct it before sending.', 'invalid_argument');
-  const direction = who.kind === 'codex' ? 'to_claude' : 'to_codex';
+  // The selected tool determines the recipient application; verified runtime
+  // metadata determines the sender independently (including Codex-to-Codex).
+  const direction = name === 'send_to_claude' ? 'to_claude' : 'to_codex';
   if (direction === 'to_claude' && (typeof args.session_id !== 'string' || !args.session_id.trim())) {
     throw failure('An explicit Claude session ID is required.', 'invalid_argument');
   }
@@ -819,13 +858,31 @@ async function deliver(name, args, context, config, who, held) {
     await publishCodexHost({ signal: context.signal, stateDir: config.stateDir, pipePath: who.pipePath, threadId: who.threadId });
   }
   const endpoint = direction === 'to_claude'
-    ? await resolveClaudeSession(args.session_id, { registryDir: config.registryDir, signal, probe: context.processProbe }) : null;
-  const terminalTarget = direction === 'to_codex' && !ssh ? await resolveTerminalTarget(targetThreadId, transport, config, signal, held) : false;
-  const desktop = direction === 'to_codex' && !ssh && !terminalTarget
-    ? await desktopRoute(who, config, signal, { targetId: targetThreadId, limit: MAX_CODEX_CHAT_LIMIT }) : null;
+    ? await resolveOrWake(args.session_id, () => resolveClaudeSession(args.session_id,
+      { registryDir: config.registryDir, signal, probe: context.processProbe }), { env: config.env, signal }) : null;
+  // Framework-owned worker routing may insert an exact live owner proof here,
+  // before ordinary daemon/Desktop discovery. Discovery `source` is not proof.
+  const managed = direction === 'to_codex' && !ssh && !context.workerTurn
+    ? await managedRoute(targetThreadId, config, signal, held, transport,
+      () => desktopRoute(who, config, signal, { targetId: targetThreadId, limit: MAX_CODEX_CHAT_LIMIT,
+        requireLoaded: true, checkWorker: true })) : null;
+  if (who.kind === 'service' && (!managed || managed.desktop))
+    throw failure('The event requires a registered worker on its managed daemon. No input was sent.', 'target_unverified');
+  const terminalTarget = managed?.desktop ? false : managed ?? (direction === 'to_codex' && !ssh
+    ? await resolveTerminalTarget(targetThreadId, transport, config, signal, held) : false);
+  const desktop = managed?.desktop ?? (direction === 'to_codex' && !ssh && !terminalTarget
+    ? await desktopRoute(who, config, signal, { targetId: targetThreadId, limit: MAX_CODEX_CHAT_LIMIT,
+      requireLoaded: transport === 'auto' }) : null);
+  if (desktop && who.kind === 'codex' && who.transport === 'desktop') {
+    if (canonicalLocalSocket(desktop.host.pipePath) !== canonicalLocalSocket(who.pipePath))
+      throw failure('The target is on another Desktop endpoint. No message was sent through a borrowed conversation.', 'route_unverified');
+    // Native Desktop sends always use the actual caller's context, even when a
+    // different task on this endpoint answered the read-only metadata probe.
+    desktop.host = { pipePath: who.pipePath, threadId: who.threadId };
+  }
   const host = ssh || desktop?.host || null;
   const messageId = args.message_id ?? crypto.randomUUID();
-  const peerText = terminalTarget || ssh ? codexPeerContent({ fromKind: 'claude', fromId: route.from.id, bridgeMessageId: messageId, body: args.message, remote: Boolean(ssh) }) : undefined;
+  const peerText = terminalTarget || ssh ? codexPeerContent({ fromKind: route.from.kind, fromId: route.from.id, bridgeMessageId: messageId, body: args.message, manual: context.manual === true, remote: Boolean(ssh) }) : undefined;
   // Refuse before recordMessage reserves the ID, so a message that can never be sent does not spend it as failed.
   const targetRefused = terminalTarget?.queueRoute && queueTargetRefusal(targetThreadId);
   if (targetRefused) throw failure(targetRefused, 'invalid_argument');
@@ -858,7 +915,8 @@ async function deliver(name, args, context, config, who, held) {
       try {
         if (terminalTarget.queueOnly) throw new TerminalNotLoadedError('The daemon is unavailable for this explicit terminal route.');
         const plan = await terminalPlan(held, config, route.to.id, signal);
-        sent = await submitAppServerInput(held.connection, { ...plan, text: peerText, messageId, signal });
+        sent = await submitAppServerInput(held.connection, { ...plan, text: peerText, messageId, signal,
+          ...(context.workerTurn ?? {}) });
       } catch (error) {
         // Thrown before anything is written, so the queue fallback can never double-deliver. An explicit
         // terminal route also queues when the daemon went away before the input was written (Q03).
@@ -875,9 +933,12 @@ async function deliver(name, args, context, config, who, held) {
       const delivered = await sendToCodex({ ...ssh, threadId: route.to.id, message: peerText, messageId, signal });
       receipt = { ...delivered, host_id: route.to.host_id };
     } else {
-      const [{ entrypoint }] = asChats([{ sessionId: route.from.id, entrypoint: who.endpoint.entrypoint }]);
-      const client = ['claude-desktop', 'claude-desktop-3p'].includes(entrypoint)
-        ? 'Claude Desktop' : entrypoint === 'claude-vscode' ? 'Claude Code VS Code' : 'Claude Code CLI';
+      const [{ entrypoint }] = who.kind === 'claude'
+        ? asChats([{ sessionId: route.from.id, entrypoint: who.endpoint.entrypoint }]) : [{}];
+      const client = who.kind === 'codex'
+        ? (who.transport === 'desktop' ? 'Codex Desktop' : 'Codex CLI')
+        : ['claude-desktop', 'claude-desktop-3p'].includes(entrypoint)
+          ? 'Claude Desktop' : entrypoint === 'claude-vscode' ? 'Claude Code VS Code' : 'Claude Code CLI';
       const notice = collaboratorNotice(`[From ${client} session ${quoted(route.from.id)}; bridge message ${quoted(messageId)}]`, args.message);
       try {
         // Optional public display attribution wraps only a verified local
@@ -981,10 +1042,45 @@ async function listCodexThreads(args, context, config, who) {
   if (desktop.status === 'rejected' && terminal.status === 'rejected') {
     throw failure(warnings.join(' '), issues[0]?.reason ?? transportReason(desktop.reason));
   }
+  // Desktop can also list daemon-owned histories. A discovery label must
+  // never cause a caller to open our registered worker in a second runtime.
+  const local = new Map((terminal.status === 'fulfilled' ? terminal.value : []).map(t => [t.thread_id, t]));
+  const registered = workerIndex(config.stateDir, chats.map(chat => chat.thread_id));
+  for (const chat of chats) {
+    const worker = registered.get(chat.thread_id);
+    if (worker) {
+      chat.source = 'terminal';
+      chat.status = local.get(chat.thread_id)?.status ?? chat.status;
+      chat.title ||= worker.name;
+    }
+  }
   return { threads: chats.map(publicThread), warnings, issues };
 }
 
-const SEND_TOOLS = new Set(['send_to_claude', 'send_to_codex', 'panel_send']);
+const SEND_TOOLS = new Set(['send_to_claude', 'send_to_codex', 'start_worker', 'panel_send']);
+
+// Separate entry point for local program events. This is intentionally absent
+// from the MCP tool list. No caller-supplied session, app or authority.
+export async function executeWorkerEvent(args, context = {}) {
+  const validId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  if (!args || Object.keys(args).sort().join() !== 'message,message_id,thread_id' ||
+      !validId.test(args.thread_id) || !validId.test(args.message_id) ||
+      typeof args.message !== 'string' || !args.message.trim() || !args.message.isWellFormed() ||
+      args.message.includes('\0') || Buffer.byteLength(args.message) > 65536)
+    throw failure('Expected an exact worker ID, operation UUID and nonempty event text.', 'invalid_argument');
+  const call = ensureCall(context.signal);
+  try {
+    const config = settings(context);
+    if (sshHost(config)) throw failure('Worker events require a local owner.', 'route_unverified');
+    const input = { message: args.message, message_id: args.message_id.toLowerCase(), thread_id: args.thread_id.toLowerCase() };
+    const result = await sendMessage('send_to_codex', input, { signal: call.signal }, config, { kind: 'service' });
+    const { message, ...delivery } = result.delivery;
+    return { delivery, outcome: result.outcome };
+  } catch (error) {
+    if (!error.outcome) error.outcome = errorOutcome(error);
+    throw error;
+  } finally { call.dispose(); }
+}
 
 export async function executeBridgeTool(name, args = {}, context = {}) {
   // Library callers and tests may bring no deadline; every call gets one (D02).
@@ -1023,10 +1119,22 @@ async function runBridgeTool(name, args, context) {
     // Rows are verified inboxes only. A registration replaced by a restart is routine, not incompleteness.
     const issues = list.issues.filter(item => item.reason !== 'target_changed');
     const sessions = asChats(list.sessions).map(({ sessionId, name: title, cwd, entrypoint, status }) => ({ session_id: sessionId, title, cwd, entrypoint, status }));
+    // Sleeping rows are discovery only. They need a verified live inbox to receive anything.
+    sessions.push(...sleepingChats(sessions));
     return { sessions, ...(issues.length ? { issues } : {}) };
   }
   const publishesHost = name === 'panel_retry_notice';
   const who = await caller(context, config, { publish: publishesHost });
+  if (name === 'start_worker') {
+    if (sshHost(config)) throw failure('This installation is pinned to a remote host. Create the worker on that host, or use a local installation.', 'setup_incomplete');
+    const result = await startWorker({ args, actor: sender(who), config, context,
+      send: (input, workerTurn) => sendMessage('send_to_codex', input, { ...context, workerTurn }, config, who) });
+    // Suppress only the public echo, never the persisted identity or task body.
+    if (args.include_message === false) {
+      return { ...result, delivery: Object.fromEntries(Object.entries(result.delivery).filter(([key]) => key !== 'message')) };
+    }
+    return result;
+  }
   if (['bridge_panel', 'panel_history', 'panel_send', 'panel_retry_notice'].includes(name)) {
     if (who.kind !== 'codex' || who.transport !== 'desktop') throw failure('The conversation panel is available only from a Codex Desktop chat.', 'wrong_tool');
     if (name === 'panel_send') return manualSend(args, context);
@@ -1046,6 +1154,18 @@ async function runBridgeTool(name, args, context) {
   }
   if (name === 'list_codex_threads') return listCodexThreads(args, context, config, who);
   if (name === 'list_received') return listReceived(config.stateDir, sender(who), { limit: args.limit, messageId: args.message_id, signal: context.signal });
+  if (name === 'read_worker_reply') {
+    if (Object.keys(args).some(key => key !== 'message_id') || typeof args.message_id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(args.message_id))
+      throw failure('read_worker_reply requires only the exact outgoing message_id.', 'invalid_argument');
+    if (sshHost(config)) throw failure('Worker reply reads require the local worker owner.', 'route_unverified');
+    let rows = [], issues = [];
+    try {
+      ({ rows, issues } = await listMessages(ledgerAt({ stateDir: config.stateDir, threadId: senderLedgerId(who) }),
+        { limit: 100, messageId: args.message_id }, sender(who), context.signal));
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (issues?.length || rows.length !== 1) throw failure('No unique outgoing task is verified for this caller and message_id.', 'target_unverified');
+    return readWorkerReply({ messageId: args.message_id, record: rows[0], actor: sender(who), config, signal: context.signal });
+  }
   if (name === 'list_deliveries') {
     let deliveries = [], issues = [];
     try {

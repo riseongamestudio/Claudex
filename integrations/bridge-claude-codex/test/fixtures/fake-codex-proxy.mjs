@@ -1,0 +1,135 @@
+// Stand-in for `codex app-server proxy`: upgrades to WebSocket on stdio and answers
+// the JSON-RPC methods the bridge uses, driven by a scenario file.
+// Usage: node fake-codex-proxy.mjs <scenario.json>
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { FrameDecoder } from '../../lib/ws-jsonrpc.mjs';
+
+const scenario = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+if (scenario.reachableConnections !== undefined) {
+  // The daemon stops after this many proxy connections, for example between routing and sending.
+  const counter = `${scenario.logFile}.connections`;
+  const count = (fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0) + 1;
+  fs.writeFileSync(counter, String(count));
+  if (count > scenario.reachableConnections) scenario.unreachable = true;
+}
+if (scenario.unreachable) {
+  process.stderr.write(scenario.unreachableStderr ?? 'failed to connect to socket (os error 10061)\n');
+  process.exit(1);
+}
+const log = entry => fs.appendFileSync(scenario.logFile, `${JSON.stringify(entry)}\n`);
+
+function serverFrame(text) {
+  const body = Buffer.from(text, 'utf8');
+  const header = body.length < 126 ? Buffer.from([0x81, body.length])
+    : body.length < 65536 ? Buffer.concat([Buffer.from([0x81, 126]), Buffer.from([body.length >> 8, body.length & 255])])
+    : (() => { const big = Buffer.alloc(10); big[0] = 0x81; big[1] = 127; big.writeBigUInt64BE(BigInt(body.length), 2); return big; })();
+  return Buffer.concat([header, body]);
+}
+const send = value => process.stdout.write(serverFrame(JSON.stringify(value)));
+const threadStatus = thread => thread.status ?? { type: 'idle' };
+const publicThread = thread => ({ id: thread.id, originator: thread.originator, name: thread.name ?? '', preview: thread.preview ?? '',
+  cwd: thread.cwd ?? 'C:/project', status: threadStatus(thread), updatedAt: 1, source: 'vscode' });
+
+function answer(request) {
+  const { id, method, params } = request;
+  log({ method, params, ...(method === 'initialize' ? { codexHome: process.env.CODEX_HOME ?? null } : {}) });
+  // A server-initiated request that reuses this id must not be mistaken for the response.
+  if (scenario.serverRequestBefore === method) send({ id, method: 'item/permissions/requestApproval', params: {} });
+  if (scenario.malformed === method) { send({ id }); return; }
+  if (scenario.errors?.[method]) { send({ id, error: scenario.errors[method] }); return; }
+  if (method === 'initialize') { send({ id, result: { userAgent: 'fake-codex' } }); return; }
+  if (method === 'thread/list') {
+    const start = Number(params?.cursor ?? 0);
+    const size = scenario.pageSize ?? scenario.threads.length;
+    const page = scenario.threads.slice(start, start + size);
+    const next = start + size < scenario.threads.length ? String(start + size) : null;
+    send({ id, result: { data: page.map(publicThread), nextCursor: next } });
+    return;
+  }
+  if (method === 'thread/read') {
+    const thread = scenario.threads.find(item => item.id === params?.threadId);
+    if (!thread) { send({ id, error: { code: -32600, message: `thread not found: ${params?.threadId}` } }); return; }
+    if (thread.statusByRead?.length) {
+      // Persist the sequence across proxy connections, as routing and sending
+      // deliberately open independent connections to the same fake daemon.
+      const reads = fs.readFileSync(scenario.logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+        .filter(entry => entry.method === 'thread/read' && entry.params?.threadId === params.threadId).length;
+      thread.status = thread.statusByRead[Math.min(reads - 1, thread.statusByRead.length - 1)];
+    }
+    send({ id, result: { thread: { ...publicThread(thread), ...(params.includeTurns ? { turns: thread.turns ?? [] } : {}) } } });
+    return;
+  }
+  if (method === 'turn/start') {
+    const thread = scenario.threads.find(item => item.id === params.threadId);
+    const turnId = thread?.status?.type === 'active' ? 'turn-running' : 'turn-started';
+    const value = { id, result: { turn: { id: turnId, status: 'inProgress' } } };
+    if (scenario.corruptTurnSuffix) process.stdout.write(Buffer.concat([serverFrame(JSON.stringify(value)), Buffer.from([0xc1, 0])]));
+    else send(value);
+    return;
+  }
+  if (method === 'thread/queue/add') {
+    send({ id, result: { queuedSubmission: { id: 'queued-1', input: params.input, clientUserMessageId: params.clientUserMessageId } } });
+    return;
+  }
+  send({ id, error: { code: -32601, message: `unsupported method ${method}` } });
+}
+
+const decoder = new FrameDecoder({ upgraded: true, clientFrames: true });
+let handshake = Buffer.alloc(0);
+let upgraded = false;
+let leaving = false;
+process.stdin.on('data', chunk => {
+  if (leaving) return;
+  let data = chunk;
+  if (!upgraded) {
+    handshake = Buffer.concat([handshake, chunk]);
+    const end = handshake.indexOf('\r\n\r\n');
+    if (end < 0) return;
+    upgraded = true;
+    const key = /Sec-WebSocket-Key: (.+)\r\n/i.exec(handshake.subarray(0, end).toString('latin1'))?.[1]?.trim() ?? '';
+    const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    process.stdout.write(`HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: ${accept}\r\n\r\n`);
+    data = handshake.subarray(end + 4);
+    if (!data.length) return;
+  }
+  for (const event of decoder.push(data)) {
+    if (event.type !== 'text') continue;
+    const request = JSON.parse(event.text);
+    if (request.id === undefined) { log({ method: request.method, params: request.params }); continue; }
+    if (scenario.dropAfter === request.method) {
+      // Simulate a connection lost after the request was written and before any answer.
+      log({ method: request.method, params: request.params });
+      if (scenario.closeFrame) {
+        leaving = true;
+        process.stdout.write(Buffer.from(scenario.closeFrame), () => process.exit(0));
+        return;
+      }
+      process.exit(0);
+    }
+    if (scenario.silent === request.method) { log({ method: request.method, params: request.params }); continue; }
+    if (scenario.crash?.method === request.method) {
+      // The proxy ends abnormally before answering the nth request of this method, counted across connections.
+      const previous = fs.readFileSync(scenario.logFile, 'utf8').trim().split('\n').filter(line => JSON.parse(line).method === request.method).length;
+      if (scenario.crash.at.includes(previous + 1)) {
+        log({ method: request.method, params: request.params });
+        leaving = true;
+        const output = scenario.crash.invalidReply ? serverFrame('{not JSON') : Buffer.from(scenario.crash.closeFrame ?? []);
+        process.stdout.write(output, () => process.exit(scenario.crash.exitCode ?? 0));
+        return;
+      }
+    }
+    answer(request);
+    if (scenario.exitAfterFirst === request.method) {
+      // The proxy goes away right after its first answer to this method, for example after routing.
+      const seen = fs.readFileSync(scenario.logFile, 'utf8').trim().split('\n')
+        .filter(line => JSON.parse(line).method === request.method).length;
+      if (seen === 1) {
+        leaving = true;
+        process.stdout.write('', () => process.exit(0));
+        return;
+      }
+    }
+  }
+});
+process.stdin.on('end', () => process.exit(0));

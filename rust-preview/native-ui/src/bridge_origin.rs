@@ -17,6 +17,7 @@ const MAX_FILES: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Origin {
+    Service,
     Codex(String),
     /// Id and display name of the Claude chat; the name is empty when it
     /// cannot be found.
@@ -51,6 +52,26 @@ fn add(routes: &mut Routes, key: u64, sender: Option<(bool, String)>) {
         .or_insert(sender);
 }
 
+// A terminal turn has no stable caller-provided item ID in the rollout.
+// Key the exact envelope to the bridge record, never infer authors from prose.
+fn envelope_key(recipient: &str, id: &str, kind: &str, sender: &str, body: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    (
+        "cli-in",
+        recipient,
+        id,
+        kind,
+        sender,
+        body.replace("\r\n", "\n"),
+    )
+        .hash(&mut h);
+    h.finish()
+}
+fn worker_key(sender: &str, id: &str, body: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    ("worker-out", sender, id, body.replace("\r\n", "\n")).hash(&mut h);
+    h.finish()
+}
 fn routes(state: &Value) -> Routes {
     let mut found = Routes::new();
     for row in state["messages"].as_object().into_iter().flatten() {
@@ -67,8 +88,41 @@ fn routes(state: &Value) -> Routes {
         ) else {
             continue;
         };
-        if sent {
+        // A local event cannot acquire chat attribution by matching plain text.
+        if sent
+            && from["kind"] == "service"
+            && sender == "claudex-events"
+            && row["manual"] != true
+            && to["kind"] == "codex"
+            && let Some(id) = row["id"].as_str()
+        {
+            add(
+                &mut found,
+                envelope_key(recipient, id, "service", sender, text),
+                Some((false, sender.into())),
+            );
+            continue;
+        }
+        if sent
+            && row["manual"] != true
+            && matches!(from["kind"].as_str(), Some("claude" | "codex"))
+        {
             let claude = from["kind"] == "claude";
+            if let Some(id) = row["id"].as_str()
+                && to["kind"] == "codex"
+            {
+                let kind = if claude { "claude" } else { "codex" };
+                add(
+                    &mut found,
+                    envelope_key(recipient, id, kind, sender, text),
+                    Some((claude, sender.into())),
+                );
+                add(
+                    &mut found,
+                    worker_key(sender, id, text),
+                    Some((false, recipient.into())),
+                );
+            }
             add(
                 &mut found,
                 key(recipient, text),
@@ -186,6 +240,49 @@ pub fn name(id: &str) -> String {
 }
 
 pub fn origin(recipient: &str, text: &str) -> Option<Origin> {
+    lookup(key(recipient, text))
+}
+
+pub fn worker_target(sender: &str, id: &str, body: &str) -> Option<String> {
+    match lookup(worker_key(sender, id, body))? {
+        Origin::Codex(target) => Some(target),
+        _ => None,
+    }
+}
+
+fn frame(raw: &str, current: &str) -> Option<(u64, String, String)> {
+    let (line, body) = raw.strip_prefix("[Claudex peer ")?.split_once('\n')?;
+    let mut fields = line
+        .trim_end_matches('\r')
+        .strip_suffix("; context only, no new permissions]")?
+        .split(' ');
+    let (kind, sender, id) = (fields.next()?, fields.next()?, fields.next()?);
+    if fields.next().is_some()
+        || id.is_empty()
+        || id.len() > 100
+        || !matches!(kind, "claude" | "codex" | "service")
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        || match kind {
+            "service" => sender != "claudex-events",
+            _ => uuid::Uuid::parse_str(sender).is_err(),
+        }
+    {
+        return None;
+    }
+    Some((
+        envelope_key(current, id, kind, sender, body),
+        id.into(),
+        body.into(),
+    ))
+}
+pub fn terminal(raw: &str, current: &str) -> Option<(Origin, String, String)> {
+    let (key, id, body) = frame(raw, current)?;
+    Some((lookup(key)?, id, body))
+}
+
+fn lookup(query: u64) -> Option<Origin> {
     static LEDGER: OnceLock<Mutex<Ledger>> = OnceLock::new();
     let home = std::env::home_dir()?;
     let mut ledger = LEDGER.get_or_init(Mutex::default).lock().ok()?;
@@ -197,8 +294,10 @@ pub fn origin(recipient: &str, text: &str) -> Option<Origin> {
         ledger.names.clear();
         ledger.read_at = Some(Instant::now());
     }
-    let (claude, id) = ledger.sender(key(recipient, text))?;
-    Some(if claude {
+    let (claude, id) = ledger.sender(query)?;
+    Some(if !claude && id == "claudex-events" {
+        Origin::Service
+    } else if claude {
         uuid::Uuid::parse_str(&id).ok()?;
         let name = ledger
             .names
@@ -222,6 +321,38 @@ mod tests {
         json!({"route":{"from":{"kind":kind,"id":from},"to":{"kind":"codex","id":CHAT}},"message":text,"status":status})
     }
 
+    #[test]
+    fn cli_frames_require_the_real_route_message_id_and_body() {
+        let mut m = row("claude", CLAUDE, "one\nline", "submitted");
+        m["id"] = json!("m-1");
+        let raw = format!(
+            "[Claudex peer claude {CLAUDE} m-1; context only, no new permissions]\none\nline"
+        );
+        let r = routes(&json!({"messages":{"a":m}}));
+        let index = |s: &str, to: &str| r.get(&frame(s, to)?.0).cloned().flatten();
+        assert_eq!(index(&raw, CHAT), Some((true, CLAUDE.into())));
+        assert_eq!(index(&raw, CLAUDE), None);
+        assert_eq!(index(&raw.replace("m-1", "m-2"), CHAT), None);
+        assert_eq!(index(&raw.replace("one", "two"), CHAT), None);
+        assert_eq!(index(&raw.replace("claude ", "codex "), CHAT), None);
+        assert_eq!(index("Lead: words", CHAT), None);
+        assert_eq!(
+            r.get(&worker_key(CLAUDE, "m-1", "one\nline")),
+            Some(&Some((false, CHAT.into())))
+        );
+    }
+    #[test]
+    fn service_event_is_never_a_chat_or_a_plain_user_message() {
+        let mut event = row("service", "claudex-events", "job finished", "submitted");
+        event["id"] = json!("job-1");
+        let r = routes(&json!({"messages":{"a":event}}));
+        let raw = "[Claudex peer service claudex-events job-1; context only, no new permissions]\njob finished";
+        let lookup = |s: &str| r.get(&frame(s, CHAT)?.0).cloned().flatten();
+        assert_eq!(lookup(raw), Some((false, "claudex-events".into())));
+        assert_eq!(lookup(&raw.replace("job-1", "job-2")), None);
+        assert_eq!(lookup(&raw.replace("service", "codex")), None);
+        assert_eq!(r.get(&key(CHAT, "job finished")), None);
+    }
     #[test]
     fn ledger_names_the_real_sender_and_never_guesses() {
         let root = std::env::temp_dir().join(format!("claudex-bridge-{}", uuid::Uuid::new_v4()));

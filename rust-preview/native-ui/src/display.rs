@@ -1018,6 +1018,7 @@ pub fn formatted_message(
             elapsed: seconds as f32,
             duration: duration(seconds).into(),
             status: meta["status"].as_str().unwrap_or("unknown").into(),
+            failure: meta["failure"].as_str().unwrap_or_default().into(),
             images: Some(&meta["image_pos"])
                 .filter(|place| !place.is_null())
                 .and(meta["images"].as_u64())

@@ -1,7 +1,7 @@
 {
   "name": "bridge-claude-codex",
-  "version": "1.2.3+cockdex.20261212",
-  "description": "Asynchronous two-way messaging between Claude Code and Codex conversations.",
+  "version": "1.2.5",
+  "description": "Claudex chat messaging and persistent workers for Claude and Codex. Nhắn cho chat, giao việc và tạo worker chạy nền.",
   "author": {
     "name": "KeeVeeG",
     "url": "https://github.com/KeeVeeG"
@@ -46,8 +46,8 @@
   },
   "interface": {
     "displayName": "Claude–Codex Bridge",
-    "shortDescription": "Send messages between Claude Code and Codex.",
-    "longDescription": "Find conversations and send text between Claude Code and Codex. Works with Claude and Codex in their desktop apps and terminals. Either side can start a conversation or reply. Windows uses native local transports; macOS reaches Codex through a configured SSH host.",
+    "shortDescription": "Message chats and create background workers.",
+    "longDescription": "Send messages to Claude or Codex chats and create persistent Codex workers. Claudex selects the local Desktop or CLI session and records the peer identity. A configured SSH route remains pinned to its host.",
     "developerName": "KeeVeeG",
     "category": "Productivity",
     "capabilities": [
@@ -65,7 +65,7 @@
     "defaultPrompt": [
       "Find the Claude Code session I name and send it my message.",
       "Reply to the Claude Code session that sent me this bridge message.",
-      "Open the conversation panel to search Claude sessions, read exchanged messages, and send manually.",
+      "Create a named background worker for a task and send it a follow-up message.",
       "Check the bridge status and recent outgoing deliveries."
     ]
   }

@@ -23,7 +23,7 @@ export struct ChatPlace {path:string,name:string,title:string}
 export struct InspectorRow {id:string,title:string,subtitle:string,meta:string,active:bool,failed:bool,output:string,chat:bool,kind:string,updated:int,
  // What still runs: its start, from which the time is counted here, and that start in words.
  began:int,when:string}
-export struct ActionRow { id:string,kind:string,title:string,detail:string,elapsed:float,duration:string,status:string,images:int,image-pos:string,brief:string,source:string }
+export struct ActionRow { id:string,kind:string,title:string,detail:string,elapsed:float,duration:string,status:string,failure:string,images:int,image-pos:string,brief:string,source:string }
 export struct ToolBlock { kind:string,title:string,body:string,reference:string,picture:image }
 export struct ToolDetails { ready:bool,error:string,blocks:[ToolBlock] }
 // What an opened action did. Looking it up starts loading it; `serial` moves
@@ -1016,6 +1016,12 @@ component ActionLine inherits Rectangle {
 }
 // One part of an opened action: a command, what it printed, lines of a diff or
 // a picture. Text is selectable, so any of it can be copied.
+component ActionFailure inherits Rectangle {
+ in property <string> text;
+ min-width:0px;height:root.text=="" ? 0px : reason.preferred-height + 14px;
+ reason:=Text {x:12px;y:4px;width:max(1px,parent.width - 24px);height:self.preferred-height;
+  text:root.text;wrap:word-wrap;color:Theme.danger;font-size:12px;}
+}
 component ActionItem inherits Rectangle {
  in property <ActionRow> operation;callback anchor();
  in property <length> corner:8px;
@@ -1037,9 +1043,11 @@ component ActionItem inherits Rectangle {
  // Older rows, and rows whose source is gone, still have their short summary.
  private property <bool> plain:!root.readable || root.opened.error!="" || (root.opened.ready && root.opened.blocks.length==0);
  // The opened box keeps the same 8px margin below it as at its sides.
- height:line.height + detail.height + min(8px,detail.height);min-width:0px;
+ height:line.height + failure.height + detail.height + min(8px,detail.height);min-width:0px;
  line:=ActionLine {corner:root.corner;x:0px;y:0px;width:parent.width;label:root.operation.title;brief:root.operation.brief;kind:root.operation.kind;duration:root.operation.duration;status:root.operation.kind=="question" && root.operation.status=="running" && !root.session-pending ? "" : root.operation.status;can-open:root.readable || root.operation.detail!="" || root.pictures>0;expanded:root.show-detail;toggle=>{root.anchor();if !root.show-detail && root.readable {ToolDetail.retry(root.thread,root.operation.source);}root.show-detail=!root.show-detail;if root.show-detail {Motion.unfolded+="|"+root.operation.id;}}}
- detail:=Rectangle {x:8px;y:line.height;width:parent.width - 16px;clip:true;ClipSize {}background:Theme.panel;border-radius:7px;
+ failure:=ActionFailure {y:line.height;width:parent.width;
+  text:root.operation.status=="failed" ? (root.operation.failure!="" ? root.operation.failure : "Công cụ báo lỗi. Mở chi tiết để xem kết quả.") : "";}
+ detail:=Rectangle {x:8px;y:line.height + failure.height;width:parent.width - 16px;clip:true;ClipSize {}background:Theme.panel;border-radius:7px;
   height:!root.show-detail ? 0px : root.plain ? description.height + gallery.height + 16px : root.opened.ready ? min(420px,blocks.preferred-height) : 34px;
   animate height {duration:Theme.motion-screen;easing:Theme.ease;}
   if root.held && !root.plain && !root.opened.ready : Text {x:10px;y:0px;height:34px;text:"Đang đọc…";vertical-alignment:center;color:Theme.text-muted;font-size:12px;}
@@ -1245,6 +1253,10 @@ component MessageBubble inherits Rectangle {
   }
   if root.grouped : ActionLine {corner:13px;label:root.m.body;open-label:root.m.actions.length + " thao tác";kind:"group";duration:root.m.duration;status:root.m.status;can-open:true;expanded:root.expanded;toggle=>{root.anchor();root.expanded=!root.expanded;if root.expanded {Motion.unfolded+="|"+root.first-id;}}}
   if root.m.actions.length==1 : ActionItem {corner:13px;thread:root.thread;can-view:root.can-view;open(kind,label)=>{root.open(kind,label);}anchor=>{root.anchor();}operation:root.m.actions[0];session-pending:root.session-pending;}
+  // A refusal must remain readable without opening the surrounding group.
+  for action in root.grouped && !root.expanded ? root.m.actions : [] : ActionFailure {
+   text:action.status=="failed" ? action.title + ": " + (action.failure!="" ? action.failure : "Công cụ báo lỗi. Mở chi tiết để xem kết quả.") : "";
+  }
   if root.grouped : Rectangle {clip:true;min-width:0px;
    // Only the opening is eased here: what opens inside moves by itself.
    property <float> unfold:root.expanded ? 1 : 0;
@@ -1447,9 +1459,9 @@ export component App inherits Window {
    root.pressed-id="";
    if root.held {root.held=false;} else {root.select-session(id);root.show-chat();}
  }
- // Claude has a folder only where it was at work before; Codex can have a new one.
- function choose-owner(claude:bool) {root.new-chat-claude=claude;root.new-chat-folder=claude && root.claude-places.length>0 ? root.claude-places[0].path : "";root.new-chat-error="";}
- function begin-chat() {root.new-chat-error="";root.new-chat-open=true;root.load-chat-places();}
+ // Choosing a project is optional for either app, including after places load.
+ function choose-owner(claude:bool) {root.new-chat-claude=claude;root.new-chat-folder="";root.new-chat-error="";}
+ function begin-chat() {root.new-chat-error="";root.new-chat-folder="";root.new-chat-open=true;root.load-chat-places();}
  private property <float> requests-progress:root.requests-open ? 1 : 0;
  animate requests-progress {duration:Theme.motion-screen;easing:Theme.ease;}
 
@@ -1973,7 +1985,6 @@ export component App inherits Window {
  private property <float> turn-progress:turn-menu ? 1 : 0;
  animate turn-progress {duration:Theme.motion-layout;easing:Theme.ease;}
  changed turn-menu=>{if root.turn-menu {if !root.acting {root.acted-id="";} root.acting=false;root.renaming=false;root.renamed=root.menu-session.title;root.deleting=false;} if root.turn-menu && root.mobile-layout {focus-sink.focus();}}
- changed claude-places=>{if root.new-chat-claude && root.new-chat-folder=="" && root.claude-places.length>0 {root.new-chat-folder=root.claude-places[0].path;}}
  private property <int> text-releases:TextFocus.releases;
  private property <SelectedPlace> selected-place:TextFocus.place(TextFocus.serial);
  private property <bool> selection-shown:root.selected-place.shown;
@@ -3026,7 +3037,7 @@ export component App inherits Window {
      TouchArea {clicked=>{if !root.new-chat-busy {root.new-chat-open=false;}}}
      Rectangle {
        property <[ChatPlace]> places:root.new-chat-claude ? root.claude-places : root.codex-places;
-       property <int> lead:root.new-chat-claude ? 0 : 1;
+       property <int> lead:1;
        width:min(480px,root.width - 20px);height:min(560px,root.height - root.safe-top - root.safe-bottom - 32px);
        x:(root.width - self.width)/2;y:root.mobile-layout ? root.height - (self.height + root.safe-bottom + 10px)*root.new-chat-progress : (root.height - self.height)/2 + (1 - root.new-chat-progress)*16px;
        background:Theme.elevated;border-color:Theme.border;border-radius:16px;border-width:1px;clip:true;ClipSize {}
@@ -3050,7 +3061,7 @@ export component App inherits Window {
                cursor-position-changed(at)=>{if at.y + words.content-y<0px {words.content-y=-at.y;} else if at.y + 20px + words.content-y>words.height {words.content-y=words.height - at.y - 20px;}}}
            }
          }
-         Text {text:"Làm trong";font-size:12px;font-weight:600;color:Theme.text-secondary;}
+         Text {text:"Dự án";font-size:12px;font-weight:600;color:Theme.text-secondary;}
          ListView {bleed:true;vertical-stretch:1;horizontal-scrollbar-policy:always-off;
            for index in places.length + lead : Rectangle {
              property <bool> fresh:index<lead;
@@ -3059,16 +3070,16 @@ export component App inherits Window {
              height:50px;
              Rectangle {height:46px;border-radius:10px;background:chosen ? Theme.selected : spot.has-hover ? Theme.hover-overlay : transparent;
                VerticalLayout {padding-left:11px;padding-right:11px;alignment:center;spacing:1px;
-                 Text {text:fresh ? "Thư mục mới" : place.name;font-size:14px;font-weight:chosen ? 600 : 400;color:Theme.text;overflow:elide;}
-                 Text {text:fresh ? "Việc riêng, không thuộc dự án nào" : place.title;font-size:12px;color:Theme.text-secondary;overflow:elide;}
+                 Text {text:fresh ? "Không thuộc dự án nào" : place.name;font-size:14px;font-weight:chosen ? 600 : 400;color:Theme.text;overflow:elide;}
+                 if !fresh : Text {text:place.title;font-size:12px;color:Theme.text-secondary;overflow:elide;}
                }
-               spot:=ControlHit {label:fresh ? "Thư mục mới" : place.path;activated=>{root.new-chat-folder=fresh ? "" : place.path;}}
+               spot:=ControlHit {label:fresh ? "Không thuộc dự án nào" : place.path;activated=>{root.new-chat-folder=fresh ? "" : place.path;}}
              }
            }
          }
          if root.new-chat-error!="" : Text {text:root.new-chat-error;color:Theme.danger;font-size:13px;wrap:word-wrap;}
          if root.new-chat-busy : HorizontalLayout {height:42px;alignment:center;Spinner {indeterminate:true;}}
-         if !root.new-chat-busy : ActionButton {height:42px;enabled:root.new-chat-text!="" && (!root.new-chat-claude || root.new-chat-folder!="");label:"Bắt đầu";clicked=>{root.start-chat(root.new-chat-claude,root.new-chat-folder,root.new-chat-text);}}
+         if !root.new-chat-busy : ActionButton {height:42px;enabled:root.new-chat-text!="";label:"Bắt đầu";clicked=>{root.start-chat(root.new-chat-claude,root.new-chat-folder,root.new-chat-text);}}
        }
      }
    }

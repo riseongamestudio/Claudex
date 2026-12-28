@@ -403,6 +403,23 @@ impl Host {
                 Ok(json!({}))
             }
             "/claude/mine" => Ok(self.mine(&text(request, "id"), &text(request, "text"))),
+            // Only the local plugin may request a workspace. The caller never
+            // chooses the path and opening it still goes through Desktop trust.
+            "/claude/new-folder" => {
+                let id = text(request, "id");
+                let turn = text(request, "turn");
+                let title = text(request, "title");
+                if turn.is_empty()
+                    || title.trim().is_empty()
+                    || title.chars().count() > 100
+                    || !self.lock().sessions.get(&id).is_some_and(|s| {
+                        s.linked() && s.turn.as_ref().is_some_and(|(t, _)| t == &turn)
+                    })
+                {
+                    return Err("Không xác nhận được lượt tạo chat đang mở.".into());
+                }
+                crate::chats::fresh_folder(&title).map(|folder| json!({"folder":folder}))
+            }
             "/claude/ask" => Ok(self.ask(request)),
             "/claude/trust" => {
                 let folder = text(request, "folder");

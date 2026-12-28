@@ -1,4 +1,7 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
+        bundle_bridge();
+    }
     carry_codex_relay();
     slint_build::compile("ui/app.slint").expect("compile Slint UI");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
@@ -233,4 +236,36 @@ fn embed_windows_icon() {
             compiled.display()
         );
     }
+}
+
+// The same closed list is used by the Mac snapshot. Exclude development files,
+// credentials, installed state and any local plugin configuration.
+fn bundle_bridge() {
+    use std::{env, fs, path::Path};
+    let root = [
+        Path::new("../../integrations"),
+        Path::new("../integrations"),
+    ]
+    .into_iter()
+    .find(|root| root.join("bridge-claude-codex/package.json").is_file())
+    .expect("Claudex bridge sources");
+    let mut source = String::from("&[\n");
+    println!("cargo:rerun-if-changed=tools/bridge-files.txt");
+    for name in include_str!("tools/bridge-files.txt").lines() {
+        assert!(
+            name.split('/')
+                .all(|s| !matches!(s, "" | "." | "..") && !s.contains([':', '\\']))
+        );
+        let path = root.join(name);
+        let real = path.canonicalize().expect("bridge runtime file");
+        assert!(real.starts_with(root.canonicalize().unwrap()) && real.is_file());
+        println!("cargo:rerun-if-changed={}", path.display());
+        let relative = name.strip_prefix("bridge-claude-codex/").unwrap_or(name);
+        source.push_str(&format!(
+            "({relative:?}, include_bytes!({real:?}) as &[u8]),\n"
+        ));
+    }
+    source.push(']');
+    let out = env::var_os("OUT_DIR").unwrap();
+    fs::write(Path::new(&out).join("claudex_bridge.rs"), source).unwrap();
 }

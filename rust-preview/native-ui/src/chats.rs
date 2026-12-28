@@ -8,6 +8,16 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 #[cfg(any(windows, target_os = "macos"))]
 const OFFERED: usize = 12;
 
+#[cfg(any(windows, target_os = "macos"))]
+const NO_PROJECT: &str = ".claudex-no-project";
+
+#[cfg(any(windows, target_os = "macos"))]
+fn no_project(folder: &str) -> bool {
+    let name = folder.rsplit(['/', '\\']).find(|part| !part.is_empty());
+    name.is_some_and(|name| name.to_ascii_lowercase().starts_with("scratch-"))
+        || std::path::Path::new(folder).join(NO_PROJECT).is_file()
+}
+
 /// The folders chats have worked in, latest first, each once.
 #[cfg(any(windows, target_os = "macos"))]
 fn gathered(chats: impl Iterator<Item = (String, String)>, there: impl Fn(&str) -> bool) -> Value {
@@ -15,7 +25,11 @@ fn gathered(chats: impl Iterator<Item = (String, String)>, there: impl Fn(&str) 
     let mut rows = Vec::new();
     for (folder, title) in chats {
         let folder = folder.strip_prefix(r"\\?\").unwrap_or(&folder);
-        if folder.is_empty() || !seen.insert(folder.to_lowercase()) || !there(folder) {
+        if folder.is_empty()
+            || no_project(folder)
+            || !seen.insert(folder.to_lowercase())
+            || !there(folder)
+        {
             continue;
         }
         let name = folder.rsplit(['/', '\\']).find(|part| !part.is_empty());
@@ -40,14 +54,18 @@ pub fn places() -> Value {
         "claude":gathered(claude, there)})
 }
 
-/// A folder of its own for a chat that belongs to no project, where Codex
-/// Desktop puts those too.
+/// A folder of its own for either app's chat that belongs to no project.
+/// The marker keeps it out of the project picker on subsequent chats.
 #[cfg(any(windows, target_os = "macos"))]
 pub fn fresh_folder(text: &str) -> Result<String, String> {
     let home = std::env::home_dir().ok_or("Không thấy thư mục người dùng")?;
     let day = chrono::Local::now().format("%Y-%m-%d").to_string();
     let parent = home.join("Documents").join("Codex").join(day);
     std::fs::create_dir_all(&parent).map_err(|_| "Không tạo được thư mục cho chat")?;
+    fresh_folder_in(&parent, text)
+}
+#[cfg(any(windows, target_os = "macos"))]
+fn fresh_folder_in(parent: &std::path::Path, text: &str) -> Result<String, String> {
     let name = slug(text);
     for n in 1..100 {
         let name = if n == 1 {
@@ -57,7 +75,13 @@ pub fn fresh_folder(text: &str) -> Result<String, String> {
         };
         let folder = parent.join(name);
         match std::fs::create_dir(&folder) {
-            Ok(()) => return Ok(folder.to_string_lossy().into_owned()),
+            Ok(()) => {
+                if std::fs::write(folder.join(NO_PROJECT), "").is_err() {
+                    let _ = std::fs::remove_dir(&folder);
+                    return Err("Không tạo được thư mục cho chat".into());
+                }
+                return Ok(folder.to_string_lossy().into_owned());
+            }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(_) => break,
         }
@@ -278,5 +302,42 @@ mod tests {
         );
         assert_eq!(slug("con"), "chat-con");
         assert_eq!(slug("…"), "chat");
+    }
+
+    #[test]
+    fn scratch_chats_are_not_offered_as_projects() {
+        let chats = [
+            ("/tmp/scratch-2026-12-25-8d1c41", "Chat riêng"),
+            (r"C:\Chats\Scratch-2026-12-26-123abc\", "Chat khác"),
+            ("/work/ABook", "Sách"),
+        ];
+        let rows = gathered(
+            chats
+                .into_iter()
+                .map(|(folder, title)| (folder.into(), title.into())),
+            |_| true,
+        );
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["name"], "ABook");
+    }
+
+    #[test]
+    fn a_fresh_chat_stays_out_of_projects_and_never_reuses_a_folder() {
+        let parent = std::env::temp_dir().join(format!("claudex-chat-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&parent).unwrap();
+        let first = fresh_folder_in(&parent, "Trò chuyện riêng").unwrap();
+        let next = fresh_folder_in(&parent, "Trò chuyện riêng").unwrap();
+        assert_ne!(first, next);
+        assert!(std::path::Path::new(&first).join(NO_PROJECT).is_file());
+        let rows = gathered(
+            [(first.clone(), "Một".into()), (next.clone(), "Hai".into())].into_iter(),
+            |_| true,
+        );
+        assert!(rows.as_array().unwrap().is_empty());
+        for folder in [&first, &next] {
+            std::fs::remove_file(std::path::Path::new(folder).join(NO_PROJECT)).unwrap();
+            std::fs::remove_dir(folder).unwrap();
+        }
+        std::fs::remove_dir(parent).unwrap();
     }
 }

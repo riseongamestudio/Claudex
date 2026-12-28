@@ -1,0 +1,193 @@
+"""Offline fixtures only: never starts Codex, a daemon, or a live thread."""
+import json
+from pathlib import Path
+import tempfile
+import subprocess
+import sys
+import unittest
+import uuid
+from unittest.mock import patch
+from worker_host import Host, send_json, receive_json, MAX_IPC
+from transport import DaemonProxy, ControlError
+import transport
+
+TID = str(uuid.uuid4())
+
+
+class Fake:
+    def __init__(self, event, loaded='notLoaded', fail=False):
+        self.event, self.loaded, self.fail = event, loaded, fail
+        self.calls, self.notifications, self.closed = [], [], False
+
+    def rpc(self, method, params):
+        self.calls.append((method, params))
+        if method == 'thread/read':
+            return {'thread': {'id': TID, 'status': {'type': self.loaded}}}
+        if method in ('thread/start', 'thread/resume'):
+            return {'thread': {'id': TID}}
+        if method == 'turn/start':
+            if self.fail:
+                raise TimeoutError('synthetic lost ACK')
+            return {'turn': {'id': 'turn-one'}}
+        return {'userAgent': 'offline-fixture'}
+
+    def send(self, value):
+        self.notifications.append(value)
+
+    def close(self):
+        self.closed = True
+
+
+class Tests(unittest.TestCase):
+    def make(self, directory, **options):
+        self.fake = None
+        loaded = options.pop('loaded', 'notLoaded')
+        fail = options.pop('fail', False)
+        def factory(event):
+            self.fake = Fake(event, loaded, fail)
+            return self.fake
+        return Host(directory, 'Kiểm giao tiếp', 'gpt-6.1-sol', 'high', directory, factory, **options)
+
+    def test_active_idle_and_duplicate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host = self.make(directory)
+            try:
+                op = str(uuid.uuid4())
+                first = host.send(op, 'first')
+                self.assertEqual(first['status'], 'accepted')
+                self.assertEqual(host.send(op, 'first'), first)
+                self.assertEqual(sum(m == 'turn/start' for m, _ in self.fake.calls), 1)
+                with self.assertRaises(ValueError):
+                    host.send(op, 'changed')
+                host.event(self.fake, {'method': 'turn/started', 'params': {'threadId': TID, 'turn': {'id': 'turn-one'}}})
+                self.assertEqual(host.status, 'active')
+                self.assertEqual(host.send(str(uuid.uuid4()), 'during turn')['status'], 'accepted')
+                host.event(self.fake, {'method': 'turn/completed', 'params': {'threadId': TID, 'turn': {'id': 'turn-one'}}})
+                self.assertEqual(host.status, 'idle')
+                self.assertFalse(self.fake.closed)
+                sent = next(p for m, p in self.fake.calls if m == 'turn/start')
+                self.assertEqual((sent['model'], sent['effort']), ('gpt-6.1-sol', 'high'))
+            finally:
+                host.close()
+
+    def test_uncertain_persists_without_resend(self):
+        with tempfile.TemporaryDirectory() as directory:
+            op = str(uuid.uuid4())
+            host = self.make(directory, fail=True)
+            self.assertEqual(host.send(op, 'hello')['status'], 'unknown')
+            host.close()
+            host = self.make(directory, claim_unowned=True)
+            try:
+                self.assertEqual(host.send(op, 'hello')['status'], 'unknown')
+                self.assertFalse(any(m == 'turn/start' for m, _ in self.fake.calls))
+                self.assertTrue(any(m == 'thread/resume' for m, _ in self.fake.calls))
+            finally:
+                host.close()
+
+    def test_refuse_loaded_and_unclaimed(self):
+        for state, claim in [('active', True), ('idle', True), ('notLoaded', False)]:
+            with self.subTest(state=state, claim=claim), tempfile.TemporaryDirectory() as directory:
+                with self.assertRaises(RuntimeError):
+                    self.make(directory, thread_id=TID, claim_unowned=claim, loaded=state)
+                self.assertFalse(any(m == 'thread/resume' for m, _ in self.fake.calls))
+                self.assertTrue(self.fake.closed)
+
+    def test_approval_never_autoanswered(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host = self.make(directory)
+            try:
+                before = len(self.fake.notifications)
+                host.event(self.fake, {'method': 'item/commandExecution/requestApproval', 'id': 7,
+                                      'params': {'threadId': TID}})
+                host.event(self.fake, {'method': 'item/commandExecution/requestApproval', 'id': 8,
+                                      'params': {'threadId': str(uuid.uuid4())}})
+                self.assertEqual(len(self.fake.notifications), before)
+                self.assertEqual(list(host.pending), ['7'])
+            finally:
+                host.close()
+
+    def test_compact_queue_only_after_exact_refusal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host = self.make(directory)
+            original = self.fake.rpc
+            def refused(method, params):
+                if method == 'turn/start':
+                    error = ControlError('failed to submit turn input: ActiveTurnNotSteerable { turn_kind: Compact }')
+                    error.rpc_code, error.rpc_data = -32603, None
+                    raise error
+                if method == 'thread/queue/add':
+                    return {'queuedSubmission': {'id': 'q-one', 'clientUserMessageId': params['clientUserMessageId'], 'input': params['input']}}
+                return original(method, params)
+            self.fake.rpc = refused
+            try:
+                receipt = host.send(str(uuid.uuid4()), 'queued')
+                self.assertEqual((receipt['status'], receipt['queue_id']), ('accepted', 'q-one'))
+            finally:
+                host.close()
+
+    def test_json_ipc_bounded_and_no_event_payload(self):
+        class Pipe:
+            def send_bytes(self, body): self.body = body
+            def recv_bytes(self, limit):
+                self.limit = limit
+                return self.body
+        pipe = Pipe()
+        send_json(pipe, {'text': 'Tiếng Việt'})
+        self.assertEqual(receive_json(pipe), {'text': 'Tiếng Việt'})
+        self.assertEqual(pipe.limit, MAX_IPC)
+        with self.assertRaises(ValueError):
+            send_json(pipe, {'text': 'x' * MAX_IPC})
+        with tempfile.TemporaryDirectory() as directory:
+            host = self.make(directory)
+            host.event(self.fake, {'method': 'item/completed', 'params': {'threadId': TID, 'text': 'PRIVATE-PAYLOAD'}})
+            host.close()
+            self.assertNotIn('PRIVATE-PAYLOAD', (Path(directory) / 'events.jsonl').read_text())
+
+    def test_actual_proxy_wire_without_codex(self):
+        fixture = r'''
+import sys, json, hashlib, base64, struct
+i=sys.stdin.buffer;o=sys.stdout.buffer
+def exact(n):
+ b=bytearray()
+ while len(b)<n:
+  p=i.read(n-len(b))
+  if not p:raise EOFError()
+  b.extend(p)
+ return bytes(b)
+h=bytearray()
+while not h.endswith(b'\r\n\r\n'):h.extend(exact(1))
+k=next(x.split(b':',1)[1].strip() for x in h.split(b'\r\n') if x.lower().startswith(b'sec-websocket-key:'))
+a=base64.b64encode(hashlib.sha1(k+b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest())
+o.write(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+a+b'\r\n\r\n');o.flush()
+while True:
+ try:f,s=exact(2)
+ except EOFError:break
+ n=s&127
+ if n==126:n=struct.unpack('>H',exact(2))[0]
+ elif n==127:n=struct.unpack('>Q',exact(8))[0]
+ assert s&128
+ k=exact(4);p=bytes(v^k[x%4] for x,v in enumerate(exact(n)))
+ if f&15==8:break
+ v=json.loads(p)
+ if 'id' not in v:continue
+ p=json.dumps({'id':v['id'],'result':{'ok':True}}).encode()
+ o.write(bytes([129,len(p)])+p);o.flush()
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'fake_proxy.py'
+            script.write_text(fixture)
+            real_popen = subprocess.Popen
+            def fake_popen(argv, **options):
+                self.assertEqual(argv, [sys.executable, 'app-server', 'proxy'])
+                return real_popen([sys.executable, '-u', str(script)], **options)
+            with patch.object(transport.subprocess, 'Popen', fake_popen):
+                proxy = DaemonProxy(sys.executable, lambda *_: None, directory)
+                try:
+                    self.assertEqual(proxy.rpc('fixture', {}), {'ok': True})
+                finally:
+                    proxy.close()
+                self.assertIsNotNone(proxy.process.poll())
+
+
+if __name__ == '__main__':
+    unittest.main()
