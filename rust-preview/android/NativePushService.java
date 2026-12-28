@@ -77,7 +77,7 @@ public final class NativePushService extends FirebaseMessagingService {
             } else {
                 String source = fetched.optString("source_id");
                 if (!canonicalThread(thread) || source.isEmpty() || source.length() > 512
-                        || !("question".equals(kind) || "completed".equals(kind))) return;
+                        || !("question".equals(kind) || "completed".equals(kind) || "worker_failure".equals(kind))) return;
                 String tag = NoticeService.digest(NoticeService.digest(secret) + "|" + thread + "|" + kind + "|" + source);
                 // Use the original feed id, so hint and polling share persistent dedupe.
                 app.notifyFeed(tag, thread, fetched.optString("title", "Claudex"),

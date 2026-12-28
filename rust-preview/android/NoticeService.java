@@ -119,7 +119,7 @@ public final class NoticeService extends Service {
             for(int i=0;i<events.length() && !reply.optBoolean("reset");i++){
                 JSONObject e=events.getJSONObject(i);
                 String kind=e.getString("kind"),thread=e.getString("thread");
-                if(!(kind.equals("question") || kind.equals("completed")) || !thread.matches("[a-fA-F0-9-]{36}"))continue;
+                if(!(kind.equals("question") || kind.equals("completed") || kind.equals("worker_failure")) || !thread.matches("[a-fA-F0-9-]{36}"))continue;
                 String tag=digest(owner+"|"+thread+"|"+kind+"|"+e.getString("id"));
                 if(!app.feedRequested())return;
                 app.notifyFeed(tag,thread,e.optString("title","Claudex"),e.optString("body",""),kind.equals("question"),ClaudexApplication.peerOwner(secret),e.optString("source_kind", ""),

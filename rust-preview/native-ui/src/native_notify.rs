@@ -371,7 +371,7 @@ impl NotificationRouter {
                 continue;
             }
             let kind_value = match kind {
-                "completed" => NoticeKind::TaskComplete,
+                "completed" | "worker_failure" => NoticeKind::TaskComplete,
                 "question" => NoticeKind::Question,
                 _ => continue,
             };
@@ -653,6 +653,21 @@ mod tests {
                 && preview_from_tail("t", format!("{quiet}\n").as_bytes()).is_none()
         );
     }
+    #[test]
+    fn worker_incident_retains_the_error_and_opens_the_right_thread_once() {
+        let thread = uuid::Uuid::new_v4().to_string();
+        let batch = serde_json::json!({"reset":false,"events":[
+            {"id":"worker-dead-instance","session_name":"Worker","thread":thread,"source_kind":"CLI","kind":"worker_failure","body":"Tiến trình giữ phiên đã dừng."}
+        ]});
+        let mut router = NotificationRouter::new(true);
+        router.set_sources(2);
+        let requests = router.observe_events(&batch);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].body, "Tiến trình giữ phiên đã dừng.");
+        assert_eq!(router.click(&requests[0].token), Some(thread));
+        assert!(router.observe_events(&batch).is_empty());
+    }
+
     #[test]
     fn exact_event_feed_retains_a_whole_turn_between_idle_snapshots_once() {
         let thread = uuid::Uuid::new_v4().to_string();

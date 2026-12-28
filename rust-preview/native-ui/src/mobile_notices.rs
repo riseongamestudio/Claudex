@@ -87,6 +87,22 @@ impl ClaudeTurns {
     }
 }
 
+pub(crate) fn worker_alert(thread: &str, issue: &Value) {
+    let Some(id) = issue["id"].as_str() else {
+        return;
+    };
+    let Some(body) = issue["body"].as_str() else {
+        return;
+    };
+    let chat = history::Chat {
+        id: thread.into(),
+        name: issue["name"].as_str().unwrap_or("Worker").into(),
+        path: PathBuf::new(),
+        source_kind: "CLI",
+    };
+    let _ = shared::announce(&chat, "worker_failure", id.into(), Some(body));
+}
+
 fn announce_claude() {
     use std::sync::{LazyLock, Mutex};
     static TURNS: LazyLock<Mutex<ClaudeTurns>> = LazyLock::new(Default::default);

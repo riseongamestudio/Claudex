@@ -201,9 +201,16 @@ impl Owner {
     fn call(&self, action: &str, body: Value) -> Result<Value, String> {
         let script = runtime()?;
         let mut command = Command::new(python());
+        command.arg("-B");
+        if action == "health" {
+            command
+                .arg(script.with_file_name("worker_health.py"))
+                .arg("--state")
+                .arg(&self.state);
+        } else {
+            command.arg(script);
+        }
         command
-            .arg("-B")
-            .arg(script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -218,12 +225,13 @@ impl Owner {
         request["state_dir"] = json!(self.state);
         request["thread_id"] = json!(self.thread);
         request["epoch"] = json!(self.epoch);
-        if child
-            .stdin
-            .take()
-            .ok_or(UNAVAILABLE)?
-            .write_all(request.to_string().as_bytes())
-            .is_err()
+        if action != "health"
+            && child
+                .stdin
+                .take()
+                .ok_or(UNAVAILABLE)?
+                .write_all(request.to_string().as_bytes())
+                .is_err()
         {
             let _ = child.kill();
             let _ = child.wait();
@@ -258,6 +266,26 @@ impl Owner {
         }
         Ok(reply)
     }
+    // Only the health reader can prove process death. A timeout, an idle
+    // worker, or a pending continuation is never a failure notification.
+    fn probe(&self) -> Result<Value, String> {
+        let result = self.state();
+        let check = match &result {
+            Ok(row) if row["status"]["type"] == "active" => false,
+            Ok(row) if row["control"] == true => read(&self.state.join("worker-status.json"))
+                .is_ok_and(|life| life["state"] == "failed"),
+            _ => true,
+        };
+        if check
+            && let Ok(health) = self.call("health", json!({}))
+            && let Some(issue) = worker_issue(&self.epoch, &health)
+        {
+            let mut state = result.unwrap_or_else(|_| json!({"control":false}));
+            state["worker_issue"] = issue;
+            return Ok(state);
+        }
+        result
+    }
     pub fn state(&self) -> Result<Value, String> {
         self.call("state", json!({}))
     }
@@ -277,6 +305,69 @@ impl Owner {
     }
 }
 
+fn worker_issue(epoch: &str, health: &Value) -> Option<Value> {
+    let pid = health["host"]["pid"].as_u64()?;
+    if epoch.rsplit(':').next()?.parse::<u64>().ok()? != pid || health["host"]["closed"] == true {
+        return None;
+    }
+    let (id, body) = match health["classification"].as_str()? {
+        "host_dead" if health["host"]["alive"] == false => (
+            format!("worker-dead-{epoch}"),
+            "Tiến trình giữ phiên đã dừng. Worker không thể nhận việc.".to_owned(),
+        ),
+        "failed" if health["host"]["alive"] == true && health["status"] != "active" => {
+            let terminal = &health["last_terminal"];
+            let turn = uuid::Uuid::parse_str(terminal["turn_id"].as_str()?).ok()?;
+            let reason = match health["retry"]["state"].as_str()? {
+                "exhausted" => "Worker đã hết số lần thử lại.",
+                "blocked" | "none" => "Worker dừng vì lỗi và không thể tự thử lại.",
+                _ => return None,
+            };
+            let code = terminal["error_code"].as_str().filter(|c| {
+                !c.is_empty()
+                    && c.len() <= 64
+                    && c.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            });
+            (
+                format!("worker-failed-{turn}"),
+                code.map_or_else(|| reason.to_owned(), |c| format!("{reason} Mã lỗi {c}.")),
+            )
+        }
+        _ => return None,
+    };
+    Some(json!({"id":id,"body":body,"name":health["name"]}))
+}
+
+#[derive(Default, Clone)]
+struct Alert {
+    candidate: Option<Value>,
+    confirmed: Option<Value>,
+    last_sent: Option<String>,
+}
+
+impl Alert {
+    fn observe(&mut self, state: &Value) -> Option<Value> {
+        let issue = state
+            .get("worker_issue")
+            .filter(|v| v["id"].is_string())
+            .cloned();
+        if issue != self.candidate {
+            self.candidate = issue;
+            self.confirmed = None;
+            return None;
+        }
+        let issue = self.candidate.as_ref()?;
+        self.confirmed = Some(issue.clone());
+        let id = issue["id"].as_str()?;
+        if self.last_sent.as_deref() == Some(id) {
+            return None;
+        }
+        self.last_sent = Some(id.into());
+        Some(issue.clone())
+    }
+}
+
 const POLL: Duration = Duration::from_secs(2);
 const QUIET_POLL: Duration = Duration::from_secs(10);
 const MAX_PROBES: usize = 8;
@@ -284,6 +375,7 @@ const MAX_PROBES: usize = 8;
 type Owners = std::collections::HashMap<String, Result<Owner, String>>;
 #[derive(Clone)]
 struct Ready {
+    alert: Alert,
     epoch: String,
     control: bool,
     reconnecting: bool,
@@ -356,6 +448,17 @@ impl Cache {
         {
             return;
         }
+        let mut alert = self
+            .ready
+            .get(&owner.thread)
+            .filter(|r| r.epoch == owner.epoch)
+            .map(|r| r.alert.clone())
+            .unwrap_or_default();
+        if let Ok(row) = &state
+            && let Some(issue) = alert.observe(row)
+        {
+            crate::mobile_notices::worker_alert(&owner.thread, &issue);
+        }
         let (control, reconnecting, interval) = match state {
             Ok(state) => {
                 let control = state["control"] == true;
@@ -377,6 +480,7 @@ impl Cache {
         self.ready.insert(
             owner.thread,
             Ready {
+                alert,
                 epoch: owner.epoch,
                 control,
                 reconnecting,
@@ -416,7 +520,7 @@ pub(super) fn apply(rows: &mut [crate::Session]) {
                 for owner in jobs {
                     let shared = background.clone();
                     std::thread::spawn(move || {
-                        let state = owner.state();
+                        let state = owner.probe();
                         let mut cache = shared.lock().unwrap_or_else(|e| e.into_inner());
                         cache.finish(owner, state, Instant::now());
                     });
@@ -435,6 +539,16 @@ pub(super) fn apply(rows: &mut [crate::Session]) {
                 .map_or((false, false), |owner| cache.editable(owner));
             row.control = control;
             row.reconnecting = reconnecting;
+            if let Some(issue) = cache
+                .ready
+                .get(row.id.as_str())
+                .and_then(|r| r.alert.confirmed.as_ref())
+            {
+                row.failure = issue["body"].as_str().unwrap_or_default().into();
+                row.active = false;
+                row.compacting = false;
+                row.reconnecting = false;
+            }
         }
     }
 }
@@ -442,6 +556,46 @@ pub(super) fn apply(rows: &mut [crate::Session]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn worker_alert_requires_the_same_dead_process_or_a_final_failure() {
+        let epoch = "worker:registration:generation:149";
+        let mut evidence = json!({"host":{"pid":149,"alive":false,"closed":false},
+            "classification":"host_dead","name":"Test"});
+        assert!(worker_issue("worker:other:150", &evidence).is_none());
+        let dead = worker_issue(epoch, &evidence).unwrap();
+        let mut alert = Alert::default();
+        let state = json!({"worker_issue":dead});
+        assert_eq!(alert.observe(&state), None);
+        assert_eq!(alert.observe(&json!({"control":true})), None);
+        assert!(alert.confirmed.is_none());
+        assert_eq!(alert.observe(&state), None);
+        assert_eq!(alert.observe(&state), Some(dead.clone()));
+        assert_eq!(alert.observe(&state), None);
+        assert!(alert.confirmed.is_some());
+        evidence["host"]["closed"] = true.into();
+        assert!(worker_issue(epoch, &evidence).is_none());
+        evidence["host"] = json!({"pid":149,"alive":true});
+        evidence["classification"] = "failed".into();
+        evidence["last_terminal"] =
+            json!({"turn_id":uuid::Uuid::new_v4().to_string(),"error_code":"server_overloaded"});
+        for state in ["waiting", "dispatching", "submitted", "uncertain"] {
+            evidence["retry"] = json!({"state":state});
+            assert!(worker_issue(epoch, &evidence).is_none());
+        }
+        evidence["retry"] = json!({"state":"exhausted"});
+        let issue = worker_issue(epoch, &evidence).unwrap();
+        assert!(
+            issue["body"]
+                .as_str()
+                .unwrap()
+                .contains("server_overloaded")
+        );
+        evidence["status"] = "active".into();
+        assert!(worker_issue(epoch, &evidence).is_none());
+        alert.observe(&json!({"control":true}));
+        assert!(alert.confirmed.is_none());
+    }
+
     fn cached_owner(id: usize) -> Owner {
         Owner {
             thread: format!("00000000-0000-4000-8000-{id:012}"),
