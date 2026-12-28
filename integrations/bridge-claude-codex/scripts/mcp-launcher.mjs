@@ -126,7 +126,7 @@ export async function runMcpLauncher({ moduleUrl, input = process.stdin, output 
   }
   function startRuntime() {
     const worker = new Worker(new URL('./mcp-runtime-worker.mjs', pinned ? moduleUrl : import.meta.url),
-      { workerData: { moduleUrl, env: { ...env } }, execArgv: [], stdout: true, stderr: true });
+      { workerData: { moduleUrl, env: { ...env }, catalogReconnect: true }, execArgv: [], stdout: true, stderr: true });
     // Runtime diagnostics never become invalid MCP stdout or leak child errors.
     worker.stdout.resume(); worker.stderr.resume();
     const runtime = { worker, ready: deferred(), ended: deferred(), controls: new Map(),
@@ -209,21 +209,47 @@ export async function runMcpLauncher({ moduleUrl, input = process.stdin, output 
       const before = await fingerprint(root);
       candidate = startRuntime(); candidate.phase = 'probe';
       await bounded(candidate.ready.promise);
-      if (candidate.version !== version || candidate.contract !== active.contract) {
-        reason = 'mcp_contract_changed'; throw new Error('Runtime contract changed.');
+      if (candidate.version !== version) {
+        reason = 'runtime_changed_during_load'; throw new Error('Runtime version changed.');
       }
+      const contractChanged = candidate.contract !== active.contract;
       candidate.response = deferred();
       candidate.worker.postMessage({ type: 'input', id: ++serial, data: Buffer.from(JSON.stringify(initializedRequest) + '\n') });
       const reply = await bounded(candidate.response.promise);
-      if (reply.id !== initializedRequest.id || !reply.result ||
-        reply.result.protocolVersion !== initializedReply.result.protocolVersion ||
-        !isDeepStrictEqual(reply.result.capabilities, initializedReply.result.capabilities) ||
-        reply.result.instructions !== initializedReply.result.instructions) {
-        reason = 'mcp_initialization_changed'; throw new Error('MCP initialization changed.');
-      }
+      if (reply.id !== initializedRequest.id || !reply.result?.serverInfo?.name ||
+          !reply.result.capabilities?.tools || reply.result.protocolVersion !== initializedReply.result.protocolVersion)
+        throw new Error('Candidate cannot complete the current handshake.');
+      const initializationChanged = !isDeepStrictEqual(reply.result.capabilities, initializedReply.result.capabilities) ||
+        reply.result.instructions !== initializedReply.result.instructions;
       candidate.worker.postMessage({ type: 'input', id: ++serial, data: Buffer.from(JSON.stringify(initializedNotification) + '\n') });
       if (before !== await fingerprint(root) || version !== await installedVersion(root)) {
         reason = 'runtime_changed_during_load'; throw new Error('Runtime changed during load.');
+      }
+      if (contractChanged || initializationChanged) {
+        if (initializedRequest.params?.clientInfo?.name !== 'claude-code') {
+          // Codex stdio does not relaunch after EOF. Keep the existing
+          // catalog alive until the client refreshes its MCP connection.
+          reason = contractChanged ? 'mcp_contract_changed' : 'mcp_initialization_changed';
+          throw new Error('This client needs a new handshake.');
+        }
+        // Exercise discovery on the private worker. No request goes to a
+        // chat. An invalid catalog must not cost the caller its old server.
+        const probeId = 'claudex-catalog-' + (++serial);
+        candidate.response = deferred();
+        candidate.worker.postMessage({type:'input', id:++serial, data:Buffer.from(JSON.stringify({
+          jsonrpc:'2.0',id:probeId,method:'tools/list',params:{}})+'\n')});
+        const catalog = await bounded(candidate.response.promise);
+        if (catalog.id!==probeId || !catalog.result?.tools?.some(t=>t.name==='bridge_doctor') ||
+            !catalog.result.tools.some(t=>t.name==='send_to_codex') || candidate.worker.threadId < 0 ||
+            before !== await fingerprint(root) || version !== await installedVersion(root))
+          throw new Error('New catalog could not be verified.');
+        // Never drop a frame that arrived during discovery. The old runtime
+        // must consume it before a later idle boundary can be used.
+        if (input.readableLength || active.inputBusy || active.outputBusy || stopped) return;
+        report({status:'reconnecting',version,reason:contractChanged?'mcp_contract_changed':'mcp_initialization_changed'});
+        candidate = null; // stop owns both workers
+        stop();
+        return;
       }
       const previous = active;
       candidate.phase = 'active'; active = candidate; candidate = null;

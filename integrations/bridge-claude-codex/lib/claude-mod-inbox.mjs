@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { workerData } from 'node:worker_threads';
 import https from 'node:https';
 import path from 'node:path';
 import { constants, randomUUID } from 'node:crypto';
@@ -132,7 +133,7 @@ function senderOf(header) {
 }
 
 /** One recipient MCP owns this listener. Only a long poll from its actual mod publishes it. */
-export function createClaudeModInbox(stateDir, endpoint) {
+export function createClaudeModInbox(stateDir, endpoint, runtimeVersion) {
   const window = windowIdentity(endpoint);
   const key = secret(endpoint);
   const generation = randomUUID();
@@ -269,7 +270,7 @@ export function createClaudeModInbox(stateDir, endpoint) {
         if (!closed) {
           const current = registration(dir, endpoint.pid);
           if (current && current.generation !== prior?.generation) throw ownershipBusy();
-          publish(dir, { pid: endpoint.pid, owner: process.pid, window, generation, port: server.address().port });
+          publish(dir, { pid: endpoint.pid, owner: process.pid, window, generation, runtimeVersion, catalogReconnect: workerData?.catalogReconnect === true, port: server.address().port });
           lease = performance.now() + LEASE_MS;
         }
       });

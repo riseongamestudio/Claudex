@@ -323,8 +323,8 @@ const reloadAdvice = {
   'claude-desktop': desktopReloadAdvice,
   'claude-desktop-3p': desktopReloadAdvice,
   'claude-vscode': 'Reload the VS Code window hosting this Claude Code session.',
-  'codex-terminal': 'Restart this Codex CLI session.',
-  'codex-desktop': 'Fully quit and reopen Codex Desktop; closing only its window does not load the update.',
+  'codex-terminal': 'Your current tools remain available. Refresh MCP from the owning Codex client at idle to load the new catalog. Do not terminate the stdio server.',
+  'codex-desktop': 'The connected bridge still serves its previous tool catalog. Refresh MCP at idle in the owning Codex client. Do not terminate the stdio server.',
 };
 async function executeDefault(name, args, context) {
   if (name !== 'bridge_doctor') return executeBridgeTool(name, args, context);
@@ -403,7 +403,7 @@ export async function runMcpServer({ input = process.stdin, output = process.std
   let claudeClient = false;
   const receiver = claudeModReceiver({
     resolve: signal => resolveClaudeCaller({ registryDir: registryOf(env), socketPath: env.CLAUDE_CODE_MESSAGING_SOCKET, signal }),
-    open: endpoint => createClaudeModInbox(defaultStateDir({ env }), endpoint),
+    open: endpoint => createClaudeModInbox(defaultStateDir({ env }), endpoint, runtimeVersion),
     // Without a state directory this is a native write, verified against the window that queued it.
     async forward(endpoint, { text, from }, signal) {
       const call = startCall({ cancelSignal: signal });

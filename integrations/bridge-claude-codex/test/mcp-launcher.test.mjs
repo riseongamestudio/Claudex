@@ -29,7 +29,7 @@ async function until(check, ms = 10000) {
   const until = Date.now() + ms;
   while (!check()) { if (Date.now() > until) throw new Error('Fixture timed out.'); await delay(10); }
 }
-async function fixture(t, { latency = 0 } = {}) {
+async function fixture(t, { latency = 0, client = 'offline-launcher-fixture' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-mcp-launcher-'));
   fs.mkdirSync(path.join(root, 'scripts'));
   const manifest = path.join(root, 'package.json'), log = path.join(root, 'calls.log');
@@ -43,6 +43,7 @@ import fs from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import * as base from ${JSON.stringify(serverUrl)};
 const settings = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+if (settings.broken) throw new Error('Invalid fixture runtime');
 export const runtimeVersion = settings.version;
 export const runtimeContract = {...base.runtimeContract, ...(settings.changedContract ? {changed:true} : {})};
 export const prepareMcpRuntime = base.prepareMcpRuntime;
@@ -72,7 +73,7 @@ export function runMcpServer(options) {
   const notify = (method, params = {}) => input.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n');
   t.after(async () => { input.end(); await server; fs.rmSync(root, { recursive: true, force: true }); });
   await until(() => events.some(event => event.status === 'started'));
-  await rpc('initialize', { protocolVersion: '2025-11-25', clientInfo: { name: 'offline-launcher-fixture', version: '1' }, capabilities: {} });
+  await rpc('initialize', { protocolVersion: '2025-11-25', clientInfo: { name: client, version: '1' }, capabilities: {} });
   notify('notifications/initialized');
   await rpc('ping');
   const calls = () => fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
@@ -99,6 +100,28 @@ test('a new version swaps only a drained runtime and keeps one host initializati
   const catalog = await f.rpc('tools/list');
   assert.ok(catalog.result.tools.some(tool => tool.name === 'send_to_claude'));
 })
+
+test('Claude renegotiates changed catalogs at idle only after finishing the in-flight tool', async t=>{
+  const f=await fixture(t,{latency:250,client:'claude-code'});
+  const first=f.rpc('tools/call',{name:'list_claude_sessions',arguments:{}});
+  await until(()=>f.calls().length===1);
+  f.version('fixture-2',{changedContract:true});
+  await delay(70);
+  assert.equal(f.events.filter(e=>e.status==='reconnecting').length,0);
+  assert.equal((await first).result.structuredContent.sessions[0].title,'fixture-1');
+  await until(()=>f.events.some(e=>e.status==='reconnecting'));
+  assert.equal(f.calls().length,1);
+  assert.equal(f.responses.filter(r=>r.result?.tools).length,0);
+});
+test('Claude keeps the working runtime when candidate startup fails',async t=>{
+  const f=await fixture(t,{client:'claude-code'});
+  f.version('fixture-2',{changedContract:true,broken:true});
+  await until(()=>f.events.some(e=>e.status==='deferred'));
+  assert.deepEqual((await f.rpc('ping')).result,{});
+  assert.equal(f.events.some(e=>e.status==='reconnecting'),false);
+  f.version('fixture-3',{changedContract:true});
+  await until(()=>f.events.some(e=>e.status==='reconnecting'));
+});
 
 test('unchanged installed version does not create another runtime', async t => {
   const f = await fixture(t);

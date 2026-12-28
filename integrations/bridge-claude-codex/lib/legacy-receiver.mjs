@@ -1,4 +1,4 @@
-// One-time migration for plugin servers launched before the stdio supervisor.
+// Migrate servers launched before the catalog-aware stdio supervisor.
 // Only Claude Desktop on Windows owns this restart contract. Never stop Claude,
 // a terminal, another profile, a task host, or a launcher that kept old argv.
 import fs from 'node:fs';
@@ -26,11 +26,12 @@ export function idleOwner(session, address, now=Date.now()) {
     typeof session.procStart==='string' && /^\d{17,20}$/.test(session.procStart) &&
     typeof address.generation==='string' && /^[a-f0-9-]{36}$/i.test(address.generation);
 }
-export function beforeLauncher(line, entry, started, firstLauncher) {
-  if (!Number.isSafeInteger(started) || !Number.isSafeInteger(firstLauncher) ||
-      started<=0 || started>=firstLauncher || typeof line!=='string') return false;
-  const match = /^node (?:"([^"]+)"|(\S+)) --plugin-version=1\.2\.[0-7]\+codex\.(\d{17})$/.exec(line);
+export function olderReceiver(line, entry, started, installedAt) {
+  if (!Number.isSafeInteger(started) || !Number.isSafeInteger(installedAt) ||
+      started<=0 || started>=installedAt || typeof line!=='string') return false;
+  const match = /^node (?:"([^"]+)"|(\S+))(?: --plugin-version=1\.2\.(?:[0-9]|1[0-7])\+codex\.(\d{17}))?$/.exec(line);
   if (!match || path.win32.normalize(match[1] ?? match[2]).toLowerCase() !== path.win32.normalize(entry).toLowerCase()) return false;
+  if (!match[3]) return true; // fixed entry without a version argument
   const s=match[3], issued=Date.UTC(+s.slice(0,4),+s.slice(4,6)-1,+s.slice(6,8),+s.slice(8,10),+s.slice(10,12),+s.slice(12,14),+s.slice(14));
   return issued>0 && issued<started;
 }
@@ -72,36 +73,59 @@ function checkProcess(q) {
   if (r.status!==0) throw Error('Owner unavailable or busy ('+r.status+')');
   return JSON.parse(r.stdout);
 }
-export async function retireVerified({session,address,entry,cutoff,sessionFile,inspectOwner,ledgerIdle,drain,recheck}) {
+export async function retireVerified({session,address,entry,cutoff,sessionFile,inspectOwner,ledgerIdle,drain,recheck,probe=async()=>true}) {
   if (!idleOwner(session,address) || !ledgerIdle()) return false;
   const q={parent:session.pid,owner:address.owner,start:session.procStart,sessionFile,id:session.sessionId,idle:session.statusUpdatedAt};
   const proc=inspectOwner(q);
-  if (!beforeLauncher(proc.line,entry,proc.started,cutoff) || !recheck() || !ledgerIdle()) return false;
+  if (!olderReceiver(proc.line,entry,proc.started,cutoff) || !recheck() || !ledgerIdle()) return false;
+  if (!await probe() || !recheck() || !ledgerIdle()) return false;
   if (!await drain() || !ledgerIdle()) return false;
   inspectOwner({...q,commit:true,time:proc.time,line:proc.line});
   return true;
+}
+// Validate the actual installed runtime without opening a chat, publishing a
+// caller, or touching the existing receiver. Only a successful discovery is safe.
+export async function probeInstalled(destination,version) {
+  const script = path.join(destination,'scripts','mcp.mjs');
+  const probe = [
+    "import {PassThrough} from 'node:stream';",
+    "import {pathToFileURL} from 'node:url';",
+    "const m=await import(pathToFileURL(process.argv[1]).href);",
+    "if(m.runtimeVersion!==process.argv[2])process.exit(2);",
+    "await m.prepareMcpRuntime();const input=new PassThrough(),output=new PassThrough();",
+    "const work=m.runMcpServer({input,output,env:{}});let text='';",
+    "output.on('data',data=>{text+=data;if(text.includes('\\n')&&text.trim().split('\\n').length===2){",
+    "const [hello,list]=text.trim().split('\\n').map(x=>JSON.parse(x).result);",
+    "if(!hello?.capabilities?.tools||!list?.tools?.some(t=>t.name==='bridge_doctor')||!list.tools.some(t=>t.name==='send_to_codex'))process.exit(3);",
+    "input.end();}});",
+    "for(const r of [{id:1,method:'initialize',params:{protocolVersion:'2025-11-25',clientInfo:{name:'claude-code',version:'1'}}},{method:'notifications/initialized'},{id:2,method:'tools/list',params:{}}])input.write(JSON.stringify({jsonrpc:'2.0',...r})+'\\n');",
+    "await work;console.log('verified')"
+  ].join('\n');
+  const r=spawnSync(process.execPath,['--input-type=module','-e',probe,script,version],{
+    windowsHide:true,timeout:12000,encoding:'utf8',env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH}});
+  return r.status===0 && r.stdout.trim()==='verified';
 }
 export async function upgradeIdleReceivers({destination,stateDir},log=()=>{}, {preview=false}={}) {
   if (process.platform!=='win32' || destination!==path.join(os.homedir(),'plugins',plugin) ||
       !fs.existsSync(path.join(destination,'scripts','mcp-launcher.mjs'))) return;
   const profile=process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(),'.claude');
   const registryDir=path.join(profile,'sessions'), directory=path.join(stateDir,'claude-mod-inbox');
-  const cache=path.join(profile,'plugins','cache','claude-codex-local',plugin);
-  if (!fs.existsSync(cache) || !fs.existsSync(directory)) return;
-  const releases=fs.readdirSync(cache).filter(n=>/^1\.2\.8-codex\.\d{17}$/.test(n));
-  if (releases.length!==1) return;
-  const launch=path.join(cache,releases[0]);
-  if (!fs.lstatSync(path.join(launch,'scripts','mcp-launcher.mjs')).isFile()) return;
-  // A cache can be copied later. Its new birth time must never make an
-  // already supervised server eligible, even when it inherited stale argv.
-  const stamp=releases[0].split('.').at(-1);
+  if (!fs.existsSync(directory)) return;
+  const manifest = path.join(destination,'config','plugin-source.json');
+  const version = read(manifest).version;
+  const stamp = /^\d+\.\d+\.\d+\+codex\.(\d{17})$/.exec(version)?.[1];
+  if (!stamp) return;
   const issued=Date.UTC(+stamp.slice(0,4),+stamp.slice(4,6)-1,+stamp.slice(6,8),+stamp.slice(8,10),+stamp.slice(10,12),+stamp.slice(12,14),+stamp.slice(14));
-  const cutoff=Math.min(issued,Math.floor(fs.statSync(launch).birthtimeMs));
+  const cutoff=Math.min(issued,Math.floor(fs.statSync(manifest).birthtimeMs));
+  let tested=false;
   for (const name of fs.readdirSync(directory).filter(n=>/^\d+\.json$/.test(n)).slice(0,128)) {
     try {
       const sessionFile=path.join(registryDir,name), inboxFile=path.join(directory,name);
       const session=read(sessionFile),address=read(inboxFile);
-      if (!idleOwner(session,address) || name!==session.pid+'.json') continue;
+      // Catalog-aware launchers own their own handshake. A legacy process
+      // cannot have loaded this build before it existed. Old argv alone is
+      // never version evidence, as Claude can reuse a launch command.
+      if (address.catalogReconnect === true || !idleOwner(session,address) || name!==session.pid+'.json') continue;
       const endpoint=await resolveClaudeSession(session.sessionId,{stateDir,registryDir});
       if(endpoint.pid!==session.pid || endpoint.procStart!==session.procStart || endpoint.entrypoint!=='claude-desktop') continue;
       const ledgerIdle=()=>{
@@ -115,6 +139,13 @@ export async function upgradeIdleReceivers({destination,stateDir},log=()=>{}, {p
         recheck:()=>{const current=read(sessionFile), inbox=read(inboxFile);
           return idleOwner(current,inbox) && current.sessionId===session.sessionId && current.statusUpdatedAt===session.statusUpdatedAt &&
             current.procStart===session.procStart && inbox.owner===address.owner && inbox.generation===address.generation;},
+        probe:async()=>{
+          if (!tested) {
+            if (!await probeInstalled(destination,version)) throw Error('Candidate failed discovery');
+            tested=true;
+          }
+          return read(manifest).version===version;
+        },
         drain:async()=>{
           if (preview) { log('Eligible legacy bridge PID '+address.owner); return false; }
           await retireEmptyInbox(stateDir,endpoint,address.owner,address.generation);

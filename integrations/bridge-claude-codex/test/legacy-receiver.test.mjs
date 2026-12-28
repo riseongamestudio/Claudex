@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { idleOwner, beforeLauncher, retireVerified } from '../lib/legacy-receiver.mjs';
+import { idleOwner, olderReceiver, retireVerified } from '../lib/legacy-receiver.mjs';
 
 const entry='C:/example/plugins/bridge-claude-codex/scripts/mcp.mjs';
 const line='node '+entry+' --plugin-version=1.2.3+codex.20261212165825218';
@@ -15,12 +15,15 @@ function fixture() {
     inspectOwner(q){calls.push(q.commit?'stop':'inspect');return {line,started,time:'token'};},
     ledgerIdle:()=>true,recheck:()=>true,drain:async()=>{calls.push('drain');return true;} };
 }
-test('only a pre-launcher process at the fixed plugin entry can retire', () => {
-  assert.equal(beforeLauncher(line,entry,started,cutoff),true);
-  for(const wrong of [line+' --other',line.replace('1.2.3','1.2.8'),line.replace('example','foreign'),line.replace('node ','cmd ')])
-    assert.equal(beforeLauncher(wrong,entry,started,cutoff),false);
-  assert.equal(beforeLauncher(line,entry,cutoff+1,cutoff),false); // new server kept the old argv
-  assert.equal(beforeLauncher(line,entry,started-1e9,cutoff),false);
+test('only a pre-update receiver at the fixed plugin entry can retire', () => {
+  assert.equal(olderReceiver(line,entry,started,cutoff),true);
+  assert.equal(olderReceiver(line.replace('1.2.3','1.2.17'),entry,started,cutoff),true);
+  assert.equal(olderReceiver('node '+entry,entry,started,cutoff),true);
+  assert.equal(olderReceiver('node '+entry,entry,cutoff+1,cutoff),false);
+  for(const wrong of [line+' --other',line.replace('1.2.3','1.2.18'),line.replace('example','foreign'),line.replace('node ','cmd ')])
+    assert.equal(olderReceiver(wrong,entry,started,cutoff),false);
+  assert.equal(olderReceiver(line,entry,cutoff+1,cutoff),false); // new server kept the old argv
+  assert.equal(olderReceiver(line,entry,started-1e9,cutoff),false);
 });
 test('busy, recent, non-desktop or changed session never loses its server', async () => {
   for(const patch of [{status:'active'},{statusUpdatedAt:Date.now()},{kind:'background'},{entrypoint:'cli'},{pid:900},{procStart:''}]) {
@@ -37,6 +40,16 @@ test('outgoing send, changed owner, refused intake fence or late work block migr
     const x=Object.assign(fixture(),patch);
     assert.equal(await retireVerified(x),false);
     assert.ok(!x.calls.includes('stop'));
+  }
+});
+test('broken candidate or activity during discovery leaves intake and server untouched', async()=>{
+  for (const fails of [true,false]) {
+    const x=fixture();
+    let idle=true;
+    x.recheck=()=>idle;
+    x.probe=async()=>{idle=fails;return !fails;};
+    assert.equal(await retireVerified(x),false);
+    assert.deepEqual(x.calls,['inspect']);
   }
 });
 test('only a proven, quiescent receiver retires once after the intake fence',async()=>{
