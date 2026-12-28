@@ -529,7 +529,8 @@ public final class ClaudexApplication extends Application {
                     String thread = canonicalSession(row.optString("id"));
                     int source = noticeSourceBit(row.optString("kind"));
                     if (thread != null) { if (source != 0) edit.putInt(thread, source); else edit.remove(thread); }
-                    if (thread != null && row.has("app_owner") && ConversationBrand.remember(this, owner, thread, row.optString("app_owner")))
+                    String brand = row.has("app_owner") ? row.optString("app_owner") : ConversationBrand.fromKind(row.optString("kind"));
+                    if (thread != null && (row.has("app_owner") || !brand.isEmpty()) && ConversationBrand.remember(this, owner, thread, brand))
                         changedBrands.add(thread);
                 }
                 edit.apply();
@@ -796,7 +797,11 @@ public final class ClaudexApplication extends Application {
     /** appOwner comes only from authenticated feed/fetched payload, never an FCM hint. */
     public void notifyFeed(String id,String thread,String title,String body,boolean question,String owner,String sourceKind,String appOwner){
         if (!acceptsNoticeOwner(owner)) return;
-        if (appOwner != null && ConversationBrand.remember(this, owner, thread, appOwner))
+        // A feed event is a partial update. Older hosts and a cold JNI map can
+        // omit the owner; only a full authenticated inventory revokes it.
+        String brand = ConversationBrand.valid(appOwner);
+        if (brand.isEmpty()) brand = ConversationBrand.fromKind(sourceKind);
+        if (ConversationBrand.rememberKnown(this, owner, thread, brand))
             NativeBubbleBridge.refreshAvatar(this, thread);
         notifyFeed(id,thread,title,body,question,owner,sourceKind);
     }
@@ -812,6 +817,9 @@ public final class ClaudexApplication extends Application {
     }
 
     public String nativePeerOwner() { return pairingOwner; }
+
+    /** Same authenticated owner index for Android surfaces outside this package. */
+    public String conversationAppOwner(String session) { return ConversationBrand.of(this, session); }
 
     /** Explicit avatar-selection completion from Rust; no notification post. */
     public String refreshNativeAvatar(String id) {
@@ -1228,7 +1236,10 @@ public final class ClaudexApplication extends Application {
     private boolean postList(NotificationManager manager, String owner, boolean open) {
         try {
             String name = "Danh sách chat";
-            Icon icon = Icon.createWithResource(this, getApplicationInfo().icon);
+            // The list is navigation, not another conversation named Claudex.
+            // Match the Sessions tab, leaving the app insignia to SystemUI.
+            int listIcon = getResources().getIdentifier("ic_chat_list", "mipmap", getPackageName());
+            Icon icon = Icon.createWithResource(this, listIcon != 0 ? listIcon : getApplicationInfo().icon);
             android.app.Person app = new android.app.Person.Builder().setName(name).setKey(LIST_TAG).setIcon(icon).build();
             Intent target = new Intent(this, NativeListBubble.class).setAction(Intent.ACTION_VIEW)
                     .setData(android.net.Uri.parse("cockdex://bubble/list"))

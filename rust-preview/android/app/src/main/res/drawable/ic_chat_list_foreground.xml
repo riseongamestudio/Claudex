@@ -1,0 +1,9 @@
+<!-- Lucide message-square-text, ISC, shared with ui/icons/message-square-text.svg. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="54" android:viewportHeight="54">
+    <group android:translateX="15" android:translateY="15">
+        <path android:strokeColor="#F5F2EE" android:strokeWidth="1.8"
+            android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M22,17a2,2 0,0 1,-2,2H6.828a2,2 0,0 0,-1.414,0.586l-2.202,2.202A0.71,0.71 0,0 1,2,21.286V5a2,2 0,0 1,2,-2h16a2,2 0,0 1,2,2zM7,11h10M7,15h6M7,7h8" />
+    </group>
+</vector>

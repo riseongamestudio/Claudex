@@ -215,6 +215,23 @@ impl i_slint_core::window::WindowAdapterInternal for AndroidWindowAdapter {
 
 impl AndroidWindowAdapter {
     /// Claudex: the read-only text that has the focus.
+    // A new gesture outside Android's floating toolbar/handles ends the old
+    // selection. Dismissing just ActionMode leaves the range selected and
+    // place_reading_handles would recreate the toolbar on the next frame.
+    pub(crate) fn clear_reading_selection(&self) {
+        let Some(item) = self.focused_reading_text() else { return };
+        let Some(input) = item.downcast::<i_slint_core::items::TextInput>() else { return };
+        let input = input.as_pin_ref();
+        let (anchor, cursor) = input.selection_anchor_and_cursor();
+        if anchor == cursor { return; }
+        if let Some(adapter) = CURRENT_WINDOW.with_borrow(|w| w.upgrade()) {
+            input.set_selection_offsets(
+                &(adapter as Rc<dyn WindowAdapter>), &item, cursor as i32, cursor as i32,
+            );
+            self.place_reading_handles();
+        }
+    }
+
     fn focused_reading_text(&self) -> Option<i_slint_core::item_tree::ItemRc> {
         let item = WindowInner::from_pub(&self.window).focus_item.borrow().upgrade()?;
         let reading = item
@@ -539,7 +556,8 @@ impl AndroidWindowAdapter {
                                 .hide_action_menu()
                                 .unwrap_or_else(|e| print_jni_error(&self.app, e));
                             self.cancel_menu_on_release();
-                            self.show_cursor_handles.set(true);
+                            self.clear_reading_selection();
+                            self.show_cursor_handles.set(false);
                             let _timer = Timer::default();
                             _timer.start(
                                 TimerMode::SingleShot,

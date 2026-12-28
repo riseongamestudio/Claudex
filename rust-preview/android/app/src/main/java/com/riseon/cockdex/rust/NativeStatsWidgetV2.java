@@ -388,7 +388,9 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
               if (!shown(view, c.optString("kind"))) { hidden.add(id); continue; }
               long at = c.optLong("updated_epoch", c.optLong("updated"));
               Row row = new Row(id, c.optString("name", "Phiên"), at > 10000000000L ? at / 1000 : at);
-              if (c.has("kind")) row.claude = c.optString("kind").startsWith("Claude");
+              String kind = c.optString("kind");
+              if ("Claude".equals(kind) || "Claude CLI".equals(kind)) row.claude = true;
+              else if ("Desktop".equals(kind) || "CLI".equals(kind) || "Agent".equals(kind)) row.claude = false;
               indexed.put(id, row);
             }
           }
@@ -434,7 +436,13 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
       if (claudes != null) for (int i = 0; i < claudes.length(); i++) claude.add(claudes.optString(i));
       for (Row row : next) {
         row.owner = snapshot.optString("owner");
-        if (row.claude == null && claudes != null) row.claude = claude.contains(row.id);
+        String known = ((com.riseon.cockdex.ClaudexApplication)app).conversationAppOwner(row.id);
+        if ("claude".equals(known)) row.claude = true;
+        else if ("codex".equals(known)) row.claude = false;
+        // claude_ids covers only attention/working rows in this snapshot, not
+        // every old cached session. Absence outside that set is not Codex proof.
+        if (row.claude == null && claudes != null && (row.active || row.pending || row.unread || row.behind))
+          row.claude = claude.contains(row.id);
       }
       next.sort((a, b) -> a.pending != b.pending ? Boolean.compare(b.pending, a.pending)
           : a.atWork() != b.atWork() ? Boolean.compare(b.atWork(), a.atWork()) : Long.compare(b.at, a.at));
@@ -521,6 +529,8 @@ public final class NativeStatsWidgetV2 extends AppWidgetProvider {
       if (value.has("error") || (!value.has("hours") && !value.has("reported_hours"))) return;
       com.riseon.cockdex.ClaudexApplication app = (com.riseon.cockdex.ClaudexApplication)context.getApplicationContext();
       if (!app.acceptsNoticeOwner(owner)) return;
+      JSONArray chats = value.optJSONArray("chats");
+      if (chats != null) app.cacheNoticeSources(owner, chats.toString());
       value.put("owner", owner);
       value.put("updated_epoch", System.currentTimeMillis() / 1000L);
       File file = new File(context.getFilesDir(), "cockdex-stats.json");

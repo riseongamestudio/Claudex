@@ -42,9 +42,18 @@ function validatedFields(args, existing) {
     model: args.model, effort: args.effort, message: args.message };
 }
 
-function runtimeScript(override) {
+function runtimeScript(override, env = {}) {
   const root = fileURLToPath(new URL('../', import.meta.url));
-  for (const filename of override ? [override] : [path.join(root, 'worker-host', 'worker_host.py'),
+  const installed = env.CLAUDE_CODEX_BRIDGE_INSTALL_ROOT;
+  if (!override && installed && (typeof installed !== 'string' || !path.isAbsolute(installed)))
+    throw failure('The installed worker runtime root must be an absolute path.', 'setup_incomplete');
+  // Native clients may remove an old plugin cache while its MCP process keeps
+  // running. The installer already pins its atomic, user-owned stage for both
+  // clients. Resolve helpers there on each call, not relative to the old cache.
+  // During the short stage rename, the still-present local copy is a fallback.
+  for (const filename of override ? [override] : [
+    ...(installed ? [path.join(installed, 'worker-host', 'worker_host.py')] : []),
+    path.join(root, 'worker-host', 'worker_host.py'),
     path.join(root, '..', 'worker-host', 'worker_host.py')]) {
     try { if (path.isAbsolute(filename) && fs.statSync(filename).isFile()) return fs.realpathSync(filename); } catch {}
   }
@@ -78,7 +87,7 @@ function command(file, argv, { env, cwd, signal, timeoutMs = 5000, input } = {})
 function privateRuntime(config, run) {
   return { run: run ?? config.workerRuntime?.command ?? command,
     python: config.workerRuntime?.python ?? config.env.CLAUDEX_WORKER_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3'),
-    script: runtimeScript(config.workerRuntime?.script) };
+    script: runtimeScript(config.workerRuntime?.script, config.env) };
 }
 
 export async function privateWorkerStatus(worker, config, { signal, run, timeoutMs = 5000 } = {}) {
@@ -378,7 +387,7 @@ export async function startWorker({ args, actor, config, context, send }) {
   const deps = context.workerLaunch ?? {};
   const capped = deps.capped ?? (process.platform === 'win32' && !deps.command);
   const run = deps.command ?? command;
-  const script = runtimeScript(deps.script);
+  const script = runtimeScript(deps.script, config.env);
   const python = deps.python ?? config.env.CLAUDEX_WORKER_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3');
   const binary = deps.codex ?? resolveCodexExecutable({ env: { ...process.env, ...config.env } });
   if (!binary || !path.isAbsolute(binary)) throw failure('A native Codex executable is required for worker launch.', 'setup_incomplete');
@@ -490,7 +499,7 @@ function readHandoff(file) {
 
 function handoffRuntime(config, context = {}) {
   const deps = context.workerLaunch ?? {};
-  const script = runtimeScript(deps.script);
+  const script = runtimeScript(deps.script, config.env);
   const proof = deps.handoffScript ?? path.join(path.dirname(script), 'owner_handoff.py');
   if (!path.isAbsolute(proof) || !fs.existsSync(proof) || !fs.statSync(proof).isFile())
     throw failure('The packaged owner_handoff.py runtime is missing.', 'setup_incomplete');

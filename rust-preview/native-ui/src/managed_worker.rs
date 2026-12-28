@@ -277,111 +277,273 @@ impl Owner {
     }
 }
 
-pub(super) fn apply(rows: &mut [crate::Session]) {
-    use std::{
-        collections::{HashMap, HashSet},
-        sync::{Arc, Mutex, OnceLock},
-    };
-    #[derive(Default)]
-    struct Cache {
-        scanning: bool,
-        scanned: Option<Instant>,
-        owners: HashMap<String, Result<Owner, String>>,
-        ready: HashMap<String, (String, bool, Instant)>,
-        pending: HashSet<(String, String)>,
-    }
-    static CACHE: OnceLock<Arc<Mutex<Cache>>> = OnceLock::new();
-    let shared = CACHE.get_or_init(Default::default).clone();
-    let mut cache = shared.lock().unwrap_or_else(|e| e.into_inner());
-    // Thousands of history rows only read this map. Catalog IO happens once
-    // per background refresh; one slow owner never holds up another result.
-    for row in rows {
-        if let Some(owner) = cache.owners.get(row.id.as_str()) {
-            row.kind = "CLI".into();
-            row.reconnecting = false;
-            row.control = owner.as_ref().is_ok_and(|owner| {
-                cache
-                    .ready
-                    .get(row.id.as_str())
-                    .is_some_and(|(epoch, ready, at)| {
-                        epoch == &owner.epoch && *ready && at.elapsed() < Duration::from_secs(5)
-                    })
-            });
-        }
-    }
-    if cache.scanning
-        || cache
-            .scanned
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
-    {
-        return;
-    }
-    cache.scanning = true;
-    drop(cache);
-    std::thread::spawn(move || {
-        let found = root().map_or_else(|| Ok(Default::default()), |root| catalog(&root));
-        let mut cache = shared.lock().unwrap_or_else(|e| e.into_inner());
-        cache.scanning = false;
-        cache.scanned = Some(Instant::now());
-        let Ok(found) = found else {
-            cache.ready.clear();
-            return;
-        };
-        cache.ready.retain(|id, (epoch, _, _)| {
-            found
-                .get(id)
-                .is_some_and(|owner| owner.as_ref().is_ok_and(|owner| &owner.epoch == epoch))
+const POLL: Duration = Duration::from_secs(2);
+const QUIET_POLL: Duration = Duration::from_secs(10);
+const MAX_PROBES: usize = 8;
+
+type Owners = std::collections::HashMap<String, Result<Owner, String>>;
+#[derive(Clone)]
+struct Ready {
+    epoch: String,
+    control: bool,
+    reconnecting: bool,
+    checked: Instant,
+    interval: Duration,
+}
+#[derive(Default)]
+struct Cache {
+    owners: Owners,
+    ready: std::collections::HashMap<String, Ready>,
+    pending: std::collections::HashSet<(String, String)>,
+}
+impl Cache {
+    fn replace(&mut self, found: Owners) {
+        self.ready.retain(|id, result| {
+            found.get(id).is_some_and(|owner| {
+                owner
+                    .as_ref()
+                    .is_ok_and(|owner| owner.epoch == result.epoch)
+            })
         });
-        cache.owners = found;
-        let owners: Vec<_> = cache
+        self.owners = found;
+        // Old-generation probes still own their slots until they finish. Their
+        // results cannot update the new generation, nor exceed MAX_PROBES.
+    }
+    fn editable(&self, owner: &Owner) -> (bool, bool) {
+        self.ready
+            .get(&owner.thread)
+            .filter(|ready| ready.epoch == owner.epoch)
+            .map_or((false, false), |ready| (ready.control, ready.reconnecting))
+    }
+    fn jobs(&mut self, now: Instant) -> Vec<Owner> {
+        let mut owners: Vec<_> = self
             .owners
             .values()
             .filter_map(|owner| owner.as_ref().ok())
+            .filter(|owner| {
+                !self
+                    .pending
+                    .contains(&(owner.thread.clone(), owner.epoch.clone()))
+            })
+            .filter(|owner| {
+                !self.ready.get(&owner.thread).is_some_and(|ready| {
+                    ready.epoch == owner.epoch
+                        && now.saturating_duration_since(ready.checked) < ready.interval
+                })
+            })
             .cloned()
             .collect();
-        let jobs: Vec<_> = owners
-            .into_iter()
-            .filter(|owner| {
-                !cache
-                    .ready
-                    .get(&owner.thread)
-                    .is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(2))
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .filter(|owner| {
-                cache
-                    .pending
-                    .insert((owner.thread.clone(), owner.epoch.clone()))
-            })
-            .take(8)
-            .collect();
-        drop(cache);
-        for owner in jobs {
-            let shared = shared.clone();
-            std::thread::spawn(move || {
-                let ready = owner.state().is_ok_and(|state| state["control"] == true);
-                let mut cache = shared.lock().unwrap_or_else(|e| e.into_inner());
-                cache
-                    .pending
-                    .remove(&(owner.thread.clone(), owner.epoch.clone()));
-                if cache
-                    .owners
-                    .get(&owner.thread)
-                    .is_some_and(|now| now.as_ref().is_ok_and(|now| now.epoch == owner.epoch))
-                {
-                    cache
-                        .ready
-                        .insert(owner.thread, (owner.epoch, ready, Instant::now()));
-                }
-            });
+        // Probe every owner, even with more than eight or without any renders.
+        // Unchecked owners precede the oldest completed probe; ties are stable.
+        owners.sort_by(|a, b| {
+            let checked = |owner: &Owner| self.ready.get(&owner.thread).map(|r| r.checked);
+            (checked(a), &a.thread).cmp(&(checked(b), &b.thread))
+        });
+        owners.truncate(MAX_PROBES.saturating_sub(self.pending.len()));
+        for owner in &owners {
+            self.pending
+                .insert((owner.thread.clone(), owner.epoch.clone()));
         }
+        owners
+    }
+    fn finish(&mut self, owner: Owner, state: Result<Value, String>, now: Instant) {
+        self.pending
+            .remove(&(owner.thread.clone(), owner.epoch.clone()));
+        if !self
+            .owners
+            .get(&owner.thread)
+            .is_some_and(|current| current.as_ref().is_ok_and(|current| current == &owner))
+        {
+            return;
+        }
+        let (control, reconnecting, interval) = match state {
+            Ok(state) => {
+                let control = state["control"] == true;
+                let interval = if control && state["status"]["type"] == "active" {
+                    POLL
+                } else {
+                    QUIET_POLL
+                };
+                (control, false, interval)
+            }
+            Err(_) => {
+                let (verified, reconnecting) = self.editable(&owner);
+                // A transport timeout is not a new permission grant or proof
+                // that the worker closed. Preserve only the verified editor;
+                // control stays false until IPC confirms this exact owner.
+                (false, verified || reconnecting, POLL)
+            }
+        };
+        self.ready.insert(
+            owner.thread,
+            Ready {
+                epoch: owner.epoch,
+                control,
+                reconnecting,
+                checked: now,
+                interval,
+            },
+        );
+    }
+}
+
+pub(super) fn apply(rows: &mut [crate::Session]) {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static CACHE: OnceLock<Arc<Mutex<Cache>>> = OnceLock::new();
+    let shared = CACHE.get_or_init(|| {
+        let shared = Arc::new(Mutex::new(Cache::default()));
+        let background = shared.clone();
+        std::thread::spawn(move || {
+            loop {
+                // No render owns this refresh cycle. A hidden chat or a slow probe
+                // must not expire a verified editor's capability between renders.
+                let found = root().map_or_else(|| Ok(Default::default()), |root| catalog(&root));
+                let mut cache = background.lock().unwrap_or_else(|e| e.into_inner());
+                match found {
+                    Ok(found) => cache.replace(found),
+                    Err(_) => {
+                        // Catalog IO is uncertain. Do not grant anything from it;
+                        // previously verified owners can keep a reconnecting draft.
+                        for ready in cache.ready.values_mut() {
+                            ready.reconnecting |= ready.control;
+                            ready.control = false;
+                        }
+                    }
+                }
+                let quiet = cache.owners.is_empty();
+                let jobs = cache.jobs(Instant::now());
+                drop(cache);
+                for owner in jobs {
+                    let shared = background.clone();
+                    std::thread::spawn(move || {
+                        let state = owner.state();
+                        let mut cache = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        cache.finish(owner, state, Instant::now());
+                    });
+                }
+                std::thread::sleep(if quiet { QUIET_POLL } else { POLL });
+            }
+        });
+        shared
     });
+    let cache = shared.lock().unwrap_or_else(|e| e.into_inner());
+    for row in rows {
+        if let Some(owner) = cache.owners.get(row.id.as_str()) {
+            row.kind = "CLI".into();
+            let (control, reconnecting) = owner
+                .as_ref()
+                .map_or((false, false), |owner| cache.editable(owner));
+            row.control = control;
+            row.reconnecting = reconnecting;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn cached_owner(id: usize) -> Owner {
+        Owner {
+            thread: format!("00000000-0000-4000-8000-{id:012}"),
+            state: PathBuf::from(format!("fixture-{id}")),
+            epoch: format!("epoch-{id}"),
+        }
+    }
+    fn cache_with(owners: &[Owner]) -> Cache {
+        let mut cache = Cache::default();
+        cache.replace(
+            owners
+                .iter()
+                .map(|o| (o.thread.clone(), Ok(o.clone())))
+                .collect(),
+        );
+        cache
+    }
+    #[test]
+    fn managed_editor_does_not_expire_during_slow_probe_or_without_render() {
+        let owner = cached_owner(1);
+        let mut cache = cache_with(std::slice::from_ref(&owner));
+        let now = Instant::now();
+        cache.finish(
+            owner.clone(),
+            Ok(json!({"control":true,"status":{"type":"active"}})),
+            now,
+        );
+        assert_eq!(cache.jobs(now + Duration::from_secs(600)), [owner.clone()]);
+        assert_eq!(cache.editable(&owner), (true, false));
+        assert!(cache.jobs(now + Duration::from_secs(606)).is_empty());
+        assert_eq!(cache.editable(&owner), (true, false));
+        cache.finish(
+            owner.clone(),
+            Err("timeout".into()),
+            now + Duration::from_secs(607),
+        );
+        assert_eq!(cache.editable(&owner), (false, true));
+        cache.finish(
+            owner.clone(),
+            Ok(json!({"control":false,"owner_status":"closed"})),
+            now,
+        );
+        assert_eq!(cache.editable(&owner), (false, false));
+    }
+    #[test]
+    fn managed_editor_never_grants_control_for_unknown_or_replaced_owner() {
+        let owner = cached_owner(1);
+        let mut cache = cache_with(std::slice::from_ref(&owner));
+        let now = Instant::now();
+        cache.finish(owner.clone(), Err("timeout".into()), now);
+        assert_eq!(cache.editable(&owner), (false, false));
+        cache.finish(owner.clone(), Ok(json!({"control":true})), now);
+        let mut changed = owner.clone();
+        changed.epoch = "replacement".into();
+        cache.replace([(owner.thread.clone(), Ok(changed.clone()))].into());
+        assert_eq!(cache.editable(&changed), (false, false));
+        cache.finish(owner.clone(), Ok(json!({"control":true})), now);
+        assert_eq!(cache.editable(&changed), (false, false));
+        cache.replace([(owner.thread.clone(), Err("duplicate".into()))].into());
+        assert_eq!(cache.editable(&owner), (false, false));
+    }
+    #[test]
+    fn managed_probe_queue_is_bounded_and_fair_for_more_than_eight_owners() {
+        let owners: Vec<_> = (0..25).map(cached_owner).collect();
+        let mut cache = cache_with(&owners);
+        let now = Instant::now();
+        let mut seen = std::collections::HashSet::new();
+        for step in 0..4 {
+            let at = now + Duration::from_secs(step * 3);
+            let jobs = cache.jobs(at);
+            assert!(!jobs.is_empty());
+            assert!(cache.pending.len() <= MAX_PROBES);
+            assert!(cache.jobs(at).is_empty(), "no extra slot while probes run");
+            for owner in jobs {
+                seen.insert(owner.thread.clone());
+                cache.finish(
+                    owner,
+                    Ok(json!({"control":true,"status":{"type":"active"}})),
+                    at,
+                );
+            }
+        }
+        assert_eq!(seen.len(), 25);
+        assert!(cache.pending.is_empty());
+    }
+    #[test]
+    fn managed_idle_and_closed_owners_are_not_probed_on_each_render_interval() {
+        let owner = cached_owner(1);
+        let mut cache = cache_with(std::slice::from_ref(&owner));
+        let now = Instant::now();
+        for control in [true, false] {
+            cache.finish(
+                owner.clone(),
+                Ok(json!({"control":control,"status":{"type":"idle"}})),
+                now,
+            );
+            assert!(cache.jobs(now + POLL).is_empty());
+            assert_eq!(cache.jobs(now + QUIET_POLL), [owner.clone()]);
+            cache.pending.clear();
+        }
+        assert_eq!(cache.editable(&owner), (false, false));
+    }
     #[test]
     fn installed_runtime_is_found_outside_the_source_checkout() {
         let root = std::env::temp_dir().join(format!("claudex-worker-ui-{}", uuid::Uuid::new_v4()));

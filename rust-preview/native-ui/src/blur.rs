@@ -88,9 +88,8 @@ pub fn configure_diagnostic(window: &slint::Window, input: bool) -> Result<(), &
     }
 }
 
-/// The rim and shadow of Windows, for the monitor only while it is in use.
-/// Windows 11 draws both around a window it rounds, whatever its frame; the
-/// window and its backdrop therefore round their own surfaces.
+/// Only the Slint client surface owns the focus ring and rounded corners.
+/// Never restore a second native rim when the monitor gains/loses focus.
 #[cfg(target_os = "windows")]
 pub fn show_rim(window: &slint::Window, on: bool) {
     if let Ok(hwnd) = windows_hwnd(window) {
@@ -98,27 +97,8 @@ pub fn show_rim(window: &slint::Window, on: bool) {
     }
 }
 #[cfg(target_os = "windows")]
-fn rim(hwnd: windows_sys::Win32::Foundation::HWND, on: bool) {
-    #[link(name = "dwmapi")]
-    unsafe extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: windows_sys::Win32::Foundation::HWND,
-            attribute: u32,
-            value: *const std::ffi::c_void,
-            size: u32,
-        ) -> i32;
-    }
-    const CORNERS: u32 = 33;
-    const COLOUR: u32 = 34;
-    let (corners, colour) = if on {
-        (2u32, 0xffff_ffffu32)
-    } else {
-        (1, 0xffff_fffe)
-    };
-    // Both are unknown before Windows 11, which has no such rim either.
-    for (what, value) in [(CORNERS, corners), (COLOUR, colour)] {
-        unsafe { DwmSetWindowAttribute(hwnd, what, (&raw const value).cast(), 4) };
-    }
+fn rim(hwnd: windows_sys::Win32::Foundation::HWND, _on: bool) {
+    let _ = crate::windows_monitor::suppress_system_rim(hwnd);
 }
 
 #[cfg(target_os = "windows")]

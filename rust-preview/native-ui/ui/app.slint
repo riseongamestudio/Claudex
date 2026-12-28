@@ -49,6 +49,8 @@ export struct Message { queue-id:string, apks:[ApkLink],communication:bool,peer-
 // Android closes the app on a Back key nobody takes, and without a focused
 // element no element gets it. So focus is handed back, never just dropped.
 // `place` tells where the selection lies; `serial` moves when another text has it.
+export struct ComposerSlot {left:length,top:length,w:length,h:length}
+export struct AndroidField {session:string,body:string,hint:string,slot:ComposerSlot,ink:color,muted:color,ack:int,focus-request:int}
 export struct SelectedPlace {shown:bool,middle:length,top:length,bottom:length,left:length,right:length,ceiling:length,floor:length}
 export global TextFocus {
  in-out property <bool> held;
@@ -1720,6 +1722,30 @@ export component App inherits Window {
  // in on screen instead of falling back to the list.
  function typing-started() {if root.split {root.sidebar-collapsed=true;}}
  in-out property <string> draft-preedit;
+ // One OS field for the activity or bubble. Measure with the layout, but
+ // never send pointer or keyboard events to the hidden Slint editor.
+ private property <bool> android-editor:Platform.os==OperatingSystemType.android && !root.panel;
+ private property <bool> native-active:root.android-editor && root.chat-exposed && (!root.session-readonly || root.current-session.reconnecting) && root.reply-index<0;
+ private property <ComposerSlot> composer-slot;
+ private property <int> focus-request;
+ private property <int> edit-ack;
+ private property <AndroidField> android-field:{
+    session:root.native-active ? root.selected-id : "",body:root.native-active ? root.draft : "",
+    hint:root.choosing-file ? "Đang chọn tệp…" : "Nhắn tin…",slot:root.composer-slot,
+    ink:Theme.text,muted:Theme.text-muted,ack:root.edit-ack,focus-request:root.focus-request
+ };
+ callback sync-composer(AndroidField);
+ changed android-field=>{if root.android-editor {root.sync-composer(root.android-field);}}
+ public function native-touched() {
+    if root.native-active {root.typing-started();root.cover-media();TextFocus.releases+=1;}
+ }
+ public function native-edited(id:string,value:string,seq:int) {
+    if seq<=root.edit-ack { return; }
+    root.edit-ack=seq;
+    if root.selected-id==id && root.outgoing=="" && root.draft!=value {
+      root.draft=value;root.slash-hidden=false;root.slash-index=0;root.edit-draft(id,value);
+    }
+ }
  private property <bool> onboarding:root.mobile-layout && !root.paired;
  private property <bool> split:root.mobile-layout && !root.bubble && root.paired && root.width>=760px && root.height>=300px && root.width>root.height && root.virtual-keyboard-size.height==0px;
  out property <bool> chat-exposed: root.current-view=="sessions" && root.selected-id!="" && !root.onboarding
@@ -1914,7 +1940,8 @@ export component App inherits Window {
  callback edit-reply(int,string);
  callback remove-reply(int);
  callback paste-image() -> bool;
- out property <bool> accepts-drop:!root.find-open && root.selected-id!="" && (!root.session-readonly || root.current-session.reconnecting) && root.history-ready && root.outgoing=="" && (root.current-view=="sessions") && !root.picker-visible && !root.goal-visible && !root.inspector-open && !root.turn-menu && !root.media-viewer-visible && Menu.owner=="" && !root.pairing-open;
+ out property <bool> accepts-paste:!root.find-open && root.selected-id!="" && (!root.session-readonly || root.current-session.reconnecting) && root.history-ready && root.outgoing=="" && (root.current-view=="sessions") && !root.picker-visible && !root.goal-visible && !root.inspector-open && !root.turn-menu && !root.media-viewer-visible && !root.pairing-open;
+ out property <bool> accepts-drop:root.accepts-paste && Menu.owner=="";
 
  in-out property <string> attachment-notice:"";
  in-out property <bool> choosing-file:false;
@@ -2717,10 +2744,10 @@ export component App inherits Window {
              placeholder-text:"Trả lời đoạn đã chọn…";// The one that closes must not take the focus back on its way out.
              focus-session:root.reply-index<0 ? "" : root.selected-id+"-"+root.reply-index;
              edited(value)=>{root.edit-reply(root.reply-index,value);}
-             enter-sends:!root.mobile-layout || root.panel;submit=>{root.reply-index=-1;editor-box.focus();}
+             enter-sends:!root.mobile-layout || root.panel;submit=>{root.reply-index=-1;if root.android-editor {root.focus-request+=1;} else {editor-box.focus();}}
              queue=>{root.queue-draft();}
            }
-           PillButton {x:parent.width - 64px;y:5px;width:58px;height:40px;label:"Xong";clicked=>{root.reply-index=-1;editor-box.focus();}}
+           PillButton {x:parent.width - 64px;y:5px;width:58px;height:40px;label:"Xong";clicked=>{root.reply-index=-1;if root.android-editor {root.focus-request+=1;} else {editor-box.focus();}}}
          }
        }
        notice-box:=Rectangle {height:root.attachment-notice=="" ? 0px : 24px;clip:true;animate height {duration:Theme.motion-screen;}
@@ -2802,8 +2829,12 @@ export component App inherits Window {
          height:self.inline-tools ? max(self.slot,editor-box.height) + 10px : 8px + editor-box.height + self.slot;
          // The gaps around the text and the buttons belong to the text. A phone
          // keeps the focus after its keyboard is put away, so take it anew.
-         TouchArea {mouse-cursor:text;clicked=>{if root.mobile-layout {editor-box.clear-focus();}editor-box.focus();}}
+         TouchArea {mouse-cursor:text;clicked=>{if root.android-editor {root.reply-index=-1;root.focus-request+=1;} else {editor-box.focus();}}}
          editor-box := ChatComposerEdit {
+           private property <ComposerSlot> slot-rect:{left:self.absolute-position.x + 5px,top:self.absolute-position.y,w:max(1px,self.width - 10px),h:self.height};
+           init=>{if root.android-editor {root.composer-slot=self.slot-rect;}}
+           changed slot-rect=>{if root.android-editor {root.composer-slot=self.slot-rect;}}
+           visible:!root.native-active;
            x:parent.inline-tools ? 6px + parent.slot*2 : 10px;
            y:parent.inline-tools ? (parent.height - self.height)/2 : 3px;
            width:parent.inline-tools ? parent.width - parent.model-width - parent.slot*4 - 16px : parent.width - 20px;

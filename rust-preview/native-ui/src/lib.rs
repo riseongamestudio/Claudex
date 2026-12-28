@@ -2464,19 +2464,83 @@ pub fn android_main(app: slint::android::AndroidApp) {
         },
     );
     let weak = ui.as_weak();
-    i_slint_backend_android_activity::on_pasted(move |file| {
+    ui.on_sync_composer(|field| {
+        let rect = field.slot;
+        i_slint_backend_android_activity::set_composer(
+            field.session.as_str(),
+            field.body.as_str(),
+            field.hint.as_str(),
+            [rect.left, rect.top, rect.w, rect.h],
+            [field.ink, field.muted],
+            field.ack,
+            field.focus_request,
+        );
+    });
+    i_slint_backend_android_activity::on_composer(move |event| {
+        use i_slint_backend_android_activity::ComposerEvent;
         let Some(ui) = weak.upgrade() else { return };
-        match file {
-            Some(path) if ui.get_accepts_drop() => {
-                let id = ui.get_selected_id();
-                ui.invoke_attach_path(id, path.to_string_lossy().into_owned().into());
+        match event {
+            ComposerEvent::Touched => ui.invoke_native_touched(),
+            ComposerEvent::Edited(id, value, seq) => {
+                ui.invoke_native_edited(id.into(), value.into(), seq)
             }
-            // Nothing here takes files: the copy is of no use to anyone.
-            Some(path) => {
+        }
+    });
+    let weak = ui.as_weak();
+    let paste_targets = std::cell::RefCell::new(std::collections::HashMap::new());
+    i_slint_backend_android_activity::on_pasted(move |event| {
+        use i_slint_backend_android_activity::PasteEvent;
+        let Some(ui) = weak.upgrade() else {
+            if let PasteEvent::File(_, Some(path)) = event {
                 let _ = std::fs::remove_file(&path);
                 let _ = path.parent().map(std::fs::remove_dir);
             }
-            None => ui.set_attachment_notice("Không đọc được tệp vừa dán".into()),
+            return;
+        };
+        match event {
+            PasteEvent::Started(operation) => {
+                paste_targets
+                    .borrow_mut()
+                    .insert(operation, (ui.get_selected_id(), ui.get_accepts_paste()));
+            }
+            PasteEvent::Finished(operation) => {
+                paste_targets.borrow_mut().remove(&operation);
+            }
+            PasteEvent::File(operation, file) => {
+                // The paste menu can still be closing here. It must not silently eat a copy.
+                // Bind to the original chat, and keep read-only/sending/covered views protected.
+                let ready = paste_targets
+                    .borrow()
+                    .get(&operation)
+                    .is_some_and(|(id, allowed)| {
+                        *allowed && !id.is_empty() && *id == ui.get_selected_id()
+                    })
+                    && ui.get_accepts_paste();
+                match file {
+                    Some(path) if ready && ui.get_draft_files().row_count() < 6 => {
+                        ui.invoke_attach_path(
+                            ui.get_selected_id(),
+                            path.to_string_lossy().into_owned().into(),
+                        );
+                    }
+                    Some(path) => {
+                        let _ = std::fs::remove_file(&path);
+                        let _ = path.parent().map(std::fs::remove_dir);
+                        ui.set_attachment_notice(
+                            if ready {
+                                "Tối đa 6 tệp mỗi tin"
+                            } else {
+                                "Chưa thêm được tệp. Hãy mở ô nhắn của chat cần gửi rồi dán lại."
+                            }
+                            .into(),
+                        );
+                    }
+                    None => ui.set_attachment_notice(
+                        "Không đọc được tệp vừa dán. Hãy sao chép lại hoặc chọn từ thư viện."
+                            .into(),
+                    ),
+                }
+            }
         }
     });
     let file_timer = slint::Timer::default();

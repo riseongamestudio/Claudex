@@ -6,6 +6,8 @@
 //! contract on this HWND for its entire lifetime, independent of blur/input.
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+#[path = "windows_monitor_policy.rs"]
+mod policy;
 use windows_sys::Win32::{
     Foundation::{GetLastError, HWND, LPARAM, LRESULT, SetLastError, WPARAM},
     UI::{
@@ -13,8 +15,9 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, STYLESTRUCT, SWP_FRAMECHANGED,
             SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
-            WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT, WM_STYLECHANGING, WS_CAPTION,
-            WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_STATICEDGE, WS_EX_WINDOWEDGE,
+            WM_DWMCOMPOSITIONCHANGED, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCPAINT,
+            WM_STYLECHANGING, WM_THEMECHANGED, WS_CAPTION, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+            WS_EX_STATICEDGE, WS_EX_WINDOWEDGE,
         },
     },
 };
@@ -41,7 +44,29 @@ pub fn configure(window: &slint::Window) -> Result<(), &'static str> {
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
         return Err("non-win32-handle");
     };
-    configure_hwnd(handle.hwnd.get() as HWND)
+    configure_hwnd(handle.hwnd.get() as HWND)?;
+    // Winit's undecorated-shadow path shifts both client top AND bottom by
+    // one physical pixel (winit 0.30 WM_NCCALCSIZE). Do not leave that cached
+    // backend flag enabled underneath our full-client NC calculation guard.
+    use slint::winit_030::{WinitWindowAccessor, winit::platform::windows::WindowExtWindows};
+    window
+        .with_winit_window(|w| w.set_undecorated_shadow(false))
+        .ok_or("monitor-winit-window")?;
+    Ok(())
+}
+
+/// Called by input/focus configuration too: the focus ring is client content,
+/// so no focus transition may restore Windows' default light one-pixel rim.
+pub(crate) fn suppress_system_rim(hwnd: HWND) -> Result<(), &'static str> {
+    for (attribute, value) in policy::CLIENT_FRAME {
+        let result =
+            unsafe { DwmSetWindowAttribute(hwnd, attribute, (&raw const value).cast(), 4) };
+        // Border colour/corner preferences are optional before Windows 11.
+        if result < 0 && attribute == policy::NC_POLICY {
+            return Err("monitor-frame-dwm-policy");
+        }
+    }
+    Ok(())
 }
 
 fn frame_style(index: i32, style: u32) -> u32 {
@@ -62,7 +87,6 @@ fn configure_hwnd(hwnd: HWND) -> Result<(), &'static str> {
         if SetWindowSubclass(hwnd, Some(chrome_proc), SUBCLASS_ID, 0) == 0 {
             return Err("monitor-frame-subclass");
         }
-        let mut changed = false;
         for index in [GWL_STYLE, GWL_EXSTYLE] {
             SetLastError(0);
             let current = GetWindowLongPtrW(hwnd, index) as u32;
@@ -75,32 +99,22 @@ fn configure_hwnd(hwnd: HWND) -> Result<(), &'static str> {
                 if SetWindowLongPtrW(hwnd, index, next as isize) == 0 && GetLastError() != 0 {
                     return Err("monitor-frame-write-style");
                 }
-                changed = true;
             }
         }
         // Never restore DWM default frame policy when monitor input is enabled.
         // The Slint toolbar and its resize handling are already client content.
-        const DWMWA_NCRENDERING_POLICY: u32 = 2;
-        const DWMNCRP_DISABLED: u32 = 1;
-        if DwmSetWindowAttribute(
+        suppress_system_rim(hwnd)?;
+        // Recalculate even if the numeric style was already frameless. The
+        // first show may still retain Winit's one-pixel shadow client offset.
+        if SetWindowPos(
             hwnd,
-            DWMWA_NCRENDERING_POLICY,
-            (&DWMNCRP_DISABLED as *const u32).cast(),
-            4,
-        ) < 0
-        {
-            return Err("monitor-frame-dwm-policy");
-        }
-        if changed
-            && SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
-            ) == 0
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        ) == 0
         {
             return Err("monitor-frame-refresh");
         }
@@ -127,7 +141,14 @@ unsafe extern "system" fn chrome_proc(
         WM_NCACTIVATE => {
             // Winit must receive activation for keyboard/focus bookkeeping.
             // lParam=-1 tells DefWindowProc not to repaint non-client pixels.
-            unsafe { DefSubclassProc(hwnd, message, wparam, -1) }
+            let result = unsafe { DefSubclassProc(hwnd, message, wparam, -1) };
+            let _ = suppress_system_rim(hwnd);
+            result
+        }
+        WM_THEMECHANGED | WM_DWMCOMPOSITIONCHANGED => {
+            let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+            let _ = suppress_system_rim(hwnd);
+            result
         }
         WM_NCDESTROY => {
             unsafe { RemoveWindowSubclass(hwnd, Some(chrome_proc), subclass_id) };

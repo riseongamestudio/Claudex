@@ -1057,7 +1057,12 @@ fn main() -> Result<(), slint::PlatformError> {
             use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
             let window = window
                 .with_active(front)
-                .with_undecorated_shadow(!heads::quiet());
+                // Winit shifts the client by one pixel at WM_NCCALCSIZE
+                // when an undecorated shadow is requested. The first software
+                // surface is allocated before the monitor subclass attaches.
+                // Disable this at creation, not after the first presentation.
+                // Decorated top-level windows still use their native frame.
+                .with_undecorated_shadow(false);
             match heads::owner() {
                 Some(owner) => window.with_owner_window(owner),
                 None => window,

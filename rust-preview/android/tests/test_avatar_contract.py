@@ -46,6 +46,20 @@ class AvatarContractTests(unittest.TestCase):
         self.assertIn('canvas.drawBitmap(source, null,', compose)
         self.assertIn('return result;', custom)
 
+    def test_only_adaptive_photo_compensates_the_system_viewport_and_extends_edge_pixels(self):
+        adaptive = body(self.bridge, 'adaptiveAvatar')
+        compose = body(self.bridge, 'avatarBitmap')
+        self.assertRegex(compose, r'adaptive\s*\?\s*adaptiveAvatar\(custom,\s*edge\)\s*:\s*fullBleedAvatar\(custom,\s*edge\)')
+        self.assertIn('ConversationBrand.contentGeometry(edge, true)', adaptive)
+        self.assertIn('transform.setScale(content / source.getWidth(), content / source.getHeight())', adaptive)
+        self.assertIn('transform.postTranslate(inset, inset)', adaptive)
+        self.assertIn('image.setLocalMatrix(transform)', adaptive)
+        self.assertEqual(adaptive.count('android.graphics.Shader.TileMode.CLAMP'), 2)
+        self.assertIn('canvas.drawRect(0, 0, edge, edge, paint)', adaptive)
+        for operation in ('clipPath', 'clipRect', 'drawCircle', 'drawColor', 'fullBleedAvatar'):
+            self.assertNotIn(operation, adaptive)
+        self.assertIn('ConversationBrand.contentGeometry(edge, adaptive)', compose)
+
     def test_chat_group_identifies_the_app_without_changing_the_children(self):
         app = (ANDROID / 'ClaudexApplication.java').read_text('utf-8')
         summary = body(app, 'updateChatSummary')
@@ -72,6 +86,53 @@ class AvatarContractTests(unittest.TestCase):
         self.assertIn('.setLargeIcon(sender.getIcon())', app)
         self.assertNotIn('= avatarIcon(', refresh)
         self.assertRegex(self.bridge, r'android\.app\.Person\[\] people=.*?setIcon\(notificationAvatarIcon\(')
+
+    def test_cold_or_closed_chat_jni_miss_cannot_erase_authenticated_provider(self):
+        avatar = body(self.bridge, 'avatarBitmap')
+        brand = (ANDROID / 'ConversationBrand.java').read_text('utf-8')
+        self.assertIn('ConversationBrand.rememberRendered(', avatar)
+        self.assertNotIn('ConversationBrand.remember(', avatar)
+        partial = body(brand, 'rememberKnown')
+        self.assertIn('!brand.isEmpty() && remember(', partial)
+        rendered = body(brand, 'rememberRendered')
+        self.assertIn('if (brand.isEmpty()) return false', rendered)
+        self.assertIn('store.contains(id)', rendered)
+        remember = body(brand, 'remember')
+        self.assertIn('edit.putString(id, brand)', remember)
+        self.assertNotIn('edit.remove(id)', remember)
+        app = (ANDROID / 'ClaudexApplication.java').read_text('utf-8')
+        inventory = body(app, 'cacheNoticeSources')
+        self.assertIn('ConversationBrand.remember(this, owner, thread, brand)', inventory)
+        self.assertIn('row.has("app_owner")', inventory)
+        self.assertIn('ConversationBrand.fromKind(row.optString("kind"))', inventory)
+        self.assertIn('ConversationBrand.rememberKnown(this, owner, thread, brand)', app)
+        self.assertIn('ConversationBrand.fromKind(sourceKind)', app)
+
+    def test_refresh_covers_active_notifications_and_cached_closed_shortcuts_independently(self):
+        refresh = body(self.bridge, 'refreshAllAvatars')
+        self.assertIn('getActiveNotifications()', refresh)
+        self.assertIn('FLAG_MATCH_CACHED', refresh)
+        self.assertIn('sessions.add(id)', refresh)
+        self.assertIn('finally { for (String id : sessions) refreshAvatar(app, id); }', refresh)
+        self.assertIn('shortcut.startsWith("cockdex-chat-")', refresh)
+        one = body(self.bridge, 'refreshAvatar')
+        self.assertIn('.setIntent(intent)', one)
+        self.assertIn('.setLongLived(true)', one)
+        app = (ANDROID / 'ClaudexApplication.java').read_text('utf-8')
+        listing = body(app, 'postList')
+        self.assertNotIn('avatarIcon(', listing)
+        self.assertNotIn('ConversationBrand', listing)
+        self.assertIn('getIdentifier("ic_chat_list", "mipmap"', listing)
+        icon = (ANDROID / 'app/src/main/res/mipmap-anydpi-v26/ic_chat_list.xml').read_text('utf-8')
+        self.assertIn('@drawable/ic_chat_list_foreground', icon)
+        self.assertNotIn('ic_claudex_foreground', icon)
+
+    def test_widget_uses_same_authenticated_cache_and_exact_provider_kinds(self):
+        widget = (ANDROID / 'app/src/main/java/com/riseon/cockdex/rust/NativeStatsWidgetV2.java').read_text('utf-8')
+        self.assertIn('.conversationAppOwner(row.id)', widget)
+        self.assertIn('app.cacheNoticeSources(owner, chats.toString())', widget)
+        self.assertNotIn('c.optString("kind").startsWith("Claude")', widget)
+        self.assertIn('(row.active || row.pending || row.unread || row.behind)', widget)
 
 
 if __name__ == '__main__':

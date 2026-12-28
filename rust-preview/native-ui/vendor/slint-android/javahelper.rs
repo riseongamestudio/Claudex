@@ -22,7 +22,7 @@ use i_slint_core::items::{CapitalizationMode, ColorScheme, InputType};
 use i_slint_core::lengths::{LogicalLength, PhysicalEdges};
 use i_slint_core::platform::{Key, WindowAdapter, WindowEvent, WindowEventDispatchResult};
 use jni::objects::{JClass, JClassLoader, JString, LoaderContext};
-use jni::sys::{jfloat, jint};
+use jni::sys::{jfloat, jint, jlong};
 use jni::{Env, JavaVM, bind_java_type};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -114,6 +114,11 @@ bind_java_type! {
                 show_cursor_handles: jboolean
             ),
         },
+        fn set_composer {
+            name = "set_composer",
+            sig = (session: JString, text: JString, hint: JString, x: jint, y: jint,
+                width: jint, height: jint, fg: jint, muted: jint, ack: jint, focus: jint),
+        },
         fn set_reading_handles {
             name = "set_reading_handles",
             sig = (left_x: jint, left_y: jint, right_x: jint, right_y: jint, shown: jboolean),
@@ -161,8 +166,16 @@ bind_java_type! {
             sig = () -> (),
             fn = callback_on_back_invoked,
         },
+        pub static fn composer_edited {
+            sig = (session: JString, text: JString, seq: jint) -> (),
+            fn = callback_composer_edited,
+        },
+        pub static fn composer_touched {
+            sig = () -> (),
+            fn = callback_composer_touched,
+        },
         pub static fn pasted {
-            sig = (path: JString) -> (),
+            sig = (operation: jlong, state: jint, path: JString) -> (),
             fn = callback_pasted,
         },
         pub static fn popup_menu_action {
@@ -970,24 +983,98 @@ pub(crate) fn reading_reply() -> Option<String> {
     READING.with_borrow(Clone::clone).map_or(Some(String::new()), |menu| (menu.reply)())
 }
 
-type Pasted = Rc<dyn Fn(Option<std::path::PathBuf>)>;
+pub enum PasteEvent {
+    Started(u64),
+    File(u64, Option<std::path::PathBuf>),
+    Finished(u64),
+}
+
+/// Native Android owns the editable buffer, IME, selection and action mode.
+/// The app only supplies the draft and the layout slot. An acknowledgement
+/// prevents a layout pass from rolling back a newer IME edit.
+pub enum ComposerEvent {
+    Touched,
+    Edited(String, String, i32),
+}
+type ComposerHandler = Rc<dyn Fn(ComposerEvent)>;
+thread_local! {
+    static COMPOSER: std::cell::RefCell<Option<ComposerHandler>> = const { std::cell::RefCell::new(None) };
+}
+pub fn on_composer(take: impl Fn(ComposerEvent) + 'static) {
+    COMPOSER.set(Some(Rc::new(take)));
+}
+pub fn set_composer(session: &str, text: &str, hint: &str, bounds: [f32;4],
+                    colors: [Color;2], ack: i32, focus: i32) {
+    let Some(adapter) = CURRENT_WINDOW.with_borrow(|w| w.upgrade()) else { return; };
+    let offset = adapter.offset.get();
+    let scale = adapter.window.scale_factor();
+    let [x,y,width,height] = bounds.map(|point| (point * scale).round() as i32);
+    let [fg,muted] = colors.map(|color| color.as_argb_encoded() as i32);
+    if let Err(err) = adapter.java_helper.with_jni_env(|env, helper| {
+        let session = JString::new(env, session)?;
+        let text = JString::new(env, text)?;
+        let hint = JString::new(env, hint)?;
+        helper.set_composer(env, session, text, hint, x + offset.x, y + offset.y,
+            width, height, fg, muted, ack, focus)
+    }) {
+        eprintln!("Android composer update failed: {err}");
+    }
+}
+fn callback_composer_edited<'local>(
+    _env: &mut Env<'local>, _class: JClass<'local>, session: JString<'local>,
+    text: JString<'local>, seq: jint,
+) -> Result<(), jni::errors::Error> {
+    let event = ComposerEvent::Edited(session.to_string(), text.to_string(), seq);
+    let _ = i_slint_core::api::invoke_from_event_loop(move || {
+        if let Some(take) = COMPOSER.with_borrow(Clone::clone) { take(event); }
+    });
+    Ok(())
+}
+fn callback_composer_touched<'local>(
+    _env: &mut Env<'local>, _class: JClass<'local>,
+) -> Result<(), jni::errors::Error> {
+    let _ = i_slint_core::api::invoke_from_event_loop(move || {
+        if let Some(adapter) = CURRENT_WINDOW.with_borrow(|w| w.upgrade()) {
+            adapter.clear_reading_selection();
+        }
+        if let Some(take) = COMPOSER.with_borrow(Clone::clone) { take(ComposerEvent::Touched); }
+    });
+    Ok(())
+}
+
+type Pasted = Rc<dyn Fn(PasteEvent)>;
 thread_local! {
     static PASTED: std::cell::RefCell<Option<Pasted>> = const { std::cell::RefCell::new(None) };
 }
 /// Claudex: who takes the files that are pasted. Called on the event loop's
-/// thread, with nothing for one that could not be read.
-pub fn on_pasted(take: impl Fn(Option<std::path::PathBuf>) + 'static) {
+/// thread. Started precedes IO, so an asynchronous result cannot target another chat.
+pub fn on_pasted(take: impl Fn(PasteEvent) + 'static) {
     PASTED.set(Some(Rc::new(take)));
 }
 fn callback_pasted<'local>(
     _env: &mut Env<'local>,
     _class: JClass<'local>,
+    operation: jlong,
+    state: jint,
     path: JString<'local>,
 ) -> Result<(), jni::errors::Error> {
     let path = path.to_string();
     let _ = i_slint_core::api::invoke_from_event_loop(move || {
         if let Some(take) = PASTED.with_borrow(Clone::clone) {
-            take((!path.is_empty()).then(|| path.into()));
+            let operation = operation as u64;
+            match state {
+                0 => take(PasteEvent::Started(operation)),
+                1 => take(PasteEvent::File(
+                    operation,
+                    (!path.is_empty()).then(|| path.into()),
+                )),
+                2 => take(PasteEvent::Finished(operation)),
+                _ => {}
+            }
+        } else if state == 1 && !path.is_empty() {
+            let path = std::path::PathBuf::from(path);
+            let _ = std::fs::remove_file(&path);
+            let _ = path.parent().map(std::fs::remove_dir);
         }
     });
     Ok(())

@@ -31,6 +31,26 @@ public final class NativeBubbleBridge {
         return bitmap;
     }
 
+    /** Compensate only the adaptive foreground's 108/72 viewport expansion.
+     * Extend edge pixels into the overscan, without a backing tile, circular
+     * clip or a second scaled copy of the photograph behind the visible one. */
+    static android.graphics.Bitmap adaptiveAvatar(android.graphics.Bitmap source, int edge) {
+        android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(edge, edge, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap);
+        float[] geometry = ConversationBrand.contentGeometry(edge, true);
+        float inset = geometry[0], content = geometry[1];
+        android.graphics.BitmapShader image = new android.graphics.BitmapShader(source,
+                android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP);
+        android.graphics.Matrix transform = new android.graphics.Matrix();
+        transform.setScale(content / source.getWidth(), content / source.getHeight());
+        transform.postTranslate(inset, inset);
+        image.setLocalMatrix(transform);
+        android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG | android.graphics.Paint.FILTER_BITMAP_FLAG);
+        paint.setShader(image);
+        canvas.drawRect(0, 0, edge, edge, paint);
+        return bitmap;
+    }
+
     /** Use Rust's shared identity mapping; never derive a competing palette. */
     private static android.graphics.Bitmap avatarBitmap(android.content.Context context, String session, String title, boolean adaptive) {
         org.json.JSONObject spec = null;
@@ -40,7 +60,10 @@ public final class NativeBubbleBridge {
             if (raw != null && raw.length() <= 1024) spec = new org.json.JSONObject(raw);
             if (spec != null && spec.has("app_owner") && context.getApplicationContext() instanceof ClaudexApplication) {
                 ClaudexApplication app = (ClaudexApplication)context.getApplicationContext();
-                ConversationBrand.remember(app, app.nativePeerOwner(), session, spec.optString("app_owner"));
+                // JNI's owner map is process-local and empty after cold start,
+                // in a bubble process or when this old/closed chat is absent
+                // from the current inventory. Empty here is not a revocation.
+                ConversationBrand.rememberRendered(app, app.nativePeerOwner(), session, spec.optString("app_owner"));
             }
         } catch (Exception | LinkageError unavailable) { /* Use the authenticated cached owner. */ }
         String brand = ConversationBrand.of(context, session);
@@ -48,7 +71,7 @@ public final class NativeBubbleBridge {
         android.graphics.Bitmap custom = customAvatar(context,session);
         if (custom != null) {
             try {
-                android.graphics.Bitmap filled = fullBleedAvatar(custom, edge);
+                android.graphics.Bitmap filled = adaptive ? adaptiveAvatar(custom, edge) : fullBleedAvatar(custom, edge);
                 ConversationBrand.paint(context, filled, brand, adaptive);
                 return filled;
             } finally { custom.recycle(); }
@@ -68,7 +91,8 @@ public final class NativeBubbleBridge {
             int low=android.graphics.Color.rgb((int)(r/2.4f),(int)(g/2.4f),(int)(b/2.4f));
             paint.setShader(new android.graphics.RadialGradient(edge*.5f,edge*.26f,edge*.78f,top,low,android.graphics.Shader.TileMode.CLAMP));
             canvas.drawPaint(paint);paint.setShader(null);
-            float content=adaptive ? 192f : edge, inset=(edge-content)/2f;
+            float[] geometry = ConversationBrand.contentGeometry(edge, adaptive);
+            float inset = geometry[0], content = geometry[1];
             canvas.save();canvas.translate(inset,inset);
             paint.setColor(0x1cffffff);paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(.04f*content);
             boolean flip=spec.optBoolean("flip");float x=(flip?.08f:.92f)*content,y=(flip?.92f:.08f)*content;
@@ -154,7 +178,8 @@ public final class NativeBubbleBridge {
                         // ShortcutInfo has no public getPersons(). Our owned
                         // conversation shortcut uses this same title/key.
                         android.app.Person[] people={new android.app.Person.Builder().setName(title).setKey(shortcutId).setIcon(notificationAvatarIcon(application,id,title)).build()};
-                        changes.add(new android.content.pm.ShortcutInfo.Builder(application,shortcutId).setIcon(icon).setPersons(people).build());
+                        changes.add(new android.content.pm.ShortcutInfo.Builder(application,shortcutId)
+                                .setShortLabel(title).setLongLived(true).setIntent(intent).setIcon(icon).setPersons(people).build());
                         break;
                     }
                     if(!changes.isEmpty()) {
@@ -175,17 +200,18 @@ public final class NativeBubbleBridge {
         if (!(application instanceof ClaudexApplication)) return;
         ClaudexApplication app = (ClaudexApplication)application;
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            java.util.HashSet<String> sessions = new java.util.HashSet<>();
             try {
-                if (android.os.Build.VERSION.SDK_INT < 30) {
-                    android.app.NotificationManager notifications = app.getSystemService(android.app.NotificationManager.class);
-                    if (notifications != null) for (android.service.notification.StatusBarNotification active : notifications.getActiveNotifications()) {
-                        String shortcut = active.getNotification().getShortcutId();
-                        if (shortcut == null || !shortcut.startsWith("cockdex-chat-")) continue;
-                        String id = ClaudexApplication.canonicalSession(shortcut.substring(13));
-                        if (id != null) refreshAvatar(app, id);
-                    }
-                    return;
+                android.app.NotificationManager notifications = app.getSystemService(android.app.NotificationManager.class);
+                if (notifications != null) for (android.service.notification.StatusBarNotification active : notifications.getActiveNotifications()) {
+                    String shortcut = active.getNotification().getShortcutId();
+                    if (shortcut == null || !shortcut.startsWith("cockdex-chat-")) continue;
+                    String id = ClaudexApplication.canonicalSession(shortcut.substring(13));
+                    if (id != null) sessions.add(id);
                 }
+            } catch (RuntimeException unavailable) { /* Shortcuts can still be refreshed independently. */ }
+            try {
+                if (android.os.Build.VERSION.SDK_INT < 30) return;
                 android.content.pm.ShortcutManager manager = app.getSystemService(android.content.pm.ShortcutManager.class);
                 if (manager == null) return;
                 for (android.content.pm.ShortcutInfo shortcut : manager.getShortcuts(android.content.pm.ShortcutManager.FLAG_MATCH_DYNAMIC
@@ -193,9 +219,10 @@ public final class NativeBubbleBridge {
                     android.content.Intent intent = shortcut.getIntent();
                     if (intent == null || !app.acceptsNoticeOwner(intent.getStringExtra("noticeOwner"))) continue;
                     String id = ClaudexApplication.canonicalSession(intent.getStringExtra("bubbleSession"));
-                    if (id != null && ("cockdex-chat-" + id).equals(shortcut.getId())) refreshAvatar(app, id);
+                    if (id != null && ("cockdex-chat-" + id).equals(shortcut.getId())) sessions.add(id);
                 }
-            } catch (RuntimeException unavailable) { /* Refresh again at the next authenticated update. */ }
+            } catch (RuntimeException unavailable) { /* Active notifications still refresh without a shortcut. */ }
+            finally { for (String id : sessions) refreshAvatar(app, id); }
         });
     }
 

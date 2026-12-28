@@ -24,7 +24,7 @@ use ndk_08 as ndk;
 use ndk_09 as ndk;
 
 pub use android_activity::AndroidApp;
-pub use javahelper::{ReadingMenu, on_pasted, set_reading_menu};
+pub use javahelper::{ComposerEvent, on_composer, set_composer, PasteEvent, ReadingMenu, on_pasted, set_reading_menu};
 use android_activity::PollEvent;
 use androidwindowadapter::AndroidWindowAdapter;
 use core::ops::ControlFlow;

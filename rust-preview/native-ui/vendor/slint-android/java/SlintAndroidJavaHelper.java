@@ -33,6 +33,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.WindowInsetsAnimation;
 import android.view.WindowInsetsController;
 import android.view.WindowMetrics;
@@ -166,12 +167,14 @@ class InputHandle extends ImageView {
 /** Claudex: copies pasted content into the app's private files. */
 final class PastedFiles {
     private static final long MOST = 2L * 1024L * 1024L * 1024L;
+    private static final java.util.concurrent.atomic.AtomicLong NEXT = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.Set<String> COPYING = new java.util.HashSet<>();
 
     static java.util.List<android.net.Uri> of(Context context, ClipData clip) {
         java.util.List<android.net.Uri> files = new java.util.ArrayList<>();
         for (int at = 0; at < clip.getItemCount() && files.size() < 6; at++) {
             android.net.Uri uri = clip.getItemAt(at).getUri();
-            if (uri != null && "content".equals(uri.getScheme())) {
+            if (uri != null && "content".equals(uri.getScheme()) && !files.contains(uri)) {
                 files.add(uri);
             }
         }
@@ -181,20 +184,73 @@ final class PastedFiles {
     static void take(Context context, java.util.List<android.net.Uri> files, Runnable after) {
         android.content.ContentResolver resolver = context.getApplicationContext().getContentResolver();
         java.io.File root = new java.io.File(context.getFilesDir(), "native-picker");
-        new Thread(() -> {
+        java.util.List<android.net.Uri> accepted = new java.util.ArrayList<>();
+        synchronized (COPYING) {
             for (android.net.Uri uri : files) {
-                String path = "";
-                try {
-                    path = copy(resolver, uri, root);
-                } catch (Exception unread) {
-                    Log.w("slint", "Failed to read pasted content", unread);
+                if (uri != null && "content".equals(uri.getScheme()) && accepted.size() < 6
+                        && COPYING.add(root.getAbsolutePath() + "\n" + uri)) {
+                    accepted.add(uri);
                 }
-                SlintAndroidJavaHelper.pasted(path);
             }
-            if (after != null) {
-                after.run();
+        }
+        if (accepted.isEmpty()) {
+            release(after);
+            return;
+        }
+        final long operation = NEXT.incrementAndGet();
+        // Queue this before starting IO: Rust binds the result to this composer, even if focus moves.
+        SlintAndroidJavaHelper.pasted(operation, 0, "");
+        try {
+            new Thread(() -> {
+                try {
+                    for (android.net.Uri uri : accepted) {
+                        String path = "";
+                        for (int attempt = 0; attempt < 2; attempt++) {
+                            try {
+                                path = copy(resolver, uri, root);
+                                break;
+                            } catch (java.io.IOException | SecurityException unread) {
+                                // A keyboard/provider can finish publishing the URI just after commitContent.
+                                // Retain its grant while retrying, and never redeliver a successful copy.
+                                if (attempt == 0) {
+                                    try { Thread.sleep(80); }
+                                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); break; }
+                                }
+                            } catch (RuntimeException unread) {
+                                break;
+                            }
+                        }
+                        SlintAndroidJavaHelper.pasted(operation, 1, path);
+                    }
+                } finally {
+                    synchronized (COPYING) {
+                        for (android.net.Uri uri : accepted) COPYING.remove(root.getAbsolutePath() + "\n" + uri);
+                    }
+                    release(after);
+                    SlintAndroidJavaHelper.pasted(operation, 2, "");
+                }
+            }, "claudex-paste").start();
+        } catch (RuntimeException refused) {
+            synchronized (COPYING) {
+                for (android.net.Uri uri : accepted) COPYING.remove(root.getAbsolutePath() + "\n" + uri);
             }
-        }, "claudex-paste").start();
+            release(after);
+            SlintAndroidJavaHelper.pasted(operation, 1, "");
+            SlintAndroidJavaHelper.pasted(operation, 2, "");
+        }
+    }
+
+    private static void release(Runnable after) {
+        if (after != null) {
+            try { after.run(); } catch (RuntimeException ignored) { /* The grant may already be gone. */ }
+        }
+    }
+
+    static void failed() {
+        long operation = NEXT.incrementAndGet();
+        SlintAndroidJavaHelper.pasted(operation, 0, "");
+        SlintAndroidJavaHelper.pasted(operation, 1, "");
+        SlintAndroidJavaHelper.pasted(operation, 2, "");
     }
 
     private static String copy(android.content.ContentResolver resolver, android.net.Uri uri, java.io.File root)
@@ -205,30 +261,63 @@ final class PastedFiles {
         }
         java.io.File file = new java.io.File(folder, name(resolver, uri));
         boolean whole = false;
-        try (java.io.InputStream in = resolver.openInputStream(uri);
-                java.io.OutputStream out = new java.io.FileOutputStream(file)) {
-            if (in == null) {
-                throw new java.io.IOException("no content");
-            }
-            byte[] part = new byte[64 * 1024];
-            long total = 0;
-            for (int count; (count = in.read(part)) >= 0; total += count) {
-                if (total > MOST) {
-                    throw new java.io.IOException("too large");
+        try {
+            try (java.io.InputStream in = resolver.openInputStream(uri);
+                    java.io.OutputStream out = new java.io.FileOutputStream(file)) {
+                if (in == null) {
+                    throw new java.io.IOException("no content");
                 }
-                out.write(part, 0, count);
+                byte[] part = new byte[64 * 1024];
+                long total = 0;
+                for (int count; (count = in.read(part)) >= 0;) {
+                    if (count > MOST - total) {
+                        throw new java.io.IOException("too large");
+                    }
+                    out.write(part, 0, count);
+                    total += count;
+                }
+                if (total == 0) {
+                    throw new java.io.IOException("empty");
+                }
             }
-            whole = total > 0;
-            if (!whole) {
-                throw new java.io.IOException("empty");
+            // Providers are not required to offer DISPLAY_NAME or MIME metadata. Still attach an
+            // image as an image, using only a small header from our already-owned copy.
+            if (file.getName().indexOf('.') < 0) {
+                String ending = imageEnding(file);
+                if (ending != null) {
+                    java.io.File named = new java.io.File(folder, file.getName() + "." + ending);
+                    if (!file.renameTo(named)) throw new java.io.IOException("cannot name image");
+                    file = named;
+                }
             }
+            whole = true; // Includes successful stream close; never deliver a partial file.
+            return file.getAbsolutePath();
         } finally {
             if (!whole) {
                 file.delete();
                 folder.delete();
             }
         }
-        return file.getAbsolutePath();
+    }
+
+    private static String imageEnding(java.io.File file) throws java.io.IOException {
+        byte[] header = new byte[12];
+        int count = 0;
+        try (java.io.InputStream in = new java.io.FileInputStream(file)) {
+            while (count < header.length) {
+                int read = in.read(header, count, header.length - count);
+                if (read < 0) break;
+                count += read;
+            }
+        }
+        if (count >= 8 && header[0] == (byte) 137 && header[1] == 'P' && header[2] == 'N'
+                && header[3] == 'G' && header[4] == 13 && header[5] == 10 && header[6] == 26 && header[7] == 10) return "png";
+        if (count >= 3 && header[0] == (byte) 255 && header[1] == (byte) 216 && header[2] == (byte) 255) return "jpg";
+        if (count >= 6 && header[0] == 'G' && header[1] == 'I' && header[2] == 'F'
+                && header[3] == '8' && (header[4] == '7' || header[4] == '9') && header[5] == 'a') return "gif";
+        if (count >= 12 && header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F'
+                && header[8] == 'W' && header[9] == 'E' && header[10] == 'B' && header[11] == 'P') return "webp";
+        return null;
     }
 
     private static String name(android.content.ContentResolver resolver, android.net.Uri uri) {
@@ -249,7 +338,8 @@ final class PastedFiles {
             name = name.substring(name.length() - 100);
         }
         // The ending is what tells a picture from a film.
-        String type = resolver.getType(uri);
+        String type = null;
+        try { type = resolver.getType(uri); } catch (RuntimeException unavailable) { /* Metadata is optional. */ }
         String ending = type == null ? null
                 : android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(type);
         return name.indexOf('.') < 0 && ending != null ? name + "." + ending : name;
@@ -272,6 +362,8 @@ class SlintInputView extends View {
     private Integer mHandleColor;
     private final Rect mSelectionRect = new Rect();
     private ActionMode mCurrentActionMode;
+    private PopupWindow mBubbleMenu;
+    private android.widget.Toolbar mBubbleToolbar;
     private boolean mActionMenuDeferred = false;
     // Claudex: the handles belong to a selection in text that cannot be edited.
     private boolean mReading = false;
@@ -375,12 +467,19 @@ class SlintInputView extends View {
             @Override
             public boolean commitContent(android.view.inputmethod.InputContentInfo content, int flags,
                     android.os.Bundle options) {
+                if (content == null || content.getContentUri() == null
+                        || content.getDescription() == null
+                        || !(content.getDescription().hasMimeType("image/*")
+                            || content.getDescription().hasMimeType("video/*"))) {
+                    return super.commitContent(content, flags, options);
+                }
                 try {
                     if ((flags & InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) {
                         content.requestPermission();
                     }
                 } catch (RuntimeException refused) {
-                    return false;
+                    PastedFiles.failed();
+                    return true; // Already handled: do not make the IME fall back and paste it twice.
                 }
                 PastedFiles.take(getContext(), java.util.Collections.singletonList(content.getContentUri()),
                         content::releasePermission);
@@ -634,7 +733,66 @@ class SlintInputView extends View {
         }
     }
 
+    // Embedded tasks can get the entire transparent overflow area of the
+    // platform floating menu as a touchable window. In bubbles keep the platform
+    // Toolbar exactly one row high. Its overflow opens in a separate window.
+    // This is only for read-only messages. EditText owns all its own interaction.
+    private void showBubbleMenu() {
+        int w = getRootView().getWidth(), h = getRootView().getHeight();
+        if (w < 1 || h < 1 || !isAttachedToWindow()) return;
+        float scale = getResources().getDisplayMetrics().density;
+        int gap = Math.round(6 * scale);
+        float fontScale = getResources().getConfiguration().fontScale;
+        int width = Math.max(1, Math.min(w - 2 * gap, Math.round(
+                (fontScale > 1.05f ? 252 * Math.min(fontScale, 1.38f) : 348) * scale)));
+        int height = Math.min(h, Math.round(48 * scale));
+        int x = Math.max(gap, Math.min(w - width - gap, mSelectionRect.centerX() - width / 2));
+        int y = mSelectionRect.top - height - gap;
+        if (y < 0) y = Math.min(h - height, mSelectionRect.bottom + gap);
+        if (mBubbleMenu == null) {
+            android.widget.Toolbar bar = new android.widget.Toolbar(
+                    new android.view.ContextThemeWrapper(getContext(), android.R.style.Theme_Material_NoActionBar));
+            bar.setContentInsetsAbsolute(0, 0);
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xff393735);
+            bg.setCornerRadius(10 * scale);
+            bar.setBackground(bg);
+            Menu menu = bar.getMenu();
+            menu.add(Menu.NONE, MENU_REPLY, 0, mReadingReply).setVisible(!mReadingReply.isEmpty())
+                    .setShowAsAction(width >= 260 * scale ? MenuItem.SHOW_AS_ACTION_ALWAYS : MenuItem.SHOW_AS_ACTION_IF_ROOM);
+            menu.add(Menu.NONE, MENU_COPY, 1, android.R.string.copy).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+            menu.add(Menu.NONE, MENU_SELECT_ALL, 2, android.R.string.selectAll)
+                    .setShowAsAction(width >= 340 * scale && getResources().getConfiguration().fontScale <= 1.05f
+                            ? MenuItem.SHOW_AS_ACTION_ALWAYS : MenuItem.SHOW_AS_ACTION_IF_ROOM);
+            int share = getResources().getIdentifier("share", "string", "android");
+            menu.add(Menu.FIRST, MENU_SHARE, 3, share == 0 ? "Chia sẻ" : getContext().getString(share));
+            addOtherApps(menu);
+            for (int i = 0; i < menu.size(); i++) {
+                if (menu.getItem(i).getItemId() >= MENU_OTHERS) menu.getItem(i).setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+            }
+            bar.setOnMenuItemClickListener(item -> {
+                if (!toOtherApp(item)) SlintAndroidJavaHelper.popupMenuAction(item.getItemId());
+                finishActionMenu();
+                return true;
+            });
+            mBubbleToolbar = bar;
+            mBubbleMenu = new PopupWindow(bar, width, height, false);
+            mBubbleMenu.setElevation(4 * scale);
+            mBubbleMenu.showAtLocation(this, Gravity.TOP | Gravity.LEFT, x, y);
+        } else {
+            mBubbleToolbar.getMenu().findItem(MENU_REPLY).setTitle(mReadingReply).setVisible(!mReadingReply.isEmpty());
+            mBubbleMenu.update(x, y, width, height);
+        }
+    }
+
     public void showActionMenu() {
+        if (mReadingText != null && Build.VERSION.SDK_INT >= 30
+                && (android.app.Application.getProcessName().contains(":bubble")
+                    || (Build.VERSION.SDK_INT >= 31 && getContext() instanceof Activity
+                        && ((Activity) getContext()).isLaunchedFromBubble()))) {
+            showBubbleMenu();
+            return;
+        }
         if (mCurrentActionMode != null) {
             mCurrentActionMode.invalidate();
             mCurrentActionMode.hide(0);
@@ -757,6 +915,12 @@ class SlintInputView extends View {
     }
 
     void finishActionMenu() {
+        if (mBubbleMenu != null) {
+            mBubbleToolbar.dismissPopupMenus();
+            mBubbleMenu.dismiss();
+            mBubbleToolbar = null;
+            mBubbleMenu = null;
+        }
         if (mCurrentActionMode != null) {
             mCurrentActionMode.finish();
             mCurrentActionMode = null;
@@ -764,9 +928,183 @@ class SlintInputView extends View {
     }
 }
 
+/** Claudex: only native edits advance this clock; a late Slint echo never replaces newer input. */
+final class ComposerSync {
+    private String session = "";
+    private int sequence;
+    private int edited;
+
+    boolean select(String value) {
+        if (session.equals(value)) return false;
+        session = value;
+        edited = 0;
+        return true;
+    }
+
+    String session() { return session; }
+    int edit() { edited = ++sequence; return edited; }
+    boolean accepts(int ack) { return ack >= edited; }
+}
+
 public class SlintAndroidJavaHelper {
     private final Activity mActivity;
     private final SlintInputView mInputView;
+    private NativeComposer mComposer;
+    private boolean mEditing;
+    private WindowManager.LayoutParams mPanel;
+    private final ComposerSync mComposerSync = new ComposerSync();
+    private boolean mComposerApplying;
+    private boolean mComposerImeVisible;
+    private int mComposerFocus;
+    private int mComposerX, mComposerY, mComposerWidth, mComposerHeight;
+
+    /** A real Android editor: Android alone owns its caret, composing spans, handles and toolbar. */
+    private final class NativeComposer extends android.widget.EditText {
+        private boolean touching;
+        private ActionMode editingMode;
+
+        NativeComposer(Context context) {
+            super(context);
+            setId(View.generateViewId());
+            setBackground(null);
+            setPadding(0, 0, 0, 0);
+            setIncludeFontPadding(false);
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 15);
+            setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            setSingleLine(false);
+            setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_ENTER_ACTION);
+            setShowSoftInputOnFocus(false);
+            setHorizontallyScrolling(false);
+            setVerticalScrollBarEnabled(false);
+            setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
+            setVisibility(View.GONE);
+            addTextChangedListener(new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+                public void onTextChanged(CharSequence text, int start, int before, int count) {}
+                public void afterTextChanged(Editable text) {
+                    if (!mComposerApplying && !mComposerSync.session().isEmpty()) {
+                        composerEdited(mComposerSync.session(), text.toString(), mComposerSync.edit());
+                    }
+                }
+            });
+        }
+
+        private void touched() {
+            if (!mComposerSync.session().isEmpty()) {
+                mKeyboardWanted = true;
+                mInputView.removeCallbacks(mPutAway);
+                mInputView.hideCursor();
+                mInputView.finishActionMenu();
+                activateComposer();
+                setCursorVisible(true);
+                composerTouched();
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            touching = event.getActionMasked() == MotionEvent.ACTION_DOWN;
+            if (touching) {
+                setShowSoftInputOnFocus(true);
+                touched();
+            }
+            try { return super.onTouchEvent(event); }
+            finally { touching = false; }
+        }
+
+        @Override
+        protected void onFocusChanged(boolean focused, int direction, Rect previous) {
+            super.onFocusChanged(focused, direction, previous);
+            if (focused && !touching && !mComposerApplying) touched();
+        }
+
+        @Override
+        public ActionMode startActionMode(ActionMode.Callback callback, int type) {
+            // A bare application panel ends at ViewRootImpl, whose
+            // startActionModeForChild returns null. DecorView provides the
+            // platform floating toolbar, with this editor as its source.
+            editingMode = ((android.view.ViewGroup) mActivity.getWindow().getDecorView())
+                    .startActionModeForChild(this, callback, type);
+            return editingMode;
+        }
+
+        void finishSelection() {
+            if (hasSelection()) setSelection(getSelectionEnd());
+            if (editingMode != null) {
+                editingMode.finish();
+                editingMode = null;
+            }
+        }
+
+        void keyboardClosed() {
+            finishSelection();
+            setCursorVisible(false);
+            setShowSoftInputOnFocus(false);
+            clearFocus();
+            if (mEditing) {
+                mEditing = false;
+                placeComposer();
+            }
+        }
+
+        @Override public void onWindowFocusChanged(boolean focused) {
+            super.onWindowFocusChanged(focused);
+            if (focused && mEditing && isShown()) {
+                requestFocus();
+                getContext().getSystemService(InputMethodManager.class).showSoftInput(this, 0);
+            }
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo attributes) {
+            InputConnection original = super.onCreateInputConnection(attributes);
+            if (original == null) return null;
+            attributes.imeOptions |= EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_ENTER_ACTION;
+            attributes.contentMimeTypes = new String[] { "image/*", "video/*" };
+            return new android.view.inputmethod.InputConnectionWrapper(original, false) {
+                @Override
+                public boolean commitContent(android.view.inputmethod.InputContentInfo content, int flags,
+                        android.os.Bundle options) {
+                    if (content == null || content.getContentUri() == null || content.getDescription() == null
+                            || !(content.getDescription().hasMimeType("image/*")
+                                || content.getDescription().hasMimeType("video/*"))) {
+                        return super.commitContent(content, flags, options);
+                    }
+                    try {
+                        if ((flags & InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) content.requestPermission();
+                    } catch (RuntimeException refused) {
+                        PastedFiles.failed();
+                        return true;
+                    }
+                    PastedFiles.take(getContext(), java.util.Collections.singletonList(content.getContentUri()),
+                            content::releasePermission);
+                    return true;
+                }
+            };
+        }
+
+        @Override
+        public boolean onTextContextMenuItem(int id) {
+            if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) {
+                try {
+                    ClipData clip = getContext().getSystemService(ClipboardManager.class).getPrimaryClip();
+                    if (clip != null) {
+                        java.util.List<android.net.Uri> files = PastedFiles.of(getContext(), clip);
+                        if (!files.isEmpty()) {
+                            PastedFiles.take(getContext(), files, null);
+                            return true;
+                        }
+                    }
+                } catch (RuntimeException unreadable) {
+                    PastedFiles.failed();
+                    return true;
+                }
+            }
+            return super.onTextContextMenuItem(id);
+        }
+    }
 
     public SlintAndroidJavaHelper(Activity activity) {
         mActivity = activity;
@@ -775,9 +1113,19 @@ public class SlintAndroidJavaHelper {
     }
 
     private void attachInputView() {
+        // TextView/Editor internals belong to the Android UI looper, not the Slint event-loop thread.
+        mComposer = new NativeComposer(mActivity);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT);
         mActivity.addContentView(mInputView, params);
+        // NativeActivity renders into the Activity surface itself and routes
+        // its input queue to native code. A regular child of that decor is
+        // invisible. Give Android a real, token-bound editor surface.
+        mInputView.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            public void onViewAttachedToWindow(View v) { placeComposer(); }
+            public void onViewDetachedFromWindow(View v) { removeComposer(); }
+        });
+        mInputView.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, oright, ob) -> placeComposer());
         View rootView = rootView();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             rootView.setOnApplyWindowInsetsListener((v, insets) -> dispatchInsets(insets));
@@ -831,6 +1179,7 @@ public class SlintAndroidJavaHelper {
         // keyboard show/hide animates.
         WindowMetrics metrics = mActivity.getWindowManager().getCurrentWindowMetrics();
         Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
+        composerKeyboardInsets(keyboard.bottom > 0);
         if (keyboard.bottom > 0 && !mKeyboardWanted) {
             mInputView.removeCallbacks(mPutAway);
             mInputView.postDelayed(mPutAway, 400);
@@ -866,6 +1215,125 @@ public class SlintAndroidJavaHelper {
         }
 
         sendInsets(windowRect, safeArea, keyboard);
+        composerKeyboardInsets(keyboard.bottom > 0);
+    }
+
+    private void composerKeyboardInsets(boolean visible) {
+        if (mComposerImeVisible && !visible && mComposer.hasFocus()) {
+            mKeyboardWanted = false;
+            mComposer.keyboardClosed();
+        }
+        mComposerImeVisible = visible;
+    }
+
+    private boolean composerShown() {
+        return mComposer != null && mComposer.getVisibility() == View.VISIBLE && !mComposerSync.session().isEmpty();
+    }
+
+    private boolean composerFocused() {
+        return composerShown() && mComposer.hasFocus();
+    }
+
+    private void removeComposer() {
+        mEditing = false;
+        if (mPanel != null) {
+            mActivity.getWindowManager().removeViewImmediate(mComposer);
+            mPanel = null;
+        }
+    }
+
+    private void activateComposer() {
+        if (!composerShown() || mEditing) return;
+        mEditing = true;
+        placeComposer();
+    }
+
+    private void placeComposer() {
+        if (!composerShown() || !mInputView.isAttachedToWindow() || mActivity.isFinishing()
+                || mActivity.isDestroyed() || mComposerWidth <= 0 || mComposerHeight <= 0) return;
+        int flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH;
+        if (!mEditing) flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        if (mPanel != null && mPanel.x == mComposerX && mPanel.y == mComposerY
+                && mPanel.width == mComposerWidth && mPanel.height == mComposerHeight
+                && mPanel.flags == flags) return;
+        WindowManager.LayoutParams next = new WindowManager.LayoutParams(
+                mComposerWidth, mComposerHeight, mComposerX, mComposerY,
+                WindowManager.LayoutParams.TYPE_APPLICATION, flags,
+                android.graphics.PixelFormat.TRANSLUCENT);
+        next.gravity = Gravity.TOP | Gravity.LEFT;
+        // Use this Activity's WindowManager, which supplies its application token.
+        // Android Editor disables insertion and selection controllers in subwindows.
+        // A token from getWindowToken() would instead bind a panel subwindow.
+        next.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+        next.setTitle("Claudex composer");
+        if (Build.VERSION.SDK_INT >= 30) next.setFitInsetsTypes(0);
+        if (mPanel == null) {
+            try { mActivity.getWindowManager().addView(mComposer, next); }
+            catch (WindowManager.BadTokenException closing) { return; }
+        } else mActivity.getWindowManager().updateViewLayout(mComposer, next);
+        mPanel = next;
+    }
+
+    public void set_composer(String session, String text, String hint, int x, int y, int width, int height,
+            int fg, int muted, int ack, int focus) {
+        mActivity.runOnUiThread(() -> {
+            // Focus loss/restartInput may synchronously finish the old IME composition. It is
+            // part of this presentation update, never a new edit belonging to the next session.
+            mComposerApplying = true;
+            try {
+                String target = session == null ? "" : session;
+                boolean changed = mComposerSync.select(target);
+                if (changed || target.isEmpty() || width <= 0 || height <= 0) {
+                    boolean focused = mComposer.hasFocus();
+                    mComposer.keyboardClosed();
+                    if (focused) {
+                        mKeyboardWanted = false;
+                        mActivity.getSystemService(InputMethodManager.class)
+                                .hideSoftInputFromWindow(mComposer.getWindowToken(), 0);
+                    }
+                }
+                if (target.isEmpty() || width <= 0 || height <= 0) {
+                    mComposer.setVisibility(View.GONE);
+                    removeComposer();
+                    mComposerFocus = focus;
+                    return;
+                }
+                mComposerX = x; mComposerY = y;
+                mComposerWidth = width; mComposerHeight = height;
+                mComposer.setVisibility(View.VISIBLE);
+                mComposer.setTextColor(fg);
+                mComposer.setHintTextColor(muted);
+                String placeholder = hint == null ? "" : hint;
+                if (!android.text.TextUtils.equals(mComposer.getHint(), placeholder)) mComposer.setHint(placeholder);
+                Editable editable = mComposer.getText();
+                String value = text == null ? "" : text;
+                boolean composing = BaseInputConnection.getComposingSpanStart(editable) >= 0;
+                if (changed || (mComposerSync.accepts(ack) && (!composing || value.isEmpty())
+                        && !editable.toString().equals(value))) {
+                    int start = mComposer.getSelectionStart(), end = mComposer.getSelectionEnd();
+                    mComposer.setText(value);
+                    int size = value.length();
+                    mComposer.setSelection(changed ? size : Math.max(0, Math.min(start, size)),
+                            changed ? size : Math.max(0, Math.min(end, size)));
+                    if (changed) mActivity.getSystemService(InputMethodManager.class).restartInput(mComposer);
+                }
+                mInputView.hideCursor();
+                placeComposer();
+                if (mComposerFocus != focus) {
+                    mComposerFocus = focus;
+                    if (mActivity.hasWindowFocus()) {
+                        activateComposer();
+                        mComposer.setShowSoftInputOnFocus(true);
+                        if (mComposer.requestFocus()) {
+                            mComposer.touched();
+                            mActivity.getSystemService(InputMethodManager.class).showSoftInput(mComposer, 0);
+                        }
+                    }
+                }
+            } finally { mComposerApplying = false; }
+        });
     }
 
     // Claudex: showing and hiding only ask the system, which may answer them out of
@@ -873,7 +1341,7 @@ public class SlintAndroidJavaHelper {
     private boolean mKeyboardWanted = false;
     private final Runnable mPutAway = () -> {
         WindowInsets now = rootView().getRootWindowInsets();
-        if (!mKeyboardWanted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && now != null
+        if (!composerFocused() && !mKeyboardWanted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && now != null
                 && now.isVisible(WindowInsets.Type.ime())) {
             hide_keyboard();
         }
@@ -881,6 +1349,8 @@ public class SlintAndroidJavaHelper {
 
     public void show_keyboard() {
         mActivity.runOnUiThread(() -> {
+            // Slint has no ownership of the native composer. Only a touch/focus counter opens it.
+            if (composerShown()) return;
             mKeyboardWanted = true;
             // Claudex: a window being left, such as a bubble while another is opened,
             // would bring the keyboard up under the one in front. It asks again once
@@ -895,6 +1365,11 @@ public class SlintAndroidJavaHelper {
 
     public void hide_keyboard() {
         mActivity.runOnUiThread(() -> {
+            if (composerShown() && mComposer.hasFocus()) {
+                mInputView.clearFocus();
+                mInputView.hideCursor();
+                return;
+            }
             mKeyboardWanted = false;
             mActivity.getSystemService(InputMethodManager.class)
                     .hideSoftInputFromWindow(mInputView.getWindowToken(), 0);
@@ -930,8 +1405,12 @@ public class SlintAndroidJavaHelper {
 
     public static native void popupMenuAction(int id);
 
-    // Claudex: a file that was pasted, copied into the app; an empty path when it could not be read.
-    public static native void pasted(String path);
+    public static native void composerEdited(String session, String text, int seq);
+
+    public static native void composerTouched();
+
+    // Claudex: operation ID + begin/file/end. Empty file paths report a failed read.
+    public static native void pasted(long operation, int state, String path);
 
     public static native void setInsets(int windowTop, int windowLeft, int windowBottom, int windowRight,
             int safeAreaTop, int safeAreaLeft, int safeAreaBottom, int safeAreaRight,
@@ -941,6 +1420,10 @@ public class SlintAndroidJavaHelper {
             int curX, int curY, int anchorX, int anchorY, int cursorHeight, int inputType,
             boolean showCursorHandles) {
         mActivity.runOnUiThread(() -> {
+            if (composerShown()) {
+                mInputView.hideCursor();
+                return;
+            }
             int selStart = Math.min(cursorPosition, anchorPosition);
             int selEnd = Math.max(cursorPosition, anchorPosition);
             mInputView.setText(text, selStart, selEnd, preeditStart, preeditEnd, inputType);
@@ -1055,7 +1538,10 @@ public class SlintAndroidJavaHelper {
     }
 
     public void hide_action_menu() {
-        mActivity.runOnUiThread(mInputView::finishActionMenu);
+        mActivity.runOnUiThread(() -> {
+            mInputView.finishActionMenu();
+            if (composerFocused()) mComposer.finishSelection();
+        });
     }
 
     public String get_clipboard() {
@@ -1082,6 +1568,7 @@ public class SlintAndroidJavaHelper {
             return null;
         } catch (ExecutionException e) {
             Log.w("slint", "Failed to read the clipboard", e.getCause());
+            PastedFiles.failed();
             return null;
         }
     }
