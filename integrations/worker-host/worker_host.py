@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -106,6 +107,27 @@ def verify_model(connection, model, effort):
     raise UnsupportedWorkerModel()
 
 
+def installed_bridge_build():
+    """Observe a complete Codex install, not the installer's intermediate stage."""
+    name = 'bridge-claude-codex'
+    root = Path.home() / 'plugins' / name
+    try:
+        manifest = json.loads((root / '.codex-plugin/plugin.json').read_text('utf-8'))
+        version = manifest['version']
+        if (manifest['name'] != name or not re.fullmatch(r'\d+\.\d+\.\d+\+codex\.\d{17}', version)
+                or manifest['mcpServers'][name]['env']['CLAUDEX_BRIDGE_BUILD'] != version):
+            return None
+        cache = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'plugins/cache'
+        for folder in cache.iterdir():
+            installed = folder / name / version
+            if ((installed / 'scripts/mcp.mjs').is_file()
+                    and json.loads((installed / '.codex-plugin/plugin.json').read_text('utf-8')) == manifest):
+                return version
+    except (OSError, KeyError, ValueError, TypeError):
+        pass
+    return None
+
+
 class Host:
     def __init__(self, state, name, model, effort, cwd, factory, thread_id=None, claim_unowned=False, handoff_file=None,
                  process_memory_bytes=None, recovery_file=None, clock=time.time, process_probe=process_identity):
@@ -121,6 +143,8 @@ class Host:
         self.guard = threading.RLock()
         self.reconciling = False
         self.reader_diagnostic = None
+        self.bridge_build = installed_bridge_build() if process_memory_bytes else None
+        self.bridge_check_at = 0
         self.connection = None
         self.closed = False
         self.pending = {}
@@ -269,7 +293,8 @@ class Host:
                 'status': self.status, 'model': self.model, 'effort': self.effort, 'pid': os.getpid(),
                 'pending_requests': list(self.pending.values()), 'turn_settings': dict(self.turn_settings),
                 'registration': dict(self.registration), 'configuration_version': 2,
-                'execution_route': self.execution_route,
+                'execution_route': self.execution_route, 'bridge_build': self.bridge_build,
+                'bridge_reload_version': 1,
                 'execution_guard': guard_status(self.process_memory_bytes),
                 'process_identity': self.process_identity, 'engine_identity': self.engine_identity, 'activity': self.activity,
                 'reader_diagnostic': self.reader_diagnostic,
@@ -395,6 +420,37 @@ class Host:
             except (OSError, ValueError) as error:
                 self.report_error('event_snapshot', error)
 
+    def refresh_bridge(self, *, before_turn=False):
+        # Called only by the serial IPC owner. Never block the event reader,
+        # touch a shared daemon, change a turn or replay user input.
+        if self.execution_route != 'private' or (not before_turn and time.monotonic() < self.bridge_check_at):
+            return
+        def idle():
+            return (not self.closed and self.status == 'idle' and not self.turn_id and not self.pending
+                    and not self.reconciling and not self.monitor.snapshot().get('hold'))
+        with self.guard:
+            if not idle():
+                return
+        self.bridge_check_at = time.monotonic() + 15
+        version = installed_bridge_build()
+        if not version or self.bridge_build == version:
+            return
+        try:
+            thread = self.connection.rpc('thread/read', {'threadId': self.thread_id, 'includeTurns': False},
+                                         timeout=3)['thread']
+            with self.guard:
+                if (not idle() or thread.get('id') != self.thread_id
+                        or thread.get('status', {}).get('type') != 'idle' or installed_bridge_build() != version):
+                    return
+            self.connection.rpc('config/mcpServer/reload', {}, timeout=5)
+            with self.guard:
+                self.bridge_build = version
+                self.save()
+        except Exception as error:
+            # Recheck the build on the next idle probe. The user's operation
+            # still has exactly one path through the existing app-server.
+            self.report_error('bridge_reload', error)
+
     def configure(self, body):
         # The sole IPC listener serializes configuration with every write.
         # Never block the event reader while performing engine RPC.
@@ -443,7 +499,14 @@ class Host:
                 if prior['digest'] != digest:
                     raise ValueError('Operation ID reused with different input')
                 return prior  # pending/unknown is never resent, including after host restart
-            self.before_input(operation_id)
+        self.refresh_bridge(before_turn=True)
+        with self.guard:
+            prior = self.operations.get(operation_id)
+            if prior:
+                if prior['digest'] != digest:
+                    raise ValueError('Operation ID reused with different input')
+                return prior
+            self.before_input(operation_id, refreshed=True)
             record = {'digest': digest, 'status': 'unknown', 'thread_id': self.thread_id}
             self.operations[operation_id] = record
             atomic(self.operations_file, self.operations)
@@ -476,7 +539,9 @@ class Host:
             atomic(self.operations_file, self.operations)
         return record
 
-    def before_input(self, operation_id):
+    def before_input(self, operation_id, *, refreshed=False):
+        if not refreshed:
+            self.refresh_bridge(before_turn=True)
         with self.guard:
             if self.monitor and not self.monitor.before_input(operation_id):
                 error = RuntimeError('Framework continuation was superseded; no input submitted')
@@ -562,6 +627,8 @@ def serve_listener(host, listener):
                                'cancel-retries': 'cancel', 'stop': 'stop'}[command]
                     response = host.control(control)
                 else:
+                    if command == 'status' and hasattr(host, 'refresh_bridge'):
+                        host.refresh_bridge()
                     response = host.snapshot()
                     # Before v2, bridge clients validate top-level fields against
                     # immutable registration. Their UI uses turn_settings.

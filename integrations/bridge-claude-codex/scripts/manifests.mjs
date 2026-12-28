@@ -153,7 +153,9 @@ export function compatibilityFiles(manifest, mcp) {
   const metadata = Object.fromEntries(['name', 'version', 'description', 'author', 'homepage', 'repository', 'license', 'keywords']
     .filter(key => manifest[key] !== undefined).map(key => [key, manifest[key]]));
   const portable = mcp.mcpServers[PLUGIN_NAME];
-  const codexEnv = portable.env === undefined ? {} : { env: { ...portable.env } };
+  // Codex reuses unchanged MCP configurations even after a successful
+  // config/mcpServer/reload. Stamp the bridge only, never change its argv.
+  const codexEnv = { env: { ...portable.env, CLAUDEX_BRIDGE_BUILD: manifest.version } };
   const codexServer = { command: portable.command, cwd: './', args: ['./scripts/mcp.mjs'], ...codexEnv, env_vars: [...CODEX_CONTEXT_ENV_VARS] };
   // Claude matches a serverCommand allowlist against the whole argv. Keep
   // argv stable across upgrades. The env stamp still invalidates the hot-reload

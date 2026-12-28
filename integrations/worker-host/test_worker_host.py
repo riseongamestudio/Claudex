@@ -15,6 +15,42 @@ TID = str(uuid.uuid4())
 
 
 class ModelTests(unittest.TestCase):
+    def test_catalog_refresh_only_for_idle_private_owner_and_never_replay(self):
+        with tempfile.TemporaryDirectory() as directory, patch('worker_host.installed_bridge_build', return_value='new'):
+            fake = Fake(None, loaded='idle')
+            host = Host(directory, 'Catalog check', 'gpt-6.1-sol', 'high', directory, lambda _: fake)
+            try:
+                reloads = []
+                rpc = fake.rpc
+                def observe(method, params, **kwargs):
+                    if method == 'config/mcpServer/reload':
+                        reloads.append(params)
+                        if len(reloads) == 1: raise TimeoutError()
+                    return rpc(method, params)
+                fake.rpc = observe
+                host.bridge_build='old'
+                host.refresh_bridge(before_turn=True)
+                host.execution_route='private'
+                host.status='active'
+                host.refresh_bridge(before_turn=True)
+                host.status='idle'
+                fake.loaded='active'
+                host.refresh_bridge(before_turn=True)
+                self.assertEqual(reloads,[])
+                fake.loaded='idle'
+                host.refresh_bridge(before_turn=True)
+                self.assertEqual(host.bridge_build,'old')
+                op=str(uuid.uuid4())
+                for _ in range(2):
+                    self.assertEqual(host.send(op,'hello')['status'],'accepted')
+                host.refresh_bridge(before_turn=True)
+                self.assertEqual(reloads,[{},{}])
+                self.assertEqual(host.snapshot()['bridge_build'],'new')
+                self.assertEqual(host.turn_settings,{'model':'gpt-6.1-sol','effort':'high'})
+                self.assertEqual([m for m,p in fake.calls].count('turn/start'),1)
+            finally:
+                host.close()
+
     def test_account_pages_and_denials(self):
         from worker_host import verify_model, UnsupportedWorkerModel, WorkerCatalogUnavailable
         class Catalog:
