@@ -82,7 +82,10 @@ pub fn resolve_origin(metadata: &mut Value, body: &str, current: &str) {
 fn apply_origin(metadata: &mut Value, origin: Option<bridge_origin::Origin>, current: &str) {
     use bridge_origin::Origin;
     match origin {
-        Some(Origin::Codex(id)) => metadata["sender"] = json!(id),
+        Some(Origin::Codex(id)) => {
+            metadata["sender"] = json!(id);
+            metadata["sender_app"] = json!("codex");
+        }
         Some(Origin::Claude(id, name)) => {
             metadata["sender"] = json!(id);
             metadata["sender_label"] = json!(claude_label(&name));

@@ -934,20 +934,23 @@ pub fn formatted_message(
         return Message {
             communication: true,
             peer_label: peer_name.into(),
-            // Agents have no app of their own.
-            app: if metadata["transport"] == "claude"
-                || metadata[if outbound {
-                    "recipient_app"
-                } else {
-                    "sender_app"
-                }] == "claude"
-            {
-                2
+            // The bridge is a route, not the app that owns the other end.
+            app: match metadata[if outbound {
+                "recipient_app"
             } else {
-                i32::from(
-                    metadata["transport"] == "desktop"
-                        && metadata[if outbound { "recipient" } else { "sender" }] != "",
-                )
+                "sender_app"
+            }]
+            .as_str()
+            {
+                Some("claude") => 2,
+                Some("codex") => 1,
+                _ if metadata["transport"] == "claude" => 2,
+                _ if matches!(metadata["transport"].as_str(), Some("desktop" | "bridge"))
+                    && !endpoint(if outbound { "recipient" } else { "sender" }).is_empty() =>
+                {
+                    1
+                }
+                _ => 0,
             },
             sender: endpoint("sender").into(),
             recipient: endpoint("recipient").into(),
@@ -1722,6 +1725,26 @@ mod reply_tests {
             .body,
             literal
         );
+    }
+    #[test]
+    fn peer_badge_uses_the_other_end_in_both_directions() {
+        for (direction, app, expected) in [
+            ("inbound", "codex", 1),
+            ("outbound", "codex", 1),
+            ("inbound", "claude", 2),
+            ("outbound", "claude", 2),
+        ] {
+            let mut meta = serde_json::json!({"transport":"bridge","direction":direction,"sender":"a","recipient":"b"});
+            meta[if direction == "inbound" {
+                "sender_app"
+            } else {
+                "recipient_app"
+            }] = serde_json::json!(app);
+            let row = serde_json::json!({"who":"Chat","text":"hello","communication":meta});
+            assert_eq!(message(wire(&row).unwrap()).app, expected);
+        }
+        let unknown = serde_json::json!({"who":"Chat","text":"hello","communication":{"transport":"bridge","direction":"inbound","sender":""}});
+        assert_eq!(message(wire(&unknown).unwrap()).app, 0);
     }
     #[test]
     fn communication_wire_preserves_body_metadata_and_never_groups_as_action() {
