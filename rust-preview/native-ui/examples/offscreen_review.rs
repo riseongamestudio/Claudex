@@ -2066,7 +2066,10 @@ fn avatar_review(out: &Path) {
     let source = base.join("fixture-avatar.png");
     let mut image = image::RgbaImage::new(192, 192);
     for (x, y, pixel) in image.enumerate_pixels_mut() {
-        *pixel = if (x < 96) == (y < 96) {
+        // Clear in the middle, where the letters would show through.
+        *pixel = if x.abs_diff(96) < 50 && y.abs_diff(96) < 50 {
+            image::Rgba([0, 0, 0, 0])
+        } else if (x < 96) == (y < 96) {
             image::Rgba([19, 221, 241, 255])
         } else {
             image::Rgba([232, 31, 181, 255])

@@ -435,7 +435,10 @@ fn peer_request_inner(code: &str, body: &Value) -> Result<Value, String> {
         if read_in_bulk(action) {
             fields.insert("_z".into(), true.into());
         }
-        if matches!(action, Some("photo" | "video" | "apk_chunk")) {
+        if matches!(
+            action,
+            Some("photo" | "video" | "apk_chunk" | "avatars" | "avatar_set")
+        ) {
             fields.insert("_later".into(), true.into());
         }
     }

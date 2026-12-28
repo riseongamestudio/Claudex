@@ -2287,8 +2287,20 @@ export component App inherits Window {
           background:entry.item.id==root.selected-id ? Theme.selected : h.has-hover ? Theme.input : root.options.layout==1 ? Theme.elevated : transparent;
           animate background {duration:Theme.motion-hover;}
           HorizontalLayout {x:0px;y:0px;width:parent.width; height:header-height; padding-left:compact ? 2px : 9px; padding-right:compact ? 2px : 9px; spacing:6px;
-            if !compact && root.options.layout!=2 && root.avatar-for(entry.item,root.avatar-revision).photo.width>0 : ChatAvatar {entry:root.avatar-for(entry.item,root.avatar-revision);y:(parent.height - self.height)/2;}
-            if !compact : OwnerMark {width:root.options.layout==2 ? 13px : 16px;claude:entry.item.kind=="Claude" || entry.item.kind=="Claude CLI";}
+            // A picture set or taken down eases in or out; a row that now stands for another chat does not.
+            if !compact : lead:=Rectangle {
+              property <SessionLine> line:root.avatar-for(entry.item,root.avatar-revision);
+              property <bool> pictured:root.options.layout!=2 && line.photo.width>0;
+              property <string> settled;
+              property <string> chat:entry.item.id;
+              property <float> shown:pictured ? 1 : 0;
+              animate shown {duration:settled==chat ? Theme.motion-screen : 0ms;easing:Theme.ease;}
+              init=>{settled=chat;}
+              changed chat=>{settled=chat;}
+              width:mark.width + 40px * shown;
+              if lead.pictured || lead.shown>0 : ChatAvatar {entry:lead.line;x:0px;y:(parent.height - self.height)/2;opacity:lead.shown;}
+              mark:=OwnerMark {x:40px * lead.shown;width:root.options.layout==2 ? 13px : 16px;height:parent.height;claude:entry.item.kind=="Claude" || entry.item.kind=="Claude CLI";}
+            }
             if !compact && root.options.layout!=2 : VerticalLayout { spacing:2px; horizontal-stretch:1;alignment:center;
               Text {min-width:0px;text:entry.item.title;color:Theme.text;font-size:root.mobile-layout ? 15px : 13px;font-weight:entry.item.id==root.selected-id ? 600 : 500;overflow:elide;}
               if caption!="" : Text {min-width:0px;overflow:elide;text:caption;color:Theme.text-muted;font-size:11px;}
@@ -2915,7 +2927,7 @@ export component App inherits Window {
          if root.acted-id=="" && !root.session-readonly : SheetRow {kind:"compact";label:"Nén ngữ cảnh";value:root.turn-active ? "Khi phản hồi xong" : root.context-ratio>=0 ? "Đã dùng "+round(root.context-ratio*100)+"%" : "";enabled:!root.turn-busy && !root.turn-active;clicked=>{root.turn-action("compact");}}
          if root.can-rename : SheetRow {kind:"rename";label:"Đổi tên";enabled:!root.turn-busy;clicked=>{root.renamed=root.menu-session.title;root.renaming=true;}}
          SheetRow {kind:"photo";label:"Đổi ảnh đại diện";value:root.avatar-busy ? "Đang lưu…" : "";enabled:!root.avatar-busy;clicked=>{if !root.choosing-file {root.avatar-error="";root.choose-avatar();}}}
-         if root.chat-avatar.photo.width>0 : SheetRow {kind:"";label:"Bỏ ảnh, dùng chữ cái";enabled:!root.avatar-busy;clicked=>{root.avatar-error="";root.reset-avatar();}}
+         Fold {open:root.chat-avatar.photo.width>0;SheetRow {kind:"letters";label:"Bỏ ảnh, dùng chữ cái";enabled:!root.avatar-busy;clicked=>{root.avatar-error="";root.reset-avatar();}}}
          if root.can-remove : SheetRow {kind:"archive";label:"Lưu trữ";value:root.menu-active ? "Khi phiên nghỉ" : "";enabled:!root.menu-active && !root.turn-busy;clicked=>{root.change-chat("archive","");}}
          if root.can-remove : SheetRow {kind:"delete";label:"Xoá chat";value:root.menu-active ? "Khi phiên nghỉ" : "";danger:!root.menu-active;enabled:!root.menu-active && !root.turn-busy;clicked=>{root.turn-error="";root.deleting=!root.deleting;}}
          Fold {open:root.deleting && !root.turn-busy;

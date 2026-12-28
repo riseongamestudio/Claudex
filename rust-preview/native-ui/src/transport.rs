@@ -1455,6 +1455,14 @@ pub fn answer(request: &Value) -> Value {
         Some("claude_accounts") => crate::claude_accounts::reply(),
         Some("chat_places") => crate::chats::places(),
         Some("chat_new") => chat_new(request).unwrap_or_else(|e| json!({"error":e})),
+        Some("avatars") => crate::avatar::share::reply(request),
+        Some("avatar_set") => {
+            let kept = crate::avatar::share::accept(request);
+            if kept["ok"] == true {
+                let _ = slint::invoke_from_event_loop(crate::avatar::reread);
+            }
+            kept
+        }
         Some("addons") => crate::addons::reply(),
         Some("addon_use") => crate::addons::press(request),
         Some("claude_switch") => {
@@ -1491,7 +1499,7 @@ pub fn answer(request: &Value) -> Value {
                     None
                 })
                 .unwrap_or_default();
-            json!({"computer":computer.trim(),"hours":quota.hours,"week":quota.week,"speed":quota.speed,"auth":quota.auth,"claude":claude,
+            json!({"computer":computer.trim(),"avatars":crate::avatar::share::kept_mark(),"hours":quota.hours,"week":quota.week,"speed":quota.speed,"auth":quota.auth,"claude":claude,
               "reported_hours":quota.reported_hours,"hours_partial":quota.hours_partial,"week_partial":quota.week_partial,
               "auth_partial":quota.auth_partial,"depletion_partial":quota.depletion_partial,
               "attention_titles":rows.iter().filter(|r|r.pending || r.behind || (r.unread && !r.active)).map(|r|(r.id.to_string(),json!(r.title.as_str()))).collect::<serde_json::Map<String,Value>>(),

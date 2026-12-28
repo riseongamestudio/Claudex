@@ -55,16 +55,19 @@ export component Monogram inherits Rectangle {
  in property <bool> flip;
  in property <image> photo;
  width:root.side;height:root.side;border-radius:root.side/2;clip:true;
- background:@radial-gradient(circle root.side*0.78 at root.side*0.5 root.side*0.26,root.tint.brighter(0.28) 0%,root.tint.darker(1.4) 100%);
- for reach in [0.40,0.54] : Rectangle {
+ // A picture stands in place of the letters, never over them: where it is clear
+ // the plain disc shows, the same one Android's notices put behind it.
+ private property <bool> pictured:root.photo.width>0;
+ background:root.pictured ? #262422 : @radial-gradient(circle root.side*0.78 at root.side*0.5 root.side*0.26,root.tint.brighter(0.28) 0%,root.tint.darker(1.4) 100%);
+ for reach in root.pictured ? [] : [0.40,0.54] : Rectangle {
    x:root.side*((root.flip ? 0.08 : 0.92) - reach);y:root.side*((root.flip ? 0.92 : 0.08) - reach);
    width:root.side*reach*2;height:self.width;border-radius:self.width/2;
    border-width:root.side*0.04;border-color:#ffffff1c;
  }
- Text {width:parent.width;height:parent.height;text:root.letters;color:#ffffff;font-size:max(1px,root.side*0.37);font-weight:800;vertical-alignment:center;horizontal-alignment:center;}
+ if !root.pictured : Text {width:parent.width;height:parent.height;text:root.letters;color:#ffffff;font-size:max(1px,root.side*0.37);font-weight:800;vertical-alignment:center;horizontal-alignment:center;}
  // The light catches the upper edge.
  Rectangle {width:parent.width;height:parent.height;border-radius:self.width/2;border-width:1px;border-color:@linear-gradient(180deg,#ffffff38 0%,#ffffff0a 60%);}
- if root.photo.width>0 : Image {width:parent.width;height:parent.height;source:root.photo;image-fit:cover;}
+ if root.pictured : Image {width:parent.width;height:parent.height;source:root.photo;image-fit:cover;}
 }
 // Words with a dark edge, for over whatever is behind the window. A stroke would
 // eat into thin letters, stop at the box of the text and leave out the dots of a

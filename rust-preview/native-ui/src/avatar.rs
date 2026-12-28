@@ -74,6 +74,9 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
+
+#[path = "avatar_share.rs"]
+pub mod share;
 type Changed = Box<dyn Fn(&str)>;
 #[derive(Default)]
 struct Photos {
@@ -81,6 +84,9 @@ struct Photos {
     present: HashSet<String>,
     cache: HashMap<String, slint::Image>,
     changed: Option<Changed>,
+    /// What the pictures on disk came to when they were last looked at.
+    mark: String,
+    windows: Vec<slint::Weak<crate::App>>,
 }
 thread_local! {static PHOTOS:RefCell<Photos>=RefCell::default();}
 fn key(id: &str) -> String {
@@ -132,23 +138,92 @@ fn photo(id: &str) -> slint::Image {
         value
     })
 }
+fn shown(held: &share::Held) -> HashSet<String> {
+    held.iter()
+        .filter(|(_, (_, there))| *there)
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+/// Show what the disk holds now: another process of this app, or the other
+/// machine, may have set or taken down a picture.
+pub fn reread() {
+    let (windows, told) = PHOTOS.with_borrow_mut(|s| {
+        if s.root.as_os_str().is_empty() {
+            return Default::default();
+        }
+        let held = share::read(&s.root);
+        let mark = share::mark(&held);
+        if s.mark == mark {
+            return Default::default();
+        }
+        s.mark = mark;
+        s.present = shown(&held);
+        s.cache.clear();
+        (s.windows.clone(), true)
+    });
+    if !told {
+        return;
+    }
+    for ui in windows.iter().filter_map(slint::Weak::upgrade) {
+        ui.set_avatar_revision(ui.get_avatar_revision().wrapping_add(1));
+    }
+}
+
+/// The notices and shortcuts of the chats these pictures belong to.
+fn tell(ui: &crate::App, keys: &HashSet<String>) {
+    use slint::Model;
+    let ids: Vec<_> = ui
+        .get_sessions()
+        .iter()
+        .filter(|row| keys.contains(&key(&row.id)))
+        .map(|row| row.id)
+        .collect();
+    PHOTOS.with_borrow(|s| {
+        if let Some(changed) = &s.changed {
+            ids.iter().for_each(|id| changed(id));
+        }
+    });
+}
+
+/// Keep the pictures the same as the computer's, whichever side changed one.
+/// `mark` is what its pictures come to; an older computer does not say.
+#[allow(dead_code)] // Only a phone asks.
+pub fn follow(
+    ui: &crate::App,
+    mark: Option<&str>,
+    ask: impl Fn(&serde_json::Value) -> Result<serde_json::Value, String> + Send + 'static,
+) {
+    reread();
+    let Some(theirs) = mark.map(str::to_owned) else {
+        return;
+    };
+    let (root, ours) = PHOTOS.with_borrow(|s| (s.root.clone(), s.mark.clone()));
+    if root.as_os_str().is_empty() || ours == theirs {
+        return;
+    }
+    let weak = ui.as_weak();
+    share::settle(root, ours, theirs, ask, move |keys| {
+        let _ = slint::invoke_from_event_loop(move || {
+            reread();
+            if let Some(ui) = weak.upgrade() {
+                tell(&ui, &keys);
+            }
+        });
+    });
+}
+
 pub fn bind(ui: &crate::App, base: PathBuf, changed: impl Fn(&str) + 'static) {
     let root = base.join("avatars-v1");
-    let present = std::fs::read_dir(&root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let k = name.strip_suffix(".png")?;
-            (k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit())).then(|| k.to_owned())
-        })
-        .collect();
+    share::keep(&root);
+    let held = share::read(&root);
     PHOTOS.set(Photos {
         root,
-        present,
+        present: shown(&held),
         cache: Default::default(),
         changed: Some(Box::new(changed)),
+        mark: share::mark(&held),
+        windows: Vec::new(),
     });
     join(ui);
 }
@@ -164,6 +239,10 @@ pub(crate) fn acted(ui: &crate::App) -> slint::SharedString {
 
 /// A window that shows the same pictures.
 pub fn join(ui: &crate::App) {
+    PHOTOS.with_borrow_mut(|s| {
+        s.windows.retain(|window| window.upgrade().is_some());
+        s.windows.push(ui.as_weak());
+    });
     ui.on_avatar_for(|item, _| {
         let mut entry = line(item);
         entry.photo = photo(&entry.item.id);
@@ -177,13 +256,10 @@ pub fn join(ui: &crate::App) {
     });
 }
 fn write(root: &Path, id: &str, source: Option<&Path>) -> Result<(), String> {
-    let dest = root.join(format!("{}.png", key(id)));
     let Some(source) = source else {
-        return match std::fs::remove_file(dest) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err("Không xóa được ảnh cũ".into()),
-        };
+        return share::put(root, &key(id), None, None)
+            .map(|_| ())
+            .map_err(|_| "Không xóa được ảnh cũ".into());
     };
     let bad = "Chọn ảnh PNG, JPEG, GIF hoặc WebP hợp lệ";
     let src = std::fs::File::open(source).map_err(|_| bad)?;
@@ -219,16 +295,11 @@ fn write(root: &Path, id: &str, source: Option<&Path>) -> Result<(), String> {
         )
         .resize_exact(192, 192, image::imageops::FilterType::Lanczos3);
     let fail = "Không lưu được ảnh đại diện";
-    std::fs::create_dir_all(root).map_err(|_| fail)?;
-    let tmp = root.join(format!("{}.tmp", uuid::Uuid::new_v4()));
-    if square
-        .save_with_format(&tmp, image::ImageFormat::Png)
-        .is_err()
-        || std::fs::rename(&tmp, dest).is_err()
-    {
-        let _ = std::fs::remove_file(tmp);
-        return Err(fail.into());
-    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    square
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|_| fail)?;
+    share::put(root, &key(id), Some(png.get_ref()), None).map_err(|_| fail)?;
     Ok(())
 }
 pub fn save(ui: &crate::App, id: String, source: Option<PathBuf>) {
@@ -256,19 +327,12 @@ pub fn save(ui: &crate::App, id: String, source: Option<PathBuf>) {
                 }
                 return;
             }
-            PHOTOS.with_borrow_mut(|s| {
-                let k = key(&id);
-                s.cache.remove(&k);
-                if source.is_some() {
-                    s.present.insert(k);
-                } else {
-                    s.present.remove(&k);
-                }
-                if let Some(cb) = &s.changed {
-                    cb(&id)
+            reread();
+            PHOTOS.with_borrow(|s| {
+                if let Some(changed) = &s.changed {
+                    changed(&id);
                 }
             });
-            ui.set_avatar_revision(ui.get_avatar_revision().wrapping_add(1));
         });
     });
 }

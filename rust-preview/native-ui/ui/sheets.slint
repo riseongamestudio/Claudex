@@ -20,6 +20,7 @@ export component Glyph inherits Rectangle {
      : root.kind=="compact" ? "M12 2 L12 9 M8.5 6 L12 9.5 L15.5 6 M12 22 L12 15 M8.5 18 L12 14.5 L15.5 18 M4 12 L20 12"
      : root.kind=="rename" ? "M4 20 L5 15.5 L16 4.5 L19.5 8 L8.5 19 Z M13.5 7 L17 10.5"
      : root.kind=="photo" ? "M6 3 H18 Q21 3 21 6 V18 Q21 21 18 21 H6 Q3 21 3 18 V6 Q3 3 6 3 Z M3 17 L9 11 L14 16 L17 13 L21 17 M17 8 A1.5 1.5 0 1 1 14 8 A1.5 1.5 0 1 1 17 8"
+     : root.kind=="letters" ? "M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 M8.5 16 L12 7.5 L15.5 16 M9.8 13 L14.2 13"
      : root.kind=="archive" ? "M3 4 L21 4 L21 9 L3 9 Z M5 9 L5 20 L19 20 L19 9 M10 13 L14 13"
      : root.kind=="delete" ? "M4 7 L20 7 M9 7 L9 4 L15 4 L15 7 M6 7 L7 20 L17 20 L18 7 M10 11 L10 16 M14 11 L14 16"
      : root.kind=="access" ? "M12 3 L19.5 6 V12 Q19.5 18 12 21 Q4.5 18 4.5 12 V6 Z"

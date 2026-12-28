@@ -507,7 +507,7 @@ fn publish_sessions(
     for row in &mut rows {
         row.unread = read_state::reconcile_unread(row.id.as_str(), row.unread);
     }
-    publish_metrics(ui, &metrics);
+    publish_metrics(ui, &metrics, code);
     session_list::sort(&mut rows);
     let resolved = target
         .lock()
@@ -523,8 +523,12 @@ fn publish_sessions(
     }
 }
 
-fn publish_metrics(ui: &App, metrics: &Value) {
+fn publish_metrics(ui: &App, metrics: &Value, code: &str) {
     if metrics.is_object() && metrics.get("error").is_none() {
+        let host = code.to_owned();
+        avatar::follow(ui, metrics["avatars"].as_str(), move |body| {
+            peer_request(&host, body)
+        });
         let name: String = metrics["computer"]
             .as_str()
             .unwrap_or("")
@@ -622,7 +626,7 @@ fn refresh_remote_metrics(
                 if !ui.get_sessions().iter().eq(rows.iter().cloned()) {
                     ui.set_sessions(ModelRc::from(Rc::new(VecModel::from(rows))));
                 }
-                publish_metrics(&ui, &metrics);
+                publish_metrics(&ui, &metrics, &code);
                 // An independent successful response from this exact host is
                 // current evidence even if the heavier list timed out.
                 if metrics["active_ids"].is_array()
