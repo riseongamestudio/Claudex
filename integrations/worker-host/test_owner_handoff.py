@@ -72,18 +72,27 @@ class Tests(unittest.TestCase):
         rows[10] = {'pid': 10, 'start': 'reused-runner'}
         self.assertTrue(verify_release(ticket, rows)['released'])
 
-    def make_host(self, root, *, live=None, returned_model='gpt-6.3-astra', loaded='notLoaded'):
+    def make_host(self, root, *, desktop=False, live=None, returned_model='gpt-6.3-astra', loaded='notLoaded'):
         ticket = {'v': 1, 'kind': 'runner-release', 'thread_id': str(uuid.uuid4()), 'operation_id': str(uuid.uuid4()),
                   'cwd': str(Path(root).resolve()), 'name': 'Example Lead', 'model': 'gpt-6.3-astra', 'effort': 'high',
-                  'codex_home': str(Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex').resolve()),
+                  'codex_home': str(Path(root).resolve()),
                   'owner': {'pid': 20, 'start': 'old-server', 'runner_pid': 10, 'runner_start': 'runner'}}
         file = Path(root) / 'release.json'
         file.write_text(json.dumps(ticket), encoding='utf-8')
         fake = Fake(ticket['thread_id'], returned_model, ticket['effort'], loaded)
-        with patch('owner_handoff.snapshot', return_value=live or {}):
+        sessions = Path(root) / 'sessions'
+        sessions.mkdir()
+        (sessions / ('rollout-test-' + ticket['thread_id'] + '.jsonl')).write_text(json.dumps({
+            'type': 'session_meta', 'payload': {'id': ticket['thread_id'], 'source': 'vscode',
+            'originator': 'Codex Desktop' if desktop else 'runner'}}) + '\n')
+        with patch.dict(os.environ, CODEX_HOME=str(root)), patch('owner_handoff.snapshot', return_value=live or {}):
             host = Host(Path(root) / 'host', ticket['name'], ticket['model'], ticket['effort'], root,
                         lambda _: fake, thread_id=ticket['thread_id'], claim_unowned=True, handoff_file=file)
         return host, fake, ticket
+
+    def test_never_adopt_existing_desktop_even_when_unloaded(self):
+        with tempfile.TemporaryDirectory() as root, self.assertRaisesRegex(RuntimeError, 'Desktop'):
+            self.make_host(root, desktop=True)
 
     def test_adopt_resumes_same_uuid_without_model_overrides_or_user_message(self):
         with tempfile.TemporaryDirectory() as root:

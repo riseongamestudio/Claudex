@@ -56,8 +56,7 @@ def process_tree(owner_pid):
     return sorted(descendants)
 
 
-def rollout_terminal(codex_home, thread_id, *, active_turn=None):
-    """Exact thread header and bounded immutable tail, never full hydration."""
+def rollout_file(codex_home, thread_id):
     root = Path(codex_home) / 'sessions'
     matches, visited = [], 0
     for folder, dirs, files in os.walk(root, followlinks=False):
@@ -69,7 +68,29 @@ def rollout_terminal(codex_home, thread_id, *, active_turn=None):
         matches.extend(Path(folder) / name for name in files if name.endswith('-' + thread_id + '.jsonl'))
     if len(matches) != 1 or matches[0].is_symlink():
         raise RuntimeError('No unique exact worker rollout')
-    file = matches[0]
+    return matches[0]
+
+
+def require_runner_origin(codex_home, thread_id):
+    """Only existing runner sessions may be handed off. Never resume a Desktop chat."""
+    with rollout_file(codex_home, thread_id).open('rb') as stream:
+        header = stream.readline(2_097_153)
+    if not header.endswith(b'\n'):
+        raise RuntimeError('Unverified thread origin')
+    row = json.loads(header)
+    meta = row.get('payload', {})
+    if row.get('type') != 'session_meta' or meta.get('id') != thread_id:
+        raise RuntimeError('Unverified thread origin')
+    origin = str(meta.get('originator') or '').strip().lower()
+    source = meta.get('source')
+    if (not isinstance(source, str) or source not in ('exec', 'cli', 'vscode', 'appServer', 'app_server')
+            or 'desktop' in origin or (source == 'vscode' and not origin)):
+        raise RuntimeError('Desktop or unknown session origin: use the original Desktop owner, never worker handoff')
+
+
+def rollout_terminal(codex_home, thread_id, *, active_turn=None):
+    """Exact thread header and bounded immutable tail, never full hydration."""
+    file = rollout_file(codex_home, thread_id)
     with file.open('rb') as stream:
         before = os.fstat(stream.fileno())
         header = stream.readline(65537)

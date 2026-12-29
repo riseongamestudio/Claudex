@@ -13,7 +13,7 @@ import threading
 import uuid
 
 sys.dont_write_bytecode = True
-from worker_host import request
+from worker_host import request, model_rows
 
 MAX = 1024 * 1024
 
@@ -61,7 +61,7 @@ def bounded_ipc(state, body, timeout):
 
 
 def execute(value, ipc=bounded_ipc):
-    if not isinstance(value, dict) or value.get('action') not in ('state', 'send'): raise ValueError('action')
+    if not isinstance(value, dict) or value.get('action') not in ('state', 'send', 'models', 'configure'): raise ValueError('action')
     state, thread = value.get('state_dir'), value.get('thread_id')
     worker, epoch = registration(state, thread)
     if value.get('epoch') not in (None, epoch): raise ValueError('epoch')
@@ -76,6 +76,50 @@ def execute(value, ipc=bounded_ipc):
         return {'thread_id': thread, 'epoch': epoch, 'control': ready, 'model': settings['model'], 'effort': settings['effort'],
                 'status': {'type': status['status'] if ready else 'notLoaded'}, 'owner_status': status.get('status'),
                 'goal': None, 'held_messages': None, 'access': None, 'send_only': True, 'managed_private': True}
+    if value['action'] in ('models', 'configure'):
+        latest, generation = registration(state, thread)
+        if latest != worker or generation != epoch:
+            raise ValueError('owner changed')
+        target = {'thread_id': thread, 'expected_pid': worker['pid']}
+        if value['action'] == 'models':
+            if not ready:
+                raise ValueError('offline')
+            if status.get('models_version') == 1:
+                reply = ipc(state, {'command': 'models', **target}, 9)
+                if reply.get('pid') != worker['pid'] or reply.get('thread_id') != thread:
+                    raise ValueError('catalog owner changed')
+                rows = reply['models']
+            else:
+                # Pre-1.2.21 hosts have no model-list command. Only use Codex's
+                # local list for display. The live engine validates every write.
+                home = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+                cache = home / 'models_cache.json'
+                if cache.is_symlink() or not cache.is_file() or cache.stat().st_size > 16 * MAX:
+                    raise ValueError('catalog')
+                rows = list(model_rows(json.loads(cache.read_bytes())['models'], cached=True))
+            return {'thread_id': thread, 'epoch': epoch, 'models': rows}
+        operation = value.get('operation_id'); uuid.UUID(operation)
+        def reject(reason):
+            return {'thread_id': thread, 'operation_id': operation, 'state': 'rejected',
+                    'may_have_sent': False, 'reason': reason}
+        busy = 'Phiên đang chạy. Hãy đổi model hoặc mức suy luận khi lượt này kết thúc.'
+        if not ready or status['status'] != 'idle':
+            return reject(busy if ready else 'Phiên chưa kết nối.')
+        pair = {'model': value.get('model'), 'effort': value.get('effort')}
+        if not all(isinstance(v, str) and v.strip() and len(v) <= 100 for v in pair.values()):
+            return reject('Chọn model và mức suy luận hợp lệ.')
+        try:
+            receipt = ipc(state, {'command': 'configure', **target, **pair}, 22)
+        except TimeoutError:
+            receipt = {}
+        if receipt.get('error'):
+            return reject({'not_idle': busy, 'unsupported_model_effort': 'Tài khoản không hỗ trợ lựa chọn này.',
+                           'configuration_not_saved': 'Không lưu được cấu hình.'}.get(
+                               receipt['error'], 'Không xác minh được cấu hình từ phiên đang mở.'))
+        accepted = (receipt.get('configured') is True and receipt.get('pid') == worker['pid']
+                    and receipt.get('thread_id') == thread and all(receipt.get(k) == v for k, v in pair.items()))
+        return {'thread_id': thread, 'operation_id': operation, 'state': 'accepted' if accepted else 'uncertain',
+                'accepted': accepted, 'may_have_sent': True}
     operation = value.get('operation_id'); uuid.UUID(operation)
     if not ready: return {'thread_id': thread, 'operation_id': operation, 'state': 'rejected', 'may_have_sent': False, 'reason': 'Phiên làm việc chưa kết nối; tin chưa gửi.'}
     text = value.get('text')

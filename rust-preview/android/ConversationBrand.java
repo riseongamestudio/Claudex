@@ -75,14 +75,25 @@ final class ConversationBrand {
         return icon == 0 ? fallback : icon;
     }
 
-    static float[] badgeGeometry(float size) {
-        return badgeGeometry(size, true);
+    static final class Badge {
+        final float x, y, radius, glyph;
+        Badge(float x, float y, float radius, float glyph) {
+            this.x = x;
+            this.y = y;
+            this.radius = radius;
+            this.glyph = glyph;
+        }
     }
 
-    static float[] badgeGeometry(float size, boolean adaptive) {
-        return adaptive
-                ? new float[] {size * (100f / 288f), size * (25f / 288f), size * (17f / 288f)}
-                : new float[] {size * (38f / 192f), size * (24f / 192f), size * (15f / 192f)};
+    static Badge badgeGeometry(float size, boolean adaptive) {
+        // SystemUI mirrors the app badge at the bottom and the unread dot
+        // at the top. Keep the provider centered between both possible dots.
+        if (adaptive) {
+            float unit = size / 288f;
+            return new Badge(size / 2f, 84f * unit, 25f * unit, 17f * unit);
+        }
+        float unit = size / 192f;
+        return new Badge(38f * unit, 38f * unit, 24f * unit, 15f * unit);
     }
 
     /** 108dp adaptive layers show their central 72dp before the OEM mask.
@@ -92,9 +103,7 @@ final class ConversationBrand {
         return new float[] {(size - content) / 2f, content};
     }
 
-    /** Same vector/ink as desktop Head: Claude orange, Codex warm white.
-     * Lower-left for bubbles, clear of Android's side-dependent unread dot.
-     * Android owns bottom-right for its app badge; never draw over that badge. */
+    /** Same vector/ink as desktop Head: Claude orange, Codex warm white. */
     static void paint(android.content.Context context, android.graphics.Bitmap bitmap, String brand) {
         paint(context, bitmap, brand, true);
     }
@@ -108,15 +117,15 @@ final class ConversationBrand {
         if (mark == null) return;
         mark = mark.mutate();
         float size = bitmap.getWidth();
-        float[] geometry = badgeGeometry(size, adaptive);
-        float center = geometry[0], cy = adaptive ? size - center : center, radius = geometry[1];
+        Badge geometry = badgeGeometry(size, adaptive);
+        float center = geometry.x, cy = geometry.y, radius = geometry.radius;
         android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap);
         android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         paint.setColor(0xff262422); canvas.drawCircle(center, cy, radius, paint);
         paint.setStyle(android.graphics.Paint.Style.STROKE); paint.setStrokeWidth(size / 288f);
         paint.setColor(0x2effffff); canvas.drawCircle(center, cy, radius - size / 576f, paint);
         mark.setTint("claude".equals(brand) ? 0xffee8f56 : 0xfff4f2f0);
-        float half = geometry[2];
+        float half = geometry.glyph;
         mark.setBounds(Math.round(center-half), Math.round(cy-half), Math.round(center+half), Math.round(cy+half));
         mark.draw(canvas);
     }

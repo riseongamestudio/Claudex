@@ -77,33 +77,55 @@ class WorkerCatalogUnavailable(RuntimeError):
     pass
 
 
-def verify_model(connection, model, effort):
-    """The account attached to this engine is authoritative, never a global cache."""
-    if not isinstance(model, str) or not model or len(model) > 100 or effort not in (
-            'low', 'medium', 'high', 'xhigh', 'max', 'ultra'):
-        raise UnsupportedWorkerModel()
+EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+
+
+def model_rows(entries, cached=False):
+    """Only send picker fields across IPC, never provider instructions or credentials."""
+    for entry in entries:
+        if cached and entry.get('visibility') != 'list' or entry.get('hidden') is True:
+            continue
+        name = entry.get('slug') if cached else entry.get('model', entry.get('id'))
+        if not isinstance(name, str) or not name or len(name) > 100:
+            continue
+        levels = entry.get('supported_reasoning_levels' if cached else 'supportedReasoningEfforts') or []
+        choices = []
+        for row in levels:
+            effort = row.get('effort' if cached else 'reasoningEffort')
+            if effort in EFFORTS and effort not in choices:
+                choices.append(effort)
+        if choices:
+            yield {'model': name, 'name': entry.get('display_name' if cached else 'displayName') or name,
+                   'default_effort': entry.get('default_reasoning_level' if cached else 'defaultReasoningEffort'),
+                   'efforts': [{'value': level} for level in choices]}
+
+
+def account_models(connection):
     params, seen = {'limit': 100, 'includeHidden': False}, set()
     for _ in range(32):
         try:
             page = connection.rpc('model/list', params)
             if not isinstance(page.get('data'), list):
                 raise WorkerCatalogUnavailable()
-            for entry in page['data']:
-                if entry.get('model', entry.get('id')) != model or entry.get('hidden') is True:
-                    continue
-                if any(row.get('reasoningEffort') == effort for row in entry['supportedReasoningEfforts']):
-                    return
+            yield from model_rows(page['data'])
             cursor = page.get('nextCursor')
             if cursor is None:
-                break
+                return
             if not isinstance(cursor, str) or not cursor or len(cursor) > 8192 or cursor in seen:
                 raise WorkerCatalogUnavailable()
             seen.add(cursor)
             params = {**params, 'cursor': cursor}
         except Exception as exc:
             raise WorkerCatalogUnavailable() from exc
-    else:
-        raise WorkerCatalogUnavailable()
+    raise WorkerCatalogUnavailable()
+
+
+def verify_model(connection, model, effort):
+    """The account attached to this engine is authoritative, never a global cache."""
+    if isinstance(model, str) and model and len(model) <= 100 and effort in EFFORTS:
+        for row in account_models(connection):
+            if row['model'] == model and any(e['value'] == effort for e in row['efforts']):
+                return
     raise UnsupportedWorkerModel()
 
 
@@ -206,6 +228,13 @@ class Host:
                 if codex_home != handoff['codex_home']:
                     raise RuntimeError('Handoff belongs to another CODEX_HOME')
                 verify_release(handoff)
+            if saved_id and not handoff:
+                # A fresh worker can inherit its launcher's Desktop originator.
+                # Only the local creation receipt exempts it from the external-session check.
+                registration = json.loads(self.lifecycle.read_bytes()) if self.lifecycle.exists() else {}
+                if registration != {'status': 'created', 'thread_id': saved_id}:
+                    from worker_recovery import require_runner_origin
+                    require_runner_origin(os.environ.get('CODEX_HOME') or Path.home() / '.codex', saved_id)
             if not thread_id and self.lifecycle.exists():
                 raise RuntimeError('Previous thread creation is uncertain; inspect daemon before retry')
             self.connection = factory(self.event)
@@ -294,7 +323,7 @@ class Host:
                 'pending_requests': list(self.pending.values()), 'turn_settings': dict(self.turn_settings),
                 'registration': dict(self.registration), 'configuration_version': 2,
                 'execution_route': self.execution_route, 'bridge_build': self.bridge_build,
-                'bridge_reload_version': 1,
+                'bridge_reload_version': 1, 'models_version': 1,
                 'execution_guard': guard_status(self.process_memory_bytes),
                 'process_identity': self.process_identity, 'engine_identity': self.engine_identity, 'activity': self.activity,
                 'reader_diagnostic': self.reader_diagnostic,
@@ -613,6 +642,16 @@ def serve_listener(host, listener):
                 command = body.get('command')
                 if command == 'send':
                     response = host.send(body['operation_id'], body['text'])
+                elif command == 'models':
+                    if (body.get('expected_pid') != os.getpid() or body.get('thread_id') != host.thread_id
+                            or host.execution_route != 'private' or host.closed):
+                        response = {'error': 'wrong_owner'}
+                    else:
+                        try:
+                            response = {'thread_id': host.thread_id, 'pid': os.getpid(),
+                                        'models': list(account_models(host.connection))}
+                        except WorkerCatalogUnavailable:
+                            response = {'error': 'owner_or_catalog_unverified'}
                 elif command == 'configure':
                     response = host.configure(body)
                 elif command == 'rpc':

@@ -59,6 +59,7 @@ fn set_state(ui: &App, v: &Value) {
         crate::context_window::publish(ui, &v["context"]);
     }
     ui.set_turn_active(v["status"] == "active");
+    ui.set_picker_worker(v["managed_private"] == true);
     ui.set_resume_turn(
         v["resume_turn"]
             .as_str()

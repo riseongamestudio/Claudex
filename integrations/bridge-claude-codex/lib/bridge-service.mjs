@@ -23,7 +23,7 @@ import { openDaemon, listTerminalThreads, readDaemonVersions, readTerminalThread
   queueToTerminalThread, queueRefusal, queueTargetRefusal, TerminalNotLoadedError, DaemonUnavailableError, NOT_RUNNING_MESSAGE, ABNORMAL_CLOSE } from './codex-daemon.mjs';
 import { codexPeerContent, collaboratorNotice, quoted } from './codex-peer.mjs';
 import { validateSshHostAlias } from './codex-ssh.mjs';
-import { withDeliveryProvenance } from './delivery-provenance.mjs';
+import { originalDesktopChat, withDeliveryProvenance } from './delivery-provenance.mjs';
 import { startWorker, configureWorker, managedRoute, workerIndex, readWorkerReply, privateConnection, privateWorkerStatus } from './worker-launch.mjs';
 
 /** Result metadata key for the panel's full catalog; MCP hosts give `_meta` to the UI, not the model. */
@@ -247,7 +247,7 @@ const acceptedContexts = new Map();
  * longer exist are skipped without a connection, and a pipe that stalls is not retried with its
  * other contexts. Returns { host, catalog, chats } on success and always a report of the rest.
  */
-async function selectDesktopHost(hosts, config, signal, { limit = 1, targetId, collect = false, requireLoaded = false, checkWorker = false, compatible = desktopCompatible } = {}) {
+async function selectDesktopHost(hosts, config, signal, { limit = 1, targetId, collect = false, requireLoaded = false, allowWake = false, checkWorker = false, compatible = desktopCompatible } = {}) {
   const timeouts = { ...DESKTOP_TIMEOUTS, ...(config.desktop ?? {}) };
   const deadline = monotonicNow() + Math.min(timeouts.budgetMs, remainingMs(signal));
   // A wait the budget cut short proves nothing about the app: its timeout counts as unchecked, not stalled.
@@ -309,6 +309,15 @@ async function selectDesktopHost(hosts, config, signal, { limit = 1, targetId, c
           // its saved registration, title, generic idle status or source label.
           if (chats.some(chat => chat.thread_id === targetId && chat.desktop_loaded === true)) {
             loadedOwners.push({ host: { pipePath, threadId }, catalog, chats, report });
+          }
+          if (allowWake && pipes.size === 1 && chats.some(chat => chat.thread_id === targetId &&
+              chat.desktop_load_evidence === 'notLoaded')) {
+            const origin = await originalDesktopChat(targetId, config.env, signal).catch(() => false);
+            const probe = {};
+            try {
+              if (origin && !await resolveTerminalTarget(targetId, 'auto', config, signal, probe))
+                return { host: { pipePath, threadId }, catalog, chats, report };
+            } finally { probe.connection?.close(); }
           }
           unknownOwner ||= !chats.some(chat => chat.thread_id === targetId && ['loaded', 'notLoaded'].includes(chat.desktop_load_evidence));
           conflictingOwner ||= chats.some(chat => chat.thread_id === targetId && chat.desktop_load_evidence === 'other-owner');
@@ -881,13 +890,14 @@ async function deliver(name, args, context, config, who, held) {
     ? await managedRoute(targetThreadId, config, signal, held, transport,
       () => desktopRoute(who, config, signal, { targetId: targetThreadId, limit: MAX_CODEX_CHAT_LIMIT,
         requireLoaded: true, checkWorker: true })) : null;
-  if (who.kind === 'service' && (!managed || managed.desktop))
-    throw failure('The event requires a registered worker on its managed daemon. No input was sent.', 'target_unverified');
-  const terminalTarget = managed?.desktop ? false : managed ?? (direction === 'to_codex' && !ssh
+  // An event reaches a registered worker through its owner, or a chat that Codex Desktop itself
+  // verifies, including a sleeping native chat with no daemon owner. Never queue into CLI.
+  const event = who.kind === 'service';
+  const terminalTarget = managed?.desktop || (event && !managed) ? false : managed ?? (direction === 'to_codex' && !ssh
     ? await resolveTerminalTarget(targetThreadId, transport, config, signal, held) : false);
   const desktop = managed?.desktop ?? (direction === 'to_codex' && !ssh && !terminalTarget
     ? await desktopRoute(who, config, signal, { targetId: targetThreadId, limit: MAX_CODEX_CHAT_LIMIT,
-      requireLoaded: transport === 'auto' }) : null);
+      requireLoaded: event || transport === 'auto', allowWake: true }) : null);
   if (desktop && who.kind === 'codex' && who.transport === 'desktop') {
     if (canonicalLocalSocket(desktop.host.pipePath) !== canonicalLocalSocket(who.pipePath))
       throw failure('The target is on another Desktop endpoint. No message was sent through a borrowed conversation.', 'route_unverified');
@@ -950,11 +960,12 @@ async function deliver(name, args, context, config, who, held) {
     } else {
       const [{ entrypoint }] = who.kind === 'claude'
         ? asChats([{ sessionId: route.from.id, entrypoint: who.endpoint.entrypoint }]) : [{}];
-      const client = who.kind === 'codex'
+      const client = event ? 'Claudex background event' : who.kind === 'codex'
         ? (who.transport === 'desktop' ? 'Codex Desktop' : 'Codex CLI')
         : ['claude-desktop', 'claude-desktop-3p'].includes(entrypoint)
           ? 'Claude Desktop' : entrypoint === 'claude-vscode' ? 'Claude Code VS Code' : 'Claude Code CLI';
-      const notice = collaboratorNotice(`[From ${client} session ${quoted(route.from.id)}; bridge message ${quoted(messageId)}]`, args.message);
+      const notice = event ? codexPeerContent({ fromKind: route.from.kind, fromId: route.from.id,
+        bridgeMessageId: messageId, body: args.message }) : collaboratorNotice(`[From ${client} session ${quoted(route.from.id)}; bridge message ${quoted(messageId)}]`, args.message);
       try {
         // Optional public display attribution wraps only a verified local
         // Desktop route. It never changes native context, body or permissions.

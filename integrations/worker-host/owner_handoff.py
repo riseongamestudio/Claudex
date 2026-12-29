@@ -93,6 +93,9 @@ def read_ticket(filename):
 
 
 def verify_release(ticket, rows=None):
+    if 'codex_home' in ticket:
+        from worker_recovery import require_runner_origin
+        require_runner_origin(ticket['codex_home'], ticket['thread_id'])
     owner = ticket['owner']
     rows = snapshot() if rows is None else rows
     live = rows.get(owner['pid'])
@@ -121,6 +124,8 @@ def main():
                     'thread_id': str(uuid.UUID(args.thread_id)), 'cwd': str(Path(args.cwd).resolve()),
                     'name': args.name, 'model': args.model, 'effort': args.effort,
                     'codex_home': str(Path(args.codex_home).resolve())}
+        from worker_recovery import require_runner_origin
+        require_runner_origin(expected['codex_home'], expected['thread_id'])
         owner = release_owner(args.owner_pid, os.getpid(), snapshot())
         expected['owner'] = owner
         ticket = Path(args.ticket)

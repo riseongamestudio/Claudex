@@ -2083,11 +2083,13 @@ export component App inherits Window {
  callback goal-read-finished;
  private property <float> goal-progress:root.goal-visible ? 1 : 0;
  animate goal-progress {duration:Theme.motion-layout;easing:Theme.ease;}
- Timer {interval:root.goal-visible ? 4s : 15s;running:root.selected-id!="" && !root.session-readonly && (root.current-view=="sessions") && !root.picker-visible && (!root.mobile-layout || root.chat-exposed || root.goal-visible); triggered=>{root.refresh-goal();}}
+ Timer {interval:root.goal-visible ? 4s : 15s;running:root.selected-id!="" && !root.session-readonly && (root.current-view=="sessions") && (!root.picker-visible || root.picker-wait) && (!root.mobile-layout || root.chat-exposed || root.goal-visible); triggered=>{root.refresh-goal();}}
  in-out property <bool> picker-visible:false;
  in-out property <bool> picker-busy:false;
  in-out property <int> picker-generation;
  in-out property <string> picker-error;
+ in-out property <bool> picker-worker:false;
+ private property <bool> picker-wait:root.picker-worker && root.turn-active && root.picker-visible;
  in-out property <string> actual-model;
  in-out property <string> actual-effort;
  in-out property <[string]> model-choices;
@@ -3225,6 +3227,7 @@ export component App inherits Window {
          }
          Fold {open:root.picker-error!="";Rectangle {height:8px;}Text {text:root.picker-error;color:Theme.danger;wrap:word-wrap;font-size:13px;}}
          Fold {open:root.picker-busy && !root.picker-ready;HorizontalLayout {height:52px;alignment:center;Spinner {y:18px;indeterminate:true;}}}
+         Fold {open:root.picker-wait && root.picker-ready;Rectangle {height:8px;}Text {text:"Bạn có thể đổi model và mức suy luận khi lượt này kết thúc.";color:Theme.text-secondary;wrap:word-wrap;font-size:13px;}}
          Fold {open:root.picker-ready;
            Rectangle {height:14px;}
            families:=Rectangle {
@@ -3255,7 +3258,7 @@ export component App inherits Window {
            LevelBars {enabled:!root.picker-busy;levels:root.effort-choices;current:root.effort-index;choose(i)=>{root.effort-index=i;}}
            Fold {open:root.picker-changed;
              Rectangle {height:14px;}
-             ActionButton {enabled:!root.picker-busy;label:root.picker-busy ? "Đang đổi…" : "Đổi sang "+root.picked-model+" · "+root.picked-effort;clicked=>{root.pick-effort(root.effort-index);}}
+             ActionButton {enabled:!root.picker-busy && !root.picker-wait;label:root.picker-busy ? "Đang đổi…" : "Đổi sang "+root.picked-model+" · "+root.picked-effort;clicked=>{root.pick-effort(root.effort-index);}}
            }
          }
          // How much it asks first: one line, that opens to the others.

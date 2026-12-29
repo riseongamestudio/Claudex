@@ -7,7 +7,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { executeBridgeTool } from '../lib/bridge-service.mjs';
+import { executeBridgeTool, executeWorkerEvent } from '../lib/bridge-service.mjs';
 import { ledgerAt, readSession } from '../lib/store.mjs';
 import { publishCodexHost } from '../lib/codex-host.mjs';
 import { codexPeerContent, codexPeerMatches, collaboratorNotice, quoted } from '../lib/codex-peer.mjs';
@@ -390,5 +390,38 @@ for (const state of ['active', 'idle', 'notLoaded', 'unknown', 'different']) {
     assert.deepEqual(read.params.arguments, { threadId: target, includeTurns: false });
     assert.equal(mock.calls.filter(r => r.params?.tool === 'send_message_to_thread').length, Number(ok));
     assert.equal(f.requests().some(r => ['thread/resume', 'turn/start', 'turn/steer'].includes(r.method)), false);
+  });
+}
+
+for (const [state, origin, daemon, expected] of [
+  ['idle', 'Codex Desktop', 'notLoaded', true],
+  ['notLoaded', 'Codex Desktop', 'notLoaded', true],
+  ['notLoaded', 'Codex Desktop', 'active', false],
+  ['notLoaded', 'codex_exec', 'notLoaded', false],
+]) {
+  test('service event through native Desktop only: ' + [state, origin, daemon], async t => {
+    const f = fixture(t, { threads: [{ id: target, status: { type: daemon } }] });
+    const dir = path.join(f.context.env.CODEX_HOME, 'sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'rollout-test-' + target + '.jsonl'), JSON.stringify({
+      type: 'session_meta', payload: { id: target, source: 'vscode', originator: origin },
+    }) + '\n');
+    const catalog = [...tools, { name: 'read_thread', namespace: 'codex_app' }];
+    const mock = await desktop(t, msg => msg.method === 'tools/list' ? { result: { tools: catalog } }
+      : msg.params.tool === 'read_thread' ? { result: { success: true, contentItems: [{ type: 'inputText',
+        text: JSON.stringify({ thread: { id: target, kind: 'codex', hostId: 'local', status: { type: state } } }) }] } }
+      : { result: { success: true, contentItems: [] } });
+    publishCodexHost({ stateDir: f.context.stateDir, pipePath: mock.pipe, threadId: randomUUID() });
+    const args = { thread_id: target, message_id: randomUUID(), message: 'fixture event' };
+    const attempt = executeWorkerEvent(args, f.context);
+    if (expected) {
+      assert.equal((await attempt).outcome.delivered, true);
+      await executeWorkerEvent(args, f.context);
+    } else await assert.rejects(attempt, { reason: 'target_unverified' });
+    const sends = mock.calls.filter(r => r.params?.tool === 'send_message_to_thread');
+    assert.equal(sends.length, Number(expected));
+    if (expected) assert.equal(sends[0].params.arguments.prompt, codexPeerContent({
+      fromKind: 'service', fromId: 'claudex-events', bridgeMessageId: args.message_id, body: args.message }));
+    assert.equal(f.requests().some(r => ['thread/resume', 'turn/start', 'turn/steer', 'thread/queue/add'].includes(r.method)), false);
   });
 }

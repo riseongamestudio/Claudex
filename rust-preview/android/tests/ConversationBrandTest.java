@@ -20,12 +20,10 @@ public final class ConversationBrandTest {
             require(!ConversationBrand.rememberRendered(null,null,null,value),"cold JNI miss never accesses or clears the authoritative cache");
         }
         for (float size : new float[] {48f,72f,108f,192f,288f,432f}) {
-            float[] geometry=ConversationBrand.badgeGeometry(size);
-            float center=geometry[0],radius=geometry[1],glyph=geometry[2];
-            float distance=(float)Math.hypot(size/2f-center,size/2f-center);
+            ConversationBrand.Badge geometry=ConversationBrand.badgeGeometry(size,true);
+            float radius=geometry.radius,glyph=geometry.glyph;
+            double distance=Math.hypot(size/2f-geometry.x,size/2f-geometry.y);
             require(distance+radius<=size*(66f/108f)/2f+0.001f,"badge fits Android adaptive safe circle");
-            require(center+radius<=size/2f,"badge does not enter Android bottom-right app badge area");
-            require(center-radius>0f && glyph>0f && glyph<radius,"badge and glyph remain inside the bitmap");
             float[] viewport=ConversationBrand.contentGeometry(size,true);
             float inset=viewport[0],content=viewport[1];
             require(Math.abs(content/size-2f/3f)<0.00001f,"adaptive photograph occupies the central 72/108 viewport");
@@ -37,18 +35,17 @@ public final class ConversationBrandTest {
                 float shown=((bitmapPosition-size/2f)*1.5f+size/2f)/size;
                 require(Math.abs(shown-landmark)<0.00001f,"adaptive source landmark scale is 1:1 after the system transform");
             }
-            float shownCenter=(center-inset)/content,shownRadius=radius/content;
-            require(shownCenter>=.26f && shownCenter<=.28f,"provider badge is aligned near the lower-left rim");
-            require(shownRadius>=.125f && shownRadius<=.135f,"provider badge remains readable without covering the avatar");
-            require(shownCenter+shownRadius<=.41f,"provider badge leaves the central avatar content clear");
-            require(Math.sqrt(2f)*glyph<=radius,"provider vector corners fit the badge disk");
-            float[] notification=ConversationBrand.badgeGeometry(size,false);
-            require(notification[0]-notification[1]>0f,"notification badge stays inside the full square");
-            require(notification[0]+notification[1]<size/2f,"notification badge avoids the bottom-right app mark");
-            require(notification[2]>0f && notification[2]<notification[1],"notification glyph fits its badge");
-            require(notification[0]<geometry[0],"ordinary bitmap does not inherit adaptive safe-zone inset");
-            require(Math.abs(notification[0]/size-38f/192f)<0.00001f && Math.abs(notification[1]/size-24f/192f)<0.00001f,
-                    "regular notification badge geometry stays unchanged");
+            float x=(geometry.x-inset)/content,y=(geometry.y-inset)/content,r=radius/content;
+            require(Math.abs(x-.5f)<.0001f && y-r>=.05f && y+r<=.33f,"centered at top, clear of main artwork");
+            for (float side : new float[] {.13f,.87f}) {
+                require(Math.hypot(x-side,y-.87f)>r+.19f,"clear of left or right system app badge");
+                require(Math.hypot(x-side,y-.13f)>r+.14f,"clear of left or right unread dot");
+            }
+            require(r>=.125f && r<=.135f && Math.sqrt(2f)*glyph<=radius,"provider remains legible");
+            ConversationBrand.Badge notification=ConversationBrand.badgeGeometry(size,false);
+            require(Math.abs(notification.x/size-38f/192f)<.00001f && notification.x==notification.y
+                    && Math.abs(notification.radius/size-24f/192f)<.00001f
+                    && Math.abs(notification.glyph/size-15f/192f)<.00001f,"regular notification badge unchanged");
             float[] regular=ConversationBrand.contentGeometry(size,false);
             require(regular[0]==0f && regular[1]==size,"ordinary notification photograph remains full bleed");
         }

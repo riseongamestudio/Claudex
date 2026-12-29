@@ -183,11 +183,21 @@ fn python() -> PathBuf {
 }
 impl Owner {
     pub fn validate(&self, path: &str, body: &Value) -> Result<(), String> {
-        if !matches!(
-            path,
-            "/v1/status" | "/v1/chat-controls/read" | "/v1/message"
-        ) {
-            return Err("Phiên làm việc này chỉ nhận tin qua kết nối hiện hữu; thao tác khác chưa được hỗ trợ.".into());
+        let configure = path == "/v1/chat-controls/action"
+            && body["action"] == "configure"
+            && body["user_action"] == true
+            && body["model"].is_string()
+            && body["effort"].is_string();
+        if !configure
+            && !matches!(
+                path,
+                "/v1/status"
+                    | "/v1/chat-controls/read"
+                    | "/v1/chat-controls/models"
+                    | "/v1/message"
+            )
+        {
+            return Err("Phiên làm việc này chưa hỗ trợ thao tác đã chọn.".into());
         }
         if path == "/v1/message"
             && body["images"]
@@ -243,7 +253,12 @@ impl Owner {
             let _ = stdout.take(1_048_577).read_to_end(&mut bytes);
             bytes
         });
-        let deadline = Instant::now() + Duration::from_secs(if action == "send" { 32 } else { 5 });
+        let deadline = Instant::now()
+            + Duration::from_secs(match action {
+                "send" | "configure" => 32,
+                "models" => 13,
+                _ => 5,
+            });
         loop {
             if child.try_wait().map_err(|_| UNAVAILABLE)?.is_some() {
                 break;
@@ -361,6 +376,17 @@ impl Owner {
         }
         if path == "/v1/chat-controls/read" {
             return self.state();
+        }
+        if path == "/v1/chat-controls/models" {
+            return self.call("models", json!({})).map_err(|_| {
+                "Chưa tải được danh sách model. Kiểm tra bản cập nhật cầu nối trong Cài đặt."
+                    .to_owned()
+            });
+        }
+        if path == "/v1/chat-controls/action" {
+            return self.call("configure", json!({
+                "operation_id":body["operation_id"],"model":body["model"],"effort":body["effort"]
+            }));
         }
         self.call(
             "send",
@@ -897,6 +923,20 @@ mod tests {
                 .validate("/v1/message", &json!({"text":"hello","images":[]}))
                 .is_ok()
         );
+        assert!(
+            owner
+                .validate("/v1/chat-controls/models", &json!({}))
+                .is_ok()
+        );
+        let path = "/v1/chat-controls/action";
+        let mut change =
+            json!({"action":"configure","model":"m","effort":"high","user_action":true});
+        assert!(owner.validate(path, &change).is_ok());
+        change["user_action"] = json!(false);
+        assert!(owner.validate(path, &change).is_err());
+        change["action"] = json!("stop");
+        change["user_action"] = json!(true);
+        assert!(owner.validate(path, &change).is_err());
         assert!(owner.validate("/v1/interrupt", &json!({})).is_err());
         assert!(
             owner

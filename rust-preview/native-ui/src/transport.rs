@@ -1045,6 +1045,9 @@ fn resume_turn(state: &Value) -> Option<&str> {
 
 fn validate_turn_action(path: &str, body: &Value, fresh: &Value) -> Result<(), String> {
     let active = fresh["status"]["type"] == "active";
+    if active && fresh["managed_private"] == true && body["action"] == "configure" {
+        return Err("Có thể đổi model và mức suy luận khi lượt này kết thúc.".into());
+    }
     let valid = if path == "/v1/interrupt" {
         active
     } else {
@@ -1360,6 +1363,7 @@ pub fn answer(request: &Value) -> Value {
                         let context = crate::context_host::read(id, &state);
                         Ok(
                             json!({"thread":id,"epoch":state["epoch"],"status":state["status"]["type"],
+                            "managed_private":state["managed_private"] == true,
                             "model":state["model"],"effort":state["effort"],"goal":state["goal"],"resume_turn":resume_turn(&state),"pending":pending,"context":context,"access":access(id, &state),"held_messages":state["held_messages"]}),
                         )
                     }

@@ -409,6 +409,23 @@ pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
         && method(p["name"].as_str().unwrap_or_default()) == "send_message_to_thread"
     {
         let (sender, body) = delegation(p["output"].as_str()?)?;
+        // A background event uses a Desktop transport context. Attribute only
+        // an exact match against the service receipt, never the relay chat.
+        if let Some((bridge_origin::Origin::Service, peer_id, text)) =
+            bridge_origin::terminal(&body, current)
+        {
+            return Some(Communication {
+                body: text,
+                sender: String::new(),
+                recipient: current.into(),
+                direction: "inbound",
+                transport: "service",
+                message_type: "codex_delegation".into(),
+                status: "received",
+                id: peer_id,
+                from: Some(("Claudex".into(), String::new())),
+            });
+        }
         return Some(Communication {
             body,
             sender,

@@ -28,6 +28,7 @@ class Tests(unittest.TestCase):
                 'retry': {'state': 'none', 'attempts': 0, 'chain_started_at': None}, 'sequence': 1, 'events': [terminal]}
         for name, value in [('status.json', status), ('worker-status.json', life), ('operations.json', {})]:
             Path(root, name).write_text(json.dumps(value), encoding='utf-8')
+        Path(root, 'lifecycle.json').write_text(json.dumps({'status': 'created', 'thread_id': expected['thread_id']}))
         Path(root, 'host.lock').write_bytes(b'0')
         return expected
 

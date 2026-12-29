@@ -110,4 +110,45 @@ class UiTests(unittest.TestCase):
                 with self.assertRaises(ValueError): execute({**base, 'action': 'state'}, lambda *_: self.fail('must not contact IPC'))
 
 
+    def test_picker_reads_owner_and_never_starts_a_turn(self):
+        with tempfile.TemporaryDirectory() as root:
+            _, base, status, _ = self.fixture(root, adopted=True)
+            status['models_version'] = 1
+            rows = [{'model':'m', 'efforts':[{'value':'medium'}]}]
+            def ipc(state, body, timeout):
+                if body['command'] == 'status': return status
+                self.assertEqual(body, {'command':'models', 'thread_id':base['thread_id'], 'expected_pid':123})
+                return {**status,'models':rows}
+            self.assertEqual(execute({**base,'action':'models'},ipc)['models'],rows)
+
+    def test_old_host_picker_uses_only_visible_codex_models_and_no_instructions(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root, patch.dict('os.environ', {'CODEX_HOME':root}):
+            _, base, status, _ = self.fixture(root)
+            model = {'slug':'m','visibility':'list','supported_reasoning_levels':[{'effort':'low'}],
+                     'model_messages':'private'}
+            self.write(Path(root)/'models_cache.json', {'models':[model,{**model,'slug':'hidden','visibility':'hide'}]})
+            reply = execute({**base,'action':'models'},lambda *args:status)
+            self.assertEqual([row['model'] for row in reply['models']],['m'])
+            self.assertNotIn('private',json.dumps(reply))
+
+    def test_only_idle_owner_may_apply_a_picker_change_and_an_unknown_reply_never_replays(self):
+        with tempfile.TemporaryDirectory() as root:
+            _,base,status,_=self.fixture(root,adopted=True)
+            value={**base,'action':'configure','operation_id':str(uuid.uuid4()),'model':'m','effort':'high'}
+            calls=[]
+            def ipc(state,body,timeout):
+                if body['command']=='status': return status
+                self.assertEqual(body,{'command':'configure','thread_id':base['thread_id'],
+                                       'expected_pid':123,'model':'m','effort':'high'})
+                calls.append(body)
+                if len(calls)>1: raise TimeoutError()
+                return {'configured':True,'pid':123,'thread_id':base['thread_id'],'model':'m','effort':'high'}
+            self.assertEqual(execute(value,ipc)['state'],'rejected')
+            self.assertFalse(calls)
+            status['status']='idle'
+            self.assertEqual(execute(value,ipc)['state'],'accepted')
+            self.assertEqual(execute({**value,'operation_id':str(uuid.uuid4())},ipc)['state'],'uncertain')
+            self.assertEqual(len(calls),2)
+
 if __name__ == '__main__': unittest.main()

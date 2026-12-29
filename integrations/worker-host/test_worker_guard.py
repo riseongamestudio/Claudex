@@ -102,8 +102,11 @@ class GuardTests(unittest.TestCase):
                 return {}
             def send(self,_): pass
             def close(self): pass
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, CODEX_HOME=root):
             path=Path(root)
+            (path/'sessions').mkdir()
+            (path/'sessions'/('rollout-test-'+identity+'.jsonl')).write_text(json.dumps({
+                'type':'session_meta','payload':{'id':identity,'source':'exec','originator':'codex_exec'}})+'\n')
             adoption={'status':'adopted','thread_id':identity,'handoff_id':'fixture'}
             (path/'status.json').write_text(json.dumps({'thread_id':identity,'execution_route':'private'}))
             (path/'lifecycle.json').write_text(json.dumps(adoption))

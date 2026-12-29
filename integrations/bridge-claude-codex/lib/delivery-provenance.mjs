@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { codexHome } from './codex-settings.mjs';
 
-export const ISSUER_VERSION = '1.2.20';
+export const ISSUER_VERSION = '1.2.22';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const ID = /^[A-Za-z0-9_-]{1,256}$/;
 const HEADER_BYTES = 65536, TAIL_BYTES = 4 * 1024 * 1024;
@@ -114,8 +114,25 @@ async function openRollout(filename, recipient, options) {
   } catch (error) { await handle.close(); throw error; }
 }
 
+// Creation provenance is distinct from live ownership. Only an exact, active
+// rollout can make a sleeping Desktop chat eligible for a native Desktop wake.
+export async function originalDesktopChat(id, env, signal) {
+  if (!UUID.test(id)) return false;
+  const home = codexHome({ env });
+  const options = { signal, deadline: Date.now() + 2000 };
+  // The configured sessions root may itself be a Windows storage junction.
+  // Resolve only this root for a read-only check. Refuse links below it.
+  const root = await fs.realpath(path.join(home, 'sessions'));
+  const filename = await findRollout(home, id, options, root);
+  const opened = await openRollout(filename, id, options);
+  try {
+    const meta = strictJson(utf8(opened.header)).payload;
+    return meta.source === 'vscode' && /^(codex|chatgpt) desktop$/i.test(meta.originator);
+  } finally { await opened.handle.close(); }
+}
+
 // Enumerate only documented session/archive trees, with explicit depth and work caps.
-async function findRollout(home, recipient, options) {
+async function findRollout(home, recipient, options, activeRoot) {
   const found = [], budget = { directories: 0, entries: 0 };
   async function visit(directory, depth) {
     stopped(options);
@@ -130,8 +147,8 @@ async function findRollout(home, recipient, options) {
       else if (entry.isFile() && entry.name.endsWith(`-${recipient}.jsonl`) && entry.name.startsWith('rollout-')) found.push(path.join(directory, entry.name));
     }
   }
-  await visit(path.join(home, 'sessions'), 0);
-  await visit(path.join(home, 'archived_sessions'), 0);
+  await visit(activeRoot ?? path.join(home, 'sessions'), 0);
+  if (!activeRoot) await visit(path.join(home, 'archived_sessions'), 0);
   if (found.length !== 1) throw new Error('Recipient rollout is absent or ambiguous');
   return found[0];
 }
@@ -261,6 +278,8 @@ async function publishWhenSettled(options) {
 // A failed send never reaches the publisher. Projection failure never changes
 // successful transport results, retries transport, or escapes as a rejection.
 export async function withDeliveryProvenance(options, send) {
+  // Background events carry a receipt-bound peer envelope, not a chat identity.
+  if (options.senderApp === 'service') return send();
   const baseline = await bounded(deadline => observeRecipientRollout({ ...options, deadline }), 150, options.signal);
   const result = await send();
   if (baseline && !options.signal?.aborted) await bounded(deadline => publishWhenSettled({ ...options, baseline, deadline }), 300, options.signal);
