@@ -209,17 +209,19 @@ fn sidebar_review(ui: &App, w: &MinimalSoftwareWindow, out: &Path) {
     step_frames(w, 1180, 780, 500);
     assert!((ui.get_sidebar_width() - 316.).abs() < 1.);
 
-    for (right, side, hover_x) in [(false, "left", 24.), (true, "right", 1156.)] {
+    const COMPACT: u32 = 46;
+    let center = COMPACT as f32 * 0.5;
+    for (right, side, hover_x) in [(false, "left", center), (true, "right", 1180. - center)] {
         ui.set_sidebar_right(right);
         ui.set_sidebar_collapsed(true);
         move_to(590.);
         step_frames(w, 1180, 780, 500);
-        assert!((ui.get_effective_sidebar_width() - 58.).abs() < 1.);
+        assert!((ui.get_effective_sidebar_width() - COMPACT as f32).abs() < 1.);
         save(w, out, &format!("sidebar-{side}-compact"), 1180, 780);
         let image = image::open(out.join(format!("sidebar-{side}-compact.png")))
             .unwrap()
             .to_rgb8();
-        let origin = if right { 1122 } else { 0 };
+        let origin = if right { 1180 - COMPACT } else { 0 };
         let sample = ui.get_sessions().row_data(0).unwrap();
         let (_, rgb, _) = avatar::identity(sample.id.as_str(), sample.title.as_str());
         let tint = [rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255].map(|part| part as f32);
@@ -230,11 +232,11 @@ fn sidebar_review(ui: &App, w: &MinimalSoftwareWindow, out: &Path) {
             (0.45..=1.02).contains(&shade)
                 && (0..3).all(|i| (pixel[i] as f32 - tint[i] * shade).abs() <= 2.5)
         };
-        let mut min_x = 58;
+        let mut min_x = COMPACT;
         let mut max_x = 0;
         let mut avatar_y = 0;
         for y in 70..730 {
-            for x in 0..58 {
+            for x in 0..COMPACT {
                 let pixel = image.get_pixel(origin + x, y).0;
                 if of_avatar(pixel) {
                     min_x = min_x.min(x);
@@ -245,7 +247,7 @@ fn sidebar_review(ui: &App, w: &MinimalSoftwareWindow, out: &Path) {
         }
         assert!(max_x > min_x, "collapsed avatar pixels missing");
         assert!(
-            ((min_x + max_x + 1) as f32 * 0.5 - 29.).abs() <= 0.5,
+            ((min_x + max_x + 1) as f32 * 0.5 - COMPACT as f32 * 0.5).abs() <= 0.5,
             "collapsed avatar off center: {min_x}..{max_x}"
         );
         // Aim at an avatar and click at a human pace: the chat opens and the
@@ -254,7 +256,7 @@ fn sidebar_review(ui: &App, w: &MinimalSoftwareWindow, out: &Path) {
         ui.set_selected_id("".into());
         move_to(hover_x);
         step_frames(w, 1180, 780, 250);
-        assert!((ui.get_effective_sidebar_width() - 58.).abs() < 1.);
+        assert!((ui.get_effective_sidebar_width() - COMPACT as f32).abs() < 1.);
         click(w, hover_x, avatar_y as f32 - 8.);
         step_frames(w, 1180, 780, 900);
         assert_eq!(
@@ -262,7 +264,7 @@ fn sidebar_review(ui: &App, w: &MinimalSoftwareWindow, out: &Path) {
             sample.id,
             "a click on a folded avatar must open that chat"
         );
-        assert!((ui.get_effective_sidebar_width() - 58.).abs() < 1.);
+        assert!((ui.get_effective_sidebar_width() - COMPACT as f32).abs() < 1.);
         ui.set_selected_id(before);
         move_to(590.);
         step_frames(w, 1180, 780, 100);
@@ -286,14 +288,14 @@ fn sidebar_review(ui: &App, w: &MinimalSoftwareWindow, out: &Path) {
             "hover must preserve compact preference"
         );
         save(w, out, &format!("sidebar-{side}-hover-expanded"), 1180, 780);
-        let pin_x = if right { 1151. } else { 29. };
+        let pin_x = if right { 1180. - center } else { center };
         click(w, pin_x, 37.);
         step_frames(w, 1180, 780, 350);
         assert!(!ui.get_sidebar_collapsed(), "pin must stay at {side} edge");
         click(w, pin_x, 37.);
         step_frames(w, 1180, 780, 350);
         assert!(ui.get_sidebar_collapsed());
-        assert!((ui.get_effective_sidebar_width() - 58.).abs() < 1.);
+        assert!((ui.get_effective_sidebar_width() - COMPACT as f32).abs() < 1.);
         move_to(590.);
         move_to(hover_x);
         step_frames(w, 1180, 780, 800);
@@ -308,7 +310,7 @@ fn sidebar_review(ui: &App, w: &MinimalSoftwareWindow, out: &Path) {
             780,
         );
         step_frames(w, 1180, 780, 500);
-        assert!((ui.get_effective_sidebar_width() - 58.).abs() < 1.);
+        assert!((ui.get_effective_sidebar_width() - COMPACT as f32).abs() < 1.);
     }
     move_to(590.);
     ui.set_sidebar_width(prior.0);

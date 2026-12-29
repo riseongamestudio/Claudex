@@ -1,4 +1,4 @@
-import { asChats, desktopPeerRelay, resolveOrWake, sleepingChats } from './claude-desktop-chats.mjs';
+import { asChats, desktopPeerRelay, reconcileClaudeReceipt, resolveOrWake, sleepingChats } from './claude-desktop-chats.mjs';
 import { listReceived } from './received-messages.mjs';
 import crypto from 'node:crypto';
 import { publicDelivery, nativeClaudeWriteUnconfirmed, NATIVE_WRITE_WARNING } from './delivery.mjs';
@@ -764,7 +764,8 @@ const explicitRouteAdvice = 'Confirm with the user whether the session is open i
 /** The answer for an exact earlier attempt with this message_id; only a submitted one is a result. */
 function replay(record) {
   if (nativeClaudeWriteUnconfirmed(record)) return unconfirmedResult(record);
-  if (record.status === 'submitted') return { delivery: publicDelivery(record), outcome: outcome('already_submitted', { record }) };
+  if (record.status === 'submitted') return { delivery: publicDelivery(record), outcome: outcome('already_submitted', { record }),
+    ...(record.receipt?.observed ? { summary: 'Confirmed in the receiving conversation. Do not resend.' } : {}) };
   if (record.status === 'failed' && REASONS[record.reason]?.delivered === false) {
     const repair = record.retry === 'new_id' ? explicitRouteAdvice : record.reason === 'queued_message_too_long' ? 'Shorten the message and use a new ID.' : 'To retry after fixing the cause, use retry_failed: true with the original ID, route and text.';
     throw failure(`No new send was made. This ID has a recorded no-write failure. ${repair}`, record.reason, { outcome: outcome(record.reason, { record }) });
@@ -861,7 +862,7 @@ async function deliver(name, args, context, config, who, held) {
   // whether the recipient is still open (C01, A06), reading it writes nothing (D04), and the same read
   // finds the sender's ledger for the reservation below (O04).
   const lookup = await lookupMessage({ stateDir: config.stateDir, threadId: senderLedgerId(who) }, { id: args.message_id, ...draft }, { signal });
-  const prior = await repairSettlement(lookup.session, lookup.prior, signal);
+  const prior = await reconcileClaudeReceipt(await repairSettlement(lookup.session, lookup.prior, signal), signal, config.stateDir);
   const retryFailed = args.retry_failed === true && typeof args.message_id === 'string';
   if (args.retry_failed === true && !prior) throw failure('Retry requires an existing explicit message_id with a recorded no-write failure on this route. No new send was made.', 'invalid_argument');
   if (prior && !(retryFailed && prior.retryable && prior.requestedTransport === draft.requestedTransport)) {
@@ -1004,7 +1005,8 @@ async function deliver(name, args, context, config, who, held) {
   try {
     const settled = await waitForSettlement(finishMessage(session, messageId, { status: finalStatus, route, attemptId: reserved.message.attemptId, ...(receipt ? { receipt } : {}) }), signal);
     if (nativeUnconfirmed) return unconfirmedResult(settled);
-    return { delivery: publicDelivery(settled), outcome: outcome('submitted', { record: settled }) };
+    return { delivery: publicDelivery(settled), outcome: outcome('submitted', { record: settled }),
+      ...(settled.receipt?.observed ? { summary: 'Confirmed in the receiving conversation. Do not resend.' } : {}) };
   } catch {
     // A rename can have committed before lock or temp cleanup failed. Return the authoritative
     // submission if it is readable; otherwise never claim a stale record state we have not seen.
@@ -1241,13 +1243,20 @@ async function runBridgeTool(name, args, context) {
       ({ rows: deliveries, issues } = await listMessages(ledgerAt({ stateDir: config.stateDir, threadId: senderLedgerId(who) }),
         { limit: args.limit ?? 20, messageId: args.message_id }, sender(who), context.signal));
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    return { application: who.kind, sender_id: sender(who).id, deliveries: deliveries.map(publicDelivery), ...(issues.length ? { issues } : {}) };
+    const checked = [];
+    for (let i = 0; i < deliveries.length; i += 4) {
+      throwIfStopped(context.signal);
+      checked.push(...await Promise.all(deliveries.slice(i, i + 4).map(row =>
+        reconcileClaudeReceipt(row, context.signal, config.stateDir))));
+    }
+    return { application: who.kind, sender_id: sender(who).id, deliveries: checked.map(publicDelivery), ...(issues.length ? { issues } : {}) };
   }
   if (name !== 'send_to_claude' && name !== 'send_to_codex') throw failure('Unknown bridge tool', 'invalid_argument');
   const sent = await sendMessage(name, args, context, config, who);
   if (context.manual) return sent;
   // The public projection is fresh: change no reserved row, transport body, or panel receipt.
   if (args.include_message === false) delete sent.delivery.message;
+  if (sent.summary) return sent;
   return { ...sent, summary: sent.delivery.confirmation === 'unconfirmed' ? NATIVE_WRITE_WARNING : sent.delivery.read_when === 'next_turn'
     ? 'Stored in the Codex CLI queue, not read yet: the session takes it when its present turn ends, or when it is next opened. No resend needed.'
     : sent.delivery.accepted_into_queue

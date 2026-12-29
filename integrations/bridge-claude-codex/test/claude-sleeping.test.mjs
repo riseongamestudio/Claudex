@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { resolveOrWake, sleepingChats, desktopTitles, desktopPeerRelay } from '../lib/claude-desktop-chats.mjs';
+import { resolveOrWake, sleepingChats, desktopTitles, desktopPeerRelay, reconcileClaudeReceipt } from '../lib/claude-desktop-chats.mjs';
 import { createServer } from 'node:http';
 
 function fixture(t) {
@@ -122,6 +122,10 @@ test('paused Desktop uses only a reserved peer attempt and checks the exact auth
     let bytes = '';
     for await (const part of req) bytes += part;
     const data = JSON.parse(bytes);
+    if (req.url === '/claude/peer-receipt') {
+      assert.deepEqual(Object.keys(data).sort(), ['message_id', 'sender', 'target']);
+      return res.end(JSON.stringify({ received: disposition === 'received', epoch }));
+    }
     assert.equal(data.local, f.local);
     assert.equal(data.target, f.id);
     if (req.url === '/claude/peer-ready') return res.end(JSON.stringify({ ready: true, epoch }));
@@ -146,6 +150,21 @@ test('paused Desktop uses only a reserved peer attempt and checks the exact auth
   for (disposition of ['other', 'lost', 'unknown']) {
     await assert.rejects(attempt(), { reason: 'delivery_unconfirmed', deliveryUnknown: true });
   }
+  assert.equal(calls.length, 5);
+  const record = { id: randomUUID(), direction: 'to_claude', status: 'uncertain', error: 'timeout',
+    route: { from: {kind:'codex', id:randomUUID()}, to: {kind:'claude', id:f.id} } };
+  const check = row => reconcileClaudeReceipt(row, undefined, state, home);
+  assert.equal(await check(record), record);
+  disposition = 'received';
+  const observed = await check(record);
+  assert.equal(observed.status, 'submitted');
+  assert.equal(observed.receipt.observed, true);
+  assert.equal(observed.error, undefined);
+  assert.equal(record.status, 'uncertain');
+  const queued = await check({ ...record, status: 'submitted', receipt: {method:'claude_mod', status:'queued'} });
+  assert.equal(queued.receipt.status, 'written');
+  assert.equal((await check({ ...record, status: 'failed' })).status, 'failed');
+  assert.equal((await check({ ...record, manual: true })).status, 'uncertain');
   assert.equal(calls.length, 5);
   assert.equal(new Set(calls.map(c => c.attempt_id)).size, 5);
   assert.equal(await desktopPeerRelay({ id: f.id, local: f.local }, undefined, home, home), undefined);

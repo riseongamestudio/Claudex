@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct Actions {
+    pub(super) receipts: super::delivery_ack::Pending,
     communications: super::communications::Parser,
     calls: HashMap<String, Action>,
     results: HashMap<String, Outcome>,
@@ -1903,6 +1904,7 @@ impl Actions {
     /// Conservative retained allocation estimate for bounded remote caches.
     pub(super) fn cache_bytes(&self) -> usize {
         self.communications.cache_bytes()
+            + self.receipts.bytes()
             + self
                 .helpers
                 .capacity()
@@ -2177,7 +2179,7 @@ impl Actions {
                     &self.communications.current,
                 );
                 metadata["at"] = record["timestamp"].clone();
-                let row = (
+                let mut row = (
                     message.author().into(),
                     message.body,
                     if update {
@@ -2188,6 +2190,17 @@ impl Actions {
                     .into(),
                     metadata.to_string(),
                 );
+                if message.message_type == "send_to_claude"
+                    && matches!(message.status, "unacknowledged" | "queued")
+                {
+                    let result = &record["payload"]["item"]["result"]["structuredContent"];
+                    let id = result["delivery"]["message_id"]
+                        .as_str()
+                        .or_else(|| result["outcome"]["record"]["message_id"].as_str());
+                    if let Some(id) = id {
+                        self.receipts.track(&mut row, id);
+                    }
+                }
                 if update
                     && let Some(previous) = rows.iter_mut().rev().find(|row| {
                         matches!(row.2.as_str(), "communication" | "communication_update")

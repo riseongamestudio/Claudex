@@ -141,7 +141,9 @@ impl Host {
         }
         // Never put this in State::woken. Only a real user prompt may be
         // reclaimed as their own by /claude/mine. A helper ACK is insufficient.
-        let end = Instant::now() + Duration::from_secs(29);
+        // Leave headroom inside the bridge's 55 s deadline after discovery.
+        // A late receipt can still be recovered without another dispatch.
+        let end = Instant::now() + Duration::from_secs(43);
         let _ = self.run(&helper, json!({"do":"wake","session":name,"text":notice}));
         let mut input = BufReader::new(history.take(8 * 1024 * 1024));
         let mut line = Vec::new();

@@ -2242,7 +2242,7 @@ export component App inherits Window {
     x:!root.mobile-layout && root.sidebar-right ? parent.width - self.width : 0px;y:0px;height:parent.height;
     width:root.mobile-layout || root.compact-sidebar ? parent.width : root.expanded-width;
     opacity:root.mobile-layout || root.compact-sidebar ? 1 : root.reveal;
-    padding-left:root.compact-sidebar ? 5px : 14px; padding-right:root.compact-sidebar ? 5px : 14px; padding-top:10px; padding-bottom:root.rail-list ? 0px : 10px; spacing:8px;
+    padding-left:root.compact-sidebar ? 2px : 14px; padding-right:self.padding-left; padding-top:10px; padding-bottom:root.rail-list ? 0px : 10px; spacing:8px;
     // A list runs to the edge of the screen; the gap comes after its last row.
     // All four destinations stay visible in one row, including at 320dp.
     if root.mobile-layout && !root.panel && !root.bubble-list && !root.bubble : Rectangle {height:56px;
@@ -2262,7 +2262,7 @@ export component App inherits Window {
     // target under the pointer throughout both directions of the animation.
     if !root.mobile-layout : Rectangle {height:54px;
       Rectangle {width:38px;height:38px;y:8px;border-radius:10px;
-        property <length> inset:root.compact-sidebar ? 5px : -4px;
+        property <length> inset:root.compact-sidebar ? (parent.width - self.width) / 2 : -4px;
         x:root.sidebar-right ? parent.width - self.width - inset : inset;
         background:toggle-hit.pressed ? Theme.pressed : toggle-hit.has-hover ? Theme.hover-overlay : transparent;
         animate background {duration:Theme.motion-hover;}
@@ -2702,12 +2702,14 @@ export component App inherits Window {
      // paints an opaque empty band above the composer (6px became ~9px at140%).
      composer-stack := VerticalLayout {padding-left:12px;padding-right:12px;padding-top:0px;padding-bottom:root.cramped ? 2px : 8px;spacing:0px;
        reconnect-note:=Rectangle {
-         height:root.current-session.reconnecting ? 26px : 0px;clip:true;
+         // Pin both items to the first line, even while opening or wrapping.
+         private property <length> line-h: max(14px, reconnect-line.preferred-height);
+         height:root.current-session.reconnecting ? max(26px, reconnect-copy.preferred-height + 10px) : 0px;clip:true;
          animate height {duration:Theme.motion-screen;easing:Theme.ease;}
-         HorizontalLayout {spacing:7px;padding-left:6px;padding-right:6px;
-           Spinner {width:12px;height:12px;indeterminate:true;}
-           Text {text:root.reconnect-pending ? "Đang nối lại · tin sẽ gửi khi sẵn sàng" : "Đang nối lại · bạn vẫn có thể soạn tin";color:Theme.text-secondary;font-size:12px;vertical-alignment:center;overflow:elide;horizontal-stretch:1;}
-         }
+         reconnect-line:=Text {visible:false;text:"Đang nối lại";font-size:12px;wrap:no-wrap;}
+         if root.current-session.reconnecting : Spinner {x:6px;y:reconnect-copy.y + (parent.line-h - self.height) / 2;width:12px;height:12px;indeterminate:true;}
+         reconnect-copy:=Text {x:25px;y:max(5px,(26px - parent.line-h) / 2);width:max(1px,parent.width - self.x - 6px);height:self.preferred-height;
+           text:root.reconnect-pending ? "Đang nối lại · tin sẽ gửi khi sẵn sàng" : "Đang nối lại · bạn vẫn có thể soạn tin";color:Theme.text-secondary;font-size:12px;vertical-alignment:top;wrap:word-wrap;}
        }
        reply-strip:=Rectangle {
          private property <string> selected:root.reply-index>=0 && root.reply-index<root.draft-replies.length ? root.draft-replies[root.reply-index].quote : "";

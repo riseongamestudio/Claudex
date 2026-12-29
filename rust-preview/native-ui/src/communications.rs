@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 #[path = "bridge_origin.rs"]
-mod bridge_origin;
+pub(super) mod bridge_origin;
 
 #[derive(Clone, Default)]
 struct EndpointNames {
@@ -681,6 +681,26 @@ fn receipt_status(value: &Value) -> &'static str {
     {
         return "submitted";
     }
+    // A transport timeout can be an MCP error even when the recipient
+    // accepted the message. Inspect the delivery outcome before isError.
+    let outcome = value
+        .get("outcome")
+        .or_else(|| value.pointer("/structuredContent/outcome"))
+        .or_else(|| value.pointer("/_meta/bridge-claude-codex~1outcome/outcome"));
+    if let Some(outcome) = outcome {
+        if outcome["delivered"] == "unknown"
+            || outcome["record"]["status"] == "uncertain"
+            || matches!(
+                outcome["reason"].as_str(),
+                Some("delivery_unconfirmed" | "prior_uncertain" | "native_write_unconfirmed")
+            )
+        {
+            return "unacknowledged";
+        }
+        if outcome["delivered"] == false {
+            return "failed";
+        }
+    }
     let delivery = &value["delivery"];
     if delivery["confirmation"] == "unconfirmed"
         || delivery["status"] == "uncertain"
@@ -1310,6 +1330,8 @@ impl Parser {
                         &row.body,
                     ) {
                     "unacknowledged"
+                } else if receipt_status(result) == "unacknowledged" {
+                    "unacknowledged"
                 } else if item["status"] == "failed" {
                     "failed"
                 } else if structured.get("delivery").is_some() {
@@ -1736,6 +1758,20 @@ mod tests {
             receipt_status(&json!({"delivery":{"message_id":"m","accepted_into_queue":true}})),
             "queued"
         );
+    }
+    #[test]
+    fn ambiguous_mcp_failure_is_not_a_rejection() {
+        let result = json!({"isError":true,"structuredContent":{"outcome":{"delivered":"unknown",
+            "reason":"delivery_unconfirmed","record":{"status":"uncertain","message_id":"k"}}}});
+        assert_eq!(receipt_status(&result), "unacknowledged");
+        let mut parser = Parser::default();
+        let mut event = json!({"type":"event_msg","payload":{"type":"item_completed","item":{
+          "type":"McpToolCall","tool":"send_to_claude","id":"e","status":"failed",
+          "arguments":{"session_id":"target","message":"text"},"result":result}}});
+        assert_eq!(parser.process(&event).1[0].0.status, "unacknowledged");
+        event["payload"]["item"]["result"]["structuredContent"]["outcome"] =
+            json!({"delivered":false,"reason":"target_unavailable"});
+        assert_eq!(parser.process(&event).1[0].0.status, "failed");
     }
     #[test]
     fn worker_receipt_requires_the_matching_successful_launch_not_a_generic_reply() {

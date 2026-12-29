@@ -451,6 +451,9 @@ impl Host {
             }
             "/claude/mine" => Ok(self.mine(&text(request, "id"), &text(request, "text"))),
             "/claude/peer-ready" => Ok(json!({"ready": self.peer_target(request).is_some()})),
+            "/claude/peer-receipt" => Ok(json!({"received":crate::data::delivery_ack::confirmed(
+                &text(request,"sender"), &text(request,"target"), &text(request,"message_id"), None,
+            )})),
             "/claude/peer-wake" => Ok(self.wake_peer(request)),
             // Only the local plugin may request a workspace. The caller never
             // chooses the path and opening it still goes through Desktop trust.

@@ -215,7 +215,7 @@ function localRequest(place, path, data, signal, waitMs) {
   });
 }
 
-export async function desktopPeerRelay(card, signal, stateDir, home = homedir()) {
+function localRelay(stateDir, home) {
   if (absolute(stateDir) !== absolute(defaultStatePath(home))) return;
   let place;
   try {
@@ -227,6 +227,37 @@ export async function desktopPeerRelay(card, signal, stateDir, home = homedir())
     if (!port || +port > 65535 || +port < 1 || place.schemaVersion !== 1 ||
         !/^[a-f0-9]{64}$/.test(place.token) || !/^[a-f0-9]{32}$/.test(place.epoch)) return;
     place.port = +port;
+    return place;
+  } catch { return; }
+}
+
+// Reading an earlier attempt must never open a card, submit a prompt or
+// overwrite the original transport outcome. Only the receiving history can
+// promote a queue receipt or a timeout. No message content crosses this API.
+export async function reconcileClaudeReceipt(record, signal, stateDir, home = homedir()) {
+  if (!record || record.manual || record.direction !== 'to_claude' ||
+      record.route?.from?.kind !== 'codex' || record.route?.to?.kind !== 'claude' ||
+      !(record.status === 'uncertain' || (record.status === 'submitted' &&
+        record.receipt?.method === 'claude_mod' && record.receipt.status === 'queued'))) return record;
+  const place = localRelay(stateDir, home);
+  if (!place || remainingMs(signal) < 1500) return record;
+  try {
+    const reply = await localRequest(place, '/claude/peer-receipt', {
+      sender: record.route.from.id, target: record.route.to.id, message_id: record.id,
+    }, signal, 1500);
+    if (reply.received !== true) return record;
+    const verified = { ...record, status: 'submitted', interrupted: false, receipt: {
+      method: record.receipt?.method ?? 'claude_desktop', status: 'written', acknowledged: true, observed: true,
+    } };
+    delete verified.error;
+    return verified;
+  } catch { return record; }
+}
+
+export async function desktopPeerRelay(card, signal, stateDir, home = homedir()) {
+  const place = localRelay(stateDir, home);
+  if (!place) return;
+  try {
     const ready = await localRequest(place, '/claude/peer-ready', { target: card.id, local: card.local }, signal, 1500);
     if (ready.ready !== true) return;
   } catch { return; }
@@ -235,10 +266,10 @@ export async function desktopPeerRelay(card, signal, stateDir, home = homedir())
     let reply;
     try {
       reply = await localRequest(place, '/claude/peer-wake', { target: card.id, local: card.local,
-        sender, message_id: messageId, attempt_id: attemptId }, signal, 33000);
+        sender, message_id: messageId, attempt_id: attemptId }, signal, 46000);
     } catch { /* A lost response after dispatch is never a safe retry. */ }
     if (reply?.attempt_id === attemptId && reply.status === 'received')
-      return { status: 'written', method: 'claude_desktop', acknowledged: true };
+      return { status: 'written', method: 'claude_desktop', acknowledged: true, observed: true };
     if (reply?.attempt_id === attemptId && reply.status === 'not_sent')
       throw failure('Claude Desktop could not verify the sleeping chat or its helper. No message was sent.', 'target_unavailable');
     throw failure('Claude Desktop did not confirm the peer message. Inspect the original receipt before retrying.',

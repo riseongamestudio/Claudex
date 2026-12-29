@@ -19,6 +19,8 @@ pub(crate) mod claude;
 pub(crate) mod communications;
 #[path = "data_quota.rs"]
 mod data_quota;
+#[path = "delivery_ack.rs"]
+pub(crate) mod delivery_ack;
 #[path = "data_failure.rs"]
 pub(crate) mod failure;
 #[path = "imported.rs"]
@@ -1886,7 +1888,9 @@ impl Rollout {
         now.and_then(|_| Self::open(id))
     }
     pub fn next_batch(&mut self) -> Vec<Row> {
-        self.read_to(u64::MAX)
+        let mut rows = self.read_to(u64::MAX);
+        self.actions.receipts.refresh(&mut rows);
+        rows
     }
     fn read_to(&mut self, limit: u64) -> Vec<Row> {
         self.read_impl::<true>(limit)
