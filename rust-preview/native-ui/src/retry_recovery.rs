@@ -123,6 +123,8 @@ impl NativeAdapter {
             || observed.row["last_activity_at"] != candidate.raw["last_activity_at"]
             || observed.row["model"] != candidate.raw["model"]
             || observed.row["effort"] != candidate.raw["effort"]
+            || observed.row["started_at"] != candidate.raw["started_at"]
+            || observed.row["request_observed"] != candidate.raw["request_observed"]
             || observed.row["pending_tool_count"] != 0
         {
             return Err("failed_turn_changed".into());
@@ -187,6 +189,16 @@ impl NativeAdapter {
         let goal = (!state["goal"].is_null()).then(|| state["goal"].clone());
         // The model/effort fields are observed, never inserted into a recovery message.
         let guarded_retry = features["guarded_retry"] == true && controls;
+        if let Some(g) = goal.as_ref().filter(|g| g["status"] == "paused") {
+            if !guarded_retry || !watchdog::independent_turn(&observed.row, g) {
+                return Err("goal_not_resumable".into());
+            }
+            // Keep this operation queued, with its original UUID and expiry,
+            // until the owning Desktop can check the turn against the pause.
+            if features["paused_goal_turn_retry"] != true {
+                return Err("relay_update_pending".into());
+            }
+        }
         let native_status = state["status"]["type"].as_str().unwrap_or("unknown");
         let fresh = Preflight {
             owner_id: client.epoch,
@@ -198,7 +210,9 @@ impl NativeAdapter {
             guarded_retry,
             pending_approval: false,
             pending_tool_count: 0,
-            manual_paused: goal.as_ref().is_some_and(|g| g["status"] == "paused"),
+            // A turn interrupted by the user was already excluded in Turn::row.
+            // Goal pauses are checked separately against this request's start.
+            manual_paused: false,
             goal,
             model: state.get("model").cloned(),
             effort: state.get("effort").cloned(),
@@ -673,6 +687,8 @@ struct Turn {
     pending: HashSet<String>,
     blocked_by_input: bool,
     terminal_goal: Option<Value>,
+    started_at: Option<i64>,
+    request_observed: bool,
     model: Option<String>,
     effort: Option<String>,
 }
@@ -696,6 +712,16 @@ impl Turn {
             };
             self.model = field(&p["model"]);
             self.effort = field(&p["effort"]);
+        }
+        if self.status == "running" && watchdog::requested_work(item) {
+            self.request_observed = true;
+        }
+        if self.status == "running"
+            && item["type"] == "event_msg"
+            && p["type"] == "thread_goal_updated"
+            && p["goal"]["status"] == "paused"
+        {
+            self.blocked_by_input = true;
         }
         // Desktop may persist the automatic goal transition after task_complete.
         // This is metadata, not a newer user turn. Keep its identity for native
@@ -764,6 +790,10 @@ impl Turn {
                 "task_started" => {
                     self.id = p["turn_id"].as_str().map(str::to_string);
                     self.status = "running".into();
+                    self.started_at = p["started_at"]
+                        .as_i64()
+                        .filter(|start| *start > 0 && *start <= at.ceil() as i64);
+                    self.request_observed = false;
                     self.error = Value::Null;
                     self.ended = 0.0;
                     self.pending.clear();
@@ -803,6 +833,8 @@ impl Turn {
             return None;
         }
         let mut row = json!({"terminal_goal":self.terminal_goal,"owner_id":epoch,"thread_id":id,"turn_id":turn,"source":"desktop","is_subagent":false,"pending_approval":false,"pending_tool_count":self.pending.len(),"status":self.status,"ended_at":self.ended,"last_activity_at":self.last,"error":self.error});
+        row["started_at"] = json!(self.started_at);
+        row["request_observed"] = json!(self.request_observed);
         if let Some(model) = self.model {
             row["model"] = json!(model);
         }
@@ -854,4 +886,42 @@ fn terminal(p: &Value) -> (&'static str, Value) {
         return ("completed", Value::Null);
     }
     ("blocked", json!({"code":"unknown_terminal_status"}))
+}
+
+#[cfg(test)]
+mod turn_retry_tests {
+    use super::*;
+    #[test]
+    fn old_pause_does_not_block_an_independent_request_but_a_new_stop_does() {
+        let mut turn = Turn::default();
+        let goal = json!({"threadId":"chat","createdAt":100,"updatedAt":120,"status":"paused"});
+        let record = |kind: &str, payload: Value| json!({"timestamp":"2026-12-29T10:12:36.000Z","type":kind,"payload":payload});
+        turn.feed(&record(
+            "event_msg",
+            json!({"type":"task_started","turn_id":"one","started_at":140}),
+        ));
+        let failure = record(
+            "event_msg",
+            json!({"type":"task_complete","turn_id":"one",
+            "error":{"message":"unexpected status 504 Gateway Timeout"}}),
+        );
+        let eligible = |mut t: Turn| {
+            t.feed(&failure);
+            t.row("chat", "desktop").as_ref().is_some_and(|r| {
+                Candidate::parse(r).is_some() && watchdog::independent_turn(r, &goal)
+            })
+        };
+        assert!(!eligible(turn.clone()));
+        turn.feed(&record("response_item",json!({"type":"message","role":"user","content":[{"type":"input_text","text":"new request"}]})));
+        assert!(eligible(turn.clone()));
+        for stop in [
+            json!({"type":"turn_aborted","turn_id":"one"}),
+            json!({"type":"thread_goal_updated","goal":{"status":"paused"}}),
+            json!({"type":"task_started","turn_id":"two","started_at":150}),
+        ] {
+            let mut t = turn.clone();
+            t.feed(&record("event_msg", stop));
+            assert!(!eligible(t));
+        }
+    }
 }

@@ -329,13 +329,24 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
             }
             json!([goal["createdAt"], goal["status"], goal["updatedAt"]])
         };
-        if identity != body["expected_goal"]
-            || (!resume_goal && !goal.is_null() && goal["status"] != "complete")
-        {
+        if identity != body["expected_goal"] {
             return Ok(rejected("goal_identity_changed", false));
         }
-        if !latest_turn().is_some_and(|t| t["status"] == "failed" && t.get("id") == failed) {
+        let Some(turn) = latest_turn().filter(|t| t["status"] == "failed" && t.get("id") == failed)
+        else {
             return Ok(rejected("failed_turn_changed", false));
+        };
+        if !resume_goal && !goal.is_null() && goal["status"] != "complete" {
+            // The user can start new work in a chat with a dormant goal.
+            // Check the native turn's timestamp independently of the client.
+            // Never activate the paused goal or retry a turn it interrupted.
+            if goal["status"] != "paused"
+                || !matches!((goal["createdAt"].as_i64(), goal["updatedAt"].as_i64(),
+                    turn["startedAt"].as_i64()), (Some(created), Some(paused), Some(started))
+                    if created > 0 && created <= paused && paused < started)
+            {
+                return Ok(rejected("goal_not_resumable", false));
+            }
         }
     }
     if resume_goal {
@@ -398,6 +409,14 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
         }
         if !thread(call, id, false).is_ok_and(|t| t["status"]["type"] == status) {
             return Ok(rejected("failed_turn_changed", false));
+        }
+        if goal["status"] == "paused" {
+            if read_goal().as_ref() != Some(&goal) {
+                return Ok(rejected("goal_identity_changed", false));
+            }
+            if !latest_turn().is_some_and(|t| t["status"] == "failed" && t.get("id") == failed) {
+                return Ok(rejected("failed_turn_changed", false));
+            }
         }
     }
     if idle_only {
@@ -548,6 +567,59 @@ fn idle_only_starts_once_without_forwarding_the_private_flag_or_retrying() {
         if outcome == "uncertain" {
             assert_eq!(result["may_have_sent"], true);
         }
+    }
+}
+
+#[test]
+fn failed_turn_after_pause_starts_once_and_leaves_goal_untouched() {
+    for case in [
+        "ok",
+        "idle",
+        "paused_during",
+        "same_second",
+        "no_start",
+        "updated_goal",
+        "new_turn",
+        "interrupted",
+        "active",
+        "resume_goal",
+        "stale_goal",
+    ] {
+        let starts = std::cell::Cell::new(0);
+        let reads = std::cell::Cell::new(0);
+        let goals = std::cell::Cell::new(0);
+        let body = json!({"thread_id":"t","operation_id":"op","text":"continue",
+            "failed_turn_id":"bad","resume_goal":case=="resume_goal","expected_goal":[10,"paused",20]});
+        let result = handle("/v1/message", &body, &|method, args| {
+            Ok(match method {
+                "thread/read" => json!({"thread":{"id":"t","status":{"type":match case {
+                    "active"=>"active","idle"=>"idle",_=>"systemError"}}}}),
+                "thread/goal/get" => {
+                    goals.set(goals.get()+1);
+                    let updated = if case=="stale_goal" || (case=="updated_goal" && goals.get()>1) {21} else {20};
+                    json!({"goal":{"threadId":"t","createdAt":10,"updatedAt":updated,"status":"paused"}})
+                }
+                "thread/turns/list" => {
+                    reads.set(reads.get()+1);
+                    let start = match case { "paused_during"=>Some(19),"same_second"=>Some(20),"no_start"=>None,_=>Some(30) };
+                    let id = if case=="new_turn" && reads.get()>1 {"other"} else {"bad"};
+                    let status = if case=="interrupted" {"interrupted"} else {"failed"};
+                    json!({"data":[{"id":id,"status":status,"startedAt":start}]})
+                }
+                "turn/start" => {
+                    starts.set(starts.get()+1);
+                    assert_eq!(args["threadId"],"t");
+                    assert_eq!(args["clientUserMessageId"],"op");
+                    assert_eq!(args["input"][0]["text"],"continue");
+                    assert!(args.get("model").is_none() && args.get("effort").is_none());
+                    json!({"turn":{"id":"next"}})
+                }
+                _ => panic!("unexpected goal change or dispatch: {method}"),
+            })
+        }).unwrap();
+        let allowed = matches!(case, "ok" | "idle");
+        assert_eq!(result["accepted"], allowed, "{case}: {result}");
+        assert_eq!(starts.get(), if allowed { 1 } else { 0 }, "{case}");
     }
 }
 

@@ -16,6 +16,42 @@ pub const FRESH_SECONDS: f64 = 30.0 * 60.0;
 pub const MODEL_STALL_SECONDS: f64 = 40.0 * 60.0;
 pub const TOOL_STALL_SECONDS: f64 = 45.0 * 60.0;
 const RESUME_TEXT: &str = "Tiếp tục công việc đang dở từ checkpoint hiện tại.";
+const TURN_ONLY_TEXT: &str =
+    "Tiếp tục yêu cầu đang dở của lượt vừa gặp lỗi. Giữ nguyên mục tiêu đã tạm dừng.";
+
+/// A paused goal belongs to the thread. It is not a stop instruction for a
+/// later, independent request. Missing or ambiguous ordering stays blocked.
+pub fn independent_turn(row: &Value, goal: &Value) -> bool {
+    goal["status"] == "paused"
+        && goal["threadId"] == row["thread_id"]
+        && row["terminal_goal"].is_null()
+        && row["request_observed"] == true
+        && matches!((goal["createdAt"].as_i64(), goal["updatedAt"].as_i64(),
+            row["started_at"].as_i64(),row["ended_at"].as_f64()),
+            (Some(created),Some(paused),Some(started),Some(ended))
+            if created>0 && created<=paused && paused<started && started as f64<=ended)
+}
+
+pub fn requested_work(item: &Value) -> bool {
+    let p = &item["payload"];
+    if item["type"] != "response_item" || p["type"] != "message" || p["role"] != "user" {
+        return false;
+    }
+    p["content"].as_array().is_some_and(|items| {
+        items.iter().any(|part| {
+            part["type"] == "input_image"
+                || (part["type"] == "input_text"
+                    && part["text"].as_str().is_some_and(|s| {
+                        let s = s.trim();
+                        !s.is_empty()
+                            && !s.starts_with("<codex_delegation>")
+                            && !s.starts_with("<environment_context>")
+                            && !s.starts_with("<external_goal_objective>")
+                            && !s.starts_with("# AGENTS.md instructions")
+                    }))
+        })
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FailureKind {
@@ -296,6 +332,7 @@ pub fn recovery_request(
             }
         }
     }
+    let mut turn_only = false;
     let resume_goal = match &fresh.goal {
         None => false,
         Some(goal) => {
@@ -308,6 +345,10 @@ pub fn recovery_request(
             }
             match goal["status"].as_str() {
                 Some("complete") => false,
+                Some("paused") if fresh.guarded_retry && independent_turn(&candidate.raw, goal) => {
+                    turn_only = true;
+                    false
+                }
                 Some("active" | "blocked" | "usage_limited" | "usageLimited") => true,
                 _ => return Err("goal_not_resumable".into()),
             }
@@ -316,7 +357,7 @@ pub fn recovery_request(
     let operation_id = operation.to_string();
     let mut body = json!({
             "epoch":candidate.owner_id(), "thread_id":candidate.thread_id(), "operation_id":operation_id,
-            "text":RESUME_TEXT, "resume_goal":resume_goal,
+            "text":if turn_only {TURN_ONLY_TEXT} else {RESUME_TEXT}, "resume_goal":resume_goal,
     });
     if fresh.guarded_retry {
         body["failed_turn_id"] = json!(candidate.turn_id());
@@ -624,9 +665,16 @@ impl Watchdog {
                 Err(reason)
                     if matches!(
                         reason.as_str(),
-                        "relay_preflight_unavailable" | "source_changed" | "source_unavailable"
+                        "relay_preflight_unavailable"
+                            | "source_changed"
+                            | "source_unavailable"
+                            | "relay_update_pending"
                     ) =>
                 {
+                    if reason == "relay_update_pending" {
+                        self.db.execute("UPDATE operations SET reason=? WHERE event_key=? AND state='queued' AND reason<>?",
+                            params![reason,key,reason]).map_err(|_| "watchdog_ledger_unavailable")?;
+                    }
                     continue;
                 }
                 Err(reason) => {
@@ -883,6 +931,48 @@ mod tests {
             assert!(b.get(key).is_none(), "{key}");
         }
         assert_eq!(a.current.borrow().model, Some(json!("exact-model")));
+    }
+    #[test]
+    fn new_request_after_goal_pause_retries_only_that_request() {
+        let mut w = watchdog();
+        let a = Fake::new();
+        let goal = json!({"threadId":"thread","status":"paused","createdAt":1,"updatedAt":900});
+        a.current.borrow_mut().goal = Some(goal.clone());
+        a.current.borrow_mut().status = "systemError".into();
+        let mut r = row();
+        r["error"] = json!({"message":"unexpected status 504 Gateway Timeout"});
+        r["request_observed"] = json!(true);
+        r["started_at"] = json!(950);
+        for n in [10001.0, 10002.0, 10003.0] {
+            w.tick(n, std::slice::from_ref(&r), &a).unwrap();
+        }
+        assert_eq!(a.count.get(), 1);
+        let sent = &a.bodies.borrow()[0];
+        assert_eq!(sent["expected_goal"], json!([1, "paused", 900]));
+        assert_eq!(sent["failed_turn_id"], "failed");
+        assert_eq!(sent["resume_goal"], false);
+        assert_eq!(sent["text"], TURN_ONLY_TEXT);
+        assert!(sent.get("model").is_none() && sent.get("effort").is_none());
+        for blocked in 0..10 {
+            let mut r = r.clone();
+            let mut f = a.current.borrow().clone();
+            match blocked {
+                0 => r["request_observed"] = json!(false),
+                1 => r["started_at"] = Value::Null,
+                2 => r["started_at"] = json!(900),
+                3 => r["started_at"] = json!(899),
+                4 => f.manual_paused = true,
+                5 => f.guarded_retry = false,
+                6 => f.goal.as_mut().unwrap()["updatedAt"] = Value::Null,
+                7 => f.goal.as_mut().unwrap()["threadId"] = json!("different"),
+                8 => r["terminal_goal"] = json!(["thread", 1, "blocked", 1000]),
+                _ => f.pending_approval = true,
+            }
+            assert!(
+                recovery_request(&Candidate::parse(&r).unwrap(), &f, Uuid::new_v4()).is_err(),
+                "{blocked}"
+            );
+        }
     }
     #[test]
     fn active_paused_approval_changed_owner_turn_and_config_never_send() {

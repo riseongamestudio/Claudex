@@ -332,6 +332,9 @@ pub(crate) fn recovery_entries() -> rusqlite::Result<Vec<RecoveryEntry>> {
             "uncertain" => "Chưa rõ kết quả · Không tự gửi lại",
             "model_stall" => "Chưa có phản hồi từ model trong 40 phút",
             "tool_stall" => "Công cụ chưa phản hồi trong 45 phút",
+            "queued" if reason == "relay_update_pending" => {
+                "Chờ Codex Desktop mở lại để nạp cầu nối mới"
+            }
             "queued" => "Đang chờ kiểm tra lại",
             _ => match reason.as_str() {
                 "configuration_changed" => "Đã đổi model hoặc effort",
