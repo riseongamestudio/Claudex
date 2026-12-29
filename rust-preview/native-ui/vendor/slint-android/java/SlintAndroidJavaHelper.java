@@ -955,6 +955,8 @@ public class SlintAndroidJavaHelper {
     private final ComposerSync mComposerSync = new ComposerSync();
     private boolean mComposerApplying;
     private boolean mComposerImeVisible;
+    private boolean mImeAnimating;
+    private boolean mReopenAfterHide;
     private int mComposerFocus;
     private int mComposerX, mComposerY, mComposerWidth, mComposerHeight;
 
@@ -962,6 +964,32 @@ public class SlintAndroidJavaHelper {
     private final class NativeComposer extends android.widget.EditText {
         private boolean touching;
         private ActionMode editingMode;
+        private boolean waitingForWindow;
+
+        // A focusable panel gets its input connection after the window-focus
+        // callback. Post to the editor itself, and also handle a tap when it
+        // already owns focus (Back can dismiss just the keyboard).
+        private final Runnable showIme = () -> {
+            if (!waitingForWindow || !mEditing || !mKeyboardWanted || !isShown()
+                    || !isAttachedToWindow() || !hasWindowFocus()) return;
+            if (!hasFocus() && !requestFocus()) return;
+            waitingForWindow = false;
+            InputMethodManager imm = getContext().getSystemService(InputMethodManager.class);
+            if (!imm.showSoftInput(this, 0) && Build.VERSION.SDK_INT >= 30
+                    && getWindowInsetsController() != null) {
+                getWindowInsetsController().show(WindowInsets.Type.ime());
+            }
+        };
+
+        void requestKeyboard() {
+            if (!composerShown()) return;
+            mReopenAfterHide = mImeAnimating && mComposerImeVisible;
+            setShowSoftInputOnFocus(true);
+            if (!mEditing || !mKeyboardWanted) touched();
+            waitingForWindow = true;
+            removeCallbacks(showIme);
+            post(showIme);
+        }
 
         NativeComposer(Context context) {
             super(context);
@@ -1010,7 +1038,16 @@ public class SlintAndroidJavaHelper {
                 setShowSoftInputOnFocus(true);
                 touched();
             }
-            try { return super.onTouchEvent(event); }
+            try {
+                boolean handled = super.onTouchEvent(event);
+                if (handled && event.getActionMasked() == MotionEvent.ACTION_UP
+                        && (!mComposerImeVisible || mImeAnimating || !hasWindowFocus()
+                        || (Build.VERSION.SDK_INT >= 30 && getRootWindowInsets() != null
+                            && !getRootWindowInsets().isVisible(WindowInsets.Type.ime())))) {
+                    requestKeyboard();
+                }
+                return handled;
+            }
             finally { touching = false; }
         }
 
@@ -1039,6 +1076,9 @@ public class SlintAndroidJavaHelper {
         }
 
         void keyboardClosed() {
+            waitingForWindow = false;
+            mReopenAfterHide = false;
+            removeCallbacks(showIme);
             finishSelection();
             setCursorVisible(false);
             setShowSoftInputOnFocus(false);
@@ -1051,9 +1091,9 @@ public class SlintAndroidJavaHelper {
 
         @Override public void onWindowFocusChanged(boolean focused) {
             super.onWindowFocusChanged(focused);
-            if (focused && mEditing && isShown()) {
-                requestFocus();
-                getContext().getSystemService(InputMethodManager.class).showSoftInput(this, 0);
+            if (focused && waitingForWindow) {
+                removeCallbacks(showIme);
+                post(showIme);
             }
         }
 
@@ -1143,11 +1183,13 @@ public class SlintAndroidJavaHelper {
                         @Override public void onPrepare(WindowInsetsAnimation animation) {
                             if ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
                                 imeAnimations.add(animation);
+                                mImeAnimating = true;
                             }
                         }
 
                         @Override public void onEnd(WindowInsetsAnimation animation) {
                             if (!imeAnimations.remove(animation) || !imeAnimations.isEmpty()) return;
+                            mImeAnimating = false;
                             WindowInsets settled = rootView.getRootWindowInsets();
                             if (settled != null) dispatchInsets(settled, true);
                         }
@@ -1236,6 +1278,14 @@ public class SlintAndroidJavaHelper {
     }
 
     private void composerKeyboardInsets(boolean visible) {
+        if (mReopenAfterHide && !mImeAnimating) {
+            mReopenAfterHide = false;
+            if (!visible && mKeyboardWanted && composerShown()) {
+                mComposerImeVisible = false;
+                mComposer.requestKeyboard();
+                return;
+            }
+        }
         if (mComposerImeVisible && !visible && mComposer.hasFocus()) {
             mKeyboardWanted = false;
             mComposer.keyboardClosed();
@@ -1340,13 +1390,9 @@ public class SlintAndroidJavaHelper {
                 placeComposer();
                 if (mComposerFocus != focus) {
                     mComposerFocus = focus;
-                    if (mActivity.hasWindowFocus()) {
-                        activateComposer();
-                        mComposer.setShowSoftInputOnFocus(true);
-                        if (mComposer.requestFocus()) {
-                            mComposer.touched();
-                            mActivity.getSystemService(InputMethodManager.class).showSoftInput(mComposer, 0);
-                        }
+                    if (mActivity.hasWindowFocus() || mComposer.hasWindowFocus()) {
+                        mComposer.touched();
+                        mComposer.requestKeyboard();
                     }
                 }
             } finally { mComposerApplying = false; }

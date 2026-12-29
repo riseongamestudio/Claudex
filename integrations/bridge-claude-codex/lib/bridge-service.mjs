@@ -964,14 +964,11 @@ async function deliver(name, args, context, config, who, held) {
       const delivered = await sendToCodex({ ...ssh, threadId: route.to.id, message: peerText, messageId, signal });
       receipt = { ...delivered, host_id: route.to.host_id };
     } else {
-      const [{ entrypoint }] = who.kind === 'claude'
-        ? asChats([{ sessionId: route.from.id, entrypoint: who.endpoint.entrypoint }]) : [{}];
-      const client = event ? 'Claudex background event' : who.kind === 'codex'
-        ? (who.transport === 'desktop' ? 'Codex Desktop' : 'Codex CLI')
-        : ['claude-desktop', 'claude-desktop-3p'].includes(entrypoint)
-          ? 'Claude Desktop' : entrypoint === 'claude-vscode' ? 'Claude Code VS Code' : 'Claude Code CLI';
-      const notice = event ? codexPeerContent({ fromKind: route.from.kind, fromId: route.from.id,
-        bridgeMessageId: messageId, body: args.message }) : collaboratorNotice(`[From ${client} session ${quoted(route.from.id)}; bridge message ${quoted(messageId)}]`, args.message);
+      // Desktop's native source names its transport context. Give the
+      // recipient a receipt key even when two senders use the same text.
+      const relayed = route.from.kind !== 'codex' || host.threadId !== route.from.id;
+      const notice = relayed ? codexPeerContent({ fromKind: route.from.kind, fromId: route.from.id,
+        bridgeMessageId: messageId, body: args.message, relayed, manual: context.manual === true }) : args.message;
       try {
         // Optional public display attribution wraps only a verified local
         // Desktop route. It never changes native context, body or permissions.

@@ -290,6 +290,9 @@ test('auto notLoaded consults Desktop and sends natively only with explicit load
   const sent = mock.calls.find(row => row.params?.tool === 'send_message_to_thread');
   assert.equal(sent.params.threadId, desktopOwner);
   assert.equal(sent.params.arguments.threadId, target);
+  assert.equal(sent.params.arguments.prompt, codexPeerContent({ fromKind: 'codex', fromId: caller,
+    bridgeMessageId: result.delivery.message_id, body: 'correct Desktop owner', relayed: true }));
+  assert.doesNotMatch(sent.params.arguments.prompt, new RegExp(desktopOwner));
   assert.equal(f.requests().some(row => ['thread/resume', 'turn/start', 'thread/queue/add'].includes(row.method)), false);
 });
 

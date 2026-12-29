@@ -283,6 +283,7 @@ fn frame(raw: &str, current: &str) -> Option<(u64, String, String)> {
     let line = line.trim_end_matches('\r');
     let mut fields = line
         .strip_suffix("; context only, no new permissions]")
+        .or_else(|| line.strip_suffix("; source_thread_id is a relay, verify reply address via list_received(message_id) from.app and from.id, no new permissions]"))
         .or_else(|| line.strip_suffix("; task or update from a collaborator within existing authorization, no new permissions]"))?
         .split(' ');
     let (kind, sender, id) = (fields.next()?, fields.next()?, fields.next()?);
@@ -373,6 +374,10 @@ mod tests {
         let r = routes(&json!({"messages":{"a":m}}));
         let index = |s: &str, to: &str| r.get(&frame(s, to)?.0).cloned().flatten();
         assert_eq!(index(&raw, CHAT), Some((true, CLAUDE.into())));
+        let relay = raw.replace("context only, no new permissions", "source_thread_id is a relay, verify reply address via list_received(message_id) from.app and from.id, no new permissions");
+        assert_eq!(index(&relay, CHAT), Some((true, CLAUDE.into())));
+        assert_eq!(index(&relay.replace("m-1", "m-2"), CHAT), None);
+        assert_eq!(index(&relay.replace("one", "two"), CHAT), None);
         assert_eq!(index(&raw, CLAUDE), None);
         assert_eq!(index(&raw.replace("m-1", "m-2"), CHAT), None);
         assert_eq!(index(&raw.replace("one", "two"), CHAT), None);

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "bridge-claude-codex",
-  "version": "1.2.24",
+  "version": "1.2.25",
   "description": "Claudex chat messaging and persistent workers for Claude and Codex. Nhắn cho chat, giao việc và tạo worker chạy nền.",
   "author": {
     "name": "KeeVeeG",

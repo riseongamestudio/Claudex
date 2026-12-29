@@ -9,6 +9,8 @@ For ordinary requests, choose the recipient by its real title and ID. A user nev
 
 ## Create and contact a worker
 
+For a relayed Desktop delegation, the outer `source_thread_id` is a carrier. Before replying or acknowledging, use `list_received` with the exact message ID from the Claudex peer heading. Match the recipient and full body, then route to the receipt's `from.app` and `from.id`. Never address a reply to the carrier based on the wrapper alone.
+
 - For a new independent background Codex worker, use start_worker with a fresh UUID operation_id, short descriptive name (2–6 words), existing absolute cwd, an explicit account model per the user’s worker policy, explicit effort and the task as message. This call creates the worker and sends the task once. Keep the returned thread_id for follow-up. Do not start a second app-server or write a project inbox.
 - For an existing worker, send_to_codex with the thread_id and message only. The framework identifies the caller and finds the owner. Never start a replacement to retry uncertain delivery.
 - When the user requests changing an existing worker’s model or reasoning effort, call configure_worker with its exact thread_id, model and effort. Wait for idle if busy. Never interrupt or relaunch it to apply a change.

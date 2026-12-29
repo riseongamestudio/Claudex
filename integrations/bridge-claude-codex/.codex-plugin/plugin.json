@@ -1,6 +1,6 @@
 {
   "name": "bridge-claude-codex",
-  "version": "1.2.24",
+  "version": "1.2.25",
   "description": "Claudex chat messaging and persistent workers for Claude and Codex. Nhắn cho chat, giao việc và tạo worker chạy nền.",
   "author": {
     "name": "KeeVeeG",
@@ -26,7 +26,7 @@
         "./scripts/mcp.mjs"
       ],
       "env": {
-        "CLAUDEX_BRIDGE_BUILD": "1.2.24"
+        "CLAUDEX_BRIDGE_BUILD": "1.2.25"
       },
       "env_vars": [
         "CODEX_APP_TOOLS_PIPE_PATH",

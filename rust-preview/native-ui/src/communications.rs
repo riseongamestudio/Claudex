@@ -491,6 +491,30 @@ fn service_event(body: String, current: &str, id: String) -> Communication {
     }
 }
 
+// Resolve by recipient, message ID, sender and exact body before displaying
+// a peer. A Desktop delegation may carry the ID of an unrelated relay.
+fn verified_peer(raw: &str, current: &str) -> Option<Communication> {
+    let (origin, peer_id, body) = bridge_origin::terminal(raw, current)?;
+    let (sender, transport, from) = match origin {
+        bridge_origin::Origin::Claude(id, name) => (id.clone(), "claude", Some((name, id))),
+        bridge_origin::Origin::Service => {
+            return Some(service_event(body, current, peer_id));
+        }
+        bridge_origin::Origin::Codex(id) => (id, "desktop", None),
+    };
+    Some(Communication {
+        body,
+        sender,
+        recipient: current.into(),
+        direction: "inbound",
+        transport,
+        message_type: "terminal_peer".into(),
+        status: "received",
+        id: peer_id,
+        from,
+    })
+}
+
 pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
     let typ = p["type"].as_str()?;
     let id = p["id"]
@@ -501,12 +525,8 @@ pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
         && method(p["name"].as_str().unwrap_or_default()) == "send_message_to_thread"
     {
         let (sender, body) = delegation(p["output"].as_str()?)?;
-        // A background event uses a Desktop transport context. Attribute only
-        // an exact match against the service receipt, never the relay chat.
-        if let Some((bridge_origin::Origin::Service, peer_id, text)) =
-            bridge_origin::terminal(&body, current)
-        {
-            return Some(service_event(text, current, peer_id));
+        if let Some(peer) = verified_peer(&body, current) {
+            return Some(peer);
         }
         return Some(Communication {
             body,
@@ -564,25 +584,8 @@ pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
     }
     if typ == "message" && p["role"] == "user" {
         let raw = text(&p["content"])?;
-        if let Some((origin, peer_id, body)) = bridge_origin::terminal(&raw, current) {
-            let (sender, transport, from) = match origin {
-                bridge_origin::Origin::Claude(id, name) => (id.clone(), "claude", Some((name, id))),
-                bridge_origin::Origin::Service => {
-                    return Some(service_event(body, current, peer_id));
-                }
-                bridge_origin::Origin::Codex(id) => (id, "desktop", None),
-            };
-            return Some(Communication {
-                body,
-                sender,
-                recipient: current.into(),
-                direction: "inbound",
-                transport,
-                message_type: "terminal_peer".into(),
-                status: "received",
-                id: peer_id,
-                from,
-            });
+        if let Some(peer) = verified_peer(&raw, current) {
+            return Some(peer);
         }
         let raw = raw
             .strip_prefix("Tool output from codex_app__send_message_to_thread:")
@@ -592,10 +595,8 @@ pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
             })
             .unwrap_or(&raw);
         if let Some((sender, body)) = delegation(raw) {
-            if let Some((bridge_origin::Origin::Service, peer_id, text)) =
-                bridge_origin::terminal(&body, current)
-            {
-                return Some(service_event(text, current, peer_id));
+            if let Some(peer) = verified_peer(&body, current) {
+                return Some(peer);
             }
             return Some(Communication {
                 body,
