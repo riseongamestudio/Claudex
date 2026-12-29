@@ -331,7 +331,7 @@ class WorkerLifecycle:
                         retry.update(state='exhausted', reason='retry_limit_reached')
                     elif self.dispatch is None:
                         retry.update(state='blocked', reason='framework_dispatch_unconfigured')
-                    elif policy['kind'] in ('quota', 'rate_limit') and policy['retry_at'] is None:
+                    elif policy['kind'] == 'quota' and policy['retry_at'] is None:
                         retry.update(state='blocked', reason='quota_reset_not_provided')
                     else:
                         first = retry.get('chain_started_at') or self.now()

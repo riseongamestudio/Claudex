@@ -1196,21 +1196,8 @@ public final class ClaudexApplication extends Application {
         return sender;
     }
 
-    /** Beside a bubble of a chat there is always that of the list: thrown away
-     * alone, it returns. */
-    void keepList() {
-        main.postDelayed(() -> {
-            synchronized (noticeLock) {
-                try {
-                    NotificationManager manager = getSystemService(NotificationManager.class);
-                    if (pairingOwner == null || !notificationsAllowed()) return;
-                    for (android.service.notification.StatusBarNotification n : manager.getActiveNotifications())
-                        if (isBubble(n) && !LIST_TAG.equals(n.getTag())) { offerList(manager, pairingOwner); return; }
-                } catch (RuntimeException unavailable) { android.util.Log.w("ClaudexFeed", "Bubble of the list unavailable"); }
-            }
-        }, 1500);
-    }
-
+    // A dismissed list stays dismissed. Only an explicit open or a new,
+    // deduplicated chat notification may add it again.
     /** The bubble of Claudex itself, beside those of the chats: it opens the
      * list. Only where Android bubbles every chat; elsewhere it would be one
      * more notice that says nothing. Tells whether it was put there just now.
@@ -1247,8 +1234,6 @@ public final class ClaudexApplication extends Application {
                     .putExtra("bubbleList", "1").putExtra("noticeOwner", owner);
             getSystemService(ShortcutManager.class).pushDynamicShortcut(new ShortcutInfo.Builder(this, LIST_TAG)
                     .setShortLabel(name).setPerson(app).setLongLived(true).setIcon(icon).setIntent(target).build());
-            PendingIntent away = PendingIntent.getBroadcast(this, 0,
-                    new Intent(this, QuestionActions.class).setAction(LIST_TAG), PendingIntent.FLAG_IMMUTABLE);
             PendingIntent tap = PendingIntent.getActivity(this, 0, new Intent(this, android.app.NativeActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE);
             manager.notify(LIST_TAG, 1, new Notification.Builder(this, SILENT_CHANNEL)
@@ -1258,7 +1243,7 @@ public final class ClaudexApplication extends Application {
                     .setStyle(new Notification.MessagingStyle(new android.app.Person.Builder().setName("Bạn").build())
                             .addMessage("Mở mọi chat của Claudex", System.currentTimeMillis(), app))
                     .setBubbleMetadata(new Notification.BubbleMetadata.Builder(LIST_TAG)
-                            .setDesiredHeight(640).setSuppressNotification(true).setAutoExpandBubble(open).setDeleteIntent(away).build())
+                            .setDesiredHeight(640).setSuppressNotification(true).setAutoExpandBubble(open).build())
                     .build());
             return true;
         } catch (RuntimeException unavailable) {
@@ -1285,7 +1270,6 @@ public final class ClaudexApplication extends Application {
         synchronized (noticeLock) {
             if (shown) {
                 openBubbles.put(session, life);
-                keepList();
                 try { life.linkToDeath(() -> bubbleShown(session, false, life), 0); }
                 catch (android.os.RemoteException gone) { openBubbles.remove(session); }
             } else if (life.equals(openBubbles.get(session))) {

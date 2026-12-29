@@ -580,7 +580,7 @@ impl Cache {
     }
 }
 
-pub(super) fn apply(rows: &mut [crate::Session]) {
+pub(super) fn apply(rows: &mut [crate::Session]) -> std::collections::HashSet<String> {
     use std::sync::{Arc, Mutex, OnceLock};
     static CACHE: OnceLock<Arc<Mutex<Cache>>> = OnceLock::new();
     let shared = CACHE.get_or_init(|| {
@@ -620,9 +620,13 @@ pub(super) fn apply(rows: &mut [crate::Session]) {
         shared
     });
     let cache = shared.lock().unwrap_or_else(|e| e.into_inner());
+    apply_controls(&cache, rows);
+    cache.owners.keys().cloned().collect()
+}
+
+fn apply_controls(cache: &Cache, rows: &mut [crate::Session]) {
     for row in rows {
         if let Some(owner) = cache.owners.get(row.id.as_str()) {
-            row.kind = "CLI".into();
             let (control, reconnecting) = owner
                 .as_ref()
                 .map_or((false, false), |owner| cache.editable(owner));
@@ -695,6 +699,28 @@ mod tests {
             assert!(!claim_incident(&dir, &issue));
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn acquiring_a_worker_does_not_reclassify_its_chat() {
+        let owner = cached_owner(1);
+        let mut cache = cache_with(std::slice::from_ref(&owner));
+        cache.finish(
+            owner.clone(),
+            Ok(json!({"control":true,"status":{"type":"active"}})),
+            Instant::now(),
+        );
+        for kind in ["Desktop", "CLI", "Agent"] {
+            let mut row = crate::Session {
+                id: owner.thread.clone().into(),
+                kind: kind.into(),
+                active: true,
+                ..Default::default()
+            };
+            apply_controls(&cache, std::slice::from_mut(&mut row));
+            assert_eq!(row.kind.as_str(), kind);
+            assert!(row.active && row.control);
+        }
     }
 
     fn cached_owner(id: usize) -> Owner {

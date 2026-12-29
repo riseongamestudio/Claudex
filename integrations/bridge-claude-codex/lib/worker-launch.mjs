@@ -358,7 +358,19 @@ export async function configureWorker({args, config, signal}) {
 
 export function privateConnection(worker, config, run) {
   const runtime = privateRuntime(config, run);
-  return { privateOwner: true, close() {}, async request(method, params, { signal, timeoutMs = 18000 } = {}) {
+  return { privateOwner: true, close() {},
+    async confirmFailedTurn(threadId, options) {
+      if (threadId !== worker.thread_id) return false;
+      const {data} = await this.request('thread/turns/list', {threadId,limit:1,sortDirection:'desc',itemsView:'notLoaded'}, options);
+      const turn = data?.[0];
+      if (!turn?.id || turn.status !== 'failed' || data.length !== 1) return false;
+      const owner = await privateWorkerStatus(worker, config, {...options,run:runtime.run});
+      const life = owner.lifecycle, last = life?.last_terminal;
+      return owner.status === 'idle' && !owner.turn_id && !owner.host_closed && owner.pending_requests?.length === 0 &&
+        life?.state === 'failed' && !life.hold && life.current_turn?.id === turn.id &&
+        last?.thread_id === threadId && last.turn_id === turn.id && last.status === 'failed';
+    },
+    async request(method, params, { signal, timeoutMs = 18000 } = {}) {
     if (params?.threadId !== worker.thread_id || !['thread/read','thread/turns/list','thread/items/list','turn/start','thread/queue/add'].includes(method))
       throw failure('Wrong worker owner or method.', 'target_unverified');
     const mutating = !['thread/read', 'thread/turns/list', 'thread/items/list'].includes(method);

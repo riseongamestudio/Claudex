@@ -30,9 +30,6 @@ mod history_search_host;
 mod host;
 #[path = "managed_worker.rs"]
 mod managed_worker;
-pub(crate) fn managed_controls(rows: &mut [crate::Session]) {
-    managed_worker::apply(rows);
-}
 #[path = "media_host.rs"]
 pub(crate) mod media_host;
 #[path = "outbox.rs"]
@@ -360,6 +357,9 @@ pub fn attention() -> (std::collections::HashSet<String>, bool) {
 // Confirm only Desktop turns. A CLI process can be running while its
 // thread is not loaded in Desktop, so a Desktop status cannot override it.
 pub fn reconcile(rows: &mut [crate::Session]) {
+    // A Desktop-created chat can now have a private owner. Its origin
+    // stays visible, but only that owner can answer for the live turn.
+    let managed = managed_worker::apply(rows);
     use std::{
         collections::HashMap,
         sync::{Arc, Mutex, OnceLock},
@@ -384,7 +384,10 @@ pub fn reconcile(rows: &mut [crate::Session]) {
         };
     }
     let mut queue = Vec::new();
-    for row in rows.iter_mut().filter(|r| r.active && r.kind == "Desktop") {
+    for row in rows
+        .iter_mut()
+        .filter(|r| r.active && r.kind == "Desktop" && !managed.contains(r.id.as_str()))
+    {
         let key = (row.updated_epoch, row.since);
         let checked = cache.checks.get(row.id.as_str());
         if let Some((stamp, at, status)) = checked

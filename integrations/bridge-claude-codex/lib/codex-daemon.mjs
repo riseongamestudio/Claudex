@@ -345,6 +345,10 @@ export async function readTerminalPlan(connection, { threadId, signal, timeoutMs
     throw new TerminalNotLoadedError('The selected Codex session is not loaded in the daemon. Open it in a Codex terminal first.');
   }
   if (status === 'systemError') {
+    // App-server retains the previous failure on an idle, still writable
+    // thread. Only its verified private owner can attest to that boundary.
+    if (connection.privateOwner === true &&
+        await connection.confirmFailedTurn?.(threadId, {signal,timeoutMs}) === true) return {threadId};
     throw failure('The selected Codex session reports a system error. Resolve it in the selected conversation before sending.', 'target_unavailable');
   }
   return { threadId };

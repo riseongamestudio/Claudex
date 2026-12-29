@@ -145,7 +145,8 @@ class Tests(unittest.TestCase):
             self.assertEqual(host.snapshot()['retry']['state'], 'exhausted')
 
     def test_default_twelve_backoff_continuations_classify_overload_504_and_network(self):
-        errors = [{'codexErrorInfo': 'server_overloaded'}, {'httpStatusCode': 504}, NETWORK]
+        errors = [{'codexErrorInfo': 'server_overloaded'}, {'httpStatusCode': 504}, NETWORK,
+                  {'httpStatusCode': 502}, {'httpStatusCode': 503}, {'httpStatusCode': 429}]
         with tempfile.TemporaryDirectory() as directory:
             host = self.make(directory)
             delays, ids = [], []

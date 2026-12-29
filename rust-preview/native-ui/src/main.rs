@@ -650,7 +650,6 @@ fn actual_sessions_uncached() -> Vec<Session> {
     behind::mark(&mut rows);
     read_state::flush();
     transport::reconcile(&mut rows);
-    transport::managed_controls(&mut rows);
     // Keep parity with the desktop list: active CLI/agent sessions precede
     // idle sessions, then recent activity and a stable title tie-breaker.
     sort_sessions(&mut rows);

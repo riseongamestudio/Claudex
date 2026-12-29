@@ -7,12 +7,38 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { configureWorker, checkWorkerPython, managedRoute, startWorker, workerIndex, readWorkerReply } from '../lib/worker-launch.mjs';
+import { sendToTerminalThread } from '../lib/codex-daemon.mjs';
+import { privateConnection, configureWorker, checkWorkerPython, managedRoute, startWorker, workerIndex, readWorkerReply } from '../lib/worker-launch.mjs';
 import { codexPeerContent } from '../lib/codex-peer.mjs';
 import { createSession, recordMessage, finishMessage } from '../lib/store.mjs';
 import { executeBridgeTool } from '../lib/bridge-service.mjs';
 import { DaemonUnavailableError, NOT_RUNNING_MESSAGE } from '../lib/codex-daemon.mjs';
 import { runMcpServer, TOOLS } from '../scripts/mcp.mjs';
+
+test('a failed private turn accepts one fresh input only with a matching idle owner',async t=>{
+  const f=fixture(t), {worker}=await f.launch(), threadId=worker.thread_id, id=randomUUID();
+  const owner={...worker,execution_route:'private',status:'idle',turn_id:null,pending_requests:[],
+    execution_guard:{process_memory_bytes:24*1024**3,process_memory_limit:'windows-private-job-per-process-commit'},
+    lifecycle:{state:'failed',current_turn:{id},last_terminal:{thread_id:threadId,turn_id:id,status:'failed',error_code:'http_504'}}};
+  const writes=[];
+  f.config.workerRuntime={script:f.context.workerLaunch.script};
+  const c=privateConnection(worker,f.config,async (_file,argv,{input})=>{
+    if(argv[2]==='status')return JSON.stringify(owner);
+    const {method,params}=JSON.parse(input);
+    if(method==='thread/read')return JSON.stringify({result:{thread:{id:threadId,status:{type:'systemError'}}}});
+    if(method==='thread/turns/list')return JSON.stringify({result:{data:[{id,status:'failed'}]}});
+    assert.equal(method,'turn/start');writes.push(params);return JSON.stringify({result:{turn:{id:'new'}}});
+  });
+  const send=()=>sendToTerminalThread(c,{threadId,text:'new input'});
+  for(const patch of [{status:'active'},{pending_requests:[{}]},{host_closed:true},{lifecycle:null},
+      {lifecycle:{...owner.lifecycle,hold:'stop'}},{lifecycle:{...owner.lifecycle,current_turn:{id:'other'}}}]){
+    const old={...owner};Object.assign(owner,patch);await assert.rejects(send);Object.assign(owner,old);delete owner.host_closed;
+  }
+  await assert.rejects(()=>sendToTerminalThread({...c,privateOwner:false},{threadId,text:'blocked'}));
+  assert.equal(writes.length,0);
+  assert.equal((await send()).turnId,'new');
+  assert.deepEqual(writes.map(x=>x.input[0].text),['new input']);
+});
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'claudex-worker-launch-'));

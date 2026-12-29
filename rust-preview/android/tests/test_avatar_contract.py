@@ -27,6 +27,19 @@ class AvatarContractTests(unittest.TestCase):
     def setUp(self):
         self.bridge = (ANDROID / 'NativeBubbleBridge.java').read_text('utf-8')
 
+    def test_dismissing_list_never_schedules_a_repost(self):
+        app = (ANDROID / 'ClaudexApplication.java').read_text('utf-8')
+        actions = (ANDROID / 'QuestionActions.java').read_text('utf-8')
+        self.assertNotIn('keepList(', app + actions)
+        self.assertNotIn('setDeleteIntent', body(app, 'postList'))
+        self.assertIn('if ("cockdex-chats".equals(intent.getAction())) return;', actions)
+        self.assertEqual(app.count('offerList('), 2)  # declaration plus fresh notification
+        start = app.index('private void postNotice(String id,String title,String body,boolean question,String thread,String owner,String sourceKind,boolean incident)')
+        offer = app.index('offerList(manager, owner)', start)
+        for guard in ('prefs.contains(seenKey)', 'openBubbles.containsKey', 'matchOtherTransport('):
+            self.assertIn(guard, app[start:offer])
+        self.assertIn('postList(getSystemService(NotificationManager.class), pairingOwner, true)', app)
+
     def test_regular_notification_and_adaptive_shortcut_factories_are_distinct(self):
         adaptive = body(self.bridge, 'avatarIcon')
         ordinary = body(self.bridge, 'notificationAvatarIcon')
