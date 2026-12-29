@@ -65,9 +65,64 @@ impl EndpointNames {
     }
 }
 
+// Only explicit thread references are navigation hints. A receipt ID, a UUID
+// buried in a path or a chat name must never be interpreted as a sender.
+fn related_thread(body: &str, current: &str) -> Option<String> {
+    let mut selected = None;
+    let mut marker = false;
+    for word in body
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .filter(|word| !word.is_empty())
+    {
+        if marker
+            && word.len() == 36
+            && let Ok(uuid) = uuid::Uuid::parse_str(word)
+        {
+            let id = uuid.to_string();
+            if id != current {
+                if selected.as_ref().is_some_and(|v| v != &id) {
+                    return None;
+                }
+                selected = Some(id);
+            }
+        }
+        marker = matches!(word, "thread" | "thread_id" | "threadId" | "--thread-id");
+    }
+    selected
+}
+
+fn codex_title(id: &str) -> Option<String> {
+    use rusqlite::{Connection, OpenFlags};
+    let db = Connection::open_with_flags(
+        super::home().join("state_5.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .ok()?;
+    db.busy_timeout(std::time::Duration::from_millis(100))
+        .ok()?;
+    db.query_row(
+        "SELECT coalesce(nullif(agent_nickname,''),nullif(name,''),nullif(substr(title,1,90),'')) FROM threads WHERE id=?1 AND archived=0",
+        [id], |row| row.get::<_, String>(0),
+    ).ok()
+}
+
 /// Replace the chat a bridge borrowed for transport with the real sender.
 pub fn resolve_origin(metadata: &mut Value, body: &str, current: &str) {
     if metadata["direction"] != "inbound" {
+        return;
+    }
+    if metadata["transport"] == "service" {
+        // This route is verified by the service receipt. The transport session
+        // and any referenced worker are both distinct from its author.
+        metadata["sender"] = json!("");
+        metadata["sender_app"] = json!("service");
+        metadata["sender_label"] = json!("Thông báo tự động");
+        if let Some(id) = related_thread(body, current)
+            && let Some(name) = codex_title(&id)
+        {
+            metadata["related_thread_id"] = json!(id);
+            metadata["related_label"] = json!(name);
+        }
         return;
     }
     if metadata["message_type"] == "codex_delegation" {
@@ -399,6 +454,43 @@ pub fn incoming(record: &Value, current: &str) -> Option<Communication> {
     incoming_payload(&record["payload"], current)
 }
 
+#[test]
+fn verified_service_does_not_borrow_a_chat_or_invent_a_link() {
+    let here = "00000000-0000-4000-8000-000000000001";
+    let worker = "00000000-0000-4000-8000-000000000002";
+    let other = "00000000-0000-4000-8000-000000000003";
+    assert_eq!(
+        related_thread(&format!("status, thread {worker}."), here).as_deref(),
+        Some(worker)
+    );
+    assert_eq!(related_thread(&format!("thread {here}"), here), None);
+    assert_eq!(related_thread(&format!("receipt {worker}"), here), None);
+    assert_eq!(
+        related_thread(&format!("thread {worker}, thread {other}"), here),
+        None
+    );
+    let event = service_event("Build failed".into(), here, "event".into());
+    let mut meta = event.metadata();
+    resolve_origin(&mut meta, &event.body, here);
+    assert_eq!(meta["sender_app"], "service");
+    assert_eq!(meta["sender"], "");
+    assert!(meta["related_thread_id"].is_null());
+}
+
+fn service_event(body: String, current: &str, id: String) -> Communication {
+    Communication {
+        body,
+        sender: String::new(),
+        recipient: current.into(),
+        direction: "inbound",
+        transport: "service",
+        message_type: "service_event".into(),
+        status: "received",
+        id,
+        from: None,
+    }
+}
+
 pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
     let typ = p["type"].as_str()?;
     let id = p["id"]
@@ -414,17 +506,7 @@ pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
         if let Some((bridge_origin::Origin::Service, peer_id, text)) =
             bridge_origin::terminal(&body, current)
         {
-            return Some(Communication {
-                body: text,
-                sender: String::new(),
-                recipient: current.into(),
-                direction: "inbound",
-                transport: "service",
-                message_type: "codex_delegation".into(),
-                status: "received",
-                id: peer_id,
-                from: Some(("Claudex".into(), String::new())),
-            });
+            return Some(service_event(text, current, peer_id));
         }
         return Some(Communication {
             body,
@@ -466,11 +548,9 @@ pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
         if let Some((origin, peer_id, body)) = bridge_origin::terminal(&raw, current) {
             let (sender, transport, from) = match origin {
                 bridge_origin::Origin::Claude(id, name) => (id.clone(), "claude", Some((name, id))),
-                bridge_origin::Origin::Service => (
-                    String::new(),
-                    "service",
-                    Some(("Sự kiện nền".into(), String::new())),
-                ),
+                bridge_origin::Origin::Service => {
+                    return Some(service_event(body, current, peer_id));
+                }
                 bridge_origin::Origin::Codex(id) => (id, "desktop", None),
             };
             return Some(Communication {
@@ -493,6 +573,11 @@ pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
             })
             .unwrap_or(&raw);
         if let Some((sender, body)) = delegation(raw) {
+            if let Some((bridge_origin::Origin::Service, peer_id, text)) =
+                bridge_origin::terminal(&body, current)
+            {
+                return Some(service_event(text, current, peer_id));
+            }
             return Some(Communication {
                 body,
                 sender,

@@ -45,7 +45,7 @@ export global ApkActions {
  in-out property <string> status;
  callback activate(string,string);
 }
-export struct Message { queue-id:string, apks:[ApkLink],communication:bool,peer-label:string,peer-thread:string,sender:string,recipient:string,direction:string,brief:string,app:int, parts:[MessagePart], replies:[ReplyPair], wire-body:string, media:[MediaTile], actions:[ActionRow],update:bool,duration:string,status:string, local-echo:bool, author: string, body: string, time: string, media_kind: string, media_label: string }
+export struct Message { queue-id:string, apks:[ApkLink],communication:bool,automatic:bool,peer-label:string,peer-thread:string,sender:string,recipient:string,direction:string,brief:string,app:int, parts:[MessagePart], replies:[ReplyPair], wire-body:string, media:[MediaTile], actions:[ActionRow],update:bool,duration:string,status:string, local-echo:bool, author: string, body: string, time: string, media_kind: string, media_label: string }
 // Android closes the app on a Back key nobody takes, and without a focused
 // element no element gets it. So focus is handed back, never just dropped.
 // `place` tells where the selection lies; `serial` moves when another text has it.
@@ -1169,7 +1169,7 @@ component FoldableMessage inherits Rectangle {
  if root.peer : Rectangle {
     x:root.incoming ? root.control + 2px : 3px;y:2px;width:max(0px,parent.width - root.control - 5px);height:root.head - 4px;
     // Mirror the header groups without reversing Vietnamese reading order.
-    Path {x:root.incoming ? parent.width - 24px : 8px;y:(parent.height - 16px)/2;width:16px;height:16px;viewbox-width:20;viewbox-height:20;stroke:root.m.direction=="outbound" || root.scheduled ? Theme.text-secondary : Theme.success;stroke-width:1.55px;commands:root.scheduled ? "M10 2 A8 8 0 1 1 10 18 A8 8 0 1 1 10 2 Z M10 5.5 V10 L13 12.5" : "M3 3 H17 Q19 3 19 5 V13 Q19 15 17 15 H9 L4 18 V15 H3 Q1 15 1 13 V5 Q1 3 3 3 Z M5 8 H15 M5 11 H11";}
+    Path {x:root.incoming ? parent.width - 24px : 8px;y:(parent.height - 16px)/2;width:16px;height:16px;viewbox-width:20;viewbox-height:20;stroke:root.m.direction=="outbound" || root.scheduled ? Theme.text-secondary : Theme.success;stroke-width:1.55px;commands:root.m.automatic ? "M4 9 Q4 3 10 3 Q16 3 16 9 V11 L18 14 H2 L4 11 Z M8 16 Q10 20 12 16 M10 1 V3" : root.scheduled ? "M10 2 A8 8 0 1 1 10 18 A8 8 0 1 1 10 2 Z M10 5.5 V10 L13 12.5" : "M3 3 H17 Q19 3 19 5 V13 Q19 15 17 15 H9 L4 18 V15 H3 Q1 15 1 13 V5 Q1 3 3 3 Z M5 8 H15 M5 11 H11";}
     stamp:=Text {
       visible:root.width>300px && root.m.time!="";text:root.m.time;
       x:root.incoming ? 4px : parent.width - self.width - 4px;
@@ -1180,12 +1180,13 @@ component FoldableMessage inherits Rectangle {
       x:root.incoming ? stamp.width + 10px : 31px;
       width:max(0px,parent.width - stamp.width - 41px);height:parent.height;
       alignment:root.incoming ? end : start;spacing:6px;
-      direction-label:=Text {text:root.scheduled ? "Hẹn giờ" : root.m.status=="failed" ? "Gửi lỗi tới" : root.m.status=="unacknowledged" ? "Chưa xác nhận" : root.m.status=="queued" ? "Đã xếp hàng" : root.m.direction=="outbound" ? "Gửi đến" : "Nhận từ";color:root.m.status=="failed" ? Theme.danger : root.m.status=="unacknowledged" ? Theme.accent : Theme.text-secondary;vertical-alignment:center;font-size:12px;horizontal-stretch:0;}
+      direction-label:=Text {text:root.m.automatic ? (root.can-open ? "Thông báo về" : "Thông báo tự động") : root.scheduled ? "Hẹn giờ" : root.m.status=="failed" ? "Gửi lỗi tới" : root.m.status=="unacknowledged" ? "Chưa xác nhận" : root.m.status=="queued" ? "Đã xếp hàng" : root.m.direction=="outbound" ? "Gửi đến" : "Nhận từ";color:root.m.status=="failed" ? Theme.danger : root.m.status=="unacknowledged" ? Theme.accent : Theme.text-secondary;vertical-alignment:center;font-size:12px;horizontal-stretch:0;}
       // Only the displayed name is interactive. Even a very short name must
       // not let its hit box stretch over the label, timestamp or unused space.
       peer-name:=Rectangle {
+        visible:!root.m.automatic || root.can-open;
         property <length> lead:root.m.app>0 && !root.scheduled ? 18px : 0px;
-        width:min(name.preferred-width + self.lead,max(0px,parent.width - direction-label.preferred-width - 6px));
+        width:self.visible ? min(name.preferred-width + self.lead,max(0px,parent.width - direction-label.preferred-width - 6px)) : 0px;
         height:parent.height;
         Rectangle {x:-3px;y:4px;width:parent.width + 6px;height:parent.height - 8px;border-radius:6px;
           background:link.pressed ? Theme.pressed : link.has-hover && root.can-open ? Theme.hover-overlay : transparent;
@@ -1233,7 +1234,7 @@ component MessageBubble inherits Rectangle {
  in property <length> window-height;
  in property <string> thread;
  pure callback peer-state(string) -> Session;
- private property <string> endpoint:root.m.direction=="outbound" ? root.m.recipient : root.m.sender;
+ private property <string> endpoint:root.m.automatic ? root.m.peer-thread : root.m.direction=="outbound" ? root.m.recipient : root.m.sender;
  private property <Session> peer:root.m.communication ? root.peer-state(root.endpoint) : { };
  in property <bool> can-reply; callback quote(string,int,int);
  callback anchor();

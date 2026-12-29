@@ -919,6 +919,20 @@ fn source(meta: &Value) -> String {
         .unwrap_or_default()
 }
 
+// Startup context can precede the actual notice. Keep the full expanded
+// text and preview the last non-empty paragraph on a collapsed event.
+fn event_preview(text: &str) -> &str {
+    let text = text.trim_end();
+    let start = text
+        .rfind("\n\n")
+        .map(|i| i + 2)
+        .into_iter()
+        .chain(text.rfind("\r\n\r\n").map(|i| i + 4))
+        .max()
+        .unwrap_or(0);
+    text[start..].trim_start()
+}
+
 pub fn formatted_message(
     (mut who, mut text, kind, label, at): (String, String, String, String, String),
 ) -> Message {
@@ -941,6 +955,15 @@ pub fn formatted_message(
                 .unwrap_or("")
                 .to_owned()
         };
+        let automatic = !outbound && metadata["transport"] == "service";
+        let related = metadata["related_thread_id"].as_str().filter(|id| {
+            automatic
+                && metadata["related_label"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+                && Some(*id) != metadata["recipient"].as_str()
+                && uuid::Uuid::parse_str(id).is_ok()
+        });
         let peer = if outbound {
             "recipient_label"
         } else {
@@ -960,55 +983,78 @@ pub fn formatted_message(
             });
         return Message {
             communication: true,
-            peer_label: peer_name.into(),
+            automatic,
+            peer_label: if automatic {
+                related
+                    .and_then(|_| metadata["related_label"].as_str())
+                    .unwrap_or("")
+                    .into()
+            } else {
+                peer_name.into()
+            },
             // Only the host's resolved thread may open outside the sidebar.
             // Never treat a task path, display name or tool argument as a thread.
-            peer_thread: metadata[if outbound {
-                "recipient_thread_id"
-            } else {
-                "sender_thread_id"
-            }]
-            .as_str()
-            .filter(|id| {
-                !id.is_empty()
-                    && metadata["transport"] == "agent"
-                    && uuid::Uuid::parse_str(id).is_ok()
-            })
-            .unwrap_or_default()
-            .into(),
+            peer_thread: related
+                .or_else(|| {
+                    metadata[if outbound {
+                        "recipient_thread_id"
+                    } else {
+                        "sender_thread_id"
+                    }]
+                    .as_str()
+                    .filter(|id| {
+                        !id.is_empty()
+                            && metadata["transport"] == "agent"
+                            && uuid::Uuid::parse_str(id).is_ok()
+                    })
+                })
+                .unwrap_or_default()
+                .into(),
             // The bridge is a route, not the app that owns the other end.
-            app: match metadata[if outbound {
-                "recipient_app"
+            app: if automatic {
+                i32::from(related.is_some())
             } else {
-                "sender_app"
-            }]
-            .as_str()
-            {
-                Some("claude") => 2,
-                Some("codex") => 1,
-                _ if metadata["transport"] == "claude" => 2,
-                _ if matches!(metadata["transport"].as_str(), Some("desktop" | "bridge"))
-                    && !endpoint(if outbound { "recipient" } else { "sender" }).is_empty() =>
+                match metadata[if outbound {
+                    "recipient_app"
+                } else {
+                    "sender_app"
+                }]
+                .as_str()
                 {
-                    1
+                    Some("claude") => 2,
+                    Some("codex") => 1,
+                    _ if metadata["transport"] == "claude" => 2,
+                    _ if matches!(metadata["transport"].as_str(), Some("desktop" | "bridge"))
+                        && !endpoint(if outbound { "recipient" } else { "sender" }).is_empty() =>
+                    {
+                        1
+                    }
+                    _ => 0,
                 }
-                _ => 0,
             },
-            sender: endpoint("sender").into(),
+            sender: if automatic {
+                "".into()
+            } else {
+                endpoint("sender").into()
+            },
             recipient: endpoint("recipient").into(),
             direction: metadata["direction"].as_str().unwrap_or("inbound").into(),
             status: metadata["status"].as_str().unwrap_or("unconfirmed").into(),
             author: who.into(),
             // The folded row has one line for it.
-            brief: text
-                .split_whitespace()
-                .take(40)
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(180)
-                .collect::<String>()
-                .into(),
+            brief: (if automatic {
+                event_preview(&text)
+            } else {
+                &text
+            })
+            .split_whitespace()
+            .take(40)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(180)
+            .collect::<String>()
+            .into(),
             body: text.clone().into(),
             wire_body: text.into(),
             time: time_label(if at.is_empty() {
@@ -1805,6 +1851,32 @@ mod reply_tests {
             literal
         );
     }
+    #[test]
+    fn automation_is_not_a_chat_and_only_a_resolved_reference_can_open() {
+        let target = "00000000-0000-4000-8000-000000000003";
+        let mut meta = serde_json::json!({"transport":"service","direction":"inbound",
+            "sender_label":"Claudex","sender":"borrowed","sender_app":"codex","recipient":"here"});
+        let render = |meta: &serde_json::Value| {
+            let row = serde_json::json!({"who":"Tin nhận","text":"Context\r\n\r\nFinished checking","communication":meta});
+            message(wire(&row).unwrap())
+        };
+        let plain = render(&meta);
+        assert!(plain.automatic && plain.sender.is_empty() && plain.peer_thread.is_empty());
+        assert_eq!(plain.app, 0);
+        assert_eq!(plain.peer_label, "");
+        assert_eq!(plain.brief, "Finished checking");
+        assert!(plain.body.contains("Context"));
+        meta["related_thread_id"] = serde_json::json!(target);
+        meta["related_label"] = serde_json::json!("Worker title");
+        let linked = render(&meta);
+        assert!(linked.automatic && linked.sender.is_empty());
+        assert_eq!(linked.app, 1);
+        assert_eq!(linked.peer_thread, target);
+        assert_eq!(linked.peer_label, "Worker title");
+        meta["recipient"] = serde_json::json!(target);
+        assert!(render(&meta).peer_thread.is_empty());
+    }
+
     #[test]
     fn peer_badge_uses_the_other_end_in_both_directions() {
         for (direction, app, expected) in [
