@@ -1448,6 +1448,7 @@ public final class ClaudexApplication extends Application {
             // Omit bubble metadata if an exact session cannot be resolved.
             QuestionActions.Say say = answer -> builder.setContentText(answer)
                     .setStyle(new Notification.BigTextStyle().bigText(answer));
+            boolean chatBubbleReady = false;
             if (!incident && sessionId != null && Build.VERSION.SDK_INT >= 30) {
               try {
                 String session = sessionId;
@@ -1466,6 +1467,7 @@ public final class ClaudexApplication extends Application {
                         .setBubbleMetadata(new Notification.BubbleMetadata.Builder(shortcutId)
                                 .setDesiredHeight(640)
                                 .build());
+                chatBubbleReady = true;
               } catch (RuntimeException unsupported) {
                 android.util.Log.w("ClaudexFeed","Bubble unavailable: "+unsupported.getClass().getSimpleName());
               }
@@ -1474,7 +1476,7 @@ public final class ClaudexApplication extends Application {
                 NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
                 if (question && sessionId != null) manager.cancel("cockdex-completed-" + sessionId, 1);
                 // The bubble drawn last lies on top, and that is to be the chat's.
-                boolean listed = sessionId != null && offerList(manager, owner);
+                boolean listed = chatBubbleReady && offerList(manager, owner);
                 if (!question && sessionId != null && staysDark(manager, tag)) manager.cancel(tag, 1);
                 final QuestionActions.Say told = say;
                 Runnable show = () -> {

@@ -36,6 +36,11 @@ class AvatarContractTests(unittest.TestCase):
         self.assertEqual(app.count('offerList('), 2)  # declaration plus fresh notification
         start = app.index('private void postNotice(String id,String title,String body,boolean question,String thread,String owner,String sourceKind,boolean incident)')
         offer = app.index('offerList(manager, owner)', start)
+        self.assertIn('boolean listed = chatBubbleReady && offerList(manager, owner)', app)
+        ready = app.index('chatBubbleReady = true;', start)
+        self.assertIn('if (!incident && sessionId != null && Build.VERSION.SDK_INT >= 30)', app[start:ready])
+        self.assertIn('setBubbleMetadata(', app[start:ready])
+        self.assertLess(ready, offer)
         for guard in ('prefs.contains(seenKey)', 'openBubbles.containsKey', 'matchOtherTransport('):
             self.assertIn(guard, app[start:offer])
         self.assertIn('postList(getSystemService(NotificationManager.class), pairingOwner, true)', app)
