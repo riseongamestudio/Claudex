@@ -1128,17 +1128,34 @@ public class SlintAndroidJavaHelper {
         mInputView.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, oright, ob) -> placeComposer());
         View rootView = rootView();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            rootView.setOnApplyWindowInsetsListener((v, insets) -> dispatchInsets(insets));
+            // Android delivers the destination insets before the first animation
+            // frame. Publishing that height and then frame zero moves the chat
+            // twice and looks like a keyboard dismissal to the editor.
+            java.util.Set<WindowInsetsAnimation> imeAnimations = new java.util.HashSet<>();
+            rootView.setOnApplyWindowInsetsListener((v, insets) ->
+                    imeAnimations.isEmpty() ? dispatchInsets(insets, true) : insets);
             // Attach the IME animation callback to the input view rather than the
             // decor root: some OEM ROMs fail to render the IME surface when an
             // animation callback is installed on the window's root view.
             mInputView.setWindowInsetsAnimationCallback(
                     new WindowInsetsAnimation.Callback(
                             WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                        @Override public void onPrepare(WindowInsetsAnimation animation) {
+                            if ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0) {
+                                imeAnimations.add(animation);
+                            }
+                        }
+
+                        @Override public void onEnd(WindowInsetsAnimation animation) {
+                            if (!imeAnimations.remove(animation) || !imeAnimations.isEmpty()) return;
+                            WindowInsets settled = rootView.getRootWindowInsets();
+                            if (settled != null) dispatchInsets(settled, true);
+                        }
+
                         @Override
                         public WindowInsets onProgress(WindowInsets insets,
                                 List<WindowInsetsAnimation> runningAnimations) {
-                            return dispatchInsets(insets);
+                            return dispatchInsets(insets, imeAnimations.isEmpty());
                         }
                     });
         } else {
@@ -1170,7 +1187,7 @@ public class SlintAndroidJavaHelper {
         return new Rect(safeArea.left, safeArea.top, safeArea.right, safeArea.bottom);
     }
 
-    private WindowInsets dispatchInsets(WindowInsets insets) {
+    private WindowInsets dispatchInsets(WindowInsets insets, boolean settled) {
         // The listener-supplied `insets` reflects what reaches the decor view
         // AFTER any ancestor has consumed insets, so in edge-to-edge mode the
         // system bars and the display cutout often arrive as zero. Read those
@@ -1179,7 +1196,7 @@ public class SlintAndroidJavaHelper {
         // keyboard show/hide animates.
         WindowMetrics metrics = mActivity.getWindowManager().getCurrentWindowMetrics();
         Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
-        composerKeyboardInsets(keyboard.bottom > 0);
+        if (settled) composerKeyboardInsets(insets.isVisible(WindowInsets.Type.ime()));
         if (keyboard.bottom > 0 && !mKeyboardWanted) {
             mInputView.removeCallbacks(mPutAway);
             mInputView.postDelayed(mPutAway, 400);
@@ -1360,6 +1377,21 @@ public class SlintAndroidJavaHelper {
             }
             mInputView.requestFocus();
             mActivity.getSystemService(InputMethodManager.class).showSoftInput(mInputView, 0);
+        });
+    }
+
+    // The composer is a separate Android window. Moving Slint focus alone
+    // cannot dismiss an IME served by that window.
+    public void open_media_panel() {
+        mActivity.runOnUiThread(() -> {
+            if (mComposer == null) return;
+            mKeyboardWanted = false;
+            InputMethodManager imm = mActivity.getSystemService(InputMethodManager.class);
+            if (mComposer.isAttachedToWindow()) {
+                imm.hideSoftInputFromWindow(mComposer.getWindowToken(), 0);
+            }
+            mComposer.keyboardClosed();
+            hide_keyboard();
         });
     }
 

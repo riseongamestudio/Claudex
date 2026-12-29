@@ -27,7 +27,8 @@ def ids(sources):
 
 def main():
     jars = list(GRADLE.glob('*/transformed/*/jars/classes.jar'))
-    if not any('firebase-messaging-' in str(jar) for jar in jars):
+    if not all(any(lib in str(jar) for jar in jars)
+               for lib in ('firebase-messaging-', 'media3-ui-', 'media3-exoplayer-')):
         print('Java not checked: no unpacked libraries yet')
         return 0
     sdk = Path(os.environ.get('ANDROID_HOME') or Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk')
@@ -44,8 +45,14 @@ def main():
         quoted = os.pathsep.join(map(str, path)).replace('\\', '/')
         options.write_text(f'-classpath "{quoted}"', encoding='utf-8')
         (Path(out) / 'R.java').write_text(ids(sources), encoding='utf-8')
+        # The controller ID belongs to the library's own R class (non-transitive R).
+        media_ids = Path(out) / 'media3' / 'R.java'
+        media_ids.parent.mkdir()
+        media_ids.write_text('package androidx.media3.ui; public class R { '
+                             'public static class id { public static int exo_controller; } }', encoding='utf-8')
         command = [jdk / 'bin/javac', '-nowarn', '-encoding', 'UTF-8', '--release', '17', '-d', out, f'@{options}']
-        compiled = subprocess.run([*map(str, command), *map(str, sources), str(Path(out) / 'R.java')]).returncode
+        compiled = subprocess.run([*map(str, command), *map(str, sources),
+                                   str(Path(out) / 'R.java'), str(media_ids)]).returncode
         if compiled:
             return compiled
         return subprocess.run([str(jdk / 'bin/java'), '-cp', os.pathsep.join([out,str(platform)]),

@@ -3,213 +3,218 @@ package com.riseon.cockdex;
 import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
-import android.media.MediaPlayer;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
-import android.view.WindowManager;
-import android.widget.Button;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.SeekBar;
+import android.widget.ImageButton;
 import android.widget.TextView;
-import android.widget.VideoView;
+import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.ui.AspectRatioFrameLayout;
+import androidx.media3.ui.PlayerControlView;
+import androidx.media3.ui.PlayerView;
 import java.io.File;
 
-/** Native-only warm-theme viewer for private draft videos. No WebView/HTML. */
+/** Local attachments only. Media3 owns playback, scrubbing, replay and controller timing. */
 public final class NativeMediaActivity extends Activity {
     public static final String EXTRA_PATH = "cockdex.media.path";
-    private static final int WARM_BACKGROUND = Color.rgb(27, 23, 20);
-    private static final int WARM_SURFACE = Color.rgb(58, 48, 40);
-    private static final int WARM_ACCENT = Color.rgb(247, 174, 102);
-    private static final int WARM_TEXT = Color.rgb(250, 240, 228);
+    private PlayerView surface;
+    private ExoPlayer player;
+    private View header;
+    private TextView error;
+    private Uri media;
+    private long position;
+    private boolean play = true;
+    private boolean failed;
 
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private VideoView video;
-    private SeekBar seek;
-    private TextView position;
-    private Button playPause;
-    private boolean seeking;
-    private boolean fullscreen;
-
-    private int dp(float value) {
+    private int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
-    }
-
-    private GradientDrawable rounded(int color, float radius) {
-        GradientDrawable drawable = new GradientDrawable();
-        drawable.setColor(color);
-        drawable.setCornerRadius(dp(radius));
-        return drawable;
     }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
-        getWindow().setStatusBarColor(WARM_BACKGROUND);
-        getWindow().setNavigationBarColor(WARM_BACKGROUND);
-        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        buildUi();
-        String path = getIntent().getStringExtra(EXTRA_PATH);
-        ClaudexApplication app = (ClaudexApplication) getApplication();
-        if (path == null || !app.isInternalMediaPath(path)) {
-            showError("Tệp video không còn khả dụng.");
-            return;
+        Window window = getWindow();
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+        } else {
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
-        video.setVideoURI(Uri.fromFile(new File(path)));
-        video.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-            @Override public void onPrepared(MediaPlayer player) {
-                seek.setMax(Math.max(1, video.getDuration()));
-                updatePosition();
-                video.start();
-                playPause.setText("Tạm dừng");
-                updatePosition();
-            }
-        });
-        video.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
-            @Override public void onCompletion(MediaPlayer player) {
-                playPause.setText("Phát lại");
-                updatePosition();
-            }
-        });
-        video.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-            @Override public boolean onError(MediaPlayer mp, int what, int extra) {
-                showError("Không phát được video.");
-                return true;
-            }
-        });
-    }
 
-    private void buildUi() {
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(12), dp(16), dp(12));
-        root.setBackgroundColor(WARM_BACKGROUND);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+        surface = new PlayerView(this);
+        surface.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        surface.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING);
+        surface.setShowPreviousButton(false);
+        surface.setShowNextButton(false);
+        surface.setShowRewindButton(false);
+        surface.setShowFastForwardButton(false);
+        surface.setControllerShowTimeoutMs(2200);
+        root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
 
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(this);
-        title.setText("Video");
-        title.setTextColor(WARM_TEXT);
-        title.setTextSize(17);
-        title.setGravity(Gravity.CENTER_VERTICAL);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        header.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        Button close = button("Đóng", WARM_SURFACE, WARM_TEXT);
+        error = new TextView(this);
+        error.setTextColor(Color.WHITE);
+        error.setTextSize(16);
+        error.setGravity(Gravity.CENTER);
+        error.setVisibility(View.GONE);
+        root.addView(error, new FrameLayout.LayoutParams(-1, -1));
+
+        FrameLayout top = new FrameLayout(this);
+        header = top;
+        top.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {0x99000000, Color.TRANSPARENT}));
+        ImageButton close = new ImageButton(this);
+        close.setContentDescription("Đóng video");
+        close.setImageResource(R.drawable.ic_media_back);
+        android.util.TypedValue ripple = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true);
+        close.setBackgroundResource(ripple.resourceId);
         close.setOnClickListener(v -> finish());
-        header.addView(close, new LinearLayout.LayoutParams(dp(76), dp(44)));
-        root.addView(header, new LinearLayout.LayoutParams(-1, dp(52)));
+        top.addView(close, new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.START | Gravity.TOP));
+        root.addView(top, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
-        FrameLayout mediaFrame = new FrameLayout(this);
-        mediaFrame.setBackgroundColor(Color.BLACK);
-        video = new VideoView(this);
-        mediaFrame.addView(video, new FrameLayout.LayoutParams(-1, -1));
-        root.addView(mediaFrame, new LinearLayout.LayoutParams(-1, 0, 1f));
-
-        position = new TextView(this);
-        position.setTextColor(WARM_TEXT);
-        position.setTextSize(13);
-        position.setGravity(Gravity.CENTER);
-        root.addView(position, new LinearLayout.LayoutParams(-1, dp(28)));
-
-        seek = new SeekBar(this);
-        seek.setMax(1);
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
-                if (fromUser) position.setText(formatTime(value) + " / " + formatTime(seek.getMax()));
+        // Reserve stable space for controls only. System bars appearing above a
+        // portrait recording must not resize or displace the picture.
+        PlayerControlView controls = surface.findViewById(androidx.media3.ui.R.id.exo_controller);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            int l, t, r, b;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets safe = insets.getInsetsIgnoringVisibility(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                l = safe.left; t = safe.top; r = safe.right; b = safe.bottom;
+            } else {
+                l = insets.getStableInsetLeft(); t = insets.getStableInsetTop();
+                r = insets.getStableInsetRight(); b = insets.getStableInsetBottom();
             }
-            @Override public void onStartTrackingTouch(SeekBar bar) { seeking = true; }
-            @Override public void onStopTrackingTouch(SeekBar bar) { seeking = false; video.seekTo(bar.getProgress()); updatePosition(); }
-        });
-        root.addView(seek, new LinearLayout.LayoutParams(-1, dp(44)));
-
-        LinearLayout controls = new LinearLayout(this);
-        controls.setGravity(Gravity.CENTER_VERTICAL);
-        playPause = button("Phát", WARM_ACCENT, WARM_BACKGROUND);
-        playPause.setOnClickListener(v -> {
-            if (video.isPlaying()) { video.pause(); playPause.setText("Phát"); updatePosition(); }
-            else { video.start(); playPause.setText("Tạm dừng"); updatePosition(); }
-        });
-        controls.addView(playPause, new LinearLayout.LayoutParams(0, dp(46), 1f));
-        Button full = button("Toàn màn hình", WARM_SURFACE, WARM_TEXT);
-        full.setOnClickListener(v -> setFullscreen(!fullscreen));
-        LinearLayout.LayoutParams fullParams = new LinearLayout.LayoutParams(0, dp(46), 1f);
-        fullParams.leftMargin = dp(8);
-        controls.addView(full, fullParams);
-        root.addView(controls, new LinearLayout.LayoutParams(-1, dp(54)));
-
-        root.setOnApplyWindowInsetsListener((v, insets) -> {
-            v.setPadding(dp(16) + insets.getSystemWindowInsetLeft(), dp(8) + insets.getSystemWindowInsetTop(),
-                         dp(16) + insets.getSystemWindowInsetRight(), dp(8) + insets.getSystemWindowInsetBottom());
+            top.setPadding(l + dp(6), t + dp(4), r + dp(6), dp(20));
+            error.setPadding(l + dp(24), t, r + dp(24), b);
+            if (controls != null) controls.setPadding(l, t, r, b);
             return insets;
         });
         setContentView(root);
+        surface.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener)
+                visibility -> showChrome(failed || visibility == View.VISIBLE));
+        // A screen recording can contain its own status and navigation bars.
+        // Never draw another set over the recording. Edge swipes still reveal them.
+        enterImmersiveMode();
+        header.setVisibility(View.INVISIBLE);
+        surface.setControllerAutoShow(false);
+
+        String path = getIntent().getStringExtra(EXTRA_PATH);
+        if (!((ClaudexApplication) getApplication()).isInternalMediaPath(path)) {
+            showError("Tệp video không còn khả dụng.");
+            return;
+        }
+        media = Uri.fromFile(new File(path));
+        if (state != null) {
+            position = state.getLong("position");
+            play = state.getBoolean("play", true);
+        }
     }
 
-    private Button button(String text, int background, int foreground) {
-        Button button = new Button(this);
-        button.setText(text);
-        button.setTextColor(foreground);
-        button.setTextSize(14);
-        button.setAllCaps(false);
-        button.setMinHeight(0);
-        button.setMinWidth(0);
-        button.setPadding(dp(8), 0, dp(8), 0);
-        button.setBackground(rounded(background, 14));
-        return button;
+    private void showChrome(boolean show) {
+        header.animate().cancel();
+        if (show) header.setVisibility(View.VISIBLE);
+        header.animate().alpha(show ? 1f : 0f).setDuration(160)
+                .withEndAction(() -> { if (!show) header.setVisibility(View.INVISIBLE); }).start();
+    }
+
+    private void enterImmersiveMode() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController bars = getWindow().getInsetsController();
+            if (bars == null) return;
+            bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            bars.hide(WindowInsets.Type.systemBars());
+        } else {
+            int layout = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+            getWindow().getDecorView().setSystemUiVisibility(layout
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (media == null || failed) return;
+        player = new ExoPlayer.Builder(this).build();
+        player.setAudioAttributes(AudioAttributes.DEFAULT, true);
+        player.setHandleAudioBecomingNoisy(true);
+        player.addListener(new Player.Listener() {
+            @Override public void onPlayWhenReadyChanged(boolean ready, int reason) {
+                if (!ready && !failed) surface.showController();
+            }
+            @Override public void onPlaybackStateChanged(int state) {
+                if (state == Player.STATE_ENDED) surface.showController();
+                if (state != Player.STATE_READY) return;
+                surface.setControllerAutoShow(true);
+                if (!player.getPlayWhenReady()) surface.showController();
+                boolean canSkip = player.getDuration() > player.getSeekForwardIncrement()
+                        && player.getDuration() > player.getSeekBackIncrement();
+                surface.setShowRewindButton(canSkip);
+                surface.setShowFastForwardButton(canSkip);
+            }
+            @Override public void onIsPlayingChanged(boolean playing) {
+                surface.setKeepScreenOn(playing);
+            }
+            @Override public void onPlayerError(PlaybackException cause) {
+                showError("Không phát được video này.");
+            }
+        });
+        surface.setPlayer(player);
+        player.setMediaItem(MediaItem.fromUri(media), position);
+        player.setPlayWhenReady(play);
+        player.prepare();
     }
 
     private void showError(String message) {
-        if (video != null) video.setVisibility(View.GONE);
-        if (position != null) { position.setText(message); position.setTextColor(WARM_ACCENT); }
-    }
-
-    private void updatePosition() {
-        if (video == null || seek == null || position == null) return;
-        int current = Math.max(0, video.getCurrentPosition());
-        int duration = Math.max(1, video.getDuration());
-        if (!seeking) seek.setProgress(Math.min(current, duration));
-        position.setText(formatTime(current) + " / " + formatTime(duration));
-        handler.removeCallbacks(positionTick);
-        if (video.isPlaying()) handler.postDelayed(positionTick, 200L);
-    }
-
-    private final Runnable positionTick = new Runnable() {
-        @Override public void run() { updatePosition(); }
-    };
-
-    private String formatTime(int milliseconds) {
-        int seconds = Math.max(0, milliseconds / 1000);
-        return String.format(java.util.Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
-    }
-
-    private void setFullscreen(boolean value) {
-        fullscreen = value;
-        int flags = View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN |
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
-        getWindow().getDecorView().setSystemUiVisibility(value ? flags : View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
-        getWindow().setFlags(value ? WindowManager.LayoutParams.FLAG_FULLSCREEN : 0,
-                WindowManager.LayoutParams.FLAG_FULLSCREEN);
-    }
-
-    @Override public void onBackPressed() {
-        if (fullscreen) { setFullscreen(false); return; }
-        super.onBackPressed();
+        failed = true;
+        surface.setUseController(false);
+        surface.setVisibility(View.GONE);
+        error.setText(message);
+        error.setVisibility(View.VISIBLE);
+        showChrome(true);
     }
 
     @Override protected void onPause() {
-        if (video != null && video.isPlaying()) video.pause();
+        if (player != null) {
+            play = player.getPlayWhenReady() && player.getPlaybackState() != Player.STATE_ENDED;
+            player.pause();
+        }
         super.onPause();
     }
 
-    @Override protected void onDestroy() {
-        handler.removeCallbacksAndMessages(null);
-        if (video != null) video.stopPlayback();
-        super.onDestroy();
+    @Override protected void onResume() {
+        super.onResume();
+        if (player != null && play && !failed) player.play();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putLong("position", player == null ? position : player.getCurrentPosition());
+        state.putBoolean("play", play);
+    }
+
+    @Override protected void onStop() {
+        if (player != null) {
+            position = player.getCurrentPosition();
+            surface.setPlayer(null);
+            player.release();
+            player = null;
+        }
+        super.onStop();
     }
 }

@@ -85,6 +85,10 @@ bind_java_type! {
             name = "finish_activity",
             sig = (),
         },
+        fn open_media_panel {
+            name = "open_media_panel",
+            sig = (),
+        },
         fn hide_keyboard {
             name = "hide_keyboard",
             sig = (),
@@ -1002,6 +1006,12 @@ thread_local! {
 }
 pub fn on_composer(take: impl Fn(ComposerEvent) + 'static) {
     COMPOSER.set(Some(Rc::new(take)));
+}
+pub fn open_media_panel() {
+    let Some(adapter) = CURRENT_WINDOW.with_borrow(|w| w.upgrade()) else { return; };
+    if let Err(err) = adapter.java_helper.with_jni_env(|env, helper| helper.open_media_panel(env)) {
+        eprintln!("Android media panel focus failed: {err}");
+    }
 }
 pub fn set_composer(session: &str, text: &str, hint: &str, bounds: [f32;4],
                     colors: [Color;2], ack: i32, focus: i32) {

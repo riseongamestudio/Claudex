@@ -522,6 +522,7 @@ pub fn bind(ui: &App, app: AndroidApp) {
     let run = start.clone();
     media.on_shown(move || {
         let Some(ui) = weak.upgrade() else { return };
+        i_slint_backend_android_activity::open_media_panel();
         let mut panel = shared.borrow_mut();
         let access = state(&panel.app).map_or(0, |state| state & 7);
         panel.access = access;

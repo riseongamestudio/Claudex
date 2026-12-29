@@ -12,6 +12,7 @@
 mod androidwindowadapter;
 mod javahelper;
 mod vsync;
+pub use javahelper::open_media_panel;
 
 #[cfg(all(not(feature = "aa-06"), feature = "aa-05"))]
 pub use android_activity_05 as android_activity;
