@@ -1,10 +1,12 @@
 import { readFileSync, readdirSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve as absolute } from 'node:path';
+import { request } from 'node:http';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { failure } from './outcome.mjs';
-import { remainingMs, throwIfStopped, WRITE_RESERVE_MS } from './call-time.mjs';
+import { beforeWrite, remainingMs, throwIfStopped, WRITE_RESERVE_MS } from './call-time.mjs';
+import { defaultStatePath } from './state-directory.mjs';
 
 // A chat of Claude Desktop can go on in a background process (`claude --bg --resume`).
 // That process registers as `cli` under a title of its own, but the chat is still the
@@ -91,7 +93,7 @@ export function sleepingChats(live, directories) {
 // Same background-only link as Claudex's native show_in_claude. This only
 // selects an existing card: no text, permissions, CLI resume or new session.
 async function openCard(local, env) {
-  const url = 'claude://claude.ai/epitaxy/' + local;
+  const url = 'claude://claude.ai/epitaxy' + (local ? '/' + local : '');
   let programs = [];
   if (process.platform === 'darwin') programs = [['/usr/bin/open', ['-g', url]]];
   if (process.platform === 'win32' && env.LOCALAPPDATA) {
@@ -110,32 +112,138 @@ async function openCard(local, env) {
   throw failure('Claude Desktop could not open the saved conversation. Open it in Desktop and retry. No message was sent.', 'target_unavailable');
 }
 
+// Desktop may still be displaying a session whose process was evicted. In
+// that case selecting the same card is a no-op. Mirror the native host's
+// rouse path: go to the session list and reselect the original card once.
+// This phase never carries a message. The caller reserves and writes only
+// after verifying its own endpoint.
 const opening = new Map();
-export async function resolveOrWake(id, resolve, { env = process.env, signal, directories, open = openCard } = {}) {
+export async function resolveOrWake(id, resolve, { env = process.env, signal, directories, open = openCard,
+  turnMs = 6000, settleMs = 1000, pollMs = 250, wakeMs = 32000, peerRelay } = {}) {
   try { return await resolve(); }
   catch (error) {
     if (error.reason !== 'target_unavailable') throw error;
-    const card = desktopCards(directories ?? cardDirectories(env)).get(id);
+    const lookup = () => desktopCards(directories ?? cardDirectories(env)).get(id);
+    const card = lookup();
     if (!card || card.conflict || card.archived !== false) throw error;
     throwIfStopped(signal);
     if (remainingMs(signal) < WRITE_RESERVE_MS + 1000) throw failure('Not enough time to wake Claude Desktop. No message was sent.', 'target_unverified');
-    if (!opening.has(id)) opening.set(id, open(card.local, env));
-    const launch = opening.get(id);
+    const checkCard = () => {
+      const current = lookup();
+      if (!current || current.conflict || current.archived !== false || current.local !== card.local)
+        throw failure('Claude Desktop conversation changed while waking. No message was sent.', 'target_changed');
+    };
+    let launch = opening.get(id);
+    if (launch && launch.local !== card.local)
+      throw failure('Claude Desktop conversation changed while waking. No message was sent.', 'target_changed');
+    if (!launch) {
+      launch = { local: card.local, first: open(card.local, env), users: 0 };
+      opening.set(id, launch);
+    }
+    launch.users++;
     try {
-      await launch;
-      const stop = Date.now() + Math.min(18000, remainingMs(signal) - WRITE_RESERVE_MS);
-      while (Date.now() < stop) {
-        await delay(250, undefined, { signal });
+      await launch.first;
+      const start = performance.now();
+      const left = () => Math.min(wakeMs - (performance.now() - start), remainingMs(signal) - WRITE_RESERVE_MS);
+      while (left() > 0) {
+        await delay(Math.min(pollMs, left()), undefined, { signal });
+        throwIfStopped(signal);
         let endpoint;
         try { endpoint = await resolve(); }
-        catch (e) { if (e.reason === 'target_unavailable') continue; throw e; }
+        catch (e) {
+          if (e.reason !== 'target_unavailable') throw e;
+          if (peerRelay && performance.now() - start >= turnMs) {
+            const relay = await peerRelay(card, signal);
+            peerRelay = undefined;
+            if (relay) {
+              checkCard();
+              throwIfStopped(signal);
+              return { sessionId: id, peerRelay: relay };
+            }
+          }
+          if (!launch.reselect && performance.now() - start >= turnMs && left() > settleMs + pollMs) {
+            checkCard();
+            throwIfStopped(signal);
+            launch.reselect = (async () => {
+              await open('', env);
+              // Restore the selected card even if a caller cancels while the
+              // list is opening. Never restore a deleted or reassigned card.
+              await delay(settleMs);
+              checkCard();
+              await open(card.local, env);
+            })();
+          }
+          await launch.reselect;
+          continue;
+        }
         if (endpoint.sessionId !== id || !DESKTOP.has(endpoint.entrypoint))
           throw failure('Claude Desktop session changed while waking. No message was sent.', 'target_changed');
+        checkCard();
+        throwIfStopped(signal);
         return endpoint;
       }
-      throw failure('Claude Desktop did not register its inbox in time. No message was sent. Verify the session before retrying.', 'target_unavailable');
-    } finally { if (opening.get(id) === launch) opening.delete(id); }
+      throw failure('Claude Desktop did not register its inbox after waking. No message was sent. Verify the session before retrying.', 'target_unavailable');
+    } finally { if (--launch.users === 0) opening.delete(id); }
   }
+}
+
+// The Desktop governor can leave even a reselected card paused. Claudex can
+// ask Desktop's own send_message to start it. Only pass a reservation reference
+// over the app's private loopback connection, never credentials in a URL,
+// message text, a workspace path, or a prompt on the helper conversation.
+function localRequest(place, path, data, signal, waitMs) {
+  const body = Buffer.from(JSON.stringify(data));
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port: place.port, path, method: 'POST', agent: false,
+      signal: AbortSignal.any([AbortSignal.timeout(waitMs), ...(signal ? [signal] : [])]),
+      headers: { Authorization: 'Bearer ' + place.token, 'Content-Type': 'application/json', 'Content-Length': body.length } },
+    res => {
+      let response = '';
+      res.setEncoding('utf8');
+      res.on('error', reject);
+      res.on('data', chunk => { response += chunk; if (response.length > 4096) res.destroy(new Error('Invalid relay reply')); });
+      res.on('end', () => {
+        try {
+          const result = JSON.parse(response);
+          if (res.statusCode !== 200 || result.epoch !== place.epoch) throw Error('Relay changed');
+          resolve(result);
+        } catch (error) { reject(error); }
+      });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+export async function desktopPeerRelay(card, signal, stateDir, home = homedir()) {
+  if (absolute(stateDir) !== absolute(defaultStatePath(home))) return;
+  let place;
+  try {
+    const file = join(home, '.claudex', 'claude-relay', 'active.json');
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > 4096) return;
+    place = JSON.parse(readFileSync(file, 'utf8'));
+    const port = /^http:\/\/127\.0\.0\.1:(\d{1,5})$/.exec(place.url)?.[1];
+    if (!port || +port > 65535 || +port < 1 || place.schemaVersion !== 1 ||
+        !/^[a-f0-9]{64}$/.test(place.token) || !/^[a-f0-9]{32}$/.test(place.epoch)) return;
+    place.port = +port;
+    const ready = await localRequest(place, '/claude/peer-ready', { target: card.id, local: card.local }, signal, 1500);
+    if (ready.ready !== true) return;
+  } catch { return; }
+  return async ({ sender, messageId, attemptId }) => {
+    beforeWrite(signal);
+    let reply;
+    try {
+      reply = await localRequest(place, '/claude/peer-wake', { target: card.id, local: card.local,
+        sender, message_id: messageId, attempt_id: attemptId }, signal, 33000);
+    } catch { /* A lost response after dispatch is never a safe retry. */ }
+    if (reply?.attempt_id === attemptId && reply.status === 'received')
+      return { status: 'written', method: 'claude_desktop', acknowledged: true };
+    if (reply?.attempt_id === attemptId && reply.status === 'not_sent')
+      throw failure('Claude Desktop could not verify the sleeping chat or its helper. No message was sent.', 'target_unavailable');
+    throw failure('Claude Desktop did not confirm the peer message. Inspect the original receipt before retrying.',
+      'delivery_unconfirmed', { deliveryUnknown: true });
+  };
 }
 
 /** Public descriptions of live sessions, each named as the chat a person sees. */

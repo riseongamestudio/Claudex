@@ -178,7 +178,7 @@ test('native-write outcome is in the closed schema; queue and other transports r
     receipt: { status: 'written', method: 'claude_mod', acknowledged: true } }).confirmation, undefined);
 });
 
-test('MCP send, manual and list output schemas expose the unconfirmed contract', async () => {
+test('MCP exposes confirmation and error outcomes to structured-only callers', async () => {
   const input = new PassThrough(), output = new PassThrough();
   const replies = new Map(); let partial = '', nextId = 0;
   output.on('data', chunk => {
@@ -186,7 +186,10 @@ test('MCP send, manual and list output schemas expose the unconfirmed contract',
     partial = lines.pop();
     for (const line of lines) if (line) { const reply = JSON.parse(line); replies.get(reply.id)?.(reply); }
   });
-  const server = runMcpServer({ input, output, env: {}, executor: () => { throw new Error('Catalog test must not dispatch.'); } });
+  const server = runMcpServer({ input, output, env: {}, executor: (_, args) => {
+    if (args.message === 'uncertain') throw Object.assign(new Error('Connection ended.'), { deliveryUnknown: true });
+    throw Object.assign(new Error('Desktop inbox unavailable.'), { reason: 'target_unavailable' });
+  } });
   const rpc = (method, params) => new Promise(resolve => {
     const id = ++nextId; replies.set(id, resolve);
     input.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
@@ -195,6 +198,17 @@ test('MCP send, manual and list output schemas expose the unconfirmed contract',
     await rpc('initialize', { protocolVersion: '2024-11-05', clientInfo: { name: 'offline-schema-test' } });
     input.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
     const catalog = (await rpc('tools/list', {})).result.tools;
+    for (const [message, delivered, reason] of [['asleep', false, 'target_unavailable'], ['uncertain', 'unknown', 'delivery_unconfirmed']]) {
+      const { result } = await rpc('tools/call', { name: 'send_to_claude',
+        arguments: { session_id: randomUUID(), message, include_message: false } });
+      assert.equal(result.isError, true);
+      assert.equal(result.structuredContent.outcome.delivered, delivered);
+      assert.equal(result.structuredContent.outcome.reason, reason);
+      assert.equal(result.structuredContent.summary, result.content[0].text);
+      assert.equal(result.structuredContent.delivery, undefined);
+      assert.deepEqual(result.structuredContent.outcome, result._meta['bridge-claude-codex/outcome'].outcome);
+      assert.deepEqual(result.structuredContent.outcome, JSON.parse(result.content[1].text).outcome);
+    }
     for (const name of ['send_to_claude', 'panel_send', 'panel_retry_notice', 'list_deliveries', 'list_received']) {
       const tool = catalog.find(row => row.name === name);
       const properties = tool.outputSchema.properties;

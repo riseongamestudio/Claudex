@@ -306,14 +306,15 @@ function toolResult(value, name) {
 const OUTCOME_META = 'bridge-claude-codex/outcome';
 const SEND_TOOLS = ['send_to_claude', 'send_to_codex', 'start_worker', 'panel_send'];
 
-/** An error reply keeps its 1.0 first text block and isError; a second block carries only the outcome
- * JSON, which _meta mirrors for clients that read it there (D03). */
+/** Keep isError and both legacy projections. Code-mode callers that read
+ * structuredContent.outcome must also see definite failures and uncertainty.
+ * Do not synthesize a delivery receipt when validation failed before a write. */
 function errorResult(error, name) {
   const result = { outcome: errorOutcome(error), ...(error?.notice_outcome ? { notice_outcome: error.notice_outcome } : {}) };
   let text = error instanceof Error ? error.message : 'Bridge tool failed.';
   if (SEND_TOOLS.includes(name)) text = sendErrorText(text, result.outcome);
   return { content: [{ type: 'text', text }, { type: 'text', text: JSON.stringify(result) }], isError: true,
-    _meta: { [OUTCOME_META]: result } };
+    structuredContent: { ...result, summary: text }, _meta: { [OUTCOME_META]: result } };
 }
 
 const desktopReloadAdvice = 'The session is using an older bridge. Reconnect only bridge-claude-codex in this session if available, then verify bridge_doctor. Do not change the destination or resend an uncertain delivery.';

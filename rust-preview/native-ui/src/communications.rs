@@ -522,6 +522,25 @@ pub fn incoming_payload(p: &Value, current: &str) -> Option<Communication> {
     }
     if typ == super::claude::PEER {
         let said = |key: &str| p[key].as_str().unwrap_or_default().to_owned();
+        // Desktop's send_message names the helper. Only an exact receipt for
+        // this history, sender, message id and body can replace that name.
+        if let (Some(target), Some(body)) = (p["peer_target"].as_str(), p["content"].as_str())
+            && body.starts_with("[Claudex peer codex ")
+            && let Some((bridge_origin::Origin::Codex(sender), id, body)) =
+                bridge_origin::terminal(body, target)
+        {
+            return Some(Communication {
+                sender,
+                id,
+                body,
+                recipient: target.into(),
+                transport: "bridge",
+                direction: "inbound",
+                message_type: typ.into(),
+                status: "received",
+                from: None,
+            });
+        }
         let (codex, claude) = (said("sender"), said("claude"));
         return Some(Communication {
             body: said("content"),

@@ -1,4 +1,4 @@
-import { asChats, resolveOrWake, sleepingChats } from './claude-desktop-chats.mjs';
+import { asChats, desktopPeerRelay, resolveOrWake, sleepingChats } from './claude-desktop-chats.mjs';
 import { listReceived } from './received-messages.mjs';
 import crypto from 'node:crypto';
 import { publicDelivery, nativeClaudeWriteUnconfirmed, NATIVE_WRITE_WARNING } from './delivery.mjs';
@@ -877,7 +877,10 @@ async function deliver(name, args, context, config, who, held) {
   }
   const endpoint = direction === 'to_claude'
     ? await resolveOrWake(args.session_id, () => resolveClaudeSession(args.session_id,
-      { registryDir: config.registryDir, stateDir: config.stateDir, signal, probe: context.processProbe }), { env: config.env, signal }) : null;
+      { registryDir: config.registryDir, stateDir: config.stateDir, signal, probe: context.processProbe }), {
+        env: config.env, signal,
+        peerRelay: context.manual === true ? undefined : card => desktopPeerRelay(card, signal, config.stateDir),
+      }) : null;
   // Framework-owned worker routing may insert an exact live owner proof here,
   // before ordinary daemon/Desktop discovery. Discovery `source` is not proof.
   const launched = context.workerTurn?.privateWorker;
@@ -924,7 +927,9 @@ async function deliver(name, args, context, config, who, held) {
   let receipt;
   try {
     throwIfStopped(signal);
-    if (direction === 'to_claude') {
+    if (endpoint?.peerRelay) {
+      receipt = await endpoint.peerRelay({ sender: route.from.id, messageId, attemptId: reserved.message.attemptId });
+    } else if (direction === 'to_claude') {
       const source = context.manual === true ? 'User sent from Codex Desktop task'
         : who.transport === 'terminal' ? 'From Codex terminal session' : 'From Codex Desktop task';
       // A terminal/queue return path on Windows is explicit. Neither a carrier nor a matching ID

@@ -1343,7 +1343,8 @@ fn own_words(text: &str) -> String {
 pub(crate) const PEER: &str = "claude_peer";
 
 /// Messages from elsewhere, each without the frame written for the model.
-fn peers(at: &Value, origin: &Value, content: &Value) -> Vec<Value> {
+fn peers(line: &Value, origin: &Value, content: &Value) -> Vec<Value> {
+    let at = &line["timestamp"];
     let raw = parts(content);
     let raw: Vec<_> = raw.iter().map(|part| text(part, "text")).collect();
     let raw = raw.join("\n");
@@ -1409,7 +1410,7 @@ fn peers(at: &Value, origin: &Value, content: &Value) -> Vec<Value> {
             rows.push(item(
                 at,
                 json!({"type":PEER,"content":body.trim(),"sender":codex,"name":name,
-                    "claude":desktop,"helper":helper}),
+                    "claude":desktop,"helper":helper,"peer_target":line["sessionId"]}),
             ));
         }
     }
@@ -1760,12 +1761,12 @@ pub(crate) fn records(line: &Value) -> Vec<Value> {
                 return vec![edge(at)];
             }
             if peer {
-                return peers(at, &line["origin"], content);
+                return peers(line, &line["origin"], content);
             }
             // What an agent is given to do comes from the session it is of.
             if agent && line["parentUuid"].is_null() {
                 let origin = json!({"from":line["sessionId"],"body":said});
-                return peers(at, &origin, content);
+                return peers(line, &origin, content);
             }
             spoken(at, parts(&typed(&line["origin"], content)))
         }
@@ -1782,7 +1783,7 @@ pub(crate) fn records(line: &Value) -> Vec<Value> {
                 return vec![];
             }
             if queued["origin"]["kind"] == "peer" {
-                return peers(at, &queued["origin"], &queued["prompt"]);
+                return peers(line, &queued["origin"], &queued["prompt"]);
             }
             spoken(at, parts(&typed(&queued["origin"], &queued["prompt"])))
         }

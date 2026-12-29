@@ -135,7 +135,7 @@ fn routes(state: &Value) -> Routes {
         {
             let claude = from["kind"] == "claude";
             if let Some(id) = row["id"].as_str()
-                && to["kind"] == "codex"
+                && (to["kind"] == "codex" || (!claude && to["kind"] == "claude"))
             {
                 let kind = if claude { "claude" } else { "codex" };
                 add(
@@ -143,11 +143,13 @@ fn routes(state: &Value) -> Routes {
                     envelope_key(recipient, id, kind, sender, text),
                     Some((claude, sender.into())),
                 );
-                add(
-                    &mut found,
-                    worker_key(sender, id, text),
-                    Some((false, recipient.into())),
-                );
+                if to["kind"] == "codex" {
+                    add(
+                        &mut found,
+                        worker_key(sender, id, text),
+                        Some((false, recipient.into())),
+                    );
+                }
             }
             add(
                 &mut found,

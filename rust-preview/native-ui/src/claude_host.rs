@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 use crate::data::claude;
 
+#[path = "claude_peer_wake.rs"]
+mod peer_wake;
+
 /// How long one request of the plugin's waits for something to do.
 const POLL: Duration = Duration::from_secs(20);
 /// A session or a question is there while its plugin keeps asking about it.
@@ -128,6 +131,7 @@ struct State {
     asks: HashMap<String, Ask>,
     /// What was sent to a sleeping session, until its plugin takes it.
     woken: HashMap<String, (String, Instant)>,
+    peer_attempts: HashMap<String, Instant>,
     last: u64,
 }
 struct Host {
@@ -446,6 +450,8 @@ impl Host {
                 Ok(json!({}))
             }
             "/claude/mine" => Ok(self.mine(&text(request, "id"), &text(request, "text"))),
+            "/claude/peer-ready" => Ok(json!({"ready": self.peer_target(request).is_some()})),
+            "/claude/peer-wake" => Ok(self.wake_peer(request)),
             // Only the local plugin may request a workspace. The caller never
             // chooses the path and opening it still goes through Desktop trust.
             "/claude/new-folder" => {
