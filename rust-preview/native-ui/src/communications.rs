@@ -1149,6 +1149,9 @@ fn stdout_parts(value: &Value, depth: u8, parts: &mut Vec<String>, important: &m
 pub struct Parser {
     pub current: String,
     pending: HashMap<String, Vec<Communication>>,
+    // A yielded exec has returned to its caller, but its nested MCP sends
+    // still own the cards they created. Consume these in call order, once.
+    yielded: std::collections::VecDeque<Communication>,
     outcomes: HashMap<String, &'static str>,
     worker_operations: HashMap<String, String>,
     stdout_calls: HashMap<String, ()>,
@@ -1242,6 +1245,17 @@ impl Parser {
                                     + r.id.capacity()
                             })
                             .sum::<usize>()
+                })
+                .sum::<usize>()
+            + self
+                .yielded
+                .iter()
+                .map(|r| {
+                    r.id.capacity()
+                        + r.sender.capacity()
+                        + r.recipient.capacity()
+                        + r.body.capacity()
+                        + r.message_type.capacity()
                 })
                 .sum::<usize>()
             + self.outcomes.keys().map(String::capacity).sum::<usize>()
@@ -1348,11 +1362,24 @@ impl Parser {
                 }
                 self.worker_operations.remove(id);
                 let previous = self.pending.remove(id).is_some();
+                if !previous
+                    && id.starts_with("exec-")
+                    && let Some(pos) = self.yielded.iter().position(|sent| {
+                        sent.message_type == row.message_type
+                            && sent.recipient == row.recipient
+                            && sent.body == row.body
+                    })
+                    && let Some(origin) = self.yielded.remove(pos)
+                {
+                    row.id = origin.id;
+                    return (true, vec![(row, true)]);
+                }
                 // Code that sends a message is a call of its own; this event
                 // tells how that same message went, not about a second one.
                 if !previous
                     && let Some(sent) = self.pending.values_mut().flatten().find(|sent| {
                         sent.status == "unconfirmed"
+                            && sent.message_type == row.message_type
                             && sent.recipient == row.recipient
                             && sent.body == row.body
                     })
@@ -1440,6 +1467,24 @@ impl Parser {
                     .remove(id)
                     .and_then(|operation| worker_receipt(&p["output"], &operation, 0));
                 if let Some(rows) = self.pending.remove(id) {
+                    let out = &p["output"];
+                    let head = out
+                        .as_str()
+                        .or_else(|| out.as_array()?.first()?["text"].as_str());
+                    if head
+                        .is_some_and(|v| v.trim_start().starts_with("Script running with cell ID "))
+                        && rows
+                            .iter()
+                            .all(|row| row.id.strip_prefix(id).is_some_and(|s| s.starts_with(':')))
+                    {
+                        for row in rows.into_iter().filter(|r| r.status == "unconfirmed") {
+                            if self.yielded.len() >= 128 {
+                                self.yielded.pop_front();
+                            }
+                            self.yielded.push_back(row);
+                        }
+                        return (true, vec![]);
+                    }
                     return (
                         true,
                         rows.into_iter()
@@ -1476,6 +1521,41 @@ mod tests {
     }
     const STDOUT_FROM: &str = "11111111-2222-4777-8888-999999999991";
     const STDOUT_TO: &str = "11111111-2222-4777-8888-999999999992";
+    #[test]
+    fn yielded_send_updates_one_card_and_keeps_repeated_sends_distinct() {
+        let mut parser = Parser::default();
+        parser.current = STDOUT_FROM.into();
+        let script = format!(
+            r#"text(await tools.mcp__bridge_claude_codex__send_to_claude({{session_id:"{STDOUT_TO}",message:"Kiểm tra"}}))"#
+        );
+        let mut ids = Vec::new();
+        for call in ["first", "second"] {
+            let created=parser.process(&json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":call,"input":script}})).1;
+            assert_eq!(created.len(), 1);
+            assert!(!created[0].1);
+            ids.push(created[0].0.id.clone());
+            let head = format!("Script running with cell ID {call}\nOutput:");
+            let output = if call == "first" {
+                json!(head)
+            } else {
+                json!([{"type":"text","text":head}])
+            };
+            let updates=parser.process(&json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":call,"output":output}})).1;
+            assert!(updates.is_empty());
+        }
+        assert_ne!(ids[0], ids[1]);
+        let receipt = |id: &str| json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","tool":"send_to_claude","id":id,"arguments":{"session_id":STDOUT_TO,"message":"Kiểm tra"},"result":{"structuredContent":{"delivery":{"status":"submitted","message_id":id}}}}}});
+        assert!(!parser.process(&receipt("direct")).1[0].1);
+        for (i, id) in ids.iter().enumerate() {
+            let updates = parser.process(&receipt(&format!("exec-{i}"))).1;
+            assert_eq!(updates.len(), 1);
+            assert!(updates[0].1);
+            assert_eq!(&updates[0].0.id, id);
+            assert_eq!(updates[0].0.status, "submitted");
+        }
+        assert!(!parser.process(&receipt("exec-later")).1[0].1);
+    }
+
     fn sent_notice(id: &str, status: &str) -> Value {
         json!({"message_id":format!("abook-{id}"),"from":{"app":"codex","id":STDOUT_FROM},
             "to":{"app":"codex","id":STDOUT_TO},"status":status,"message":"Lead: Giữ nguyên lượt đang chạy.\nCó kết quả mới."})

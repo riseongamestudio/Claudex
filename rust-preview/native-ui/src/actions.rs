@@ -2700,6 +2700,26 @@ text(await tools.exec_command({cmd:"git status --short"}));"#;
         assert!(state.calls.is_empty() && state.jobs.is_empty());
     }
     #[test]
+    #[ignore = "read a short saved trace without dispatching anything"]
+    fn replay_yielded_delivery_trace() {
+        let mut actions = Actions::for_thread(&std::env::var("CLAUDEX_TRACE_THREAD").unwrap());
+        let mut rows = Vec::new();
+        let trace = std::fs::read_to_string(std::env::var("CLAUDEX_TRACE_FILE").unwrap()).unwrap();
+        for line in trace.lines() {
+            let record: Value = serde_json::from_str(line).unwrap();
+            actions.process(&record, &mut rows);
+        }
+        let deliveries: Vec<_> = rows
+            .iter()
+            .filter(|r| r.2 == "communication" || r.2 == "communication_update")
+            .collect();
+        assert_eq!(deliveries.len(), 1);
+        let meta: Value = serde_json::from_str(&deliveries[0].3).unwrap();
+        assert_eq!(meta["status"], "submitted");
+        assert_eq!(meta["direction"], "outbound");
+    }
+
+    #[test]
     fn communication_is_one_message_not_an_action_and_failure_replaces_it() {
         let mut state = Actions::for_thread("local-thread");
         let mut rows = vec![];
