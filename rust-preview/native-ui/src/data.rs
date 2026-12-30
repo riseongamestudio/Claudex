@@ -1064,6 +1064,7 @@ struct Questions {
     stamp: Option<RolloutStamp>,
     offset: u64,
     open: HashSet<String>,
+    completed_turn: Option<String>,
     cards: Vec<Value>,
 }
 impl Questions {
@@ -1072,12 +1073,41 @@ impl Questions {
         if p.get("thread_id").is_some_and(|t| t != id) {
             return;
         }
+        if v["type"] == "event_msg" {
+            let turn = p["turn_id"].as_str();
+            match p["type"].as_str() {
+                Some("task_started") => self.completed_turn = None,
+                Some("task_complete") => {
+                    // Async questions leave the live list on completion. The
+                    // original card is still usable by an editor with a draft.
+                    if self
+                        .cards
+                        .iter()
+                        .all(|c| turn.is_none_or(|t| c["turn_id"] == t))
+                    {
+                        self.completed_turn = turn.map(str::to_owned);
+                        for card in &mut self.cards {
+                            card["draft_only"] = json!(true);
+                        }
+                        self.open.clear();
+                    }
+                    return;
+                }
+                Some("item_completed")
+                    if turn.is_some() && turn == self.completed_turn.as_deref() =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
         if project_async(&mut self.cards, v, id).is_err() {
             self.cards.clear();
         }
         self.open = self
             .cards
             .iter()
+            .filter(|c| c["draft_only"] != true)
             .flat_map(|c| c["params"]["questions"].as_array().into_iter().flatten())
             .filter_map(|q| q["id"].as_str().map(str::to_owned))
             .collect();
@@ -1098,6 +1128,7 @@ impl Questions {
         f.take(stamp.len - from).read_to_end(&mut buf)?;
         if !append {
             self.open.clear();
+            self.completed_turn = None;
             self.cards.clear();
         }
         let mut offset = from;
@@ -1111,9 +1142,14 @@ impl Questions {
             }
             let head = &line[..line.len().min(300)];
             if boundary(head).is_some()
+                // Re-serialized events can put payload before type. This is
+                // only a prefilter, observe() checks the actual event and turn.
+                || memchr::memmem::find(head, b"\"task_complete\"").is_some()
                 || memchr::memmem::find(head, b"item_completed").is_some()
                     && memchr::memmem::find(line, b"\"questions\"").is_some()
-                || !self.open.is_empty() && memchr::memmem::find(head, b"user").is_some()
+                || !self.cards.is_empty()
+                    && memchr::memmem::find(head, b"user").is_some()
+                    && memchr::memmem::find(line, REPLY_START.as_bytes()).is_some()
             {
                 if let Ok(v) = serde_json::from_slice(line) {
                     self.observe(&v, &chat.id);
@@ -1130,6 +1166,12 @@ use serde_json::json;
 const REPLY_START: &str = "<send_user_message_question_reply>";
 const REPLY_END: &str = "</send_user_message_question_reply>";
 pub fn async_cards(id: &str) -> Result<Vec<Value>, String> {
+    let mut cards = async_cards_with_drafts(id)?;
+    cards.retain(|card| card["draft_only"] != true);
+    Ok(cards)
+}
+
+pub fn async_cards_with_drafts(id: &str) -> Result<Vec<Value>, String> {
     let row = catalog()
         .into_iter()
         .find(|r| r.id == id && r.kind == "Desktop")
@@ -1226,22 +1268,24 @@ fn project_async(cards: &mut Vec<Value>, v: &Value, id: &str) -> Result<(), Stri
     };
     if let Some(text) = text {
         let text = text.trim();
-        // Free text has no per-question key. Never dismiss multiple outstanding
-        // requests or a multi-part card on an ambiguous steer.
-        if cards.len() == 1
-            && cards[0]["params"]["questions"]
-                .as_array()
-                .is_some_and(|qs| qs.len() == 1)
-            && !text.is_empty()
-            && !text.starts_with('<')
-            && !text.starts_with("# Response annotations:")
-            && !text.starts_with("# Files mentioned by the user:")
+        // A separate user message (including an image) is not a reply to
+        // the prompt. Only Desktop's typed reply carries question identities.
+        if let Some(raw) = text
+            .strip_prefix(REPLY_START)
+            .and_then(|v| v.strip_suffix(REPLY_END))
         {
-            cards.clear();
-        }
-        if text.starts_with(REPLY_START) && text.ends_with(REPLY_END) {
-            let raw = &text[REPLY_START.len()..text.len() - REPLY_END.len()];
-            if let Ok(replies) = serde_json::from_str::<Vec<Value>>(raw) {
+            if let Ok(value) = serde_json::from_str::<Value>(raw) {
+                let replies = value
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_else(|| std::slice::from_ref(&value));
+                if !replies.iter().all(|r| {
+                    ["questionItemId", "question", "answer"]
+                        .iter()
+                        .all(|key| r[*key].is_string())
+                }) {
+                    return Ok(());
+                }
                 let ids = replies
                     .iter()
                     .filter_map(|r| r["questionItemId"].as_str())
@@ -2474,6 +2518,86 @@ mod quota_snapshot_tests {
 #[cfg(test)]
 mod handoff_tests {
     use super::*;
+
+    fn ask(turn: &str, item: &str) -> Value {
+        json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":"chat",
+            "turn_id":turn,"item":{"id":item,"type":"AgentMessage","delivery":"async",
+            "questions":[{"title":"Which address?"}]}}})
+    }
+
+    #[test]
+    fn desktop_retires_midturn_prompt_on_completion_not_on_an_unrelated_message() {
+        use std::io::Write;
+        let path =
+            std::env::temp_dir().join(format!("claudex-card-{}.jsonl", uuid::Uuid::new_v4()));
+        let chat = Session {
+            id: "chat".into(),
+            path: path.clone(),
+            kind: "Desktop".into(),
+            title: String::new(),
+            task: String::new(),
+            updated: 0,
+            claude: None,
+        };
+        let mut file = File::create(&path).unwrap();
+        writeln!(file, "{}", ask("t", "q")).unwrap();
+        let mut state = Questions::default();
+        let refresh = |q: &mut Questions| q.update(&chat, rollout_stamp(&path).unwrap()).unwrap();
+        refresh(&mut state);
+        let key = identity(&state.cards[0]);
+        for part in [
+            json!({"type":"input_image","image_url":"data:image/png;base64,AAAA"}),
+            json!({"type":"input_text","text":"unrelated"}),
+        ] {
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"response_item","payload":{"type":"message",
+                "role":"user","content":[part]}})
+            )
+            .unwrap();
+            refresh(&mut state);
+            assert_eq!(state.open.len(), 1);
+        }
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t"}})
+        )
+        .unwrap();
+        writeln!(file, "{}", ask("t", "late")).unwrap();
+        drop(file);
+        for mut q in [state, Questions::default()] {
+            refresh(&mut q);
+            assert!(q.open.is_empty());
+            assert_eq!(q.cards.len(), 1);
+            assert_eq!(q.cards[0]["draft_only"], true);
+            assert_eq!(identity(&q.cards[0]), key);
+            q.observe(
+                &json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"next"}}),
+                "chat",
+            );
+            assert!(q.cards.is_empty());
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn desktop_reply_only_closes_the_matching_question() {
+        let mut state = Questions::default();
+        state.observe(&ask("t", "q"), "chat");
+        state.observe(&ask("t", "other"), "chat");
+        let reply = json!({"questionItemId":state.cards[0]["params"]["questions"][0]["id"],"question":"Which address?","answer":"ok"});
+        let msg = json!({"type":"event_msg","payload":{"type":"user_message","message":format!("{REPLY_START}{reply}{REPLY_END}")}});
+        state.observe(&msg, "chat");
+        assert_eq!(state.open.len(), 1);
+        assert!(state.open.iter().next().unwrap().contains("other"));
+        state.observe(
+            &json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"old"}}),
+            "chat",
+        );
+        assert_eq!(state.open.len(), 1);
+    }
 
     #[test]
     fn native_peer_message_id_before_role_still_updates_the_activity_clock() {

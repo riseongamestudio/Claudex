@@ -75,7 +75,7 @@ pub fn read(id: &str) -> Res<Value> {
         r["transport"] = json!("desktop-relay");
     }
     if snapshot["async_questions"] == true {
-        if let Ok(mut cards) = crate::data::async_cards(id) {
+        if let Ok(mut cards) = crate::data::async_cards_with_drafts(id) {
             for r in &mut cards {
                 r["epoch"] = json!(c.epoch);
             }
@@ -201,13 +201,24 @@ pub fn dispatch(request: &Value) -> Res<Value> {
             reply["standing_id"] = ask.into();
             reply["has_other_pending"] = true.into();
         }
-        for row in reply["requests"].as_array_mut().unwrap() {
+        let mut drafts = Vec::new();
+        let requests = reply["requests"].as_array_mut().unwrap();
+        for row in requests.iter_mut() {
+            let draft_only = row["draft_only"] == true;
             let questions=question_schema(row).unwrap_or_default().into_iter().map(|q|json!({
                 "id":q.id,"question":q.title,"header":q.header,"isSecret":q.secret,"isOther":q.other,"multiSelect":q.multiple,
                 "options":q.options.iter().map(|o|&o.label).collect::<Vec<_>>(),
                 "descriptions":q.options.iter().map(|o|&o.description).collect::<Vec<_>>()
             })).collect::<Vec<_>>();
             *row = json!({"signature":row["signature"],"questions":questions,"can_answer":row["can_answer"],"delivery":row["delivery"]});
+            if draft_only {
+                drafts.push(row.take());
+            }
+        }
+        // Older clients must never render a completed turn as a pending prompt.
+        requests.retain(|row| !row.is_null());
+        if !drafts.is_empty() {
+            reply["draft_questions"] = Value::Array(drafts);
         }
         Ok(reply)
     }

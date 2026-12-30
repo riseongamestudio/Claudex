@@ -348,15 +348,46 @@ fn clear_answered_pending(ui: &App, thread_id: &str) {
 fn card_key(r: &Value) -> String {
     r["signature"].as_str().unwrap_or_default().to_owned()
 }
+fn has_draft(state: &State, thread: &str, sig: &str) -> bool {
+    state
+        .drafts
+        .get(&(thread.to_owned(), sig.to_owned()))
+        .is_some_and(|drafts| {
+            drafts
+                .values()
+                .any(|draft| !draft.selected.is_empty() || !draft.other.trim().is_empty())
+        })
+}
+#[test]
+fn completed_question_is_visible_only_with_its_own_local_draft() {
+    let mut state = State::default();
+    let key = ("chat".into(), "signature".into());
+    state
+        .drafts
+        .entry(key.clone())
+        .or_default()
+        .insert("q".into(), Draft::default());
+    assert!(!has_draft(&state, "chat", "signature"));
+    let draft = state.drafts.get_mut(&key).unwrap().get_mut("q").unwrap();
+    draft.other = "partial answer".into();
+    assert!(has_draft(&state, "chat", "signature"));
+    assert!(!has_draft(&state, "another", "signature"));
+    assert!(!has_draft(&state, "chat", "another"));
+    let draft = state.drafts.get_mut(&key).unwrap().get_mut("q").unwrap();
+    draft.other.clear();
+    draft.selected.insert("yes".into());
+    assert!(has_draft(&state, "chat", "signature"));
+}
 fn projected(reply: &Value, id: &str) -> Result<Vec<Value>, String> {
     if reply["thread_id"].as_str().is_some_and(|t| t != id) {
         return Err("Sai phiên câu hỏi".into());
     }
     let mut rows = Vec::new();
-    for r in reply["requests"]
+    let pending = reply["requests"]
         .as_array()
-        .ok_or("Thiếu danh sách câu hỏi")?
-    {
+        .ok_or("Thiếu danh sách câu hỏi")?;
+    let drafts = reply["draft_questions"].as_array().into_iter().flatten();
+    for (index, r) in pending.iter().chain(drafts).enumerate() {
         let sig = card_key(r);
         if sig.len() != 64 || !sig.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("Mã câu hỏi không hợp lệ".into());
@@ -375,7 +406,7 @@ fn projected(reply: &Value, id: &str) -> Result<Vec<Value>, String> {
                 .collect::<Vec<_>>();
             q["options"] = json!(options);
         }
-        rows.push(json!({"thread_id":id,"signature":sig,"method":METHOD,"state":"pending","params":{"questions":questions},"can_answer":r["can_answer"],"delivery":r["delivery"]}));
+        rows.push(json!({"thread_id":id,"signature":sig,"method":METHOD,"state":"pending","params":{"questions":questions},"can_answer":r["can_answer"],"delivery":r["delivery"],"draft_only": index >= pending.len()}));
     }
     Ok(rows)
 }
@@ -432,6 +463,9 @@ fn refresh(ui: &App, rpc: &Rpc, state: &Arc<Mutex<State>>) {
                         ui.invoke_find_standing();
                     }
                     let mut guard = state.lock().unwrap();
+                    requests.retain(|r| {
+                        r["draft_only"] != true || has_draft(&guard, &thread_id, &card_key(r))
+                    });
                     let unsupported_pending = requests.iter().any(|r| {
                         !guard.accepted.contains(&card_key(r))
                             && r["delivery"] != "accepted"
