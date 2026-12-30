@@ -115,6 +115,27 @@ class HealthTests(unittest.TestCase):
         ended = {'method': 'item/completed', 'params': {'threadId': TID, 'item': {'type': 'commandExecution'}}}
         self.assertFalse(activity_update(current, ended, TID, 151)['tool_active'])
 
+    def test_legacy_blocked_receipt_gets_safe_stream_code_only_for_its_own_turn(self):
+        with tempfile.TemporaryDirectory() as root:
+            state, _, life = self.fixture(root, status='idle')
+            error = {'codex_error_info':'other',
+                     'message':'stream disconnected before completion: stream closed before response.completed'}
+            self.rollout(root, [{'timestamp': self.stamp(9990), 'type':'event_msg',
+                'payload':{'type':'task_complete','turn_id':'one','error':error}}])
+            life.update(state='failed', retry={'state':'blocked'}, last_terminal={
+                'turn_id':'one','ended_at':9990.05,'status':'failed','error_code':None,
+                'error_kind':'unknown','final_answer_available':True})
+            self.write(state / 'worker-status.json',life)
+            health = self.read(state, sessions_root=Path(root)/'sessions')
+            self.assertEqual(health['classification'],'failed')
+            self.assertFalse(health['last_terminal']['final_answer_available'])
+            self.assertEqual(health['last_terminal']['error_code'],'stream_disconnected')
+            self.assertEqual(health['retry']['state'],'blocked')
+            self.assertNotIn(error['message'],json.dumps(health))
+            life['last_terminal']['turn_id'] = 'another'
+            self.write(state / 'worker-status.json',life)
+            self.assertIsNone(self.read(state, sessions_root=Path(root)/'sessions')['last_terminal']['error_code'])
+
     def test_disconnected_legacy_host_is_working_when_its_exact_rollout_still_has_work(self):
         with tempfile.TemporaryDirectory() as root:
             state, _, life = self.fixture(root, status='disconnected', activity=None)

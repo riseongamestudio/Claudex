@@ -26,13 +26,35 @@ from worker_rpc import parse_request as parse_rpc_request, execute as execute_ow
 from worker_recovery import validate_proof, confirm_native_terminal
 from worker_health import process_identity, activity_update
 
-MAX_IPC = 1024 * 1024
+MAX_IPC = 8 * 1024 * 1024
+
+def image_input(images):
+    """Only accept inline user images. Never open a path or fetch a URL."""
+    import base64
+    if not isinstance(images, list) or len(images) > 6:
+        raise ValueError('Invalid image list')
+    total, parts = 0, []
+    for url in images:
+        if not isinstance(url, str):
+            raise ValueError('Invalid image')
+        total += len(url)
+        if total > 7 * 1024 * 1024:
+            raise ValueError('Image budget exceeded')
+        mime, _, data = url.partition(',')
+        raw = base64.b64decode(data, validate=True)
+        if not ((mime == 'data:image/png;base64' and raw.startswith(b'\x89PNG\r\n\x1a\n'))
+                or (mime == 'data:image/jpeg;base64' and raw.startswith(b'\xff\xd8\xff'))
+                or (mime == 'data:image/gif;base64' and raw.startswith((b'GIF87a', b'GIF89a')))
+                or (mime == 'data:image/webp;base64' and raw.startswith(b'RIFF') and raw[8:12] == b'WEBP')):
+            raise ValueError('Invalid image format')
+        parts.append({'type':'image','url':url})
+    return parts
 
 
 def send_json(pipe, value):
     payload = json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
     if len(payload) > MAX_IPC:
-        raise ValueError('IPC message exceeds 1 MiB')
+        raise ValueError('IPC message exceeds 8 MiB')
     pipe.send_bytes(payload)
 
 
@@ -323,7 +345,7 @@ class Host:
                 'pending_requests': list(self.pending.values()), 'turn_settings': dict(self.turn_settings),
                 'registration': dict(self.registration), 'configuration_version': 2,
                 'execution_route': self.execution_route, 'bridge_build': self.bridge_build,
-                'bridge_reload_version': 1, 'models_version': 1,
+                'bridge_reload_version': 1, 'models_version': 1, 'image_input_version': 1,
                 'execution_guard': guard_status(self.process_memory_bytes),
                 'process_identity': self.process_identity, 'engine_identity': self.engine_identity, 'activity': self.activity,
                 'reader_diagnostic': self.reader_diagnostic,
@@ -517,11 +539,16 @@ class Host:
                 return {'error': 'configuration_not_saved'}
             return {'configured': True, 'thread_id': self.thread_id, 'pid': os.getpid(), **pair}
 
-    def send(self, operation_id, text):
+    def send(self, operation_id, text, images=None):
         uuid.UUID(operation_id)
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError('Nonempty text required')
-        digest = hashlib.sha256(text.encode()).hexdigest()
+        parts = image_input([] if images is None else images)
+        if not isinstance(text, str) or (not text.strip() and not parts):
+            raise ValueError('Nonempty input required')
+        if text.strip():
+            parts.insert(0, {'type': 'text', 'text': text})
+        # Preserve existing text-only operation receipts.
+        payload = b'images-v1\0' + json.dumps(parts, ensure_ascii=False).encode() if images else text.encode()
+        digest = hashlib.sha256(payload).hexdigest()
         with self.guard:
             prior = self.operations.get(operation_id)
             if prior:
@@ -539,7 +566,7 @@ class Host:
             record = {'digest': digest, 'status': 'unknown', 'thread_id': self.thread_id}
             self.operations[operation_id] = record
             atomic(self.operations_file, self.operations)
-        params = {'threadId': self.thread_id, 'input': [{'type': 'text', 'text': text}],
+        params = {'threadId': self.thread_id, 'input': parts,
                   **self.turn_settings, 'clientUserMessageId': operation_id}
         try:
             try:
@@ -641,7 +668,7 @@ def serve_listener(host, listener):
                 body = receive_json(pipe)
                 command = body.get('command')
                 if command == 'send':
-                    response = host.send(body['operation_id'], body['text'])
+                    response = host.send(body['operation_id'], body['text'], body.get('images'))
                 elif command == 'models':
                     if (body.get('expected_pid') != os.getpid() or body.get('thread_id') != host.thread_id
                             or host.execution_route != 'private' or host.closed):

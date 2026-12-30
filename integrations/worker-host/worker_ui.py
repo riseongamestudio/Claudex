@@ -13,7 +13,7 @@ import threading
 import uuid
 
 sys.dont_write_bytecode = True
-from worker_host import request, model_rows
+from worker_host import request, model_rows, image_input, MAX_IPC
 
 MAX = 1024 * 1024
 
@@ -123,11 +123,18 @@ def execute(value, ipc=bounded_ipc):
     operation = value.get('operation_id'); uuid.UUID(operation)
     if not ready: return {'thread_id': thread, 'operation_id': operation, 'state': 'rejected', 'may_have_sent': False, 'reason': 'Phiên làm việc chưa kết nối; tin chưa gửi.'}
     text = value.get('text')
-    if not isinstance(text, str) or not text.strip() or len(text.encode()) > 900000: raise ValueError('text')
+    images = [] if value.get('images') is None else value['images']
+    image_input(images)
+    if not isinstance(text, str) or not (text.strip() or images) or len(text.encode()) > 900000: raise ValueError('text')
+    if images and status.get('image_input_version') != 1:
+        return {'thread_id': thread, 'operation_id': operation, 'state': 'rejected', 'may_have_sent': False,
+                'reason': 'Phiên đang dùng bản cũ chưa hỗ trợ ảnh. Tin chưa gửi.'}
+    packet = {'command': 'send', 'operation_id': operation, 'text': text}
+    if images: packet['images'] = images
     # Recheck the catalog generation immediately before contacting its sole IPC.
     latest, generation = registration(state, thread)
     if latest != worker or generation != epoch: raise ValueError('owner changed')
-    try: receipt = ipc(state, {'command': 'send', 'operation_id': operation, 'text': text}, 26)
+    try: receipt = ipc(state, packet, 26)
     except Exception:
         return {'thread_id': thread, 'operation_id': operation, 'state': 'uncertain', 'may_have_sent': True}
     accepted = receipt.get('status') == 'accepted' and receipt.get('thread_id') == thread
@@ -137,8 +144,8 @@ def execute(value, ipc=bounded_ipc):
 def main():
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8')
     try:
-        raw = sys.stdin.buffer.read(MAX + 1)
-        if len(raw) > MAX: raise ValueError('size')
+        raw = sys.stdin.buffer.read(MAX_IPC + 1)
+        if len(raw) > MAX_IPC: raise ValueError('size')
         reply = execute(json.loads(raw))
     except Exception:
         reply = {'error': 'Không xác minh được phiên làm việc. Tin chưa gửi qua tuyến khác.'}

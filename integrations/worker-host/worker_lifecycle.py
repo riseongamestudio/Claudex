@@ -103,6 +103,18 @@ def failure_policy(error, now):
         details = details if isinstance(details, dict) else {}
     code = re.sub('[^a-z0-9]', '', code.lower()) if isinstance(code, str) else ''
     status = details.get('httpStatusCode', error.get('httpStatusCode', error.get('http_status_code')))
+    # Some Codex versions report a clean EOF before response.completed as
+    # Other. Only classify the exact terminal diagnostic, never text from a
+    # tool, a generic timeout or an error with a conflicting status/code.
+    message = error.get('message')
+    if (code in ('', 'other') and status is None and isinstance(message, str)
+            and message.strip().lower() in (
+                'stream disconnected before completion: stream closed before response.completed',
+                'stream closed before response.completed')):
+        code = 'streamdisconnected'
+    elif (code in ('', 'other') and status is None and isinstance(message, str)
+          and message.strip().lower() == 'stream disconnected before completion: upstream completed without a visible answer or tool call'):
+        code = 'emptyresponse'
     if ((isinstance(status, int) and 400 <= status < 500 and status not in (408, 429))
             or code in ('unauthorized', 'authenticationerror', 'deactivatedworkspace',
                         'contextwindowexceeded', 'cyberpolicy', 'badrequest', 'invalidrequest')):
@@ -111,7 +123,7 @@ def failure_policy(error, now):
         kind = 'quota'
     elif code in ('ratelimit', 'ratelimitexceeded', 'ratelimitreached') or status == 429:
         kind = 'rate_limit'
-    elif code in ('ownerprocesslost', 'httpconnectionfailed', 'connectionfailed', 'networkerror', 'streamdisconnected',
+    elif code in ('emptyresponse', 'ownerprocesslost', 'httpconnectionfailed', 'connectionfailed', 'networkerror', 'streamdisconnected',
                   'streamdisconnection', 'responsestreamdisconnected', 'streamconnectionfailed',
                   'responsetoomanyfailedattempts', 'serveroverloaded', 'internalservererror') or status in (408, 500, 502, 503, 504):
         kind = 'network'
@@ -120,7 +132,7 @@ def failure_policy(error, now):
     timing = dict(error)
     if details:
         timing['details'] = {**details, **(timing.get('details') if isinstance(timing.get('details'), dict) else {})}
-    safe_codes = {'ownerprocesslost': 'owner_process_lost', 'serveroverloaded': 'server_overloaded', 'httpconnectionfailed': 'http_connection_failed',
+    safe_codes = {'emptyresponse': 'empty_response', 'ownerprocesslost': 'owner_process_lost', 'serveroverloaded': 'server_overloaded', 'httpconnectionfailed': 'http_connection_failed',
                   'networkerror': 'network_error', 'streamdisconnected': 'stream_disconnected',
                   'responsestreamdisconnected': 'response_stream_disconnected',
                   'internalservererror': 'internal_server_error', 'usagelimitexceeded': 'usage_limit_exceeded',
@@ -347,7 +359,7 @@ class WorkerLifecycle:
                            'sequence': self.data['sequence'], 'thread_id': self.thread_id, 'turn_id': turn_id,
                            'status': status, 'ended_at': self.now(), 'error_kind': policy['kind'] if status == 'failed' else None,
                            'error_code': policy.get('error_code') if status == 'failed' else None,
-                           'final_answer_available': current['final_answer_available'],
+                           'final_answer_available': status == 'completed' and current['final_answer_available'],
                            'retry_state': retry['state'], 'supervisor_notification': 'available'}
                 self.data['last_terminal'] = summary
                 self.data['events'] = [*self.data['events'], summary][-MAX_EVENTS:]

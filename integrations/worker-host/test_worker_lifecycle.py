@@ -144,8 +144,36 @@ class Tests(unittest.TestCase):
             self.assertEqual(len(self.calls), 2)
             self.assertEqual(host.snapshot()['retry']['state'], 'exhausted')
 
+    def test_other_with_exact_terminal_stream_eof_recovers_once(self):
+        message = 'stream disconnected before completion: stream closed before response.completed'
+        for key in ('codex_error_info', 'codexErrorInfo'):
+            error = {key:'other', 'message':message}
+            self.assertEqual(failure_policy(error, 1)['error_code'], 'stream_disconnected')
+            for invalid in ({key:'unauthorized'}, {'httpStatusCode':403},
+                            {'message':message + ' untrusted detail'}, {'message':'disconnect'}):
+                self.assertNotEqual(failure_policy({**error, **invalid}, 1)['kind'], 'network')
+        with tempfile.TemporaryDirectory() as directory:
+            host = self.make(directory)
+            host.observe(started())
+            host.observe({'method':'item/completed','params':{'threadId':TID,'turnId':'one',
+                'item':{'type':'agentMessage','phase':'final_answer','text':'partial'}}})
+            host.observe({'method':'error','params':{'threadId':TID,'turnId':'one','error':error}})
+            self.assertFalse(self.calls)
+            host.observe(ended('failed', error))
+            host.observe(ended('failed', error))
+            snapshot = host.snapshot()
+            self.assertFalse(snapshot['last_terminal']['final_answer_available'])
+            self.assertEqual(snapshot['last_terminal']['error_code'], 'stream_disconnected')
+            self.assertEqual(snapshot['retry']['state'], 'waiting')
+            self.assertEqual(snapshot['retry']['due_at'] - self.clock.value, 30)
+            self.due(host)
+            host.retry_due()
+            self.assertEqual(len(self.calls), 1)
+
     def test_default_twelve_backoff_continuations_classify_overload_504_and_network(self):
-        errors = [{'codexErrorInfo': 'server_overloaded'}, {'httpStatusCode': 504}, NETWORK,
+        empty = {'codexErrorInfo':'other','message':'stream disconnected before completion: Upstream completed without a visible answer or tool call'}
+        self.assertEqual(failure_policy(empty, 1)['error_code'], 'empty_response')
+        errors = [empty, {'codexErrorInfo': 'server_overloaded'}, {'httpStatusCode': 504}, NETWORK,
                   {'httpStatusCode': 502}, {'httpStatusCode': 503}, {'httpStatusCode': 429}]
         with tempfile.TemporaryDirectory() as directory:
             host = self.make(directory)

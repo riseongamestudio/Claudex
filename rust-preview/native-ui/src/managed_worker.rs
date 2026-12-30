@@ -199,12 +199,36 @@ impl Owner {
         {
             return Err("Phiên làm việc này chưa hỗ trợ thao tác đã chọn.".into());
         }
-        if path == "/v1/message"
-            && body["images"]
+        if path == "/v1/message" && !body["images"].is_null() {
+            let images = body["images"]
                 .as_array()
-                .is_some_and(|images| !images.is_empty())
-        {
-            return Err("Chưa gửi ảnh trực tiếp cho phiên làm việc; đính kèm dạng tệp.".into());
+                .ok_or("Danh sách ảnh không hợp lệ.")?;
+            if images.len() > 6
+                || images
+                    .iter()
+                    .map(|v| v.as_str().map_or(0, str::len))
+                    .sum::<usize>()
+                    > 7 * 1024 * 1024
+            {
+                return Err("Ảnh vượt giới hạn đính kèm.".into());
+            }
+            for image in images {
+                let (mime, data) = image
+                    .as_str()
+                    .and_then(|v| v.split_once(","))
+                    .ok_or("Ảnh không hợp lệ.")?;
+                if !matches!(
+                    mime,
+                    "data:image/png;base64"
+                        | "data:image/jpeg;base64"
+                        | "data:image/gif;base64"
+                        | "data:image/webp;base64"
+                ) || data.is_empty()
+                    || data.len() % 4 != 0
+                {
+                    return Err("Ảnh không hợp lệ.".into());
+                }
+            }
         }
         Ok(())
     }
@@ -390,7 +414,7 @@ impl Owner {
         }
         self.call(
             "send",
-            json!({"operation_id":body["operation_id"],"text":body["text"]}),
+            json!({"operation_id":body["operation_id"],"text":body["text"],"images":body["images"]}),
         )
     }
 }
@@ -422,7 +446,22 @@ fn worker_issue(epoch: &str, health: &Value) -> Option<Value> {
             });
             (
                 format!("worker-failed-{turn}"),
-                code.map_or_else(|| reason.to_owned(), |c| format!("{reason} Mã lỗi {c}.")),
+                match code {
+                    Some("stream_disconnected") if health["retry"]["state"] == "exhausted" => {
+                        "Mất kết nối trước khi nhận đủ phản hồi. Đã hết số lần thử lại.".to_owned()
+                    }
+                    Some("stream_disconnected") => {
+                        "Mất kết nối trước khi nhận đủ phản hồi. Phiên chưa tự thử lại.".to_owned()
+                    }
+                    Some("empty_response") if health["retry"]["state"] == "exhausted" => {
+                        "Máy chủ trả về phản hồi trống. Đã hết số lần thử lại.".to_owned()
+                    }
+                    Some("empty_response") => {
+                        "Máy chủ trả về phản hồi trống. Phiên chưa tự thử lại.".to_owned()
+                    }
+                    Some(c) => format!("{reason} Mã lỗi {c}."),
+                    None => reason.to_owned(),
+                },
             )
         }
         _ => return None,
@@ -709,6 +748,16 @@ mod tests {
                 .unwrap()
                 .contains("server_overloaded")
         );
+        evidence["last_terminal"]["error_code"] = "stream_disconnected".into();
+        for (state, detail) in [
+            ("blocked", "chưa tự thử lại"),
+            ("exhausted", "hết số lần thử lại"),
+        ] {
+            evidence["retry"] = json!({"state":state});
+            let issue = worker_issue(epoch, &evidence).unwrap();
+            let body = issue["body"].as_str().unwrap();
+            assert!(body.contains("Mất kết nối") && body.contains(detail));
+        }
         evidence["status"] = "active".into();
         assert!(worker_issue(epoch, &evidence).is_none());
         alert.observe(&json!({"control":true}));
@@ -938,6 +987,19 @@ mod tests {
         change["user_action"] = json!(true);
         assert!(owner.validate(path, &change).is_err());
         assert!(owner.validate("/v1/interrupt", &json!({})).is_err());
+        assert!(
+            owner
+                .validate(
+                    "/v1/message",
+                    &json!({"text":"","images":["data:image/png;base64,iVBORw0KGgo="]})
+                )
+                .is_ok()
+        );
+        assert!(
+            owner
+                .validate("/v1/message", &json!({"images":["file:///private"]}))
+                .is_err()
+        );
         assert!(
             owner
                 .validate(

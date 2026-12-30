@@ -57,6 +57,23 @@ class UiTests(unittest.TestCase):
                 self.assertFalse(sent['may_have_sent'])
                 self.assertEqual(calls, [{'command': 'status'}, {'command': 'status'}])
 
+    def test_image_input_requires_capable_owner_and_never_drops_an_attachment(self):
+        with tempfile.TemporaryDirectory() as root:
+            _, base, status, _ = self.fixture(root)
+            calls = []
+            def ipc(state,body,timeout):
+                if body['command']=='status': return status
+                calls.append(body)
+                return {'status':'accepted','thread_id':base['thread_id']}
+            value = {**base,'action':'send','operation_id':str(uuid.uuid4()),'text':'',
+                     'images':['data:image/png;base64,iVBORw0KGgo=']}
+            self.assertFalse(execute(value,ipc)['may_have_sent'])
+            self.assertEqual(calls,[])
+            status['image_input_version']=1
+            self.assertEqual(execute(value,ipc)['state'],'accepted')
+            self.assertEqual(len(calls),1)
+            self.assertEqual(calls[0]['images'],value['images'])
+
     def test_send_uses_one_host_send_with_the_same_id_and_no_alternate_rpc(self):
         with tempfile.TemporaryDirectory() as root:
             _, base, status, _ = self.fixture(root)

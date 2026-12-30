@@ -327,6 +327,33 @@ class Tests(unittest.TestCase):
             write([header, {**failed,'payload':{**failed['payload'],'error':{'codex_error_info':'unknown'}}}])
             with self.assertRaises(RuntimeError): rollout_terminal(root, thread)
 
+    def test_replace_only_the_same_blocked_stream_failure_and_never_a_pending_retry(self):
+        for code in ('stream_disconnected', 'empty_response'):
+            with tempfile.TemporaryDirectory() as root:
+                expected, _, terminal = self.legacy(root)
+                terminal.update(terminal_status='failed', error_code=code)
+                file = Path(root, 'worker-status.json')
+                life = json.loads(file.read_text())
+                life.update(state='failed', last_terminal={'turn_id':'completed-turn','status':'failed'},
+                            retry={'state':'blocked','reason':'nontransient_or_unclassified'})
+                def prepare():
+                    file.write_text(json.dumps(life))
+                    return prepare_replacement(root, expected, authorize=True, tree=lambda _: [],
+                        terminal=lambda *_: terminal, probe=lambda _: {'state':'alive','token':'fixture'}, owner=lambda *_:True)
+                for state in ('waiting','uncertain','submitted','dispatching'):
+                    life['retry']['state'] = state
+                    with self.assertRaises(RuntimeError): prepare()
+                life['retry']['state'] = 'blocked'
+                life['last_terminal']['turn_id'] = 'different'
+                with self.assertRaises(RuntimeError): prepare()
+                life['last_terminal']['turn_id'] = 'completed-turn'
+                ticket = prepare()
+                self.stopped(root)
+                proof = verify_recovery(root, {**expected,'replacement_ticket':ticket}, absent=lambda _:True,
+                                        tree=lambda _: [], terminal_reader=lambda *_:terminal)
+                self.assertEqual(proof['terminal_status'],'failed')
+                self.assertNotIn('interrupted_turn_id',proof)
+
     def test_failed_exact_overload_proof_requires_native_failed_and_does_not_fabricate_completion(self):
         with tempfile.TemporaryDirectory() as root:
             expected, _, terminal = self.legacy(root)

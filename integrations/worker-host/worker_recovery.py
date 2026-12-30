@@ -145,13 +145,28 @@ def rollout_terminal(codex_home, thread_id, *, active_turn=None):
             or not isinstance(latest['payload'].get('turn_id'), str) or not latest['payload']['turn_id']):
         raise RuntimeError('Newest rollout work is not an exact task_complete')
     error = latest['payload'].get('error')
+    from worker_lifecycle import failure_policy
+    code = failure_policy(error, 0)['error_code']
     if error is None: terminal_status = 'completed'
-    elif (isinstance(error, dict) and error.get('codex_error_info') == 'server_overloaded'
+    elif (isinstance(error, dict) and code in ('server_overloaded', 'stream_disconnected', 'empty_response')
           and latest['payload'].get('last_agent_message') is None): terminal_status = 'failed'
     else: raise RuntimeError('Rollout terminal error does not qualify for explicit owner replacement')
     return {'path': str(file.resolve()), 'size': after.st_size, 'mtime_ns': str(after.st_mtime_ns),
             'tail_sha256': digest(raw), 'turn_id': latest['payload']['turn_id'], 'terminal_status': terminal_status,
-            **({'error_code': 'server_overloaded'} if terminal_status == 'failed' else {})}
+            **({'error_code': code} if terminal_status == 'failed' else {})}
+
+
+def settled_for_replacement(life, end):
+    # Only an operator-authorized replacement. Never schedule historic input.
+    if life.get('state') in ('completed', 'disconnected'):
+        return life.get('retry', {}).get('state') == 'none'
+    retry = life.get('retry') or {}
+    terminal = life.get('last_terminal') or {}
+    return (life.get('state') == 'failed' and retry.get('state') == 'blocked'
+            and retry.get('reason') == 'nontransient_or_unclassified'
+            and terminal.get('status') == 'failed' and terminal.get('turn_id') == end.get('turn_id')
+            and end.get('terminal_status') == 'failed'
+            and end.get('error_code') in ('stream_disconnected', 'empty_response'))
 
 
 def replacement_projection(status, life):
@@ -200,14 +215,15 @@ def prepare_replacement(state, expected, *, authorize=False, tree=process_tree, 
             or status.get('execution_guard', {}).get('process_memory_limit') != 'windows-private-job-per-process-commit'
             or status.get('status') not in ('idle', 'disconnected') or status.get('pending_requests') != []
             or life.get('v') != 1 or life.get('thread_id') != expected['thread_id'] or life.get('hold') is not None
-            or life.get('state') not in ('completed', 'disconnected') or life.get('retry', {}).get('state') != 'none'):
+            or life.get('state') not in ('completed', 'disconnected', 'failed')):
         raise RuntimeError('Owner is active, held or has unresolved work; no replacement intent created')
     if any(not isinstance(record, dict) or record.get('status') != 'accepted' or record.get('queue_id')
            for record in operations.values()):
         raise RuntimeError('Input receipt or queue remains unresolved before replacement')
     end = terminal(expected['codex_home'], expected['thread_id'])
     turn = life.get('current_turn') or {}
-    if status.get('turn_id') not in (None, end['turn_id']) or turn.get('id') != end['turn_id']:
+    if (not settled_for_replacement(life, end) or status.get('turn_id') not in (None, end['turn_id'])
+            or turn.get('id') != end['turn_id']):
         raise RuntimeError('Rollout completion does not match the saved current turn')
     pids = [expected['old_pid'], *tree(expected['old_pid'])]
     identities = []
@@ -249,7 +265,7 @@ def replacement_metadata(state, expected, status, life, operations_hash, *, abse
     if (not isinstance(turn, str) or not turn or status.get('status') not in ('idle', 'disconnected', 'closed')
             or status.get('turn_id') not in (None, turn) or status.get('pending_requests') != []
             or life.get('hold') not in (None, 'stop') or life.get('current_turn', {}).get('id') != turn
-            or life.get('state') not in ('completed', 'disconnected') or life.get('retry', {}).get('state') != 'none'):
+            or not settled_for_replacement(life, ticket.get('rollout_terminal', {}))):
         raise RuntimeError('Replacement found active/held/newer or unresolved work')
     before_status, before_life = replacement_projection(status, life)
     if (before_status != ticket.get('status_before_sha256') or before_life != ticket.get('lifecycle_before_sha256')
@@ -261,7 +277,7 @@ def replacement_metadata(state, expected, status, life, operations_hash, *, abse
         raise RuntimeError('Replacement completion turn changed')
     if (ticket.get('terminal_status') not in ('completed', 'failed')
             or ticket['rollout_terminal'].get('terminal_status') != ticket['terminal_status']
-            or ticket['terminal_status'] == 'failed' and ticket['rollout_terminal'].get('error_code') != 'server_overloaded'):
+            or ticket['terminal_status'] == 'failed' and ticket['rollout_terminal'].get('error_code') not in ('server_overloaded', 'stream_disconnected', 'empty_response')):
         raise RuntimeError('Replacement terminal classification changed')
     processes = ticket.get('processes')
     if (not isinstance(processes, list) or not processes or processes[0].get('pid') != expected['old_pid']

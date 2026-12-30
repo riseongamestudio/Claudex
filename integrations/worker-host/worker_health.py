@@ -200,9 +200,9 @@ def rollout_activity(root, thread_id):
                 latest['final_answer_available'] = bool(isinstance(payload.get('last_agent_message'), str)
                                                         and payload['last_agent_message'].strip())
                 if error is not None:
-                    code = error.get('codex_error_info') if isinstance(error, dict) else None
-                    latest['error_code'] = code if code in ('server_overloaded', 'rate_limit_exceeded',
-                        'usage_limit_exceeded', 'context_window_exceeded', 'network_error', 'unauthorized') else 'other'
+                    from worker_lifecycle import failure_policy
+                    latest['error_code'] = failure_policy(error, at).get('error_code') or 'other'
+                    latest['final_answer_available'] = False
     return latest
 
 
@@ -248,6 +248,7 @@ def read_health(state, *, now=time.time, probe=process_identity, verify_legacy=l
                 live, identity = True, 'legacy_exact_argv'
     activity = status.get('activity') if isinstance(status.get('activity'), dict) else None
     if not activity or _timestamp(activity.get('at')) is None: activity = None
+    legacy = None
     if sessions_root is not None:
         try: legacy = rollout_activity(sessions_root, thread_id)
         except OSError: legacy = None
@@ -267,6 +268,13 @@ def read_health(state, *, now=time.time, probe=process_identity, verify_legacy=l
                     'final_answer_available': activity.get('final_answer_available', False),
                     'error_code': activity.get('error_code')}
         ended = activity['at']
+    # Older hosts can report an unknown failure milliseconds after the
+    # rollout recorded the same turn's error. Enrich only its display fields.
+    if (terminal.get('status') == 'failed' and legacy and legacy.get('failed')
+            and legacy.get('turn_id') and legacy['turn_id'] == terminal.get('turn_id')
+            and not terminal.get('error_code') and legacy.get('error_code') in ('stream_disconnected', 'empty_response')):
+        terminal = dict(terminal, error_code=legacy['error_code'], error_kind='network',
+                        final_answer_available=False)
     terminal_status = terminal.get('status')
     turn = status.get('turn_id')
     completed = (terminal_status == 'completed' and ended is not None and (not turn or turn == terminal.get('turn_id'))

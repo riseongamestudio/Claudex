@@ -167,6 +167,26 @@ class Tests(unittest.TestCase):
             finally:
                 host.close()
 
+    def test_user_image_only_and_caption_are_one_idempotent_native_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host = self.make(directory)
+            image = 'data:image/png;base64,iVBORw0KGgo='
+            try:
+                operation = str(uuid.uuid4())
+                receipt = host.send(operation, '', [image])
+                self.assertEqual(receipt['status'],'accepted')
+                self.assertEqual(host.send(operation,'',[image]),receipt)
+                with self.assertRaises(ValueError): host.send(operation,'',[image,image])
+                for bad in (['file:///secret'], ['https://example.org/x'], [image]*7, ['data:image/png;base64,bm8=']):
+                    with self.assertRaises(ValueError): host.send(str(uuid.uuid4()),'test',bad)
+                host.send(str(uuid.uuid4()),'Chú thích',[image])
+                turns = [p['input'] for m,p in self.fake.calls if m=='turn/start']
+                self.assertEqual(turns, [[{'type':'image','url':image}],
+                    [{'type':'text','text':'Chú thích'},{'type':'image','url':image}]])
+                self.assertNotIn(image,host.operations_file.read_text())
+            finally:
+                host.close()
+
     def test_active_idle_and_duplicate(self):
         with tempfile.TemporaryDirectory() as directory:
             host = self.make(directory)
