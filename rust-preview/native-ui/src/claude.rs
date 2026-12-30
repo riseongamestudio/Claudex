@@ -255,6 +255,36 @@ fn alive(pid: i64) -> bool {
 
 static LAST: std::sync::Mutex<Option<HashMap<String, Listed>>> = std::sync::Mutex::new(None);
 
+#[cfg(not(target_os = "android"))]
+pub(crate) fn first_titles() -> Vec<crate::Session> {
+    let mut seen = HashSet::new();
+    desktop_cards(&desktop_dirs())
+        .into_iter()
+        .filter_map(|card| {
+            let id = identity(text(&card, "sessionId"), text(&card, "cliSessionId"));
+            let title = text(&card, "title").trim();
+            if !super::uuid(&id)
+                || !seen.insert(id.clone())
+                || card["isArchived"] == true
+                || title.is_empty()
+            {
+                return None;
+            }
+            Some(crate::Session {
+                id: id.into(),
+                title: title
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .into(),
+                kind: "Claude".into(),
+                updated_epoch: (card["lastActivityAt"].as_i64().unwrap_or_default() / 1000) as i32,
+                ..Default::default()
+            })
+        })
+        .take(96)
+        .collect()
+}
 /// Every session on this machine that is not archived.
 pub(crate) fn sessions() -> Vec<Listed> {
     let Some(root) = std::env::home_dir().map(|home| home.join(".claude")) else {

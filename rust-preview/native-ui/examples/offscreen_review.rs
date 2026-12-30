@@ -840,6 +840,49 @@ fn composer_review(out: &Path) {
             .into(),
             ..Default::default()
         };
+        // Four still-live jobs in separate groups, not four foreground operations.
+        let mut running = Vec::new();
+        for (group, count) in [13, 26, 21, 7].into_iter().enumerate() {
+            if group > 0 {
+                running.push(Message {
+                    author: "Codex".into(),
+                    body: "Đang kiểm tra kết quả.".into(),
+                    ..Default::default()
+                });
+            }
+            running.push(Message {
+                body: format!("{count} thao tác · Chạy lệnh").into(),
+                duration: "10.7 s".into(),
+                status: "running".into(),
+                actions: Rc::new(VecModel::from(
+                    (0..count)
+                        .map(|i| ActionRow {
+                            id: format!("job-{group}-{i}").into(),
+                            title: "Chạy lệnh".into(),
+                            status: if i == 0 { "running" } else { "ok" }.into(),
+                            ..Default::default()
+                        })
+                        .collect::<Vec<_>>(),
+                ))
+                .into(),
+                ..Default::default()
+            });
+        }
+        ui.set_messages(Rc::new(VecModel::from(running)).into());
+        ui.set_turn_active(true);
+        step_frames(&win, width, height, 400);
+        let form = if mobile { "phone" } else { "desktop" };
+        for moment in [0, 1] {
+            step_frames(&win, width, height, 210);
+            save(
+                &win,
+                out,
+                &format!("live-groups-{form}-{moment}"),
+                width,
+                height,
+            );
+        }
+        ui.set_turn_active(false);
         let exchange = |direction: &str, body: &str, status: &str| {
             display::formatted_message((
             "Agent".into(),body.into(),"communication".into(),

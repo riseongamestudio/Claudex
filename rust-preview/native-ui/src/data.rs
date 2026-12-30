@@ -813,7 +813,28 @@ fn catalog() -> Vec<Session> {
     rows
 }
 
+// A cold start can display the validated index before probing turn state.
+// The preview never feeds the transport or any permission check.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn first_titles() -> Vec<crate::Session> {
+    let mut rows: Vec<_> = codex_catalog_limit(96)
+        .into_iter()
+        .map(|r| crate::Session {
+            id: r.id.into(),
+            title: r.title.into(),
+            kind: r.kind.into(),
+            updated_epoch: r.updated as i32,
+            ..Default::default()
+        })
+        .collect();
+    rows.extend(claude::first_titles());
+    rows.sort_by_key(|s| std::cmp::Reverse(s.updated_epoch));
+    rows
+}
 fn codex_catalog() -> Vec<Session> {
+    codex_catalog_limit(usize::MAX)
+}
+fn codex_catalog_limit(limit: usize) -> Vec<Session> {
     let home = home();
     let Ok(root) = home.join("sessions").canonicalize() else {
         return vec![];
@@ -883,6 +904,7 @@ fn codex_catalog() -> Vec<Session> {
                 claude: None,
             })
         })
+        .take(limit)
         .collect()
 }
 

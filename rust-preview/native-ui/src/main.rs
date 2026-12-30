@@ -88,6 +88,8 @@ mod selection;
 #[cfg(not(target_os = "android"))]
 mod session_index;
 mod session_list;
+#[cfg(not(target_os = "android"))]
+mod session_preview;
 mod sift;
 mod slash;
 #[cfg(not(target_os = "android"))]
@@ -1043,7 +1045,11 @@ fn main() -> Result<(), slint::PlatformError> {
     #[cfg(windows)]
     if std::env::var_os("SLINT_BACKEND").is_none() {
         let start = std::time::Instant::now();
-        let outcome = gl_check::run();
+        let outcome = if is_fixture() {
+            gl_check::run()
+        } else {
+            gl_check::for_launch(&settings_root())
+        };
         life_log::note("opengl", &format!("{outcome:?} {:?}", start.elapsed()));
         let mut backend = slint::BackendSelector::new().backend_name("winit".into());
         if outcome == gl_check::Outcome::Lost {
@@ -1368,11 +1374,52 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let inventory_ui = app.as_weak();
+    let preview = (!is_fixture() && std::env::var_os("CLAUDEX_NATIVE_FIXTURE").is_none())
+        .then(|| session_preview::path(&draft_root));
+    let catalog_start = std::time::Instant::now();
+    if let Some(path) = &preview {
+        let rows = session_preview::load(path);
+        if rows.is_empty() {
+            let target = inventory_ui.clone();
+            thread::spawn(move || {
+                let rows = data::first_titles();
+                if rows.is_empty() {
+                    return;
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = target.upgrade()
+                        && !ui.get_catalog_loaded()
+                        && ui.get_sessions().row_count() == 0
+                    {
+                        ui.set_sessions(ModelRc::from(Rc::new(VecModel::from(rows))));
+                        life_log::note(
+                            "catalog-index",
+                            &format!("{}ms", catalog_start.elapsed().as_millis()),
+                        );
+                    }
+                });
+            });
+        } else {
+            app.set_sessions(ModelRc::from(Rc::new(VecModel::from(rows))));
+            life_log::note(
+                "catalog-preview",
+                &format!("{}ms", catalog_start.elapsed().as_millis()),
+            );
+        }
+    }
     thread::spawn(move || {
+        let mut last_preview = Vec::new();
+        let mut saved_at = None::<std::time::Instant>;
         loop {
             let pulse = list_pulse();
             // After a wake the last scan is out of date, however recent it is.
             let rows = sessions_within(std::time::Duration::from_millis(250));
+            if let Some(path) = &preview
+                && saved_at.is_none_or(|then| then.elapsed() >= std::time::Duration::from_secs(15))
+            {
+                session_preview::save(path, &rows, &mut last_preview);
+                saved_at = Some(std::time::Instant::now());
+            }
             let active: Vec<_> = rows
                 .iter()
                 .filter(|r| r.active || r.pending || r.unread)
@@ -1409,7 +1456,13 @@ fn main() -> Result<(), slint::PlatformError> {
                     .collect::<Vec<_>>();
                 let model = ModelRc::from(Rc::new(VecModel::from(rows)));
                 app.set_sessions(model);
-                app.set_catalog_loaded(true);
+                if !app.get_catalog_loaded() {
+                    app.set_catalog_loaded(true);
+                    life_log::note(
+                        "catalog-live",
+                        &format!("{}ms", catalog_start.elapsed().as_millis()),
+                    );
+                }
                 app.invoke_sessions_read();
             })
             .is_err()

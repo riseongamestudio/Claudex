@@ -912,6 +912,7 @@ component FoldGlyph inherits Rectangle {
      }
    }
 component ActionLine inherits Rectangle {
+ in property <bool> live-tail:false;
  // The hover fill must match the box this row fills, or its corners look sharper.
  in property <length> corner:8px;
  in property <string> label;
@@ -938,9 +939,15 @@ component ActionLine inherits Rectangle {
      Text {x:0px;y:1.5px;width:parent.width;height:parent.height;text:root.brief;vertical-alignment:center;overflow:elide;color:Theme.text-muted;font-family:ToolDetail.family;font-size:11px;}}
    if root.duration!="" : Text {text:root.duration;vertical-alignment:center;color:Theme.text-secondary;font-size:11px;}
    if root.status=="running" && root.kind=="question" : Text {text:"Chờ trả lời";font-size:11px;vertical-alignment:center;color:Theme.accent;}
-   // This row can stay for minutes, so a phone gets the dot that costs nothing extra.
-   if root.status=="running" && root.kind!="question" && Motion.calm : ActiveDot {}
-   if root.status=="running" && root.kind!="question" && !Motion.calm : Rectangle {width:14px; Spinner {x:0px;y:(parent.height - self.height)/2;width:14px;height:14px;indeterminate:true;}}
+   // Animate only the live edge of the conversation. Earlier jobs can
+   // outlive a group. A clock keeps them distinct from confirmed results.
+   if root.status=="running" && root.kind!="question" : Rectangle {width:14px;
+     if root.live-tail && !Motion.calm : Spinner {x:0px;y:(parent.height - self.height)/2;width:14px;height:14px;}
+     if !root.live-tail || Motion.calm : Rectangle {y:(parent.height - self.height)/2;width:13px;height:13px;
+       border-radius:6.5px;border-width:1.3px;border-color:Theme.text-secondary;
+       Path {width:13px;height:13px;viewbox-width:13;viewbox-height:13;stroke:Theme.text-secondary;stroke-width:1.3px;commands:"M6.5 3 L6.5 6.5 L9.5 8";}
+     }
+   }
    if root.status=="ok" || root.status=="failed" : Rectangle {width:14px;
       if root.status=="ok" : Path {x:1px;y:(parent.height - 8px)/2;width:12px;height:8px;stroke:Theme.success;stroke-width:1.8px;commands:"M0 4 L4 8 L12 0";}
       if root.status=="failed" : Path {x:2px;y:(parent.height - 10px)/2;width:10px;height:10px;stroke:Theme.danger;stroke-width:1.8px;commands:"M0 0 L10 10 M10 0 L0 10";}
@@ -958,6 +965,7 @@ component ActionFailure inherits Rectangle {
   text:root.text;wrap:word-wrap;color:Theme.danger;font-size:12px;}
 }
 component ActionItem inherits Rectangle {
+ in property <bool> live-tail:false;
  in property <ActionRow> operation;callback anchor();
  in property <length> corner:8px;
  in property <string> thread;callback open(string,string);
@@ -979,7 +987,7 @@ component ActionItem inherits Rectangle {
  private property <bool> plain:!root.readable || root.opened.error!="" || (root.opened.ready && root.opened.blocks.length==0);
  // The opened box keeps the same 8px margin below it as at its sides.
  height:line.height + failure.height + detail.height + min(8px,detail.height);min-width:0px;
- line:=ActionLine {corner:root.corner;x:0px;y:0px;width:parent.width;label:root.operation.title;brief:root.operation.brief;kind:root.operation.kind;duration:root.operation.duration;status:root.operation.kind=="question" && root.operation.status=="running" && !root.session-pending ? "" : root.operation.status;can-open:root.readable || root.operation.detail!="" || root.operation.failure!="" || root.pictures>0;expanded:root.show-detail;toggle=>{root.anchor();if !root.show-detail && root.readable {ToolDetail.retry(root.thread,root.operation.source);}root.show-detail=!root.show-detail;if root.show-detail {Motion.unfolded+="|"+root.operation.id;}}}
+ line:=ActionLine {live-tail:root.live-tail;corner:root.corner;x:0px;y:0px;width:parent.width;label:root.operation.title;brief:root.operation.brief;kind:root.operation.kind;duration:root.operation.duration;status:root.operation.kind=="question" && root.operation.status=="running" && !root.session-pending ? "" : root.operation.status;can-open:root.readable || root.operation.detail!="" || root.operation.failure!="" || root.pictures>0;expanded:root.show-detail;toggle=>{root.anchor();if !root.show-detail && root.readable {ToolDetail.retry(root.thread,root.operation.source);}root.show-detail=!root.show-detail;if root.show-detail {Motion.unfolded+="|"+root.operation.id;}}}
  failure:=ActionFailure {y:line.height;width:parent.width;
   text:root.show-detail && root.operation.status=="failed" ? root.operation.failure : "";}
  detail:=Rectangle {x:8px;y:line.height + failure.height;width:parent.width - 16px;clip:true;ClipSize {}background:Theme.panel;border-radius:7px;
@@ -1141,6 +1149,7 @@ component FoldableMessage inherits Rectangle {
 }
 
 component MessageBubble inherits Rectangle {
+ in property <bool> live-tail:false;
  in property <length> window-width;
  in property <length> window-height;
  in property <string> thread;
@@ -1192,8 +1201,8 @@ component MessageBubble inherits Rectangle {
       } else {root.open(kind,label);}
     }
   }
-  if root.grouped : ActionLine {corner:13px;label:root.m.body;open-label:root.m.actions.length + " thao tác";kind:"group";duration:root.m.duration;status:root.m.status;can-open:true;expanded:root.expanded;toggle=>{root.anchor();root.expanded=!root.expanded;if root.expanded {Motion.unfolded+="|"+root.first-id;}}}
-  if root.m.actions.length==1 : ActionItem {corner:13px;thread:root.thread;can-view:root.can-view;open(kind,label)=>{root.open(kind,label);}anchor=>{root.anchor();}operation:root.m.actions[0];session-pending:root.session-pending;}
+  if root.grouped : ActionLine {live-tail:root.live-tail;corner:13px;label:root.m.body;open-label:root.m.actions.length + " thao tác";kind:"group";duration:root.m.duration;status:root.m.status;can-open:true;expanded:root.expanded;toggle=>{root.anchor();root.expanded=!root.expanded;if root.expanded {Motion.unfolded+="|"+root.first-id;}}}
+  if root.m.actions.length==1 : ActionItem {live-tail:root.live-tail;corner:13px;thread:root.thread;can-view:root.can-view;open(kind,label)=>{root.open(kind,label);}anchor=>{root.anchor();}operation:root.m.actions[0];session-pending:root.session-pending;}
   if root.grouped : Rectangle {clip:true;min-width:0px;
    // Only the opening is eased here: what opens inside moves by itself.
    property <float> unfold:root.expanded ? 1 : 0;
@@ -1257,7 +1266,7 @@ component CardHistory inherits Rectangle {
       root.fetch(true);
    }}
    stack:=VerticalLayout {x:0px;y:root.page.more ? max(0px,history.visible-height - self.preferred-height) : 0px;width:history.visible-width;height:self.preferred-height;padding:5px;spacing:5px;
-      for msg[index] in root.page.messages : MessageBubble {window-width:root.window-width;window-height:root.window-height; changed y=>{root.anchor-moved(index,self.y);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);} thread:root.item.id;peer-state(id)=>{return root.peer-state(id);}session-pending:root.item.pending;anchor=>{root.follow=false;}m:msg;unlisted-peer(id,title)=>{root.unlisted-peer(id,title);}open(kind,label)=>{root.open(kind,label);}}
+      for msg[index] in root.page.messages : MessageBubble {live-tail:index==root.page.messages.length - 1;window-width:root.window-width;window-height:root.window-height; changed y=>{root.anchor-moved(index,self.y);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);} thread:root.item.id;peer-state(id)=>{return root.peer-state(id);}session-pending:root.item.pending;anchor=>{root.follow=false;}m:msg;unlisted-peer(id,title)=>{root.unlisted-peer(id,title);}open(kind,label)=>{root.open(kind,label);}}
       if root.item.failure!="" && !root.item.active && !root.item.pending : FailureNotice {reason:root.item.failure;}
       if root.item.active || root.item.pending : HorizontalLayout {height:24px;alignment:start;spacing:5px;
         TurnState {size:11px;item:root.item;now:root.now;}
@@ -2415,7 +2424,7 @@ export component App inherits Window {
  TouchArea {enabled:root.mobile-layout;width:history.visible-width;height:max(stack.y + stack.height,history.visible-height);clicked=>{focus-sink.focus();}}
  // The newest rows arrive first. While older ones are still to come they
  // already sit where they will stay, at the bottom.
- stack := VerticalLayout { x:0px; y:root.history-more ? max(0px,history.visible-height - self.preferred-height) : 0px; width:history.visible-width; height:self.preferred-height; padding:10px;padding-left:12px;padding-right:2px; spacing:10px; for m[index] in root.messages : MessageBubble {can-view:true;at-work:root.turn-active;handing-over:root.turn-busy;hand-over=>{root.turn-action("now");}unsend=>{root.unsend(index);}arriving:index>=root.messages.length - Motion.appending;window-width:root.width;window-height:root.height; init=>{root.report-reading-row(index,self.y,self.height);} changed height=>{root.report-reading-row(index,self.y,self.height);} changed y=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} thread:root.selected-id;peer-state(id)=>{return root.selected-state(root.sessions,id);}can-reply:!root.session-readonly && root.outgoing=="";quote(t,a,b)=>{root.add-reply(t,a,b);}session-pending:root.current-session.pending;anchor=>{root.follow-end=false;}m:m;unlisted-peer(id,title)=>{root.open-unlisted-peer(id,title);}open(kind,label)=>{if kind=="peer" {root.open-peer(label);} else {root.open-media(kind,label);}}}
+ stack := VerticalLayout { x:0px; y:root.history-more ? max(0px,history.visible-height - self.preferred-height) : 0px; width:history.visible-width; height:self.preferred-height; padding:10px;padding-left:12px;padding-right:2px; spacing:10px; for m[index] in root.messages : MessageBubble {live-tail:index==root.messages.length - 1;can-view:true;at-work:root.turn-active;handing-over:root.turn-busy;hand-over=>{root.turn-action("now");}unsend=>{root.unsend(index);}arriving:index>=root.messages.length - Motion.appending;window-width:root.width;window-height:root.height; init=>{root.report-reading-row(index,self.y,self.height);} changed height=>{root.report-reading-row(index,self.y,self.height);} changed y=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} property <int> row-index:index; changed row-index=>{root.anchor-moved(index,self.y);root.report-reading-row(index,self.y,self.height);} thread:root.selected-id;peer-state(id)=>{return root.selected-state(root.sessions,id);}can-reply:!root.session-readonly && root.outgoing=="";quote(t,a,b)=>{root.add-reply(t,a,b);}session-pending:root.current-session.pending;anchor=>{root.follow-end=false;}m:m;unlisted-peer(id,title)=>{root.open-unlisted-peer(id,title);}open(kind,label)=>{if kind=="peer" {root.open-peer(label);} else {root.open-media(kind,label);}}}
     // On its way it already sits where the sent message will.
     if root.outgoing!="" : VerticalLayout { spacing:5px;
       pending := MessageBubble {m:root.outgoing-message;window-width:root.width;window-height:root.height;thread:root.selected-id;peer-state(id)=>{return root.selected-state(root.sessions,id);}}

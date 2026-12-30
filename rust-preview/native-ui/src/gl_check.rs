@@ -93,6 +93,26 @@ unsafe fn paint(window: *mut c_void, dc: HDC) -> Outcome {
     }
 }
 
+// Cache only a failed pixel check. A successful check must never be
+// assumed on a later launch: that can leave the entire window blank.
+pub fn for_launch(root: &std::path::Path) -> Outcome {
+    let marker = root.join("opengl-fallback.until");
+    if marker.symlink_metadata().is_ok_and(|m| {
+        m.is_file()
+            && m.modified()
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age < Duration::from_secs(3600))
+    }) {
+        return Outcome::Lost;
+    }
+    let outcome = run();
+    if outcome == Outcome::Lost && !marker.is_symlink() {
+        let _ = std::fs::write(marker, b"software");
+    }
+    outcome
+}
+
 pub fn run() -> Outcome {
     let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
     unsafe {
