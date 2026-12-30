@@ -1,7 +1,7 @@
 //! Display-only, literal conversation traffic. Never executes a stored tool,
 //! treats a dispatch receipt as a recipient reply, or scans arbitrary stdout.
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 #[path = "bridge_origin.rs"]
 pub(super) mod bridge_origin;
@@ -1149,12 +1149,18 @@ fn stdout_parts(value: &Value, depth: u8, parts: &mut Vec<String>, important: &m
 // Equal message text alone is never evidence that two sends are one send.
 #[derive(Clone, Hash, Eq, PartialEq)]
 struct DeliveryId {
-    id: String,
-    sender: String,
+    id: uuid::Uuid,
     recipient: String,
+    method: &'static str,
 }
 
-fn delivery_ids(value: &Value, depth: u8, ids: &mut Vec<DeliveryId>) {
+impl DeliveryId {
+    fn matches(&self, row: &Communication) -> bool {
+        row.message_type == self.method && row.recipient == self.recipient
+    }
+}
+
+fn delivery_ids(value: &Value, current: &str, depth: u8, ids: &mut Vec<DeliveryId>) {
     if depth > 8 || ids.len() >= 64 {
         return;
     }
@@ -1162,7 +1168,7 @@ fn delivery_ids(value: &Value, depth: u8, ids: &mut Vec<DeliveryId>) {
         if raw.len() <= 1024 * 1024
             && let Ok(value) = serde_json::from_str::<Value>(raw)
         {
-            delivery_ids(&value, depth + 1, ids);
+            delivery_ids(&value, current, depth + 1, ids);
         }
         return;
     }
@@ -1171,15 +1177,20 @@ fn delivery_ids(value: &Value, depth: u8, ids: &mut Vec<DeliveryId>) {
         d["message_id"].as_str(),
         d["from"]["id"].as_str(),
         d["to"]["id"].as_str(),
-    ) && uuid::Uuid::parse_str(id).is_ok()
+    ) && let Ok(id) = uuid::Uuid::parse_str(id)
+        && sender == current
         && endpoint(sender).is_some()
         && endpoint(recipient).is_some()
-        && matches!(d["to"]["app"].as_str(), Some("codex" | "claude"))
+        && let Some(app @ ("codex" | "claude")) = d["to"]["app"].as_str()
     {
         let key = DeliveryId {
-            id: id.to_owned(),
-            sender: sender.to_owned(),
+            id,
             recipient: recipient.to_owned(),
+            method: if app == "codex" {
+                "send_to_codex"
+            } else {
+                "send_to_claude"
+            },
         };
         if !ids.contains(&key) {
             ids.push(key);
@@ -1188,33 +1199,272 @@ fn delivery_ids(value: &Value, depth: u8, ids: &mut Vec<DeliveryId>) {
     }
     for key in ["structuredContent", "output"] {
         if let Some(v) = value.get(key) {
-            delivery_ids(v, depth + 1, ids);
+            delivery_ids(v, current, depth + 1, ids);
         }
     }
     if let Some(parts) = value.as_array().or_else(|| value["content"].as_array()) {
         for part in parts {
             if matches!(part["type"].as_str(), Some("text" | "input_text")) {
-                delivery_ids(&part["text"], depth + 1, ids);
+                delivery_ids(&part["text"], current, depth + 1, ids);
             }
         }
     }
 }
 
+// The receipt is the identity. The fingerprint only checks that a particular
+// literal belongs to that receipt, including when results arrive out of order.
+// Do not retain a second copy of up to 4 MiB of text for every completed send.
+fn body_digest(row: &Communication) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(row.body.as_bytes()).into()
+}
+
+struct DeliveryRow {
+    id: String,
+    body: [u8; 32],
+    event_status: Option<&'static str>,
+}
+
+#[derive(Default)]
+struct Deliveries {
+    // Keep FIFO order: crossing a limit must not evict the whole adjacent page.
+    outputs: VecDeque<(String, Vec<DeliveryId>)>,
+    rows: VecDeque<(DeliveryId, DeliveryRow)>,
+}
+
+impl Deliveries {
+    const LIMIT: usize = 1024;
+
+    fn take_output(&mut self, id: &str) -> Option<Vec<DeliveryId>> {
+        let index = self.outputs.iter().position(|(call, _)| call == id)?;
+        self.outputs.remove(index).map(|(_, keys)| keys)
+    }
+
+    fn save_output(&mut self, id: &str, keys: Vec<DeliveryId>) {
+        self.take_output(id);
+        let mut count = keys.len()
+            + self
+                .outputs
+                .iter()
+                .map(|(_, keys)| keys.len())
+                .sum::<usize>();
+        while self.outputs.len() >= 512 || count > Self::LIMIT {
+            let Some((_, old)) = self.outputs.pop_front() else {
+                break;
+            };
+            count -= old.len();
+        }
+        self.outputs.push_back((id.into(), keys));
+    }
+
+    fn remember(&mut self, key: DeliveryId, row: &Communication, event: bool) {
+        if row.id.is_empty() || row.id.len() > 544 {
+            return;
+        }
+        if self.rows.len() >= Self::LIMIT {
+            self.rows.pop_front();
+        }
+        self.rows.push_back((
+            key,
+            DeliveryRow {
+                id: row.id.clone(),
+                body: body_digest(row),
+                event_status: event.then_some(row.status),
+            },
+        ));
+    }
+
+    fn event(&mut self, key: &DeliveryId, row: &Communication) -> Option<&mut DeliveryRow> {
+        let index = self.rows.iter().position(|(k, _)| k == key)?;
+        let known = &self.rows[index].1;
+        let body = body_digest(row);
+        if known.body != body {
+            // The outer result can list parallel sends in completion order.
+            // Reassign only provisional entries from that *same* wrapper.
+            if known.event_status.is_some() {
+                return None;
+            }
+            let (outer, _) = known.id.rsplit_once(':')?;
+            let other = self.rows.iter().position(|(k, candidate)| {
+                candidate.event_status.is_none()
+                    && k.matches(row)
+                    && candidate.body == body
+                    && candidate
+                        .id
+                        .rsplit_once(':')
+                        .is_some_and(|(call, _)| call == outer)
+            })?;
+            let entries = self.rows.make_contiguous();
+            let (left, right) = entries.split_at_mut(index.max(other));
+            std::mem::swap(&mut left[index.min(other)].1, &mut right[0].1);
+        }
+        Some(&mut self.rows[index].1)
+    }
+
+    // A backward read visits the output before the call. Match already-seen
+    // events first, before assigning the remaining receipts in call order.
+    // Each literal can be claimed only once, even for two identical sends.
+    fn bind(
+        &mut self,
+        rows: &mut Vec<Communication>,
+        keys: Vec<DeliveryId>,
+        backward: bool,
+        mut block: Option<&mut Vec<super::Row>>,
+    ) {
+        let mut claimed = vec![false; rows.len()];
+        let mut omit = vec![false; rows.len()];
+        let mut unknown = Vec::new();
+        for key in keys {
+            let Some((_, known)) = self.rows.iter().find(|(k, _)| k == &key) else {
+                unknown.push(key);
+                continue;
+            };
+            let matches = |i: usize| {
+                !claimed[i] && key.matches(&rows[i]) && known.body == body_digest(&rows[i])
+            };
+            let owner = (0..rows.len()).find(|&i| rows[i].id == known.id && matches(i));
+            if let Some(i) = owner.or_else(|| (0..rows.len()).find(|&i| matches(i))) {
+                claimed[i] = true;
+                // History prepends *all* rows, including orphan updates. The
+                // newer block already owns this event, so emit nothing here.
+                omit[i] = backward;
+                if !backward
+                    && owner.is_none()
+                    && known.event_status.is_some()
+                    && let Some(block) = block.as_deref_mut()
+                    && let Some(pos) = block.iter().rposition(|old| {
+                        old.2 == "communication"
+                            && old.1 == rows[i].body
+                            && serde_json::from_str::<Value>(&old.3).ok().is_some_and(|m| {
+                                m["id"] == rows[i].id
+                                    && m["direction"] == "outbound"
+                                    && m["status"] == "unconfirmed"
+                                    && m["recipient"] == rows[i].recipient
+                                    && m["message_type"] == rows[i].message_type
+                            })
+                    })
+                {
+                    // [call, result] | [MCP]: the older block has already
+                    // staged the provisional call by the time proof arrives.
+                    block.remove(pos);
+                    omit[i] = true;
+                }
+            }
+        }
+        for key in unknown {
+            if let Some(index) = rows
+                .iter()
+                .enumerate()
+                .position(|(i, row)| !claimed[i] && key.matches(row))
+            {
+                claimed[index] = true;
+                self.remember(key, &rows[index], false);
+            }
+        }
+        let mut omit = omit.into_iter();
+        rows.retain(|_| !omit.next().unwrap());
+    }
+
+    fn bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.rows.capacity() * size_of::<(DeliveryId, DeliveryRow)>()
+            + self.outputs.capacity() * size_of::<(String, Vec<DeliveryId>)>()
+            + self
+                .rows
+                .iter()
+                .map(|(key, row)| key.recipient.capacity() + row.id.capacity())
+                .sum::<usize>()
+            + self
+                .outputs
+                .iter()
+                .map(|(id, keys)| {
+                    id.capacity()
+                        + keys.capacity() * size_of::<DeliveryId>()
+                        + keys
+                            .iter()
+                            .map(|key| key.recipient.capacity())
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+    }
+}
+
+// Pending results need the full literal to update a card. A count bound
+// alone would still retain hundreds of multi-MiB tool calls. Once yielded
+// or acknowledged, only a fixed-size signature is needed for comparison.
+struct PendingCall {
+    id: String,
+    rows: Vec<Communication>,
+    operation: Option<String>,
+}
+impl PendingCall {
+    fn bytes(&self) -> usize {
+        self.id.capacity()
+            + self.operation.as_ref().map_or(0, String::capacity)
+            + self.rows.capacity() * std::mem::size_of::<Communication>()
+            + self
+                .rows
+                .iter()
+                .map(|r| {
+                    r.body.capacity()
+                        + r.sender.capacity()
+                        + r.recipient.capacity()
+                        + r.message_type.capacity()
+                        + r.id.capacity()
+                })
+                .sum::<usize>()
+    }
+}
+
+fn literal_digest(row: &Communication) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    // Length-prefix each field. A stdout sender's optional label is always
+    // empty; its presence distinguishes Claude from a Codex sender.
+    hash.update([u8::from(row.from.is_some())]);
+    for s in [&row.sender, &row.recipient, &row.message_type, &row.body] {
+        hash.update(s.len().to_le_bytes());
+        hash.update(s.as_bytes());
+    }
+    hash.finalize().into()
+}
+
 #[derive(Default)]
 pub struct Parser {
     pub current: String,
-    pending: HashMap<String, Vec<Communication>>,
+    pending: VecDeque<PendingCall>,
     // A yielded exec has returned to its caller, but its nested MCP sends
     // still own the cards they created. Consume these in call order, once.
-    yielded: std::collections::VecDeque<Communication>,
+    yielded: VecDeque<([u8; 32], String)>,
     outcomes: HashMap<String, &'static str>,
-    completed_deliveries: HashMap<String, Vec<DeliveryId>>,
-    delivery_rows: HashMap<DeliveryId, Communication>,
-    worker_operations: HashMap<String, String>,
+    deliveries: Deliveries,
     stdout_calls: HashMap<String, ()>,
-    stdout_seen: HashMap<String, Communication>,
+    stdout_seen: HashMap<String, ([u8; 32], &'static str)>,
 }
 impl Parser {
+    const PENDING_BYTES: usize = 8 * 1024 * 1024;
+
+    fn take_pending(&mut self, id: &str) -> Option<PendingCall> {
+        let index = self.pending.iter().position(|call| call.id == id)?;
+        self.pending.remove(index)
+    }
+
+    fn save_pending(&mut self, call: PendingCall) {
+        self.take_pending(&call.id);
+        let bytes = call.bytes();
+        if bytes > Self::PENDING_BYTES {
+            return;
+        }
+        let mut used = bytes + self.pending.iter().map(PendingCall::bytes).sum::<usize>();
+        while self.pending.len() >= 512 || used > Self::PENDING_BYTES {
+            let Some(oldest) = self.pending.pop_front() else {
+                break;
+            };
+            used -= oldest.bytes();
+        }
+        self.pending.push_back(call);
+    }
+
     fn command_stdout(&mut self, output: &Value) -> (bool, Vec<(Communication, bool)>) {
         let Some((app, current)) = stdout_origin(&self.current) else {
             return (false, vec![]);
@@ -1262,15 +1512,12 @@ impl Parser {
             let Some(row) = found.remove(&id).flatten() else {
                 continue;
             };
-            if let Some(old) = self.stdout_seen.get_mut(&id) {
-                if old.body != row.body
-                    || old.recipient != row.recipient
-                    || old.sender != row.sender
-                    || old.from != row.from
-                {
+            let signature = literal_digest(&row);
+            if let Some((old, status)) = self.stdout_seen.get_mut(&id) {
+                if *old != signature {
                     important = true;
-                } else if old.status == "queued" && row.status == "submitted" {
-                    *old = row.clone();
+                } else if *status == "queued" && row.status == "submitted" {
+                    *status = row.status;
                     rows.push((row, true));
                 }
             } else {
@@ -1278,7 +1525,7 @@ impl Parser {
                     important = true;
                     continue;
                 }
-                self.stdout_seen.insert(id, row.clone());
+                self.stdout_seen.insert(id, (signature, row.status));
                 rows.push((row, false));
             }
         }
@@ -1286,85 +1533,47 @@ impl Parser {
     }
 
     pub fn cache_bytes(&self) -> usize {
+        use std::mem::size_of;
         self.current.capacity()
-            + self
-                .pending
-                .iter()
-                .map(|(key, rows)| {
-                    key.capacity()
-                        + rows
-                            .iter()
-                            .map(|r| {
-                                r.body.capacity()
-                                    + r.sender.capacity()
-                                    + r.recipient.capacity()
-                                    + r.message_type.capacity()
-                                    + r.id.capacity()
-                            })
-                            .sum::<usize>()
-                })
-                .sum::<usize>()
+            + self.pending.capacity() * size_of::<PendingCall>()
+            + self.pending.iter().map(PendingCall::bytes).sum::<usize>()
+            + self.yielded.capacity() * size_of::<([u8; 32], String)>()
             + self
                 .yielded
                 .iter()
-                .map(|r| {
-                    r.id.capacity()
-                        + r.sender.capacity()
-                        + r.recipient.capacity()
-                        + r.body.capacity()
-                        + r.message_type.capacity()
-                })
+                .map(|(_, id)| id.capacity())
                 .sum::<usize>()
+            + self.deliveries.bytes()
+            + self.outcomes.capacity() * size_of::<(String, &'static str)>()
             + self.outcomes.keys().map(String::capacity).sum::<usize>()
-            + self
-                .completed_deliveries
-                .iter()
-                .map(|(id, rows)| {
-                    id.capacity()
-                        + rows
-                            .iter()
-                            .map(|r| r.id.capacity() + r.sender.capacity() + r.recipient.capacity())
-                            .sum::<usize>()
-                })
-                .sum::<usize>()
-            + self
-                .delivery_rows
-                .iter()
-                .map(|(id, r)| {
-                    id.id.capacity()
-                        + id.sender.capacity()
-                        + id.recipient.capacity()
-                        + r.id.capacity()
-                        + r.body.capacity()
-                        + r.sender.capacity()
-                        + r.recipient.capacity()
-                })
-                .sum::<usize>()
-            + self
-                .worker_operations
-                .iter()
-                .map(|(id, operation)| id.capacity() + operation.capacity())
-                .sum::<usize>()
+            + self.stdout_calls.capacity() * size_of::<String>()
             + self
                 .stdout_calls
                 .keys()
                 .map(String::capacity)
                 .sum::<usize>()
-            + self
-                .stdout_seen
-                .iter()
-                .map(|(id, row)| {
-                    id.capacity()
-                        + row.body.capacity()
-                        + row.sender.capacity()
-                        + row.recipient.capacity()
-                        + row.id.capacity()
-                        + row.message_type.capacity()
-                })
-                .sum::<usize>()
+            + self.stdout_seen.capacity() * size_of::<(String, ([u8; 32], &'static str))>()
+            + self.stdout_seen.keys().map(String::capacity).sum::<usize>()
     }
     /// Returns handled and display rows; update=true replaces an earlier call.
     pub fn process(&mut self, record: &Value) -> (bool, Vec<(Communication, bool)>) {
+        self.process_record(record, None)
+    }
+    /// The action reader owns the not-yet-published rows of this block. Only
+    /// it can withdraw a provisional literal when a *later* output proves
+    /// the same delivery is already displayed in a newer block.
+    pub(super) fn process_in_block(
+        &mut self,
+        record: &Value,
+        rows: &mut Vec<super::Row>,
+    ) -> (bool, Vec<(Communication, bool)>) {
+        self.process_record(record, Some(rows))
+    }
+    fn process_record(
+        &mut self,
+        record: &Value,
+        block: Option<&mut Vec<super::Row>>,
+    ) -> (bool, Vec<(Communication, bool)>) {
         let p = &record["payload"];
         let command = if record["type"] == "item.completed" {
             Some(&record["item"])
@@ -1394,8 +1603,11 @@ impl Parser {
                 && let Some(call_id) = item["id"].as_str()
                 && let Some(target) = item["agent_thread_id"].as_str()
                 && uuid::Uuid::parse_str(target).is_ok()
-                && let Some(rows) = self.pending.get_mut(call_id)
-                && let Some(sent) = rows.iter_mut().find(|r| r.message_type == "spawn_agent")
+                && let Some(call) = self.pending.iter_mut().find(|call| call.id == call_id)
+                && let Some(sent) = call
+                    .rows
+                    .iter_mut()
+                    .find(|r| r.message_type == "spawn_agent")
             {
                 sent.recipient = target.into();
                 sent.status = "submitted";
@@ -1416,10 +1628,8 @@ impl Parser {
             if let Some(mut row) = outgoing(name, args, &self.current, id) {
                 let result = &item["result"];
                 let mut receipt_ids = Vec::new();
-                delivery_ids(result, 0, &mut receipt_ids);
-                let bridge_delivery = receipt_ids
-                    .into_iter()
-                    .find(|key| key.sender == self.current && key.recipient == row.recipient);
+                delivery_ids(result, &self.current, 0, &mut receipt_ids);
+                let bridge_delivery = receipt_ids.into_iter().find(|key| key.matches(&row));
                 let structured = &result["structuredContent"];
                 let delivery = &structured["delivery"];
                 row.status = if row.message_type == "send_to_claude"
@@ -1446,59 +1656,65 @@ impl Parser {
                 {
                     row.recipient = target;
                 }
-                self.worker_operations.remove(id);
-                let previous = self.pending.remove(id).is_some();
+                // Some records include the outer call_id as well as exec-N.
+                // Removing the entire wrapper would strand every sibling and
+                // emit an update for "outer" instead of the card "outer:N".
+                let wrapper = self.pending.iter().any(|call| {
+                    call.id == id && call.rows.first().is_some_and(|sent| sent.id != id)
+                });
+                let previous = !wrapper && self.take_pending(id).is_some();
+                if !previous
+                    && let Some(nested) = item["id"].as_str()
+                    && nested.starts_with("exec-")
+                    && nested.len() <= 512
+                {
+                    row.id = nested.to_owned();
+                }
                 if let Some(key) = &bridge_delivery
-                    && let Some(known) = self.delivery_rows.get(key)
+                    && let Some(known) = self.deliveries.event(key, &row)
                 {
+                    if known.event_status == Some(row.status) {
+                        return (true, vec![]);
+                    }
                     row.id = known.id.clone();
-                    self.delivery_rows.insert(key.clone(), row.clone());
+                    known.event_status = Some(row.status);
                     return (true, vec![(row, true)]);
                 }
-                if !previous
-                    && id.starts_with("exec-")
-                    && let Some(pos) = self.yielded.iter().position(|sent| {
-                        sent.message_type == row.message_type
-                            && sent.recipient == row.recipient
-                            && sent.body == row.body
-                    })
-                    && let Some(origin) = self.yielded.remove(pos)
-                {
-                    row.id = origin.id;
-                    if let Some(key) = bridge_delivery {
-                        if self.delivery_rows.len() >= 1024 {
-                            self.delivery_rows.clear();
+                let mut update = previous;
+                // A direct MCP send must not steal a pending wrapped call just
+                // because both addressed the same peer with the same words.
+                if !previous && (wrapper || id.starts_with("exec-")) {
+                    let signature =
+                        (!wrapper && !self.yielded.is_empty()).then(|| literal_digest(&row));
+                    if let Some(pos) = signature
+                        .and_then(|s| self.yielded.iter().position(|(digest, _)| *digest == s))
+                        && let Some((_, origin)) = self.yielded.remove(pos)
+                    {
+                        row.id = origin;
+                        update = true;
+                    } else if let Some(sent) = self.pending.iter_mut().find_map(|call| {
+                        if wrapper && call.id != id {
+                            return None;
                         }
-                        self.delivery_rows.insert(key, row.clone());
+                        call.rows.iter_mut().find(|sent| {
+                            sent.id
+                                .strip_prefix(call.id.as_str())
+                                .is_some_and(|s| s.starts_with(':'))
+                                && sent.status == "unconfirmed"
+                                && sent.message_type == row.message_type
+                                && sent.recipient == row.recipient
+                                && sent.body == row.body
+                        })
+                    }) {
+                        sent.status = row.status;
+                        row.id = sent.id.clone();
+                        update = true;
                     }
-                    return (true, vec![(row, true)]);
-                }
-                // Code that sends a message is a call of its own; this event
-                // tells how that same message went, not about a second one.
-                if !previous
-                    && let Some(sent) = self.pending.values_mut().flatten().find(|sent| {
-                        sent.status == "unconfirmed"
-                            && sent.message_type == row.message_type
-                            && sent.recipient == row.recipient
-                            && sent.body == row.body
-                    })
-                {
-                    sent.status = row.status;
-                    if let Some(key) = bridge_delivery {
-                        if self.delivery_rows.len() >= 1024 {
-                            self.delivery_rows.clear();
-                        }
-                        self.delivery_rows.insert(key, sent.clone());
-                    }
-                    return (true, vec![(sent.clone(), true)]);
                 }
                 if let Some(key) = bridge_delivery {
-                    if self.delivery_rows.len() >= 1024 {
-                        self.delivery_rows.clear();
-                    }
-                    self.delivery_rows.insert(key, row.clone());
+                    self.deliveries.remember(key, &row, true);
                 }
-                return (true, vec![(row, previous)]);
+                return (true, vec![(row, update)]);
             }
             return (false, vec![]);
         }
@@ -1523,6 +1739,7 @@ impl Parser {
                         | "PowerShell"
                 ) && !id.is_empty()
                     && id.len() <= 512
+                    && !self.outcomes.contains_key(id)
                 {
                     if self.stdout_calls.len() >= 512 {
                         self.stdout_calls.clear();
@@ -1539,33 +1756,16 @@ impl Parser {
                     .into_iter()
                     .collect::<Vec<_>>();
                 if rows.is_empty() && matches!(method(name), "exec" | "js") {
+                    if id.len() > 512 {
+                        return (false, vec![]);
+                    }
                     rows = wrapped(args["code"].as_str().unwrap_or(raw), &self.current, id);
                 }
                 // Claude also emits a generic spawn action with a title only.
                 // Keep it as an action when there is no actual task message.
                 let handled = !rows.is_empty() || (sends(name) && method(name) != "spawn_agent");
-                let mut linked = std::collections::HashSet::new();
-                if let Some(receipts) = self.completed_deliveries.remove(id) {
-                    for key in receipts {
-                        if key.sender != self.current {
-                            continue;
-                        }
-                        if let Some(row) = rows
-                            .iter_mut()
-                            .find(|row| row.recipient == key.recipient && !linked.contains(&row.id))
-                        {
-                            if let Some(known) = self.delivery_rows.get(&key) {
-                                row.id = known.id.clone();
-                                row.status = known.status;
-                                linked.insert(row.id.clone());
-                            } else {
-                                if self.delivery_rows.len() >= 1024 {
-                                    self.delivery_rows.clear();
-                                }
-                                self.delivery_rows.insert(key, row.clone());
-                            }
-                        }
-                    }
+                if let Some(receipts) = self.deliveries.take_output(id) {
+                    self.deliveries.bind(&mut rows, receipts, true, None);
                 }
                 if let Some(status) = self.outcomes.remove(id) {
                     for row in &mut rows {
@@ -1574,39 +1774,25 @@ impl Parser {
                         }
                     }
                 } else if !rows.is_empty() && !id.is_empty() && id.len() <= 512 {
-                    if self.pending.len() >= 512 {
-                        self.pending.clear();
-                        self.worker_operations.clear();
-                    }
-                    if method(name) == "start_worker"
-                        && let Some(operation) = args["operation_id"].as_str()
-                    {
-                        self.worker_operations.insert(id.into(), operation.into());
-                    }
-                    self.pending.insert(id.into(), rows.clone());
+                    let operation = (method(name) == "start_worker")
+                        .then(|| args["operation_id"].as_str())
+                        .flatten()
+                        .filter(|id| id.len() <= 512)
+                        .map(str::to_owned);
+                    self.save_pending(PendingCall {
+                        id: id.to_owned(),
+                        rows: rows.clone(),
+                        operation,
+                    });
                 }
-                (
-                    handled,
-                    rows.into_iter()
-                        .map(|r| {
-                            let update = linked.contains(&r.id);
-                            (r, update)
-                        })
-                        .collect(),
-                )
+                (handled, rows.into_iter().map(|row| (row, false)).collect())
             }
             Some("function_call_output" | "custom_tool_call_output") => {
                 if id.is_empty() || id.len() > 512 {
                     return (false, vec![]);
                 }
                 let mut receipts = Vec::new();
-                delivery_ids(&p["output"], 0, &mut receipts);
-                if !receipts.is_empty() {
-                    if self.completed_deliveries.len() >= 512 {
-                        self.completed_deliveries.clear();
-                    }
-                    self.completed_deliveries.insert(id.into(), receipts);
-                }
+                delivery_ids(&p["output"], &self.current, 0, &mut receipts);
                 if self.stdout_calls.remove(id).is_some() {
                     let result = self.command_stdout(&p["output"]);
                     if result.0 || !result.1.is_empty() {
@@ -1614,24 +1800,16 @@ impl Parser {
                     }
                 }
                 let status = receipt_status(&p["output"]);
-                let worker = self
-                    .worker_operations
-                    .remove(id)
-                    .and_then(|operation| worker_receipt(&p["output"], &operation, 0));
-                if let Some(rows) = self.pending.remove(id) {
-                    if let Some(receipts) = self.completed_deliveries.remove(id) {
-                        let mut remaining = receipts;
-                        for row in &rows {
-                            if let Some(at) = remaining.iter().position(|key| {
-                                key.sender == row.sender && key.recipient == row.recipient
-                            }) {
-                                let key = remaining.remove(at);
-                                if self.delivery_rows.len() >= 1024 {
-                                    self.delivery_rows.clear();
-                                }
-                                self.delivery_rows.entry(key).or_insert_with(|| row.clone());
-                            }
-                        }
+                if let Some(PendingCall {
+                    mut rows,
+                    operation,
+                    ..
+                }) = self.take_pending(id)
+                {
+                    let worker =
+                        operation.and_then(|operation| worker_receipt(&p["output"], &operation, 0));
+                    if !receipts.is_empty() {
+                        self.deliveries.bind(&mut rows, receipts, false, block);
                     }
                     let out = &p["output"];
                     let head = out
@@ -1647,7 +1825,7 @@ impl Parser {
                             if self.yielded.len() >= 128 {
                                 self.yielded.pop_front();
                             }
-                            self.yielded.push_back(row);
+                            self.yielded.push_back((literal_digest(&row), row.id));
                         }
                         return (true, vec![]);
                     }
@@ -1668,6 +1846,9 @@ impl Parser {
                             .collect(),
                     );
                 }
+                if !receipts.is_empty() {
+                    self.deliveries.save_output(id, receipts);
+                }
                 if self.outcomes.len() >= 512 {
                     self.outcomes.clear();
                 }
@@ -1687,6 +1868,223 @@ mod tests {
     }
     const STDOUT_FROM: &str = "11111111-2222-4777-8888-999999999991";
     const STDOUT_TO: &str = "11111111-2222-4777-8888-999999999992";
+
+    fn nested_batch(bodies: &[&str], reverse_receipts: bool) -> Vec<Value> {
+        let mut code = String::new();
+        let mut events = Vec::new();
+        let mut parts = Vec::new();
+        for (i, body) in bodies.iter().enumerate() {
+            let args = json!({"thread_id": STDOUT_TO, "message": body});
+            code.push_str(&format!(
+                "text(await tools.mcp__bridge_claude_codex__send_to_codex({args}));"
+            ));
+            let receipt = json!({"delivery":{
+                "message_id":uuid::Uuid::from_u128(i as u128 + 1).to_string(),
+                "from":{"app":"codex","id":STDOUT_FROM},
+                "to":{"app":"codex","id":STDOUT_TO},"status":"submitted"
+            }});
+            let result = json!({"structuredContent":receipt});
+            events.push(
+                json!({"type":"event_msg","payload":{"type":"item_completed","item":{
+                    "type":"McpToolCall","id":format!("exec-{i}"),"tool":"send_to_codex",
+                    "arguments":args,"result":result,"status":"completed"
+                }}}),
+            );
+            parts.push(json!({"type":"input_text","text":result.to_string()}));
+        }
+        if reverse_receipts {
+            parts.reverse();
+        }
+        code.push_str(r#"text(await tools.exec_command({cmd:"git status --short"}));"#);
+        events.insert(
+            0,
+            json!({"type":"response_item","payload":{
+                "type":"custom_tool_call","name":"exec","call_id":"batch","input":code
+            }}),
+        );
+        events.push(json!({"type":"response_item","payload":{
+            "type":"custom_tool_call_output","call_id":"batch","output":parts
+        }}));
+        events
+    }
+
+    #[test]
+    fn backward_blocks_prepend_only_real_cards_and_preserve_mixed_actions() {
+        // The history reader scans each block forward, then prepends whole
+        // blocks. It never applies append() to updates from an older block.
+        for bodies in [vec!["A"], vec!["A", "A"], vec!["A", "B"]] {
+            for reverse in [false, true] {
+                let records = nested_batch(&bodies, reverse);
+                for cuts in 0..1 << (records.len() - 1) {
+                    let mut parser = super::super::actions::Actions::for_thread(STDOUT_FROM);
+                    let mut end = records.len();
+                    let mut history = Vec::new();
+                    for start in (0..end).rev() {
+                        if start != 0 && cuts & (1 << (start - 1)) == 0 {
+                            continue;
+                        }
+                        let mut block = Vec::new();
+                        for record in &records[start..end] {
+                            parser.process(record, &mut block);
+                        }
+                        parser.end_page();
+                        block.append(&mut history);
+                        history = block;
+                        end = start;
+                    }
+                    assert_eq!(history.iter().filter(|r| r.2 == "action").count(), 1);
+                    let cards = crate::display::grouped(history.into_iter().map(|(a, b, c, d)| {
+                        crate::display::formatted_message((a, b, c, d, String::new()))
+                    }));
+                    let messages: Vec<_> = cards.iter().filter(|m| m.communication).collect();
+                    assert_eq!(
+                        messages.len(),
+                        bodies.len(),
+                        "cuts={cuts}, reverse={reverse}, {bodies:?}"
+                    );
+                    assert!(
+                        messages
+                            .iter()
+                            .all(|m| !m.update && m.status == "submitted")
+                    );
+                    let mut actual: Vec<_> = messages.iter().map(|m| m.body.as_str()).collect();
+                    actual.sort_unstable();
+                    assert_eq!(actual, bodies);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn outer_result_before_mcp_withdraws_only_a_proven_local_placeholder() {
+        // Actual disk order [call, output] | [MCP], read newest block first.
+        // Keep a second identical send if it has a different receipt.
+        for same_receipt in [true, false] {
+            let mut records = nested_batch(&["same"], false);
+            let mut parser = stdout_parser();
+            let mut newer = Vec::new();
+            let event = parser.process_in_block(&records[1], &mut newer).1.remove(0);
+            assert!(!event.1);
+            if !same_receipt {
+                let part = &mut records[2]["payload"]["output"][0]["text"];
+                let mut result: Value = serde_json::from_str(part.as_str().unwrap()).unwrap();
+                result["structuredContent"]["delivery"]["message_id"] = json!(STDOUT_TO);
+                *part = json!(result.to_string());
+            }
+            let mut older = vec![("Codex".into(), "other".into(), "action".into(), "{}".into())];
+            let (row, update) = parser.process_in_block(&records[0], &mut older).1.remove(0);
+            assert!(!update);
+            older.push((
+                row.author().into(),
+                row.body.clone(),
+                "communication".into(),
+                row.metadata().to_string(),
+            ));
+            let (handled, updates) = parser.process_in_block(&records[2], &mut older);
+            assert!(handled);
+            assert_eq!(older[0].2, "action");
+            assert_eq!(older.len(), if same_receipt { 1 } else { 2 });
+            assert_eq!(updates.len(), usize::from(!same_receipt));
+        }
+    }
+
+    #[test]
+    fn explicit_outer_call_id_updates_each_nested_sibling_once() {
+        let mut records = nested_batch(&["same", "same"], false);
+        let mut parser = stdout_parser();
+        let sent = parser.process(&records[0]).1;
+        for (i, event) in records[1..3].iter_mut().enumerate() {
+            event["payload"]["item"]["call_id"] = json!("batch");
+            let (row, update) = parser.process(event).1.remove(0);
+            assert!(update);
+            assert_eq!(row.id, sent[i].0.id);
+        }
+        let (_, final_rows) = parser.process(&records[3]);
+        assert_eq!(final_rows.len(), 2);
+        assert!(
+            final_rows
+                .iter()
+                .all(|(row, update)| *update && row.status == "submitted")
+        );
+    }
+
+    #[test]
+    fn direct_mcp_does_not_take_an_identical_pending_nested_send() {
+        let records = nested_batch(&["same"], false);
+        let mut parser = stdout_parser();
+        let origin = parser.process(&records[0]).1.remove(0).0;
+        let mut direct = records[1].clone();
+        direct["payload"]["item"]["id"] = json!("direct");
+        direct["payload"]["item"]["result"]["structuredContent"]["delivery"]["message_id"] =
+            json!("22222222-2222-4222-8222-222222222222");
+        let (sent, update) = parser.process(&direct).1.remove(0);
+        assert!(!update);
+        assert_ne!(sent.id, origin.id);
+        let (nested, update) = parser.process(&records[1]).1.remove(0);
+        assert!(update);
+        assert_eq!(nested.id, origin.id);
+    }
+
+    #[test]
+    fn completed_receipts_keep_bounded_metadata_instead_of_message_bodies() {
+        let mut parser = stdout_parser();
+        let records = nested_batch(&[&"x".repeat(128 * 1024)], false);
+        for record in records {
+            parser.process(&record);
+        }
+        assert_eq!(parser.deliveries.rows.len(), 1);
+        assert!(parser.cache_bytes() < 16 * 1024);
+        let mut cache = Deliveries::default();
+        let row = outgoing(
+            "send_to_codex",
+            &json!({"thread_id":STDOUT_TO,"message":"A"}),
+            STDOUT_FROM,
+            "call:0",
+        )
+        .unwrap();
+        for index in 0..=Deliveries::LIMIT {
+            let key = DeliveryId {
+                id: uuid::Uuid::from_u128(index as u128),
+                recipient: STDOUT_TO.into(),
+                method: "send_to_codex",
+            };
+            cache.remember(key.clone(), &row, true);
+            cache.save_output(&index.to_string(), vec![key; 64]);
+        }
+        assert_eq!(cache.rows.len(), Deliveries::LIMIT);
+        assert_eq!(cache.rows.front().unwrap().0.id, uuid::Uuid::from_u128(1));
+        assert_eq!(
+            cache
+                .outputs
+                .iter()
+                .map(|(_, keys)| keys.len())
+                .sum::<usize>(),
+            Deliveries::LIMIT
+        );
+        assert!(cache.bytes() < 1024 * 1024);
+    }
+
+    #[test]
+    fn unfinished_calls_evict_by_bytes_and_keep_the_newest_live_update() {
+        let mut parser = stdout_parser();
+        let body = "x".repeat(512 * 1024);
+        for i in 0..18 {
+            let mut record = call("send_message", json!({"target":"worker","message":body}));
+            record["payload"]["call_id"] = json!(format!("call-{i}"));
+            assert!(!parser.process(&record).1[0].1);
+        }
+        assert!(
+            parser.pending.iter().map(PendingCall::bytes).sum::<usize>() <= Parser::PENDING_BYTES
+        );
+        assert!(!parser.pending.iter().any(|call| call.id == "call-0"));
+        let result = json!({"type":"response_item","payload":{
+            "type":"function_call_output","call_id":"call-17","output":{"success":true}
+        }});
+        let (sent, update) = parser.process(&result).1.remove(0);
+        assert!(update && sent.status == "submitted");
+        assert_eq!(sent.body, body);
+    }
+
     #[test]
     fn nested_receipts_join_across_every_history_boundary_without_merging_real_sends() {
         let mut records = Vec::new();
@@ -1731,7 +2129,7 @@ mod tests {
         assert!(!parser.process(&records[0]).1[0].1);
         parser.process(&records[2]);
         assert!(parser.process(&records[1]).1[0].1);
-        assert!(parser.process(&records[1]).1[0].1);
+        assert_eq!(parser.process(&records[1]), (true, vec![]));
     }
     #[test]
     #[ignore = "read-only replay of an explicitly selected local transcript"]
@@ -1743,6 +2141,30 @@ mod tests {
         let records: Vec<Value> = BufReader::new(std::fs::File::open(path).unwrap())
             .lines()
             .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        // Freeze the public call/event/output neighborhood of this incident.
+        // The live worker may keep appending unrelated work while we test it.
+        let start = records
+            .iter()
+            .position(|record| {
+                let p = &record["payload"];
+                matches!(
+                    p["type"].as_str(),
+                    Some("custom_tool_call" | "function_call")
+                ) && p["input"]
+                    .as_str()
+                    .or_else(|| p["arguments"].as_str())
+                    .is_some_and(|raw| raw.contains(&needle))
+            })
+            .expect("selected outgoing incident");
+        let records: Vec<_> = records
+            .into_iter()
+            .skip(start)
+            .take(8)
+            .filter(|r| {
+                matches!(r["type"].as_str(), Some("response_item" | "event_msg"))
+                    && r["payload"]["type"] != "reasoning"
+            })
             .collect();
         for split in 0..=records.len() {
             let mut parser = Parser {

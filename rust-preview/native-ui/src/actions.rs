@@ -2130,7 +2130,7 @@ impl Actions {
         let (handled, messages) = if imported {
             (false, vec![])
         } else {
-            self.communications.process(record)
+            self.communications.process_in_block(record, rows)
         };
         if handled || !messages.is_empty() {
             // A sender can report one or more receipts and also do other work.
