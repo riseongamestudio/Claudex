@@ -46,6 +46,13 @@ pub fn apply_activity(
         if let Some(ids) = &unread {
             row.unread = reconcile(id, ids.contains(id), &metrics["read_revisions"][id]);
         }
+        if let Some(retries) = metrics["retries"].as_object() {
+            row.retry = retries
+                .get(id)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .into();
+        }
         if let Some(failures) = metrics["failures"].as_object() {
             row.failure = failures
                 .get(id)

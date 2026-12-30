@@ -460,6 +460,7 @@ fn sessions_from_reply(reply: &Value) -> Vec<Session> {
                 pending: row["pending"] == true,
                 compacting: row["compacting"] == true,
                 failure: row["failure"].as_str().unwrap_or_default().into(),
+                retry: row["retry"].as_str().unwrap_or_default().into(),
                 // A computer that does not say so knows only Codex sessions.
                 behind: row["behind"] == true,
                 reconnecting: row["reconnecting"] == true,

@@ -1407,7 +1407,7 @@ pub fn answer(request: &Value) -> Value {
                     json!({"id":r.id.as_str(),"name":r.title.as_str(),"task":r.task.as_str(),
              "updated":r.updated.as_str(),"updated_epoch":r.updated_epoch,"since":r.since,
              "read_revision":crate::read_state::cached_evidence(r.id.as_str()),"unread":r.unread,
-             "active":r.active,"pending":r.pending,"kind":r.kind.as_str(),"app_owner":crate::avatar::app_owner(&r.kind),"failure":r.failure.as_str(),"compacting":r.compacting,"control":r.control,"reconnecting":r.reconnecting})
+             "active":r.active,"pending":r.pending,"kind":r.kind.as_str(),"app_owner":crate::avatar::app_owner(&r.kind),"failure":r.failure.as_str(),"retry":r.retry.as_str(),"compacting":r.compacting,"control":r.control,"reconnecting":r.reconnecting})
                 })
                 .collect::<Vec<_>>();
             crate::list_delta::reply(chats, request)
@@ -1564,6 +1564,7 @@ pub fn answer(request: &Value) -> Value {
               "attention_titles":rows.iter().filter(|r|r.pending || r.behind || (r.unread && !r.active)).map(|r|(r.id.to_string(),json!(r.title.as_str()))).collect::<serde_json::Map<String,Value>>(),
               "unread_ids":rows.iter().filter(|r|r.unread).map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "read_revisions":metrics_read_revisions(&rows, request["compact"] == true, crate::read_state::cached_evidence),
+              "retries":rows.iter().filter(|r|!r.retry.is_empty()).map(|r|(r.id.to_string(),json!(r.retry.as_str()))).collect::<serde_json::Map<String,Value>>(),
               "failures":rows.iter().filter(|r|!r.failure.is_empty()).map(|r|(r.id.to_string(),json!(r.failure.as_str()))).collect::<serde_json::Map<String,Value>>(),
               "pending_ids":rows.iter().filter(|r|r.pending).map(|r|r.id.as_str()).collect::<Vec<_>>(),
               "claude_ids":rows.iter().filter(|r|(r.active || r.behind || r.pending || r.unread) && r.kind.starts_with("Claude")).map(|r|r.id.as_str()).collect::<Vec<_>>(),

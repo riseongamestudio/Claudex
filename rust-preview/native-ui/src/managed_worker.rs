@@ -370,10 +370,16 @@ impl Owner {
                 .is_ok_and(|life| life["state"] == "failed"),
             _ => true,
         };
-        if check
-            && let Ok(health) = self.call("health", json!({}))
-            && let Some(issue) = worker_issue(&self.epoch, &health)
-        {
+        if check && let Ok(health) = self.call("health", json!({})) {
+            if let Some(retry) = retry_notice(&self.epoch, &health, chrono::Utc::now().timestamp())
+            {
+                let mut state = result.unwrap_or_else(|_| json!({"control":false}));
+                state["worker_retry"] = json!(retry);
+                return Ok(state);
+            }
+            let Some(issue) = worker_issue(&self.epoch, &health) else {
+                return result;
+            };
             if health["classification"] == "host_dead" {
                 let life = read(&self.state.join("worker-status.json"))?;
                 if !life["hold"].is_null() || life["host_closed"] == true {
@@ -416,6 +422,42 @@ impl Owner {
             "send",
             json!({"operation_id":body["operation_id"],"text":body["text"],"images":body["images"]}),
         )
+    }
+}
+
+fn retry_notice(epoch: &str, health: &Value, now: i64) -> Option<String> {
+    let pid = epoch.rsplit(':').next()?.parse::<i64>().ok()?;
+    if health["host"]["pid"].as_i64()? != pid
+        || health["host"]["alive"] != true
+        || health["host"]["closed"] == true
+        || health["classification"] != "retrying"
+    {
+        return None;
+    }
+    let retry = &health["retry"];
+    let attempts = retry["attempts"].as_u64().filter(|n| *n <= 12)?;
+    let cause = match health["last_terminal"]["error_code"].as_str() {
+        Some("empty_response") => "Máy chủ trả về phản hồi trống.",
+        Some("stream_disconnected" | "network_error" | "http_connection_failed") => {
+            "Mất kết nối khi nhận phản hồi."
+        }
+        _ => "Phản hồi bị gián đoạn.",
+    };
+    match retry["state"].as_str()? {
+        "waiting" => {
+            let due = retry["due_at"].as_f64().filter(|n| n.is_finite())?.ceil() as i64;
+            let remaining = due.saturating_sub(now).clamp(0, 86400);
+            let wait = if remaining >= 60 {
+                format!("{} phút {} giây", remaining / 60, remaining % 60)
+            } else {
+                format!("{remaining} giây")
+            };
+            Some(format!(
+                "{cause} Đã thử lại {attempts}/12 lần. Thử tiếp sau {wait}."
+            ))
+        }
+        "dispatching" | "submitted" => Some(format!("{cause} Đang mở lượt thử lại {attempts}/12.")),
+        _ => None,
     }
 }
 
@@ -526,6 +568,7 @@ struct Ready {
     epoch: String,
     control: bool,
     reconnecting: bool,
+    retry: String,
     checked: Instant,
     interval: Duration,
 }
@@ -607,6 +650,12 @@ impl Cache {
         {
             crate::mobile_notices::worker_alert(&owner.thread, &issue);
         }
+        let retry = state
+            .as_ref()
+            .ok()
+            .and_then(|s| s["worker_retry"].as_str())
+            .unwrap_or_default()
+            .to_owned();
         let (control, reconnecting, interval) = match state {
             Ok(state) => {
                 let control = state["control"] == true;
@@ -639,6 +688,7 @@ impl Cache {
                 control,
                 reconnecting,
                 checked: now,
+                retry,
                 interval,
             },
         );
@@ -697,6 +747,15 @@ fn apply_controls(cache: &Cache, rows: &mut [crate::Session]) {
                 .map_or((false, false), |owner| cache.editable(owner));
             row.control = control;
             row.reconnecting = reconnecting;
+            if let Some(ready) = cache.ready.get(row.id.as_str()) {
+                row.retry = ready.retry.clone().into();
+                if !row.retry.is_empty() {
+                    row.failure = "".into();
+                    row.active = false;
+                    row.compacting = false;
+                    row.reconnecting = false;
+                }
+            }
             if let Some(issue) = cache
                 .ready
                 .get(row.id.as_str())
@@ -714,6 +773,26 @@ fn apply_controls(cache: &Cache, rows: &mut [crate::Session]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retry_status_clears_history_failure_and_never_claims_completion() {
+        let epoch = "worker:fixture:143";
+        let mut health = json!({"host":{"pid":143,"alive":true,"closed":false},"classification":"retrying",
+            "last_terminal":{"error_code":"empty_response"},"retry":{"attempts":9,"state":"waiting","due_at":1061.2}});
+        let line = retry_notice(epoch, &health, 1000).unwrap();
+        assert!(line.contains("9/12") && line.contains("1 phút 2 giây"));
+        assert!(worker_issue(epoch, &health).is_none());
+        health["retry"]["state"] = "submitted".into();
+        assert!(
+            retry_notice(epoch, &health, 1000)
+                .unwrap()
+                .contains("Đang mở lượt")
+        );
+        health["classification"] = "failed".into();
+        assert!(retry_notice(epoch, &health, 1000).is_none());
+        health["classification"] = "retrying".into();
+        health["host"]["pid"] = 144.into();
+        assert!(retry_notice(epoch, &health, 1000).is_none());
+    }
     #[test]
     fn worker_alert_requires_the_same_dead_process_or_a_final_failure() {
         let epoch = "worker:registration:generation:149";
