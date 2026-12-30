@@ -385,8 +385,8 @@ fn app() -> App {
     ui.set_selected_id("fixture-main".into());
     ui.set_selected_title("Claudex · Native UI".into());
     // Keep the fixture on the same user-facing path as the live picker.  The
-    // transport id remains `gpt-6.1-sol`; only the rendered label is friendly.
-    ui.set_model_name("GPT 6.1 Sol".into());
+    // transport id remains unchanged; only the rendered label is friendly.
+    ui.set_model_name(display::model_label("gpt-6.3-astra").into());
     ui.set_effort_name("High".into());
     ui.set_access_now("Toàn quyền".into());
     ui.set_history_ready(true);
@@ -774,12 +774,20 @@ fn composer_review(out: &Path) {
         let activity = Message {
             body: "9 thao tác".into(),
             duration: "10.2 s".into(),
-            status: "ok".into(),
+            status: "failed".into(),
             actions: Rc::new(VecModel::from(
                 (0..9)
                     .map(|i| ActionRow {
                         id: i.to_string().into(),
                         title: format!("Đọc tệp {}", i + 1).into(),
+                        status: if i < 3 { "failed" } else { "ok" }.into(),
+                        failure: if i == 0 {
+                            "Tệp không tồn tại"
+                        } else {
+                            ""
+                        }
+                        .into(),
+                        detail: format!("Kết quả thao tác {}", i + 1).into(),
                         ..Default::default()
                     })
                     .collect::<Vec<_>>(),
@@ -955,6 +963,22 @@ fn composer_review(out: &Path) {
                 vec!["idle-enter-send-once","active-enter-send-once","shift-enter-newline-only","ctrl-enter-queue-only","active-click-draft-send-only","active-click-empty-stop-only"]
             }, "native_ime_verified":false
         })).unwrap()).unwrap();
+        // Three failures share one compact header. Inspect the first failure
+        // through the same two disclosure controls as in the real chat.
+        let layout = if mobile { "mobile" } else { "desktop" };
+        let header = if mobile { 86. } else { 90. };
+        click(&win, width as f32 - 31., header);
+        step_frames(&win, width, height, 360);
+        save(&win, out, &format!("{layout}-failed-group"), width, height);
+        click(
+            &win,
+            width as f32 - 37.,
+            header + if mobile { 48. } else { 36. },
+        );
+        step_frames(&win, width, height, 360);
+        save(&win, out, &format!("{layout}-failed-detail"), width, height);
+        click(&win, width as f32 - 31., header);
+        step_frames(&win, width, height, 360);
         // Additional review frames use only deterministic fixture messages.
         // Open each direction with its own header so their geometry is directly
         // comparable; normal messages stay expanded without a fold control.

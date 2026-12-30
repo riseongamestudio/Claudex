@@ -1068,9 +1068,9 @@ component ActionItem inherits Rectangle {
  private property <bool> plain:!root.readable || root.opened.error!="" || (root.opened.ready && root.opened.blocks.length==0);
  // The opened box keeps the same 8px margin below it as at its sides.
  height:line.height + failure.height + detail.height + min(8px,detail.height);min-width:0px;
- line:=ActionLine {corner:root.corner;x:0px;y:0px;width:parent.width;label:root.operation.title;brief:root.operation.brief;kind:root.operation.kind;duration:root.operation.duration;status:root.operation.kind=="question" && root.operation.status=="running" && !root.session-pending ? "" : root.operation.status;can-open:root.readable || root.operation.detail!="" || root.pictures>0;expanded:root.show-detail;toggle=>{root.anchor();if !root.show-detail && root.readable {ToolDetail.retry(root.thread,root.operation.source);}root.show-detail=!root.show-detail;if root.show-detail {Motion.unfolded+="|"+root.operation.id;}}}
+ line:=ActionLine {corner:root.corner;x:0px;y:0px;width:parent.width;label:root.operation.title;brief:root.operation.brief;kind:root.operation.kind;duration:root.operation.duration;status:root.operation.kind=="question" && root.operation.status=="running" && !root.session-pending ? "" : root.operation.status;can-open:root.readable || root.operation.detail!="" || root.operation.failure!="" || root.pictures>0;expanded:root.show-detail;toggle=>{root.anchor();if !root.show-detail && root.readable {ToolDetail.retry(root.thread,root.operation.source);}root.show-detail=!root.show-detail;if root.show-detail {Motion.unfolded+="|"+root.operation.id;}}}
  failure:=ActionFailure {y:line.height;width:parent.width;
-  text:root.operation.status=="failed" ? (root.operation.failure!="" ? root.operation.failure : "Công cụ báo lỗi. Mở chi tiết để xem kết quả.") : "";}
+  text:root.show-detail && root.operation.status=="failed" ? root.operation.failure : "";}
  detail:=Rectangle {x:8px;y:line.height + failure.height;width:parent.width - 16px;clip:true;ClipSize {}background:Theme.panel;border-radius:7px;
   height:!root.show-detail ? 0px : root.plain ? description.height + gallery.height + 16px : root.opened.ready ? min(420px,blocks.preferred-height) : 34px;
   animate height {duration:Theme.motion-screen;easing:Theme.ease;}
@@ -1283,10 +1283,6 @@ component MessageBubble inherits Rectangle {
   }
   if root.grouped : ActionLine {corner:13px;label:root.m.body;open-label:root.m.actions.length + " thao tác";kind:"group";duration:root.m.duration;status:root.m.status;can-open:true;expanded:root.expanded;toggle=>{root.anchor();root.expanded=!root.expanded;if root.expanded {Motion.unfolded+="|"+root.first-id;}}}
   if root.m.actions.length==1 : ActionItem {corner:13px;thread:root.thread;can-view:root.can-view;open(kind,label)=>{root.open(kind,label);}anchor=>{root.anchor();}operation:root.m.actions[0];session-pending:root.session-pending;}
-  // A refusal must remain readable without opening the surrounding group.
-  for action in root.grouped && !root.expanded ? root.m.actions : [] : ActionFailure {
-   text:action.status=="failed" ? action.title + ": " + (action.failure!="" ? action.failure : "Công cụ báo lỗi. Mở chi tiết để xem kết quả.") : "";
-  }
   if root.grouped : Rectangle {clip:true;min-width:0px;
    // Only the opening is eased here: what opens inside moves by itself.
    property <float> unfold:root.expanded ? 1 : 0;

@@ -670,11 +670,32 @@ pub fn model_label(name: &str) -> String {
     }
     let Some(rest) = name
         .get(..4)
-        .filter(|head| head.eq_ignore_ascii_case("gpt-"))
+        .filter(|head| head.eq_ignore_ascii_case("gpt-") || head.eq_ignore_ascii_case("gpt "))
         .map(|_| &name[4..])
     else {
         return name.to_owned();
     };
+    // Both raw IDs and advertised names reach the composer and picker.
+    // Keep the catalog ID untouched and present named families like "Opus 5.6".
+    let mut words = rest.split(['-', ' ']).filter(|word| !word.is_empty());
+    if let (Some(version), Some(family)) = (words.next(), words.next())
+        && version
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && let Some(family) = ["Astra", "Sol", "Terra", "Luna", "Codex"]
+            .into_iter()
+            .find(|known| family.eq_ignore_ascii_case(known))
+    {
+        let mut label = format!("{family} {version}");
+        for word in words {
+            label.push(' ');
+            label.push_str(word);
+        }
+        return label;
+    }
+    if name.as_bytes()[3] == b' ' {
+        return name.to_owned();
+    }
     let mut label = String::from("GPT");
     for word in rest.split('-') {
         label.push(' ');
@@ -2078,7 +2099,16 @@ mod reply_tests {
             ("claude-sonnet-5-6[1m]", "Sonnet 5.6 1M"),
             ("claude-3-5-sonnet-20241022", "3.5 Sonnet"),
             ("Haiku 5.5", "Haiku 5.5"),
-            ("gpt-6.1-sol", "GPT 6.1 Sol"),
+            ("gpt-6.1-sol", "Sol 6.1"),
+            ("gpt-6.3-astra", "Astra 6.3"),
+            ("GPT 6.3 Astra", "Astra 6.3"),
+            ("GPT-6.3 Astra", "Astra 6.3"),
+            ("Astra 6.3", "Astra 6.3"),
+            ("gpt-6.2-terra", "Terra 6.2"),
+            ("gpt-6-luna", "Luna 6"),
+            ("gpt-5.5-codex", "Codex 5.5"),
+            ("gpt-6.1", "GPT 6.1"),
+            ("gpt-5-mini", "GPT 5 Mini"),
         ] {
             assert_eq!(super::model_label(id), name);
         }
