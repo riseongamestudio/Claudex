@@ -1409,6 +1409,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     .collect::<Vec<_>>();
                 let model = ModelRc::from(Rc::new(VecModel::from(rows)));
                 app.set_sessions(model);
+                app.set_catalog_loaded(true);
                 app.invoke_sessions_read();
             })
             .is_err()

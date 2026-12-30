@@ -1484,9 +1484,12 @@ export component App inherits Window {
  private property <bool> can-remove:root.can-rename && root.menu-session.kind!="Claude CLI";
  private property <bool> session-claude:root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI" || root.current-session.kind=="Claude Agent";
  private property <int> page-app:root.current-view!="sessions" || root.current-session.id=="" ? 0 : root.session-claude ? 2 : 1;
+ in-out property <bool> catalog-loaded:false;
+ out property <bool> catalog-loading:!root.catalog-loaded && root.sessions.length==0 && (!root.mobile-layout || root.paired) && !root.offline;
  private property <string> page-heading: root.current-view=="stats" ? "Thống kê"
      : root.current-view=="accounts" ? "Tài khoản"
      : root.current-view=="settings" ? "Cài đặt"
+     : root.selected-id=="" && root.catalog-loading ? "Phiên"
      // The name as the list has it now; the one it was opened under until then.
      : root.selected-id!="" && root.current-session.id==root.selected-id && root.current-session.title!="" ? root.current-session.title : root.selected-title;
  out property <bool> offline:root.mobile-layout && root.connection-status=="Mất kết nối · đang tự kết nối lại";
@@ -2221,7 +2224,7 @@ export component App inherits Window {
     }
     if root.connection-notice : Text { text:root.connection_status; color:Theme.text-secondary; font-size:12px; wrap:word-wrap; }
     if !root.mobile-layout && !root.compact-sidebar : PoolTable {}
-    if root.rail-list && root.options.layout==1 && !root.compact-sidebar : cards-box:=Rectangle {
+    if root.rail-list && root.sessions.length>0 && root.options.layout==1 && !root.compact-sidebar : cards-box:=Rectangle {
       vertical-stretch:1;
       property <length> head:60px + (1 - root.options.density)*8px;
       property <length> pitch:head + 162px;
@@ -2272,7 +2275,7 @@ export component App inherits Window {
         }
       }
     }
-    if root.rail-list && (root.options.layout!=1 || (root.compact-sidebar)) : rail := ListView {
+    if root.rail-list && root.sessions.length>0 && (root.options.layout!=1 || (root.compact-sidebar)) : rail := ListView {
       // The narrow rail has no free strip: a thumb would lie on the avatars.
       vertical-scrollbar-policy:root.compact-sidebar ? always-off : as-needed;bleed:!root.compact-sidebar;
       vertical-stretch:1; horizontal-scrollbar-policy:always-off; content-y <=> root.sidebar_position;
@@ -2345,7 +2348,15 @@ export component App inherits Window {
       }
     }
     if root.rail-list && root.visible-rows.length==0 && !root.compact-sidebar && root.sessions.length>0 : PillButton {label:"Không khớp · Đặt lại";clicked=>{root.set-view-option(-1,0);}}
-    if root.rail-list && root.sessions.length==0 && !root.compact-sidebar : Text {vertical-stretch:1;text:"Chưa có phiên nào";color:Theme.text-muted;font-size:13px;horizontal-alignment:center;vertical-alignment:top;}
+    if root.rail-list && root.mobile-layout && !root.split && root.catalog-loading && !root.compact-sidebar : Rectangle {
+      vertical-stretch:1;
+      HorizontalLayout {
+        y:(parent.height - self.height)/2;height:36px;width:parent.width;alignment:center;spacing:9px;
+        Spinner {y:(parent.height - self.height)/2;width:18px;height:18px;}
+        Text {text:"Đang tải danh sách phiên…";color:Theme.text-secondary;font-size:13px;vertical-alignment:center;}
+      }
+    }
+    if root.rail-list && root.catalog-loaded && root.sessions.length==0 && !root.compact-sidebar : Text {vertical-stretch:1;text:"Chưa có phiên nào";color:Theme.text-muted;font-size:13px;horizontal-alignment:center;vertical-alignment:center;}
     if !root.rail-list : Rectangle {vertical-stretch:1;}
    }
   }
@@ -2446,12 +2457,22 @@ export component App inherits Window {
     } }
     if root.selected-id=="" && (!root.mobile-layout || root.split) : VerticalLayout {
       alignment:center;spacing:10px;padding:20px;
-      Image {height:40px;source:Theme.mark;image-fit:contain;}
-      Text {text:root.sessions.length==0 ? "Phiên mới sẽ hiện ở đây" : "Chọn phiên để đọc tin nhắn";font-size:17px;color:Theme.text-secondary;horizontal-alignment:center;wrap:word-wrap;}
+      if root.catalog-loading : HorizontalLayout {
+        alignment:center;spacing:10px;height:44px;
+        Spinner {width:22px;height:22px;y:(parent.height - self.height)/2;}
+        Text {text:"Đang tải danh sách phiên…";font-size:16px;color:Theme.text-secondary;vertical-alignment:center;}
+      }
+      if !root.catalog-loading : Image {height:40px;source:Theme.mark;image-fit:contain;}
+      if !root.catalog-loading : Text {text:root.offline && root.sessions.length==0 ? root.connection-status : root.sessions.length==0 ? "Phiên mới sẽ hiện ở đây" : "Chọn phiên để đọc tin nhắn";font-size:17px;color:Theme.text-secondary;horizontal-alignment:center;wrap:word-wrap;}
     }
     if root.selected-id!="" && root.messages.length==0 && root.current-session.failure=="" && !root.current-session.pending && (!root.current-session.active || !root.history-ready || root.history-error) && root.outgoing=="" : VerticalLayout {
       alignment:center; spacing:10px; padding:16px;
-      Text {text: root.history-ready ? "Phiên chưa có tin nhắn" : root.history-error ? root.connection-status : "Đang đọc lịch sử…"; horizontal-alignment:center; wrap:word-wrap; color:Theme.text-secondary; font-size:13px;}
+      if !root.history-ready && !root.history-error : HorizontalLayout {
+        alignment:center;spacing:9px;height:40px;
+        Spinner {width:20px;height:20px;y:(parent.height - self.height)/2;}
+        Text {text:"Đang đọc lịch sử…";color:Theme.text-secondary;font-size:13px;vertical-alignment:center;}
+      }
+      if root.history-ready || root.history-error : Text {text: root.history-ready ? "Phiên chưa có tin nhắn" : root.connection-status; horizontal-alignment:center; wrap:word-wrap; color:Theme.text-secondary; font-size:13px;}
       if root.history-error : HorizontalLayout { alignment:center; ActionButton {label:"Thử lại"; width:100px; height:36px; clicked=>{root.select-session(root.selected-id);} } }
     }
     // Overlay above the transcript. Showing or dismissing it must never

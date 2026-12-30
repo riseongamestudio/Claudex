@@ -767,6 +767,51 @@ fn composer_review(out: &Path) {
         ui.set_sidebar_collapsed(mobile);
         ui.set_turn_active(false);
         ui.on_has_message(|text| !text.trim().is_empty());
+        let saved_sessions = ui.get_sessions();
+        let saved_messages = ui.get_messages();
+        ui.set_messages(ModelRc::default());
+        let selected = ui.get_selected_id();
+        let paired = ui.get_paired();
+        ui.set_selected_id("".into());
+        ui.set_sessions(ModelRc::default());
+        ui.set_paired(true);
+        ui.set_catalog_loaded(false);
+        ui.set_sidebar_collapsed(!mobile);
+        step_frames(&win, width, height, 250);
+        assert!(ui.get_catalog_loading());
+        save(
+            &win,
+            out,
+            if mobile {
+                "loading-list-phone"
+            } else {
+                "loading-list-desktop"
+            },
+            width,
+            height,
+        );
+        ui.set_catalog_loaded(true);
+        step_frames(&win, width, height, 200);
+        assert!(!ui.get_catalog_loading());
+        save(
+            &win,
+            out,
+            if mobile {
+                "empty-list-phone"
+            } else {
+                "empty-list-desktop"
+            },
+            width,
+            height,
+        );
+        ui.set_messages(saved_messages);
+        ui.set_sessions(saved_sessions);
+        ui.set_catalog_loaded(false);
+        assert!(!ui.get_catalog_loading());
+        ui.set_catalog_loaded(true);
+        ui.set_selected_id(selected);
+        ui.set_paired(paired);
+        ui.set_sidebar_collapsed(mobile);
         ui.set_draft("Kiểm tra Enter".into());
         ui.set_context_used("82.300".into());
         ui.set_context_limit("200.000".into());

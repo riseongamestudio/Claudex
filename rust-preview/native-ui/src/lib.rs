@@ -503,6 +503,7 @@ fn publish_sessions(
     code: &str,
     target: &Mutex<notice_route::Pending>,
 ) {
+    ui.set_catalog_loaded(true);
     let metrics = latest_metrics(code, metrics);
     apply_activity(&mut rows, &metrics, read_state::reported_unread);
     for row in &mut rows {
@@ -1818,6 +1819,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
                             context_window::clear(&ui);
                             ui.set_peer_name("".into());
                             ui.set_selected_title("Chọn một phiên".into());
+                            ui.set_catalog_loaded(false);
                             ui.set_sessions(ModelRc::default());
                             ui.set_messages(ModelRc::default());
                             ui.set_history_ready(false);
