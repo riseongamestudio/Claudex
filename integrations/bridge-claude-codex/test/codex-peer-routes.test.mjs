@@ -376,7 +376,7 @@ test('auto native delivery uncertainty never re-enters discovery, daemon or queu
   assert.equal(f.requests().some(row => ['thread/resume', 'turn/start', 'thread/queue/add'].includes(row.method)), false);
 });
 
-for (const state of ['active', 'idle', 'notLoaded', 'unknown', 'different']) {
+for (const state of ['active', 'idle', 'systemError', 'notLoaded', 'unknown', 'different']) {
   test(`Desktop reads only exact target metadata before dispatch: ${state}`, async t => {
     const f = fixture(t, { threads: [{ id: target, status: { type: 'notLoaded' } }] });
     const catalog = [...tools, { name: 'read_thread', namespace: 'codex_app' }];
@@ -387,7 +387,7 @@ for (const state of ['active', 'idle', 'notLoaded', 'unknown', 'different']) {
       : { result: { success: true, contentItems: [] } });
     publishCodexHost({ stateDir: f.context.stateDir, pipePath: mock.pipe, threadId: randomUUID() });
     const attempt = executeBridgeTool('send_to_codex', { thread_id: target, message: 'owner test' }, f.context);
-    const ok = ['active', 'idle'].includes(state);
+    const ok = ['active', 'idle', 'systemError'].includes(state);
     if (ok) await attempt; else await assert.rejects(attempt, { reason: 'target_unverified' });
     const read = mock.calls.find(r => r.params?.tool === 'read_thread');
     assert.deepEqual(read.params.arguments, { threadId: target, includeTurns: false });
@@ -396,13 +396,18 @@ for (const state of ['active', 'idle', 'notLoaded', 'unknown', 'different']) {
   });
 }
 
-for (const [state, origin, daemon, expected] of [
+for (const [state, origin, daemon, expected, overrides = {}] of [
   ['idle', 'Codex Desktop', 'notLoaded', true],
+  ['systemError', 'Codex Desktop', 'notLoaded', true],
+  ['systemError', 'Codex Desktop', 'notLoaded', false, { loaded: false }],
+  ['systemError', 'Codex Desktop', 'notLoaded', false, { ownerClient: 'terminal' }],
+  ['systemError', 'Codex Desktop', 'notLoaded', false, { hostId: 'remote' }],
+  ['systemError', 'Codex Desktop', 'notLoaded', false, { id: randomUUID() }],
   ['notLoaded', 'Codex Desktop', 'notLoaded', true],
   ['notLoaded', 'Codex Desktop', 'active', false],
   ['notLoaded', 'codex_exec', 'notLoaded', false],
 ]) {
-  test('service event through native Desktop only: ' + [state, origin, daemon], async t => {
+  test('service event through native Desktop only: ' + [state, origin, daemon, ...Object.keys(overrides)], async t => {
     const f = fixture(t, { threads: [{ id: target, status: { type: daemon } }] });
     const dir = path.join(f.context.env.CODEX_HOME, 'sessions');
     fs.mkdirSync(dir, { recursive: true });
@@ -412,7 +417,7 @@ for (const [state, origin, daemon, expected] of [
     const catalog = [...tools, { name: 'read_thread', namespace: 'codex_app' }];
     const mock = await desktop(t, msg => msg.method === 'tools/list' ? { result: { tools: catalog } }
       : msg.params.tool === 'read_thread' ? { result: { success: true, contentItems: [{ type: 'inputText',
-        text: JSON.stringify({ thread: { id: target, kind: 'codex', hostId: 'local', status: { type: state } } }) }] } }
+        text: JSON.stringify({ thread: { id: target, kind: 'codex', hostId: 'local', status: { type: state }, ...overrides } }) }] } }
       : { result: { success: true, contentItems: [] } });
     publishCodexHost({ stateDir: f.context.stateDir, pipePath: mock.pipe, threadId: randomUUID() });
     const args = { thread_id: target, message_id: randomUUID(), message: 'fixture event' };
@@ -423,6 +428,7 @@ for (const [state, origin, daemon, expected] of [
     } else await assert.rejects(attempt, { reason: 'target_unverified' });
     const sends = mock.calls.filter(r => r.params?.tool === 'send_message_to_thread');
     assert.equal(sends.length, Number(expected));
+    if (expected) assert.deepEqual(Object.keys(sends[0].params.arguments).sort(), ['hostId', 'prompt', 'threadId']);
     if (expected) assert.equal(sends[0].params.arguments.prompt, codexPeerContent({
       fromKind: 'service', fromId: 'claudex-events', bridgeMessageId: args.message_id, body: args.message }));
     assert.equal(f.requests().some(r => ['thread/resume', 'turn/start', 'turn/steer', 'thread/queue/add'].includes(r.method)), false);

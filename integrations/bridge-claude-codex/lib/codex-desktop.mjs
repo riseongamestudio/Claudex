@@ -185,8 +185,11 @@ async function desktopThreadState(tool, pipePath, contextThreadId, id, signal, t
       throw failure('Desktop reported a different thread or host. No message was sent.', 'route_unverified');
     const state = thread.status?.type;
     const proof = desktopLoadedEvidence(thread);
+    // A failed turn (e.g. HTTP 504) can leave an already loaded Desktop
+    // thread in systemError. Only the exact local read_thread response
+    // establishes this route. Never infer it from list_threads or a daemon.
     if (proof === 'other-owner' || (proof === 'notLoaded' && state !== 'notLoaded') ||
-        !['idle', 'active', 'notLoaded'].includes(state))
+        !['idle', 'active', 'systemError', 'notLoaded'].includes(state))
       throw failure('Desktop returned conflicting or unknown thread state. No message was sent.', 'route_unverified');
     return [{ thread_id: id, desktop_loaded: state !== 'notLoaded',
       desktop_load_evidence: state === 'notLoaded' ? state : 'loaded' }];
