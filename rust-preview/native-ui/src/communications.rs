@@ -1145,6 +1145,61 @@ fn stdout_parts(value: &Value, depth: u8, parts: &mut Vec<String>, important: &m
     }
 }
 
+// Only explicit bridge receipts link a nested MCP event to an exec result.
+// Equal message text alone is never evidence that two sends are one send.
+#[derive(Clone, Hash, Eq, PartialEq)]
+struct DeliveryId {
+    id: String,
+    sender: String,
+    recipient: String,
+}
+
+fn delivery_ids(value: &Value, depth: u8, ids: &mut Vec<DeliveryId>) {
+    if depth > 8 || ids.len() >= 64 {
+        return;
+    }
+    if let Some(raw) = value.as_str() {
+        if raw.len() <= 1024 * 1024
+            && let Ok(value) = serde_json::from_str::<Value>(raw)
+        {
+            delivery_ids(&value, depth + 1, ids);
+        }
+        return;
+    }
+    let d = &value["delivery"];
+    if let (Some(id), Some(sender), Some(recipient)) = (
+        d["message_id"].as_str(),
+        d["from"]["id"].as_str(),
+        d["to"]["id"].as_str(),
+    ) && uuid::Uuid::parse_str(id).is_ok()
+        && endpoint(sender).is_some()
+        && endpoint(recipient).is_some()
+        && matches!(d["to"]["app"].as_str(), Some("codex" | "claude"))
+    {
+        let key = DeliveryId {
+            id: id.to_owned(),
+            sender: sender.to_owned(),
+            recipient: recipient.to_owned(),
+        };
+        if !ids.contains(&key) {
+            ids.push(key);
+        }
+        return;
+    }
+    for key in ["structuredContent", "output"] {
+        if let Some(v) = value.get(key) {
+            delivery_ids(v, depth + 1, ids);
+        }
+    }
+    if let Some(parts) = value.as_array().or_else(|| value["content"].as_array()) {
+        for part in parts {
+            if matches!(part["type"].as_str(), Some("text" | "input_text")) {
+                delivery_ids(&part["text"], depth + 1, ids);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Parser {
     pub current: String,
@@ -1153,6 +1208,8 @@ pub struct Parser {
     // still own the cards they created. Consume these in call order, once.
     yielded: std::collections::VecDeque<Communication>,
     outcomes: HashMap<String, &'static str>,
+    completed_deliveries: HashMap<String, Vec<DeliveryId>>,
+    delivery_rows: HashMap<DeliveryId, Communication>,
     worker_operations: HashMap<String, String>,
     stdout_calls: HashMap<String, ()>,
     stdout_seen: HashMap<String, Communication>,
@@ -1260,6 +1317,30 @@ impl Parser {
                 .sum::<usize>()
             + self.outcomes.keys().map(String::capacity).sum::<usize>()
             + self
+                .completed_deliveries
+                .iter()
+                .map(|(id, rows)| {
+                    id.capacity()
+                        + rows
+                            .iter()
+                            .map(|r| r.id.capacity() + r.sender.capacity() + r.recipient.capacity())
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+            + self
+                .delivery_rows
+                .iter()
+                .map(|(id, r)| {
+                    id.id.capacity()
+                        + id.sender.capacity()
+                        + id.recipient.capacity()
+                        + r.id.capacity()
+                        + r.body.capacity()
+                        + r.sender.capacity()
+                        + r.recipient.capacity()
+                })
+                .sum::<usize>()
+            + self
                 .worker_operations
                 .iter()
                 .map(|(id, operation)| id.capacity() + operation.capacity())
@@ -1334,6 +1415,11 @@ impl Parser {
                 .unwrap_or_default();
             if let Some(mut row) = outgoing(name, args, &self.current, id) {
                 let result = &item["result"];
+                let mut receipt_ids = Vec::new();
+                delivery_ids(result, 0, &mut receipt_ids);
+                let bridge_delivery = receipt_ids
+                    .into_iter()
+                    .find(|key| key.sender == self.current && key.recipient == row.recipient);
                 let structured = &result["structuredContent"];
                 let delivery = &structured["delivery"];
                 row.status = if row.message_type == "send_to_claude"
@@ -1362,6 +1448,13 @@ impl Parser {
                 }
                 self.worker_operations.remove(id);
                 let previous = self.pending.remove(id).is_some();
+                if let Some(key) = &bridge_delivery
+                    && let Some(known) = self.delivery_rows.get(key)
+                {
+                    row.id = known.id.clone();
+                    self.delivery_rows.insert(key.clone(), row.clone());
+                    return (true, vec![(row, true)]);
+                }
                 if !previous
                     && id.starts_with("exec-")
                     && let Some(pos) = self.yielded.iter().position(|sent| {
@@ -1372,6 +1465,12 @@ impl Parser {
                     && let Some(origin) = self.yielded.remove(pos)
                 {
                     row.id = origin.id;
+                    if let Some(key) = bridge_delivery {
+                        if self.delivery_rows.len() >= 1024 {
+                            self.delivery_rows.clear();
+                        }
+                        self.delivery_rows.insert(key, row.clone());
+                    }
                     return (true, vec![(row, true)]);
                 }
                 // Code that sends a message is a call of its own; this event
@@ -1385,7 +1484,19 @@ impl Parser {
                     })
                 {
                     sent.status = row.status;
+                    if let Some(key) = bridge_delivery {
+                        if self.delivery_rows.len() >= 1024 {
+                            self.delivery_rows.clear();
+                        }
+                        self.delivery_rows.insert(key, sent.clone());
+                    }
                     return (true, vec![(sent.clone(), true)]);
+                }
+                if let Some(key) = bridge_delivery {
+                    if self.delivery_rows.len() >= 1024 {
+                        self.delivery_rows.clear();
+                    }
+                    self.delivery_rows.insert(key, row.clone());
                 }
                 return (true, vec![(row, previous)]);
             }
@@ -1433,9 +1544,34 @@ impl Parser {
                 // Claude also emits a generic spawn action with a title only.
                 // Keep it as an action when there is no actual task message.
                 let handled = !rows.is_empty() || (sends(name) && method(name) != "spawn_agent");
+                let mut linked = std::collections::HashSet::new();
+                if let Some(receipts) = self.completed_deliveries.remove(id) {
+                    for key in receipts {
+                        if key.sender != self.current {
+                            continue;
+                        }
+                        if let Some(row) = rows
+                            .iter_mut()
+                            .find(|row| row.recipient == key.recipient && !linked.contains(&row.id))
+                        {
+                            if let Some(known) = self.delivery_rows.get(&key) {
+                                row.id = known.id.clone();
+                                row.status = known.status;
+                                linked.insert(row.id.clone());
+                            } else {
+                                if self.delivery_rows.len() >= 1024 {
+                                    self.delivery_rows.clear();
+                                }
+                                self.delivery_rows.insert(key, row.clone());
+                            }
+                        }
+                    }
+                }
                 if let Some(status) = self.outcomes.remove(id) {
                     for row in &mut rows {
-                        row.status = status;
+                        if row.status == "unconfirmed" {
+                            row.status = status;
+                        }
                     }
                 } else if !rows.is_empty() && !id.is_empty() && id.len() <= 512 {
                     if self.pending.len() >= 512 {
@@ -1449,11 +1585,27 @@ impl Parser {
                     }
                     self.pending.insert(id.into(), rows.clone());
                 }
-                (handled, rows.into_iter().map(|r| (r, false)).collect())
+                (
+                    handled,
+                    rows.into_iter()
+                        .map(|r| {
+                            let update = linked.contains(&r.id);
+                            (r, update)
+                        })
+                        .collect(),
+                )
             }
             Some("function_call_output" | "custom_tool_call_output") => {
                 if id.is_empty() || id.len() > 512 {
                     return (false, vec![]);
+                }
+                let mut receipts = Vec::new();
+                delivery_ids(&p["output"], 0, &mut receipts);
+                if !receipts.is_empty() {
+                    if self.completed_deliveries.len() >= 512 {
+                        self.completed_deliveries.clear();
+                    }
+                    self.completed_deliveries.insert(id.into(), receipts);
                 }
                 if self.stdout_calls.remove(id).is_some() {
                     let result = self.command_stdout(&p["output"]);
@@ -1467,6 +1619,20 @@ impl Parser {
                     .remove(id)
                     .and_then(|operation| worker_receipt(&p["output"], &operation, 0));
                 if let Some(rows) = self.pending.remove(id) {
+                    if let Some(receipts) = self.completed_deliveries.remove(id) {
+                        let mut remaining = receipts;
+                        for row in &rows {
+                            if let Some(at) = remaining.iter().position(|key| {
+                                key.sender == row.sender && key.recipient == row.recipient
+                            }) {
+                                let key = remaining.remove(at);
+                                if self.delivery_rows.len() >= 1024 {
+                                    self.delivery_rows.clear();
+                                }
+                                self.delivery_rows.entry(key).or_insert_with(|| row.clone());
+                            }
+                        }
+                    }
                     let out = &p["output"];
                     let head = out
                         .as_str()
@@ -1521,6 +1687,87 @@ mod tests {
     }
     const STDOUT_FROM: &str = "11111111-2222-4777-8888-999999999991";
     const STDOUT_TO: &str = "11111111-2222-4777-8888-999999999992";
+    #[test]
+    fn nested_receipts_join_across_every_history_boundary_without_merging_real_sends() {
+        let mut records = Vec::new();
+        for i in 0..2 {
+            let call = format!("outer-{i}");
+            let receipt = json!({"delivery":{"message_id":format!("11111111-2222-4777-8888-99999999999{i}"),"from":{"app":"codex","id":STDOUT_FROM},"to":{"app":"codex","id":STDOUT_TO},"status":"submitted"}});
+            let args = json!({"thread_id":STDOUT_TO,"message":"Same intentional message"});
+            records.push(json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":call,"input":format!("text(await tools.mcp__bridge_claude_codex__send_to_codex({args})); text(await tools.exec_command({{cmd:\"read-only\"}}));")}}));
+            records.push(json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"McpToolCall","id":format!("exec-{i}"),"tool":"send_to_codex","arguments":args,"result":{"structuredContent":receipt}}}}));
+            records.push(json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":call,"output":[{"type":"input_text","text":"Script completed"},{"type":"input_text","text":json!({"structuredContent":receipt}).to_string()}]}}));
+        }
+        for split in 0..=records.len() {
+            let mut parser = Parser {
+                current: STDOUT_FROM.into(),
+                ..Default::default()
+            };
+            let mut inserted = 0;
+            let mut seen = std::collections::HashSet::new();
+            for record in records[split..].iter().chain(&records[..split]) {
+                for (row, update) in parser.process(record).1 {
+                    if !update {
+                        inserted += 1;
+                    }
+                    seen.insert(row.id);
+                }
+            }
+            assert_eq!(
+                seen.len(),
+                2,
+                "boundary {split}: separate actual deliveries"
+            );
+            assert_eq!(
+                inserted, 2,
+                "boundary {split}: exactly one insertion per send"
+            );
+        }
+        // A runtime can write the outer result before its nested event.
+        let mut parser = Parser {
+            current: STDOUT_FROM.into(),
+            ..Default::default()
+        };
+        assert!(!parser.process(&records[0]).1[0].1);
+        parser.process(&records[2]);
+        assert!(parser.process(&records[1]).1[0].1);
+        assert!(parser.process(&records[1]).1[0].1);
+    }
+    #[test]
+    #[ignore = "read-only replay of an explicitly selected local transcript"]
+    fn replay_selected_outgoing_once() {
+        use std::io::{BufRead, BufReader};
+        let path = std::env::var("CLAUDEX_QA_TRANSCRIPT").unwrap();
+        let current = std::env::var("CLAUDEX_QA_SOURCE_ID").unwrap();
+        let needle = std::env::var("CLAUDEX_QA_CONTENT").unwrap();
+        let records: Vec<Value> = BufReader::new(std::fs::File::open(path).unwrap())
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        for split in 0..=records.len() {
+            let mut parser = Parser {
+                current: current.clone(),
+                ..Default::default()
+            };
+            let mut ids = std::collections::HashSet::new();
+            let mut inserted = 0;
+            let order = [&records[split..], &records[..split]];
+            for page in order {
+                for record in page {
+                    for (row, update) in parser.process(record).1 {
+                        if row.direction == "outbound" && row.body.contains(&needle) {
+                            if !update {
+                                inserted += 1;
+                            }
+                            ids.insert(row.id);
+                        }
+                    }
+                }
+            }
+            assert_eq!(ids.len(), 1, "split={split} identities");
+            assert_eq!(inserted, 1, "split={split} insertions");
+        }
+    }
     #[test]
     fn yielded_send_updates_one_card_and_keeps_repeated_sends_distinct() {
         let mut parser = Parser::default();
