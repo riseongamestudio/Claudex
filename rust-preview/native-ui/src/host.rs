@@ -212,8 +212,10 @@ fn same_content(left: &Path, right: &Path) -> Result<bool, String> {
     let mut b = fs::File::open(right).map_err(|e| e.to_string())?;
     let mut ha = Sha256::new();
     let mut hb = Sha256::new();
-    let mut ba = [0u8; 1024 * 1024];
-    let mut bb = [0u8; 1024 * 1024];
+    // PeerLink runs this on a blocking worker with a 2 MiB stack. In release
+    // builds the comparison may be inlined even on the first attachment.
+    let mut ba = vec![0u8; 64 * 1024];
+    let mut bb = vec![0u8; 64 * 1024];
     loop {
         let na = a.read(&mut ba).map_err(|e| e.to_string())?;
         let nb = b.read(&mut bb).map_err(|e| e.to_string())?;
@@ -478,6 +480,38 @@ pub fn new_upload_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_attachment_can_be_reopened_on_a_small_peer_stack() {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let dir = std::env::temp_dir().join(format!("claudex-peer-{}", Uuid::new_v4()));
+                fs::create_dir_all(&dir).unwrap();
+                let thread = Uuid::new_v4().to_string();
+                let op = Uuid::new_v4().to_string();
+                let id = new_upload_id();
+                let bytes = vec![7u8; 2 * 65536 + 17];
+                let chunk =
+                    json!({"upload":id,"offset":0,"data":STANDARD.encode(&bytes),"final":true});
+                upload(&dir, &thread, &chunk).unwrap();
+                let refs = json!([{"name":"sample.bin","upload":id,"image":false}]);
+                let send = || remote_body(&dir, &thread, &op, "test", &refs);
+                assert_eq!(send().unwrap(), send().unwrap());
+                let dst = root(&dir, &thread)
+                    .unwrap()
+                    .join(format!("message-{op}/{id}/sample.bin"));
+                fs::remove_file(&dst).unwrap();
+                let mut changed = bytes;
+                *changed.last_mut().unwrap() ^= 1;
+                fs::write(&dst, &changed).unwrap();
+                assert!(send().is_err());
+                assert_eq!(fs::read(&dst).unwrap(), changed);
+                fs::remove_dir_all(dir).unwrap();
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
     #[test]
     fn names_and_remote_paths_are_rejected() {
         assert!(safe_name("hello.txt"));

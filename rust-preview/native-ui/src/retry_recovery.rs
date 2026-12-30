@@ -8,15 +8,15 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     fs::{File, Metadata},
-    io::{Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 type Result<T> = std::result::Result<T, String>;
-const MAX_SCAN: u64 = 32 * 1024 * 1024;
-const MAX_LINE: usize = 16 * 1024 * 1024;
+// Per-record bound, never a limit on the length of a Desktop turn.
+const MAX_LINE: usize = 64 * 1024 * 1024;
 const MAX_AGE_SECONDS: f64 = 8.0 * 86400.0; // Covers the authoritative weekly reset window.
 const TICK_SCAN_BUDGET: u64 = 64 * 1024 * 1024;
 
@@ -504,7 +504,7 @@ fn timestamp(value: &Value) -> Option<f64> {
         .map(|t| t.timestamp_millis() as f64 / 1000.0)
 }
 fn observe(path: &Path, id: &str, epoch: &str) -> Result<Option<Observation>> {
-    observe_budget(path, id, epoch, &mut (MAX_SCAN + 262144))
+    observe_budget(path, id, epoch, &mut { u64::MAX })
 }
 fn observe_budget(
     path: &Path,
@@ -539,16 +539,30 @@ fn observe_budget(
     if !desktop_header(&meta["payload"], id) {
         return Ok(None);
     }
-    // Read backwards in 64KiB chunks and stop at the newest complete task_started.
-    // Completed/negative observations are cached too, so unchanged histories are stat-only.
-    let Some(bytes) = task_tail(&mut file, initial.len, budget)? else {
+    // A single task can contain many compactions, including snapshots larger
+    // than 16 MiB. Locate its start without retaining the history, then fold
+    // one record at a time. A budget miss resumes the scan on the next tick.
+    let Some(start) = latest_start(&mut file, path, &initial, budget)? else {
         return Ok(None);
     };
+    file.seek(SeekFrom::Start(start))
+        .map_err(|_| "source_unavailable")?;
+    let mut reader = BufReader::with_capacity(65536, file.by_ref().take(initial.len - start));
     let mut state = Turn::default();
-    for line in bytes.split_inclusive(|b| *b == b'\n') {
-        if line.len() > MAX_LINE || line.last() != Some(&b'\n') {
+    let mut record = Vec::new();
+    loop {
+        record.clear();
+        let count = Read::by_ref(&mut reader)
+            .take((MAX_LINE + 1) as u64)
+            .read_until(b'\n', &mut record)
+            .map_err(|_| "source_unavailable")?;
+        if count == 0 {
+            break;
+        }
+        if count > MAX_LINE || record.last() != Some(&b'\n') {
             return Ok(None);
         }
+        let line = record.as_slice();
         // Validate compaction snapshots but skip their nested history without
         // allocating a second copy of the conversation or inline images.
         if line.len() > 256 * 1024 {
@@ -599,70 +613,96 @@ fn observe_budget(
         stamp: initial,
     }))
 }
-fn task_tail(file: &mut File, len: u64, budget: &mut u64) -> Result<Option<Vec<u8>>> {
-    let minimum = len.saturating_sub(MAX_SCAN);
-    let mut end = len;
-    // Grow backwards in a single buffer. A long image or compaction line
-    // spanning many reads must not be copied again on every 64 KiB boundary.
-    let mut bytes = Vec::new();
-    let mut completed = 0;
-    let mut marker = *b"task_started";
-    marker.reverse();
-    let finder = memchr::memmem::Finder::new(&marker);
-    while end > minimum {
-        let start = end.saturating_sub(65536).max(minimum);
-        let count = end - start;
-        if *budget < count {
+// Keep only offsets between ticks, never prompts, images or tool results.
+// A changed file invalidates the cursor. Preflight always starts from EOF.
+fn latest_start(
+    file: &mut File,
+    path: &Path,
+    stamp: &Stamp,
+    budget: &mut u64,
+) -> Result<Option<u64>> {
+    static CURSORS: OnceLock<Mutex<HashMap<PathBuf, (Stamp, u64)>>> = OnceLock::new();
+    let cursors = CURSORS.get_or_init(Mutex::default);
+    let preflight = *budget > TICK_SCAN_BUDGET;
+    let mut end = stamp.len;
+    if !preflight {
+        if let Some((prior, offset)) = cursors
+            .lock()
+            .map_err(|_| "cache_unavailable")?
+            .remove(path)
+        {
+            if prior == *stamp {
+                end = offset;
+            }
+        }
+    }
+    let mut block = vec![0u8; 65536];
+    let mut suffix = Vec::new();
+    while end > 0 {
+        let start = end.saturating_sub(block.len() as u64);
+        let count = (end - start) as usize;
+        if *budget < count as u64 && suffix.len() < 65536 {
+            // Re-read the split record's prefix on the next tick. Do not
+            // discard a task_started spanning this particular block boundary.
+            let mut pending = cursors.lock().map_err(|_| "cache_unavailable")?;
+            if pending.len() < 10000 {
+                pending.insert(path.to_owned(), (stamp.clone(), end + suffix.len() as u64));
+            }
             return Err("scan_budget_exhausted".into());
         }
-        *budget -= count;
+        *budget = budget.saturating_sub(count as u64);
         file.seek(SeekFrom::Start(start))
             .map_err(|_| "source_unavailable")?;
-        let old = bytes.len();
-        bytes.resize(old + count as usize, 0);
-        file.read_exact(&mut bytes[old..])
+        file.read_exact(&mut block[..count])
             .map_err(|_| "source_unavailable")?;
-        bytes[old..].reverse();
-        if bytes.first() != Some(&b'\n') {
-            return Ok(None);
-        }
-        // In reverse order each newline begins a record. Only examine
-        // complete records, retaining the unfinished prefix for the next read.
-        let mut cursor = old.max(1);
-        loop {
-            let boundary = match memchr::memchr(b'\n', &bytes[cursor..]) {
-                Some(at) => cursor + at,
-                None if start == 0 => bytes.len(),
-                None => break,
-            };
-            let line = &mut bytes[completed..boundary];
-            if line.len() > MAX_LINE {
-                return Ok(None);
+        let mut right = count;
+        for pos in memchr::memrchr_iter(b'\n', &block[..count]) {
+            let prefix = &block[pos + 1..right];
+            if let Some(offset) = start_record(prefix, &suffix, start + pos as u64 + 1)? {
+                return Ok(Some(offset));
             }
-            if finder.find(line).is_some() {
-                line.reverse();
-                let found = serde_json::from_slice::<Value>(line).is_ok_and(|item| {
-                    item["type"] == "event_msg" && item["payload"]["type"] == "task_started"
-                });
-                line.reverse();
-                if found {
-                    bytes.truncate(boundary);
-                    bytes.reverse();
-                    return Ok(Some(bytes));
-                }
-            }
-            completed = boundary;
-            if boundary == bytes.len() {
-                break;
-            }
-            cursor = boundary + 1;
+            suffix.clear();
+            right = pos;
         }
-        if bytes.len() - completed > MAX_LINE {
-            return Ok(None);
+        if right + suffix.len() > MAX_LINE {
+            return Err("source_record_invalid".into());
         }
+        // The suffix is held in reverse order to avoid quadratic copying.
+        suffix.extend(block[..right].iter().rev());
         end = start;
     }
-    Ok(None)
+    start_record(&[], &suffix, 0)
+}
+fn start_record(prefix: &[u8], reversed: &[u8], offset: u64) -> Result<Option<u64>> {
+    // Desktop task_started is a small envelope. Only parse complete marker
+    // records. An apparent marker in a quoted or compacted history is inert.
+    let mut joined;
+    let line = if reversed.is_empty() {
+        prefix
+    } else {
+        joined = Vec::with_capacity(prefix.len() + reversed.len());
+        joined.extend_from_slice(prefix);
+        joined.extend(reversed.iter().rev());
+        &joined
+    };
+    if memchr::memmem::find(line, b"task_started").is_none() {
+        return Ok(None);
+    }
+    #[derive(serde::Deserialize)]
+    struct Record {
+        payload: serde_json::Value,
+    }
+    // Avoid building a Value tree for compacted histories.
+    #[derive(serde::Deserialize)]
+    struct Header {
+        r#type: String,
+    }
+    let header: Header = serde_json::from_slice(line).map_err(|_| "source_record_invalid")?;
+    if header.r#type != "event_msg" {
+        return Ok(None);
+    }
+    let item: Record = serde_json::from_slice(line).map_err(|_| "source_record_invalid")?;
+    Ok((item.payload["type"] == "task_started").then_some(offset))
 }
 fn desktop_header(p: &Value, id: &str) -> bool {
     p["id"] == id
@@ -891,6 +931,142 @@ fn terminal(p: &Value) -> (&'static str, Value) {
 #[cfg(test)]
 mod turn_retry_tests {
     use super::*;
+    #[test]
+    fn long_turn_survives_compactions_budget_boundaries_and_newer_input() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("claudex-turn-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("turn.jsonl");
+        let mut out = std::fs::File::create(&path).unwrap();
+        let record = |kind: &str, p: Value| json!({"timestamp":"2026-12-30T11:04:53.081Z","type":kind,"payload":p});
+        writeln!(
+            out,
+            "{}",
+            record(
+                "session_meta",
+                json!({"id":"root","source":"vscode","originator":"Codex Desktop"})
+            )
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "{}",
+            record(
+                "event_msg",
+                json!({"type":"task_started","turn_id":"work","started_at":1798610967})
+            )
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "{}",
+            record(
+                "turn_context",
+                json!({"turn_id":"work","model":"astra","effort":"high"})
+            )
+        )
+        .unwrap();
+        writeln!(out,"{}",record("response_item",json!({"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}))).unwrap();
+        writeln!(
+            out,
+            "{}",
+            record(
+                "response_item",
+                json!({"type":"custom_tool_call","call_id":"a"})
+            )
+        )
+        .unwrap();
+        let block = vec![b'x'; 1024 * 1024];
+        for _ in 0..4 {
+            out.write_all(br#"{"type":"compacted","payload":{"nested":"task_started","history":""#)
+                .unwrap();
+            for _ in 0..18 {
+                out.write_all(&block).unwrap();
+            }
+            out.write_all(b"\"}}\n").unwrap();
+        }
+        writeln!(
+            out,
+            "{}",
+            record(
+                "response_item",
+                json!({"type":"custom_tool_call_output","call_id":"a"})
+            )
+        )
+        .unwrap();
+        writeln!(out,"{}",record("event_msg",json!({"type":"task_complete","turn_id":"work","error":{"codex_error_info":{"http_connection_failed":{"http_status_code":504}},"message":"unexpected status 504 Gateway Timeout"}}))).unwrap();
+        // With only half a tick left, discovery must resume within a
+        // compaction-heavy turn rather than caching a negative observation.
+        let mut budget = TICK_SCAN_BUDGET / 2;
+        let result = observe_budget(&path, "root", "epoch", &mut budget);
+        assert!(matches!(result,Err(ref e) if e=="scan_budget_exhausted"));
+        let row = observe_budget(&path, "root", "epoch", &mut { TICK_SCAN_BUDGET })
+            .unwrap()
+            .unwrap()
+            .row;
+        assert_eq!(row["turn_id"], "work");
+        assert_eq!(row["pending_tool_count"], 0);
+        assert_eq!(row["request_observed"], true);
+        assert_eq!(row["model"], "astra");
+        assert!(Candidate::parse(&row).is_some());
+        assert_eq!(observe(&path, "root", "epoch").unwrap().unwrap().row, row);
+        writeln!(
+            out,
+            "{}",
+            record("event_msg", json!({"type":"user_message"}))
+        )
+        .unwrap();
+        assert_eq!(
+            observe(&path, "root", "epoch").unwrap().unwrap().row["status"],
+            "superseded"
+        );
+        drop(out);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "read-only replay of a caller-selected local rollout range"]
+    fn replay_desktop_failure() {
+        use std::io::Write;
+        let id = std::env::var("REVIEW_THREAD").unwrap();
+        let path = history::list(&history::home())
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .path;
+        let end = std::env::var("REVIEW_END").unwrap().parse::<u64>().unwrap();
+        let start = std::env::var("REVIEW_START")
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let mut f = File::open(path).unwrap();
+        let mut bytes = Vec::new();
+        BufReader::new(&mut f)
+            .read_until(b'\n', &mut bytes)
+            .unwrap();
+        let temp =
+            std::env::temp_dir().join(format!("claudex-replay-{}.jsonl", uuid::Uuid::new_v4()));
+        let mut out = File::create_new(&temp).unwrap();
+        out.write_all(&bytes).unwrap();
+        f.seek(SeekFrom::Start(start)).unwrap();
+        std::io::copy(&mut f.take(end - start), &mut out).unwrap();
+        drop(out);
+        let result = observe(&temp, &id, "review");
+        std::fs::remove_file(temp).unwrap();
+        let row = result.unwrap().unwrap().row;
+        eprintln!(
+            "turn={} status={} pending={} request={} model={} effort={} retry={}",
+            row["turn_id"],
+            row["status"],
+            row["pending_tool_count"],
+            row["request_observed"],
+            row["model"],
+            row["effort"],
+            Candidate::parse(&row).is_some()
+        );
+        assert!(Candidate::parse(&row).is_some());
+    }
     #[test]
     fn old_pause_does_not_block_an_independent_request_but_a_new_stop_does() {
         let mut turn = Turn::default();
