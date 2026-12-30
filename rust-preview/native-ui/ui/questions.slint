@@ -1,3 +1,4 @@
+import { ChatComposerEdit } from "composer-edit.slint";
 import { Theme } from "theme.slint";
 
 export struct QuestionOption {
@@ -75,6 +76,7 @@ component QuestionOptionRow inherits Rectangle {
 }
 
 component QuestionItemPanel inherits VerticalLayout {
+    callback reveal(length, length);
     in property <QuestionItem> item;
     in property <bool> locked;
     callback select(int);
@@ -91,28 +93,34 @@ component QuestionItemPanel inherits VerticalLayout {
     }
     if item.is-other || item.options.length == 0 : Rectangle {
         property <bool> editing: item.options.length == 0 || item.other-selected;
-        height: self.editing ? 46px : 0px;
+        property <length> desired: max(46px,edit-field.expanded-height);
+        changed height => {
+            if edit-field.typing && self.editing {
+                root.reveal(self.absolute-position.y, self.height);
+            }
+        }
+        height: self.editing ? self.desired : 0px;
         clip: true;
         animate height {duration:Theme.motion-screen; easing:Theme.ease; }
         border-radius: 9px;
         border-width: 1px;
         background: Theme.panel;
-        border-color: edit-field.has-focus ? Theme.accent : Theme.pressed;
+        border-color: edit-field.typing ? Theme.accent : Theme.pressed;
         animate border-color {duration:Theme.motion-hover;}
-        if edit-field.text == "" && edit-field.preedit-text == "" : Text {
-            x:12px; width:max(1px,parent.width - 24px); height:46px;
-            vertical-alignment:center; overflow:elide; color:Theme.text-secondary; font-size:13px;
-            text:item.is-secret ? "Nhập câu trả lời riêng tư" : "Nhập câu trả lời";
-        }
-        edit-field := TextInput {
-            x:12px; y:0px; width:max(1px, parent.width - (clear.visible ? 54px : 24px)); height:46px;
+        edit-field := ChatComposerEdit {
+            x:7px; width:max(1px, parent.width - (clear.visible ? 44px : 14px));
+            height:parent.desired; target-height:parent.desired; limit:132px;
             enabled: !root.locked && parent.editing;
-            single-line:true; vertical-alignment:center; color:Theme.text; font-size:13px;
-            text: item.answer;
-            input-type: item.is-secret ? InputType.password : InputType.text;
-            edited => { root.edit(self.text); }
-            accepted => { root.submit(); }
-            accessible-label: item.is-secret ? "Câu trả lời riêng tư" : "Câu trả lời";
+            text-size:13px; text:item.answer; secret:item.is-secret;
+            placeholder-text:item.is-secret ? "Nhập câu trả lời riêng tư" : "Nhập câu trả lời";
+            field-label:item.is-secret ? "Câu trả lời riêng tư" : "Câu trả lời";
+            edited(value) => {
+                root.edit(value);
+                root.reveal(self.absolute-position.y, self.height);
+            }
+            enter-sends:true;
+            submit => { root.submit(); }
+            queue => { root.submit(); }
         }
         clear := Rectangle {
             x:parent.width - 44px; y:1px; width:44px; height:44px;
@@ -123,13 +131,14 @@ component QuestionItemPanel inherits VerticalLayout {
                 Path {x:9px;y:9px;width:12px;height:12px;stroke:Theme.text;stroke-width:1.5px;commands:"M1 1 L11 11 M11 1 L1 11";}
             }
             hit := TouchArea { enabled:clear.visible; accessible-role:button; accessible-label:"Xóa câu trả lời";
-                clicked=>{root.edit("");edit-field.focus();}
+                clicked=>{edit-field.text="";root.edit("");edit-field.focus();}
             }
         }
     }
 }
 
 component QuestionCardPanel inherits Rectangle {
+    callback reveal(length, length);
     in property <QuestionCard> card;
     in property <bool> busy;
     callback select(string, int);
@@ -148,6 +157,7 @@ component QuestionCardPanel inherits Rectangle {
 
         }
         for item in card.items : QuestionItemPanel {
+            reveal(top, size) => { root.reveal(top, size); }
             item: item;
             locked: root.busy || !card.can-answer || card.delivery != "";
             select(index) => { root.select(item.id, index); }
@@ -163,6 +173,7 @@ component QuestionCardPanel inherits Rectangle {
 }
 
 export component QuestionsView inherits Rectangle {
+    callback reveal(length, length);
     in-out property <string> thread-id;
     in-out property <[QuestionCard]> cards;
     in-out property <bool> busy: false;
@@ -181,6 +192,7 @@ export component QuestionsView inherits Rectangle {
         if root.status != "" : Text { text: root.status; color: Theme.success; font-size: 12px; wrap: word-wrap; }
         if root.error != "" : Text { text: root.error; color: Theme.danger; font-size: 12px; wrap: word-wrap; }
         for card in root.cards : QuestionCardPanel {
+            reveal(top, size) => { root.reveal(top, size); }
             card: card; busy:root.busy;
             select(id, index) => { root.select(card.signature, id, index); }
             edit(id, value) => { root.edit(card.signature, id, value); }

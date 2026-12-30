@@ -1709,6 +1709,7 @@ fn main() -> Result<(), slint::PlatformError> {
     slash::bind(&app);
     selection::bind(&app);
     let _updates = (!is_fixture()).then(|| updates::bind(&app, settings_root()));
+    let _cockpit = (!is_fixture()).then(|| updates::cockpit::bind(&app, settings_root()));
     tool_details::bind(
         &app,
         false,

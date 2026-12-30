@@ -1166,6 +1166,11 @@ fn composer_review(out: &Path) {
                     id: "choice".into(),
                     title: "Bạn muốn kiểm tra nội dung nào tiếp theo?".into(),
                     header: "Lựa chọn".into(),
+                    options: Rc::new(VecModel::from(vec![QuestionOption {
+                        label: "Kiểm tra kết nối".into(),
+                        ..Default::default()
+                    }]))
+                    .into(),
                     is_other: true,
                     other_selected: true,
                     answer: "Kiểm tra tiếng Việt và thao tác bàn phím".into(),
@@ -1202,6 +1207,29 @@ fn composer_review(out: &Path) {
             sent.get()
         });
         assert!(entered, "Enter did not send the answer");
+        let last = Rc::new(RefCell::new(String::new()));
+        let received = last.clone();
+        ui.on_question_edit(move |_, _, text| *received.borrow_mut() = text.to_string());
+        // End navigates the viewport on macOS. Move past the short draft on every platform.
+        for _ in 0..48 {
+            press(&win, Key::RightArrow, true);
+            press(&win, Key::RightArrow, false);
+        }
+        let long = format!(
+            "{}HẾT CÂU TRẢ LỜI",
+            " Cần kiểm tra cả phần cuối sau khi nhập tiếng Việt thật dài. ".repeat(18)
+        );
+        for c in long.chars() {
+            win.dispatch_event(WindowEvent::KeyPressed {
+                text: c.to_string().into(),
+            });
+            win.dispatch_event(WindowEvent::KeyReleased {
+                text: c.to_string().into(),
+            });
+        }
+        step_frames(&win, width, height, 360);
+        assert!(last.borrow().ends_with(&long), "long answer lost text");
+        save(&win, out, &format!("question-long-{layout}"), width, height);
         ui.set_question_cards(ModelRc::default());
         ui.set_draft_files(ModelRc::default());
         ui.set_sidebar_collapsed(false);

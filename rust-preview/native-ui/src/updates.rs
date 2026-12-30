@@ -1,6 +1,8 @@
 //! Explicit, verified package downloads for the Rust engine. Never installs or replaces a live app.
 //! A generic Claudex asset is eligible only when its release has a matching engine="rust" manifest.
 use crate::App;
+#[path = "cockpit_tools.rs"]
+pub mod cockpit;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use slint::ComponentHandle;

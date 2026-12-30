@@ -1,6 +1,6 @@
 [package]
 name = "claudex-native-ui"
-version = "0.3.32"
+version = "0.3.33"
 edition = "2024"
 publish = false
 
@@ -25,6 +25,8 @@ serde_json="1"
 i-slint-core = { version = "=1.19.1", default-features = false }
 qrcode={version="=0.14.1",default-features=false}
 [target.'cfg(not(target_os="android"))'.dependencies]
+minisign-verify = "0.2.5"
+semver = "1"
 toml = "1.2.3"
 claudex-push-sender = { path="crates/push-sender" }
 memchr = "2"

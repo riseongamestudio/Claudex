@@ -1,9 +1,11 @@
+import { ChatComposerEdit } from "composer-edit.slint";
 import { HistoryFind, SearchHit } from "history-find.slint";
 export { SearchHit }
 import { Theme, Motion, Spinner } from "theme.slint";
 export { Motion, Theme }
 import { QuestionsView, QuestionCard, QuestionItem, QuestionOption } from "questions.slint";
 export { QuestionCard, QuestionItem, QuestionOption }
+export struct CompanionUpdate {label:string,status:string,action:string,busy:bool}
 import { MediaPanel, MediaMetrics, MediaState, MediaCell } from "media-panel.slint";
 export { MediaState, MediaMetrics, MediaCell }
 import { ListView, ScrollView } from "scroll.slint";
@@ -436,97 +438,6 @@ component StillRunning inherits Rectangle {
    Rectangle {width:5px;Path {y:(parent.height - 9px)/2;width:5px;height:9px;viewbox-width:7;viewbox-height:12;stroke:Theme.text-secondary;stroke-width:1.4px;commands:"M1 1 L6 6 L1 11";}}
  }
  hit:=ControlHit {label:root.many+" "+root.what+" đang chạy: "+root.name;activated=>{root.clicked();}}
-}
-component ChatComposerEdit inherits Rectangle {
-    // While a list of suggestions is open it owns these keys.
-    in property <bool> choosing;
-    callback choose(int);
-    in-out property <string> text;
-    in property <string> placeholder-text;
-    in property <bool> enter-sends;
-    in property <string> focus-session;
-    out property <string> preedit:editor.preedit-text;
-    out property <bool> typing:editor.has-focus;
-    callback submit;
-    callback queue;
-    callback paste-image() -> bool;
-    // Words put back here go on where they end.
-    in property <int> put-back;
-    changed put-back => {editor.set-selection-offsets(1000000,1000000);}
-    // Request editor focus only when the desktop switches conversations.
-    // Polling, message arrivals and Android navigation must not steal focus.
-    changed focus-session => { if root.focus-session!="" {editor.focus();} }
-    init => { if root.focus-session!="" {editor.focus();editor.set-selection-offsets(1000000,1000000);} }
-    // Android grows the editor with wrapped text until this bound, then the
-    // inner ScrollView becomes the only scroll owner. This avoids clipping the
-    // last line while keeping the composer bounded above the IME.
-    in property <length> limit:132px;
-    out property <length> expanded-height: clamp(editor.preferred-height + 12px, 40px, root.limit);
-    // The height the box is heading to. The scroll viewport takes it at once:
-    // the caret is revealed while the box is still growing, and measuring the
-    // old height would push the first line out of view.
-    in property <length> target-height: self.height;
-    // Scroll offset before the current input event. Android replaces the whole
-    // text on each keystroke, which reports the caret at the end first.
-    private property <length> settled:0px;
-    private property <length> caret:0px;
-    function reveal(from: length) {
-        field.content-y = min(0px, max(field.visible-height - max(field.visible-height, editor.preferred-height),
-            min(max(from, -root.caret), field.visible-height - root.caret - line.preferred-height)));
-    }
-    line:=Text {visible:false;text:"Ag";font-size:15px;}
-    callback edited(string);
-    forward-focus: editor;
-    clip:true; min-width:1px;
-    FocusScope {
-      // It only listens to keys; a tap on the padding belongs to the box around it.
-      focus-on-click:false;
-      capture-key-pressed(event) => {
-        if event.modifiers.control && !event.modifiers.alt && (event.text=="v" || event.text=="V") && !event.repeat && root.paste-image() {return accept;}
-        if root.choosing && editor.preedit-text=="" && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && !event.modifiers.shift {
-            if event.text==Key.UpArrow {root.choose(-1);return accept;}
-            if event.text==Key.DownArrow {root.choose(1);return accept;}
-            if event.text==Key.Escape {root.choose(2);return accept;}
-            if event.text==Key.Tab || (root.enter-sends && event.text==Key.Return) {
-                if !event.repeat {root.choose(0);}
-                return accept;
-            }
-        }
-        if root.enter-sends && event.text==Key.Return {
-            // An IME owns Enter during composition. Do not also insert a newline.
-            if editor.preedit-text!="" {return accept;}
-            if event.modifiers.shift {return reject;}
-            // A Mac calls Command "control" here and its Control key "meta": both queue.
-            if event.modifiers.alt || (event.modifiers.meta && Platform.os!=OperatingSystemType.macos) {return reject;}
-            if !event.repeat {
-                if event.modifiers.control || event.modifiers.meta {root.queue();}
-                else {root.submit();}
-            }
-            return accept;
-        }
-        return reject;
-      }
-      field := ScrollView {
-        x:5px; y:6px; width:parent.width - 10px; height:root.target-height - 12px;
-        horizontal-scrollbar-policy:always-off; vertical-scrollbar-policy:always-off;
-        content-width:self.visible-width; content-height:max(self.visible-height,editor.preferred-height);
-        // Runs after the input event, so `settled` still holds the old offset during it.
-        changed content-y => {root.settled=self.content-y;}
-        changed visible-height => {root.reveal(self.content-y);}
-        editor := TextInput {
-            x:0px; width:field.visible-width;
-            height:max(field.visible-height, self.preferred-height);
-            single-line:false; wrap:word-wrap; vertical-alignment:center; color:Theme.text; font-size:15px;
-            page-height:field.visible-height; text <=> root.text;
-            selection-background-color:Theme.selection; selection-foreground-color:Theme.text;
-            accessible-label:"Tin nhắn";
-            edited => {root.edited(self.text);}
-            cursor-position-changed(pos) => {root.caret=pos.y;root.reveal(root.settled);}
-
-        }
-    }
-    }
-    if root.text=="" && editor.preedit-text=="" : Text {x:5px;y:6px;width:parent.width - 10px;height:parent.height - 12px;vertical-alignment:center;text:root.placeholder-text; color:Theme.text-muted;font-size:15px;}
 }
 component NavButton inherits Rectangle {
     in property <string> label;
@@ -2012,6 +1923,10 @@ export component App inherits Window {
  in-out property <string> turn-error;
  in-out property <string> resume-turn;
  in property <string> update-current; in property <string> update-version;
+ in property <[CompanionUpdate]> companion-updates;
+ callback companion-click(int);
+ callback companion-check(int);
+ callback companion-result(int,string,string,string,string);
  in-out property <string> update-message:"Tự kiểm tra mỗi 6 giờ";
  in-out property <bool> update-busy; in property <bool> update-ready;
  callback check-update; callback take-update;
@@ -2510,6 +2425,17 @@ export component App inherits Window {
       if root.running-agents>0 : StillRunning {touch:root.mobile-layout;many:root.running-agents;what:"agent";name:root.running-agent;clicked=>{root.inspect-session(0);}}
     }
     if root.question-thread-id != "" : QuestionsView {
+      reveal(top, size) => {
+        // Keep this field and its actions in view without jumping past later questions.
+        if history.visible-height > 0px {
+          if top + size + 90px > history.absolute-position.y + history.visible-height {
+            root.chat-position=max(min(0px,history.visible-height - history.content-height),
+              root.chat-position + history.absolute-position.y + history.visible-height - top - size - clamp(history.visible-height - size,0px,90px));
+          } else if top < history.absolute-position.y {
+            root.chat-position=min(0px,root.chat-position + history.absolute-position.y - top);
+          }
+        }
+      }
       thread-id:root.question-thread-id; cards:root.question-cards; busy:root.question-busy; error:root.question-error; status:root.question-status;
       refresh=>{ root.question-refresh(); }
       select(sig,id,index)=>{root.question-select(sig,id,index);}
@@ -2616,6 +2542,15 @@ export component App inherits Window {
         PillButton {y:(parent.height - self.height)/2;height:34px;width:92px;label-size:12px;enabled:!root.update-busy;
           label:root.update-busy ? "Đang chạy…" : root.update-ready ? (Platform.os==OperatingSystemType.android ? "Cài đặt" : "Mở gói") : root.update-version!="" ? "Tải về" : "Kiểm tra";
           clicked=>{if root.update-version!="" {root.take-update();} else {root.check-update();}}}
+      }
+      for tool[i] in root.companion-updates : HorizontalLayout {min-height:48px;spacing:8px;padding-left:8px;
+        VerticalLayout {alignment:center;spacing:2px;horizontal-stretch:1;min-width:0px;
+          Text {text:tool.label;color:Theme.text;font-size:14px;wrap:word-wrap;}
+          Text {text:tool.status;color:Theme.text-secondary;font-size:12px;wrap:word-wrap;}
+        }
+        PillButton {y:(parent.height - self.height)/2;height:38px;width:100px;label-size:12px;
+          enabled:!tool.busy;label:tool.busy ? "Đang xử lý…" : tool.action;
+          clicked=>{root.companion-click(i);}}
       }
       Rectangle {height:1px;background:Theme.hover;}
       Text {text:"Thông báo";font-size:14px;font-weight:600;color:Theme.text-secondary;}

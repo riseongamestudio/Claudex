@@ -158,11 +158,23 @@ pub fn validate(request: &Value, response: &Value) -> Result<(), String> {
         return Err("Câu trả lời phải có kiểu answers".into());
     }
     let answers = response["answers"].as_object().unwrap();
-    if answers.len() != questions.len() {
+    let independent = request["transport"] == "desktop-question";
+    if answers.is_empty() || (!independent && answers.len() != questions.len()) {
         return Err("Cần trả lời đầy đủ các câu hỏi".into());
     }
+    if answers
+        .keys()
+        .any(|id| !questions.iter().any(|q| q.id == *id))
+    {
+        return Err("Mã câu hỏi đã thay đổi".into());
+    }
     for q in questions {
-        let answer = answers.get(&q.id).ok_or("Mã câu hỏi đã thay đổi")?;
+        let Some(answer) = answers.get(&q.id) else {
+            if independent {
+                continue;
+            }
+            return Err("Mã câu hỏi đã thay đổi".into());
+        };
         if answer.as_object().is_none_or(|a| a.len() != 1) {
             return Err("Câu trả lời không hợp lệ".into());
         }
@@ -209,6 +221,15 @@ fn response_for(request: &Value, drafts: &HashMap<String, Draft>) -> Result<Valu
                 .map(|option| Value::String(option.label.clone()))
                 .collect()
         };
+        // Only Desktop async items can be answered independently. Never synthesize an answer.
+        if request["transport"] == "desktop-question"
+            && (values.is_empty()
+                || values
+                    .iter()
+                    .all(|v| v.as_str().is_some_and(|s| s.trim().is_empty())))
+        {
+            continue;
+        }
         answers.insert(q.id, json!({"answers": values}));
     }
     let value = json!({"answers": answers});
@@ -234,6 +255,17 @@ pub fn wire_answer(
     }
     validate(request, response)?;
     let body = if request["transport"] == "desktop-question" {
+        // The relay independently checks each opaque id and its original options against Desktop.
+        // Keep the full snapshot for the freshness check and the receipt until this boundary.
+        let mut request = request.clone();
+        request["params"]["questions"]
+            .as_array_mut()
+            .ok_or(UNKNOWN)?
+            .retain(|q| {
+                q["id"]
+                    .as_str()
+                    .is_some_and(|id| response["answers"].get(id).is_some())
+            });
         (
             "/v1/question/respond",
             json!({"epoch":epoch,"request":request,"response":response}),
@@ -378,6 +410,62 @@ fn completed_question_is_visible_only_with_its_own_local_draft() {
     draft.selected.insert("yes".into());
     assert!(has_draft(&state, "chat", "signature"));
 }
+#[test]
+fn desktop_questions_allow_one_selected_answer_without_inventing_the_other() {
+    let mut request = json!({"method":METHOD,"state":"pending","transport":"desktop-question","epoch":"e","thread_id":"t","params":{"questions":[
+        {"id":"a","question":"Lựa chọn","options":[{"label":"Có"}]},
+        {"id":"b","question":"Ghi chú","options":[]}
+    ]}});
+    let mut drafts = HashMap::new();
+    assert!(response_for(&request, &drafts).is_err());
+    drafts.insert(
+        "a".into(),
+        Draft {
+            selected: ["Có".to_owned()].into_iter().collect(),
+            ..Default::default()
+        },
+    );
+    let answer = response_for(&request, &drafts).unwrap();
+    assert!(render(&request, &drafts).unwrap().answer_valid);
+    let (_, wire) = wire_answer("t", "e", &request, &answer).unwrap();
+    assert_eq!(
+        wire["request"]["params"]["questions"],
+        json!([request["params"]["questions"][0]])
+    );
+    assert_eq!(wire["response"]["answers"], json!({"a":{"answers":["Có"]}}));
+    assert!(
+        validate(
+            &request,
+            &json!({"answers":{"foreign":{"answers":["yes"]}}})
+        )
+        .is_err()
+    );
+    request["transport"] = json!("desktop-relay");
+    assert!(response_for(&request, &drafts).is_err());
+    assert!(validate(&request, &answer).is_err());
+}
+#[test]
+fn other_answer_preserves_wrapped_unicode_through_submission() {
+    let request = json!({"method":METHOD, "state":"pending","transport":"desktop-question",
+        "epoch":"epoch","thread_id":"chat","params":{"questions":[{
+            "id":"a","question":"Bạn chọn gì?", "isOther":true, "options":[{"label":"Có"}]}]}});
+    let text = format!(
+        "{}Dòng cuối ✅",
+        "Trả lời khác có dấu và khoảng trắng.\n".repeat(300)
+    );
+    let drafts = HashMap::from([(
+        "a".to_owned(),
+        Draft {
+            other: text.clone(),
+            use_other: true,
+            ..Default::default()
+        },
+    )]);
+    let response = response_for(&request, &drafts).unwrap();
+    let (_, body) = wire_answer("chat", "epoch", &request, &response).unwrap();
+    assert_eq!(body["response"]["answers"]["a"]["answers"][0], text);
+}
+
 fn projected(reply: &Value, id: &str) -> Result<Vec<Value>, String> {
     if reply["thread_id"].as_str().is_some_and(|t| t != id) {
         return Err("Sai phiên câu hỏi".into());
@@ -619,6 +707,7 @@ pub fn bind(ui: &App, call: impl Fn(Value) -> Result<Value, String> + Send + Syn
             (thread_id,request,drafts)
         };
         let response=match response_for(&request,&drafts){Ok(v)=>v,Err(e)=>{ui.set_question_error(e.into());return}};
+        let partial=request["params"]["questions"].as_array().is_some_and(|qs|qs.len()>response["answers"].as_object().map_or(0,|a|a.len()));
         state_submit.lock().unwrap().generation+=1;
         ui.set_question_busy(true);
         ui.set_question_error("".into());
@@ -642,7 +731,7 @@ pub fn bind(ui: &App, call: impl Fn(Value) -> Result<Value, String> + Send + Syn
                         // A newer selection could not refresh while we were busy.
                         // Dismiss only a confirmed last answer for the old session.
                         if result.as_ref().is_ok_and(|v|v["state"]=="accepted")
-                            && no_pending(&state.lock().unwrap(), &thread_id)
+                            && !partial && no_pending(&state.lock().unwrap(), &thread_id)
                         {
                             clear_answered_pending(&ui,&thread_id);
                         }
@@ -656,7 +745,7 @@ pub fn bind(ui: &App, call: impl Fn(Value) -> Result<Value, String> + Send + Syn
                             {
                                 let guard=state.lock().unwrap();
                                 publish(&ui,&guard);
-                                let clear=no_pending(&guard,&thread_id);
+                                let clear=!partial && no_pending(&guard,&thread_id);
                                 drop(guard);
                                 if clear{clear_answered_pending(&ui,&thread_id);}
                             }
