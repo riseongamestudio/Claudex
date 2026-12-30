@@ -223,6 +223,7 @@ pub fn bind(app: &App, read: impl Fn(&Value) -> Result<Value, String> + Send + '
         s.ticket += 1;
         s.rows.clear();
         s.before = None;
+        ui.set_find_standing_view(false);
         ui.set_find_query(value.clone());
         ui.set_find_error("".into());
         ui.set_find_hits(ModelRc::default());
@@ -259,6 +260,7 @@ pub fn bind(app: &App, read: impl Fn(&Value) -> Result<Value, String> + Send + '
             // Reuse the isolated context viewer; preserve the live chat's
             // reading position and cancel any pending ordinary query.
             ui.invoke_find_edited("".into());
+            ui.set_find_standing_view(true);
             question(false, true);
         }
     });

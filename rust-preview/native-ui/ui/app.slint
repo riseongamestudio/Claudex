@@ -1595,6 +1595,7 @@ export component App inherits Window {
     if root.destination!="" {root.switch-view(root.destination);root.destination="";}
  }}
  in-out property <bool> find-open;
+ in-out property <bool> find-standing-view;
  in-out property <string> find-query;
  out property <string> find-preedit:finder.preedit;
  in-out property <[SearchHit]> find-hits;
@@ -1614,6 +1615,16 @@ export component App inherits Window {
  animate find-progress {duration:Theme.motion-screen;easing:Theme.ease;}
  private property <int> put-back;
  public function draft-end() {root.put-back+=1;}
+ public function open-standing() {
+    root.find-standing-view=true;
+    root.find-open=true;
+    root.find-standing();
+ }
+ public function answer-standing() {
+    root.close-find();
+    root.reply-index=-1;
+    root.focus-request+=1;
+ }
  public function close-find() {
     root.find-open=false;
     focus-sink.focus();
@@ -1642,7 +1653,7 @@ export component App inherits Window {
     if id!="" {root.notice-tail=true;root.select-session(id);root.notice-tail=false;}
  }
  changed find-open => {
-    if root.find-open { finder.focus-query(); }
+    if root.find-open && !root.find-standing-view { finder.focus-query(); }
  }
  changed find-progress => {if !root.find-open && root.find-progress<=0 {root.find-edited("");}}
  changed selected-id => { root.avatar-error="";root.turn-menu=false;root.inspector-open=false; root.context-open=false; if root.find-open {root.close-find();} root.find-edited(""); root.refresh-queue(root.selected-id); if root.split && root.height<480px && root.selected-id!="" {root.hide-landscape-rail=true;} }
@@ -2116,7 +2127,7 @@ export component App inherits Window {
    else if root.new-chat-open {if !root.new-chat-busy {root.new-chat-open=false;}}
    else if root.inspector-open {root.inspector-open=false;}
    else if root.context-open {root.context-open=false;}
-   else if root.find-open {if root.find-selected>=0 {root.find-selected=-1;} else {root.close-find();}}
+   else if root.find-open {if root.find-standing-view {root.close-find();} else if root.find-selected>=0 {root.find-selected=-1;} else {root.close-find();}}
    else if root.reply-index>=0 {root.reply-index=-1;}
    else if root.destination!="" {root.destination="";}
    else if root.media-viewer-visible {root.close-media();}
@@ -2451,7 +2462,7 @@ export component App inherits Window {
     if root.answering || root.running-tasks>0 || root.running-agents>0 : HorizontalLayout {
       height:root.mobile-layout && (root.running-tasks>0 || root.running-agents>0) ? 36px : 28px; spacing:7px; alignment:start;
       if root.answering : TurnState {brief:root.mobile-layout && root.running-tasks>0 && root.running-agents>0 && parent.width<330px;item:root.current-session;now:root.now;}
-      if root.current-session.pending && (root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI") && root.question-cards.length==0 : PillButton {label:"Xem câu hỏi";clicked=>{root.find-open=true;root.find-standing();}}
+      if root.current-session.pending && (root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI") && root.question-cards.length==0 : PillButton {label:"Xem câu hỏi";clicked=>{root.open-standing();}}
       if root.running-tasks>0 : StillRunning {touch:root.mobile-layout;many:root.running-tasks;what:"tác vụ nền";name:root.running-task;clicked=>{root.inspect-session(3);}}
       if root.running-agents>0 : StillRunning {touch:root.mobile-layout;many:root.running-agents;what:"agent";name:root.running-agent;clicked=>{root.inspect-session(0);}}
     }
@@ -2820,6 +2831,7 @@ export component App inherits Window {
            changed preedit => {root.draft-preedit=self.preedit;}
            changed typing => {if self.typing {root.typing-started();root.cover-media();}}
            text<=>root.draft;edited(value)=>{root.slash-hidden=false;root.slash-index=0;root.edit-draft(root.selected-id,value);}
+           focus-request:root.android-editor ? 0 : root.focus-request;
            put-back:root.put-back;choosing:root.slash-open;choose(step)=>{root.slash-key(step);}
            placeholder-text:root.choosing-file ? "Đang chọn tệp…" : "Nhắn tin…";
            enter-sends:!root.mobile-layout || root.panel;focus-session:root.mobile-layout && !root.panel ? "" : root.selected-id;
@@ -2883,6 +2895,8 @@ export component App inherits Window {
    }
    finder := HistoryFind {
      assistant:root.session-claude ? "Claude" : "Codex";
+     standing:root.find-standing-view;
+     reply=>{root.answer-standing();}
      x:0px; y:(1 - root.find-progress)*8px; width:parent.width; height:parent.height;
      opacity:root.find-progress; visible:root.find-open || root.find-progress>0;
      query <=> root.find-query; hits:root.find-hits; busy:root.find-busy;more:root.find-more;only-recent:root.find-only-recent;

@@ -524,7 +524,6 @@ fn refresh(ui: &App, rpc: &Rpc, state: &Arc<Mutex<State>>) {
             Ok((
                 projected(&reply, &thread_id)?,
                 reply["has_other_pending"].as_bool(),
-                reply["standing_id"].as_str().map(str::to_owned),
             ))
         });
         let _ = slint::invoke_from_event_loop(move || {
@@ -545,11 +544,9 @@ fn refresh(ui: &App, rpc: &Rpc, state: &Arc<Mutex<State>>) {
             }
             match result {
                 Err(e) => ui.set_question_error(e.into()),
-                Ok((mut requests, other_pending, standing)) => {
-                    if standing.is_some() && requests.is_empty() && !ui.get_find_open() {
-                        ui.set_find_open(true);
-                        ui.invoke_find_standing();
-                    }
+                Ok((mut requests, other_pending)) => {
+                    // Polling may update pending state, but must never take over
+                    // navigation or reopen a view that the user just dismissed.
                     let mut guard = state.lock().unwrap();
                     requests.retain(|r| {
                         r["draft_only"] != true || has_draft(&guard, &thread_id, &card_key(r))

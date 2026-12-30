@@ -13,6 +13,9 @@ export component ChatComposerEdit inherits Rectangle {
     in property <string> placeholder-text;
     in property <bool> enter-sends;
     in property <string> focus-session;
+    // An explicit user action can return from a question to this composer.
+    in property <int> focus-request;
+    changed focus-request => {if root.enabled {editor.focus();}}
     out property <string> preedit:editor.preedit-text;
     out property <bool> typing:editor.has-focus;
     callback submit;

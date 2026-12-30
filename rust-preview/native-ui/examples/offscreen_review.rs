@@ -75,7 +75,9 @@ impl slint::platform::EventLoopProxy for FixtureProxy {
 }
 impl Platform for Offscreen {
     fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
-        std::env::var_os("CLAUDEX_AVATAR_REVIEW").map(|_| Box::new(FixtureProxy) as _)
+        (std::env::var_os("CLAUDEX_AVATAR_REVIEW").is_some()
+            || std::env::var_os("CLAUDEX_STANDING_REVIEW").is_some())
+        .then(|| Box::new(FixtureProxy) as _)
     }
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         let w = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -1932,6 +1934,170 @@ fn reply_review(out: &Path) {
 #[path = "../src/history_find.rs"]
 mod history_find;
 
+#[allow(dead_code)]
+#[path = "../src/questions.rs"]
+mod questions;
+fn standing_review(out: &Path) {
+    use serde_json::json;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let ui = app();
+    let win = last_window();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    questions::bind(&ui, move |request| {
+        assert_eq!(
+            request["action"], "questions",
+            "viewing a prose question must never submit an answer"
+        );
+        seen.fetch_add(1, Ordering::SeqCst);
+        Ok(
+            json!({"thread_id":request["thread"],"requests":[],"has_other_pending":true,
+            "standing_id":"22222222-2222-4222-8222-222222222222"}),
+        )
+    });
+    history_find::bind(&ui, |request| {
+        assert_eq!(request["standing"], true);
+        Ok(json!({"thread":request["thread"],"more":false,"hits":[{
+            "pos":50,"who":"Codex","snippet":"Bạn muốn tiếp tục việc này theo cách nào?",
+            "rows":[{"pos":50,"who":"Codex","at":"14:52 · 30/12",
+                "text":"Tôi đã kiểm tra thông tin. Bạn muốn tiếp tục việc này theo cách nào? Bạn có thể trả lời ngay trong cuộc chat."}]
+        }]}))
+    });
+    let mut rows = ui.get_sessions().iter().collect::<Vec<_>>();
+    let row = rows
+        .iter_mut()
+        .find(|v| v.id.as_str() == "fixture-main")
+        .unwrap();
+    row.kind = "Claude".into();
+    row.pending = true;
+    row.active = false;
+    ui.set_sessions(Rc::new(VecModel::from(rows)).into());
+    ui.set_turn_active(false);
+    ui.set_sidebar_collapsed(true);
+    ui.show().unwrap();
+    step_frames(&win, 1180, 780, 230);
+    let draft = ui.get_draft();
+    let settle = || {
+        for _ in 0..75 {
+            std::thread::sleep(Duration::from_millis(3));
+            advance(40);
+        }
+    };
+    settle();
+    for _ in 0..5 {
+        let before = calls.load(Ordering::SeqCst);
+        for _ in 0..250 {
+            ui.invoke_question_refresh();
+            std::thread::sleep(Duration::from_millis(4));
+            advance(40);
+            if calls.load(Ordering::SeqCst) > before {
+                break;
+            }
+        }
+        settle();
+        assert!(
+            calls.load(Ordering::SeqCst) > before,
+            "a fresh background question read is required"
+        );
+        assert!(!ui.get_find_open(), "background polling stole the chat");
+    }
+    save(&win, out, "standing-chat", 1180, 780);
+    ui.invoke_open_standing();
+    settle();
+    step_frames(&win, 1180, 780, 240);
+    assert!(ui.get_find_open() && ui.get_find_standing_view());
+    assert_eq!(ui.get_find_selected(), 0);
+    save(&win, out, "standing-question", 1180, 780);
+    let key = |text: slint::SharedString| {
+        win.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        win.dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    key(slint::platform::Key::Escape.into());
+    step_frames(&win, 1180, 780, 240);
+    assert!(
+        !ui.get_find_open(),
+        "Escape should return directly to the chat"
+    );
+    for _ in 0..5 {
+        let before = calls.load(Ordering::SeqCst);
+        for _ in 0..250 {
+            ui.invoke_question_refresh();
+            std::thread::sleep(Duration::from_millis(4));
+            advance(40);
+            if calls.load(Ordering::SeqCst) > before {
+                break;
+            }
+        }
+        settle();
+        assert!(
+            calls.load(Ordering::SeqCst) > before,
+            "a fresh background question read is required"
+        );
+        assert!(!ui.get_find_open(), "dismissed question reopened");
+    }
+    ui.invoke_open_standing();
+    settle();
+    step_frames(&win, 1180, 780, 240);
+    click(&win, 590., 740.);
+    step_frames(&win, 1180, 780, 240);
+    assert!(
+        !ui.get_find_open(),
+        "the reply button must return to the composer"
+    );
+    assert_eq!(
+        ui.get_draft(),
+        draft,
+        "viewing a question must preserve the unsent draft"
+    );
+    ui.set_mobile_layout(true);
+    step_frames(&win, 360, 780, 320);
+    ui.invoke_open_standing();
+    settle();
+    step_frames(&win, 360, 780, 240);
+    save(&win, out, "standing-question-phone", 360, 780);
+    key(slint::platform::Key::Back.into());
+    step_frames(&win, 360, 780, 240);
+    assert!(
+        !ui.get_find_open(),
+        "Android Back should return to the chat once"
+    );
+    for _ in 0..5 {
+        let before = calls.load(Ordering::SeqCst);
+        for _ in 0..250 {
+            ui.invoke_question_refresh();
+            std::thread::sleep(Duration::from_millis(4));
+            advance(40);
+            if calls.load(Ordering::SeqCst) > before {
+                break;
+            }
+        }
+        settle();
+        assert!(
+            calls.load(Ordering::SeqCst) > before,
+            "a fresh background question read is required"
+        );
+        assert!(!ui.get_find_open(), "phone view reopened after Back");
+    }
+    ui.invoke_open_standing();
+    settle();
+    step_frames(&win, 360, 780, 240);
+    click(&win, 180., 742.);
+    step_frames(&win, 360, 780, 240);
+    assert!(
+        !ui.get_find_open(),
+        "phone reply button must return to the composer"
+    );
+    assert_eq!(ui.get_draft(), draft);
+    assert!(calls.load(Ordering::SeqCst) >= 15);
+    println!(
+        "PASS pending Claude question stays in chat, explicit open, one Back/Escape, repeated polling, reply buttons, desktop/phone, unsent draft and no answer submission"
+    );
+    ui.hide().unwrap();
+}
+
 fn find_review(out: &Path) {
     use serde_json::json;
     let ui = app();
@@ -2716,6 +2882,7 @@ fn main() {
         "CLAUDEX_VIDEO_SAMPLE",
         "CLAUDEX_MONITOR_FILTER_REVIEW",
         "CLAUDEX_FIND_REVIEW",
+        "CLAUDEX_STANDING_REVIEW",
         "CLAUDEX_REPLY_REVIEW",
         "CLAUDEX_SCROLL_REVIEW",
         "CLAUDEX_COMPOSER_REVIEW",
@@ -2745,6 +2912,9 @@ fn main() {
         return video_review(&out, sample.into());
         #[cfg(not(any(windows, target_os = "macos")))]
         panic!("native video review is supported on Windows/macOS only: {sample:?}");
+    }
+    if std::env::var_os("CLAUDEX_STANDING_REVIEW").is_some() {
+        return standing_review(&out);
     }
     if std::env::var_os("CLAUDEX_FIND_REVIEW").is_some() {
         return find_review(&out);

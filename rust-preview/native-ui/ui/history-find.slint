@@ -95,6 +95,7 @@ component ContextMessage inherits Rectangle {
     in property <string> assistant;
     in property <SearchHit> item;
     in property <bool> primary;
+    in property <bool> standing;
     callback anchor(length);
     min-width: 0px;
     height: body.preferred-height + 28px;
@@ -111,7 +112,7 @@ component ContextMessage inherits Rectangle {
     body := VerticalLayout {
         x: 14px; y: 14px; width: parent.width - 28px;
         height: self.preferred-height; spacing: 9px;
-        if root.primary : Text { text: "TIN NHẮN KHỚP"; color: Theme.accent; font-size: 10px; font-weight: 700; }
+        if root.primary : Text { text: root.standing ? "ĐANG CHỜ TRẢ LỜI" : "TIN NHẮN KHỚP"; color: Theme.accent; font-size: 10px; font-weight: 700; }
         HorizontalLayout {
             spacing: 8px;
             Text { text: root.item.who == "Codex" ? root.assistant : root.item.who; color: root.primary ? Theme.text : Theme.text-secondary; font-size: 12px; font-weight: 600; horizontal-stretch: 1; min-width: 0px; overflow: elide; }
@@ -129,6 +130,8 @@ component ContextMessage inherits Rectangle {
 export component HistoryFind inherits Rectangle {
     // Whose words the history calls "Codex": it reads both alike.
     in property <string> assistant: "Codex";
+    in property <bool> standing;
+    callback reply();
     in-out property <string> query;
     out property <string> preedit;
     private property <string> live: root.query + root.preedit;
@@ -177,7 +180,7 @@ export component HistoryFind inherits Rectangle {
     scope := FocusScope {
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
-                if root.selected >= 0 { root.back-to-list(); } else { root.dismiss(); }
+                if root.standing { root.dismiss(); } else if root.selected >= 0 { root.back-to-list(); } else { root.dismiss(); }
                 return accept;
             }
             return reject;
@@ -185,8 +188,15 @@ export component HistoryFind inherits Rectangle {
         VerticalLayout {
             padding: root.compact ? 10px : 16px;
             spacing: 8px;
+            if root.standing : HorizontalLayout {
+                height:44px;spacing:8px;
+                FindButton {icon:"back";label:"Trở lại cuộc chat";caption:"Cuộc chat";clicked=>{root.dismiss();}}
+                Text {text:"Câu hỏi đang chờ bạn";horizontal-stretch:1;min-width:0px;font-size:15px;font-weight:600;color:Theme.text;vertical-alignment:center;overflow:elide;}
+            }
             HorizontalLayout {
-                height: 44px; spacing: 6px;
+                visible:!root.standing;
+                height:root.standing ? 0px : 44px;
+                spacing:6px;
                 FindButton { icon: "back"; label: "Đóng tìm kiếm"; clicked => { root.dismiss(); } }
                 Rectangle {
                     horizontal-stretch: 1; min-width: 0px;
@@ -217,7 +227,9 @@ export component HistoryFind inherits Rectangle {
                 }
             }
             HorizontalLayout {
-                height: root.selected >= 0 ? 38px : 28px; spacing: 4px;
+                visible:!root.standing;
+                height:root.standing ? 0px : root.selected >= 0 ? 38px : 28px;
+                spacing:4px;
                 if root.selected >= 0 : FindButton {
                     icon: "back"; label: "Trở lại kết quả";
                     caption: root.compact ? "" : "Kết quả"; height: 38px;
@@ -282,7 +294,7 @@ export component HistoryFind inherits Rectangle {
                         x: max(0px, (parent.visible-width - 920px) / 2); width: min(parent.visible-width, 920px);
                         height: self.preferred-height; padding-bottom: 16px; spacing: 10px;
                         for message[index] in root.context-rows : ContextMessage {
-                            item: message; assistant: root.assistant; primary: index == root.match-index;
+                            item: message; assistant: root.assistant;standing:root.standing; primary: index == root.match-index;
                             anchor(position) => { root.match-y = position; }
                         }
                     }
@@ -300,6 +312,16 @@ export component HistoryFind inherits Rectangle {
                     color: Theme.text-muted; font-size: 13px; wrap: word-wrap;
                     horizontal-alignment: center; vertical-alignment: center;
                 }
+            }
+            if root.standing : Rectangle {
+                height:48px;border-radius:Theme.radius-control;background:Theme.accent;
+                Text {width:parent.width;height:parent.height;text:"Trả lời trong cuộc chat";color:Theme.canvas;font-size:14px;font-weight:600;horizontal-alignment:center;vertical-alignment:center;}
+                keyboard:=FocusScope {
+                    accessible-role:button;accessible-label:"Trả lời trong cuộc chat";
+                    accessible-action-default=>{root.reply();}
+                    key-pressed(event)=>{if event.text==Key.Return || event.text==" " {root.reply();return accept;}return reject;}
+                }
+                TouchArea {mouse-cursor:pointer;clicked=>{root.reply();}}
             }
         }
     }
