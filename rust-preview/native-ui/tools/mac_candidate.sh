@@ -10,11 +10,15 @@ case "$candidate" in *[!A-Za-z0-9_-]*|'') exit 2;; esac
 [ "$(shasum -a 256 "$archive" | awk '{print $1}')" = "$expected" ]
 lock=/tmp/claudex-native-candidate-build.lock
 mkdir "$lock" || { echo 'Another isolated build owns the shared compiler cache' >&2; exit 3; }
+export CLAUDEX_CACHE_LOCK_HELD=1
 stage=$(mktemp -d "/tmp/claudex-native-$candidate.XXXXXXXX")
 printf '%s\n' "$stage" > "/tmp/claudex-native-$candidate-stage.txt"
 finish() {
   code=$?
   trap - EXIT
+  if [ -f "$stage/native-ui/tools/mac_cache.py" ] && [ ! -f "$stage/cache-prune.json" ]; then
+    python3 "$stage/native-ui/tools/mac_cache.py" prune > "$stage/cache-prune.json" 2> "$stage/cache-prune.err" || true
+  fi
   printf '%s\n' "$code" > "$stage/build-exit-code.txt"
   if [ ! -f "$stage/receipt.json" ]; then
     python3 - "$stage" "$code" <<'PY'
@@ -83,6 +87,13 @@ export CARGO_TARGET_DIR=/tmp/claudex-native-latest-312/native-ui/target
 # Every candidate has a new source path: incremental data is never reused and grew to 23 GB.
 export CARGO_INCREMENTAL=0
 export CARGO_NET_OFFLINE=true
+python3 native-ui/tools/mac_cache.py prune > cache-prune-before.json 2> cache-prune-before.err || true
+python3 - <<'PY'
+import shutil
+free = shutil.disk_usage('/private/tmp').free
+if free < 20 * 2**30:
+    raise SystemExit('Claudex build needs 20 GiB free; only %.2f GiB remain. No compiler started.' % (free / 2**30))
+PY
 sh ./package-native-macos.sh > package.log 2>&1
 cargo run --manifest-path native-ui/Cargo.toml --locked --example offscreen_review -- "$stage/review-output/offscreen" > offscreen.log 2>&1
 CLAUDEX_SCROLL_REVIEW=1 cargo run --manifest-path native-ui/Cargo.toml --locked --example offscreen_review -- "$stage/review-output/scroll-review" > scroll-review.log 2>&1
@@ -129,5 +140,6 @@ receipt={'status':'PASS','candidate':m['candidate'],'created_utc':datetime.datet
 receipt['peerlink_resolution']=json.loads((r/'peerlink-resolution.json').read_text())
 (r/'receipt.json').write_text(json.dumps(receipt,indent=2));print(json.dumps(receipt))
 PY
-tar -czf "/tmp/claudex-native-$candidate-result.tgz" receipt.json source-manifest.json staging-substitutions.json peerlink-resolution.json package.log offscreen.log scroll-review.log find-review.log codesign-verify.log linked-libraries.log binary-format.log host.log review-output
+python3 native-ui/tools/mac_cache.py prune > cache-prune.json 2> cache-prune.err || true
+tar -czf "/tmp/claudex-native-$candidate-result.tgz" receipt.json source-manifest.json staging-substitutions.json peerlink-resolution.json cache-prune.json cache-prune.err package.log offscreen.log scroll-review.log find-review.log codesign-verify.log linked-libraries.log binary-format.log host.log review-output
 printf 'CLAUDEX_MAC_RESULT=/tmp/claudex-native-%s-result.tgz\n' "$candidate"

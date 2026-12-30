@@ -198,7 +198,7 @@ def prepare(output: Path, candidate: str) -> None:
     print(json.dumps(receipt, indent=2))
 
 
-def execute(output: Path, confirmed: bool) -> None:
+def execute(output: Path, confirmed: bool, retain_stage: bool = False) -> None:
     if not confirmed:
         raise ValueError("--execute requires --snapshot-approved after snapshot review")
     receipt = json.loads((output / "preparation-receipt.json").read_text())
@@ -273,8 +273,24 @@ def execute(output: Path, confirmed: bool) -> None:
     if code == 0:
         fetch(f"{base}-result.tgz", output / "mac-result.tgz")
         state["result_archive_sha256"] = digest((output / "mac-result.tgz").read_bytes())
+        remote_digest = remote_run(shell, b'shasum -a 256 "$1-result.tgz"\n').stdout.decode().split()[0]
+        if not re.fullmatch(r"[0-9a-f]{64}", remote_digest) or remote_digest != state["result_archive_sha256"]:
+            raise RuntimeError("Mac result hash differs; remote files were retained")
+        state["remote_result_verified"] = True
         write_json(journal, state)
-    remote_run(shell, b'rm -rf "$1.sh" "$1.out" "$1.err" "$1.exit" "$1.pid" "$1.started"\n')
+        cleaner = Path(__file__).with_name("mac_cache.py").read_bytes()
+        retained = " --retain-stage" if retain_stage else ""
+        cleanup = (f'python3 - received --base "$1" --token "$4" --sha256 {remote_digest}{retained} <<\'CLAUDEX_CLEANUP_END\'\n'.encode()
+                   + cleaner + b"\nCLAUDEX_CLEANUP_END\n")
+        # Receipt delivery is complete. A transient cleanup connection must not
+        # redispatch a build or turn a verified artifact into a failed build.
+        try:
+            cleaned = subprocess.run(shell, input=cleanup, capture_output=True, timeout=25, creationflags=flags)
+            state["remote_cleanup"] = (json.loads(cleaned.stdout) if cleaned.returncode == 0
+                                       else {"status": "pending", "reason": "cleanup_unconfirmed"})
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            state["remote_cleanup"] = {"status": "pending", "reason": "cleanup_unconfirmed"}
+        write_json(journal, state)
     print(json.dumps(state, indent=2))
     raise SystemExit(code)
 
@@ -285,9 +301,11 @@ def main() -> None:
     parser.add_argument("--candidate", default="325")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--snapshot-approved", action="store_true")
+    parser.add_argument("--retain-remote-stage", action="store_true",
+                        help="Keep a successful received stage for additional isolated diagnostics")
     args = parser.parse_args()
     if args.execute:
-        execute(args.output.resolve(), args.snapshot_approved)
+        execute(args.output.resolve(), args.snapshot_approved, args.retain_remote_stage)
     else:
         prepare(args.output.resolve(), args.candidate)
 

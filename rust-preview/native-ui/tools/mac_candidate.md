@@ -57,3 +57,22 @@ installed application, device, account or running service is changed.
 Offscreen success does not prove live compositor blur, input, IME,
 accessibility, notification, tray or startup behavior. Packages are ad-hoc
 signed and are not notarized.
+
+
+
+After a successful result is downloaded, its SHA-256 is checked against the Mac.
+The received remote stage, source archive and result archive are then removed.
+A stage with an open file (including a running app's log) is retained. Use
+`--retain-remote-stage` only for additional isolated diagnostics; the dispatch
+receipt records whether cleanup completed or remains pending.
+
+Install from the downloaded package rather than a build-stage path. Runtime
+stdout/stderr belongs in a stable application log directory, never in the
+temporary source/build stage.
+
+Under the exclusive candidate lock, generated debug output for
+`claudex-native-ui` is pruned once it exceeds 4 GiB. The newest eight output
+directories and every directory with an open file are retained. Dependencies
+and other packages are untouched. The build requires 20 GiB free before starting
+a compiler, after the pre-build prune. Failed builds also run the bounded
+package-output prune on exit.
