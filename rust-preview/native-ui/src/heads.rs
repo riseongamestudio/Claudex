@@ -107,7 +107,7 @@ impl Roll {
         let home = match show {
             Show::Never => return Vec::new(),
             Show::WhenNew => !self.ids.is_empty(),
-            Show::Always => !self.home_away || !self.ids.is_empty(),
+            Show::Always => !self.ids.is_empty(),
         };
         let mut all = self.ids.clone();
         all.extend(home.then(|| HOME.to_owned()));
@@ -660,6 +660,9 @@ impl Heads {
         }
         if seats.is_empty() {
             self.hush();
+            self.close_panel();
+            self.expanded.set(false);
+            self.open.take();
             return;
         }
         let slots = self.slots();
@@ -1369,7 +1372,10 @@ mod tests {
     #[test]
     fn claudex_itself_stands_last_and_comes_back_with_news() {
         let mut roll = Roll::default();
-        assert_eq!(roll.standing(Show::Always), [HOME]);
+        assert!(
+            roll.standing(Show::Always).is_empty(),
+            "a list head never exists without a chat"
+        );
         assert!(roll.standing(Show::WhenNew).is_empty());
         for n in 0..7 {
             roll.bring(&n.to_string());

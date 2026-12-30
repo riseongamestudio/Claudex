@@ -3065,10 +3065,12 @@ export component App inherits Window {
                  animate background {duration:Theme.motion-hover;}
                  told:=VerticalLayout {x:0px;y:0px;width:parent.width;height:self.preferred-height;padding-left:11px;padding-right:10px;padding-top:root.inspector-compact ? 8px : 8px + 1.5px*(1 - fold);padding-bottom:8px;spacing:2px;
                    HorizontalLayout {spacing:6px;
-                     Text {text:row.title;min-width:0px;horizontal-stretch:1;overflow:elide;color:Theme.text;font-size:14px;font-weight:600;}
+                     Text {text:row.title;min-width:0px;horizontal-stretch:1;
+                       wrap:wide ? word-wrap : no-wrap;overflow:wide ? clip : elide;
+                       color:Theme.text;font-size:14px;font-weight:600;}
                      if row.failed : FailureIcon {}
                      if row.active && !row.failed : ActiveDot {}
-                     if detail-hit.enabled : Rectangle {width:10px;Path {x:0px;y:(parent.height - self.height)/2;width:10px;height:14px;viewbox-width:10;viewbox-height:14;stroke:Theme.text;stroke-width:1.5px;commands:"M2.5 2 L7.5 7 L2.5 12";transform-rotation:90deg*fold;}}
+                     if detail-hit.enabled : Rectangle {width:10px;Path {x:0px;y:(parent.height - self.height)/2;width:10px;height:14px;viewbox-width:10;viewbox-height:14;stroke:Theme.text;stroke-width:1.5px;commands:wide ? "M1 4.5 L5 8.5 L9 4.5" : "M2.5 2 L7.5 7 L2.5 12";}}
                    }
                    if !root.inspector-compact || fold>0 : Rectangle {min-width:0px;clip:true;
                      height:(root.inspector-compact ? 0px : brief-line.preferred-height)*(1 - fold) + (row.subtitle==row.title ? 0px : whole.preferred-height)*fold;

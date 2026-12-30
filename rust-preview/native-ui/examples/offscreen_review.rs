@@ -1549,6 +1549,34 @@ fn navigation_review(out: &Path) {
     save(&win, out, "worker-chat", 393, 852);
     ui.set_selected_id(of);
     step_frames(&win, 393, 852, 300);
+    ui.invoke_inspect_session(3);
+    ui.set_inspector_seen("".into());
+    ui.set_inspector_rows(Rc::new(VecModel::from(vec![InspectorRow {
+        id:"fixture-process".into(),
+        title:"python -X utf8 -B tools/check_release.py --verify-current-state --keep-existing-results --report-file output/verification/current-release-report.json".into(),
+        subtitle:"C:/Workspace/Project".into(),
+        meta:"Đang chạy".into(),active:true,..Default::default()
+    }])).into());
+    step_frames(&win, 393, 852, 300);
+    save(&win, out, "background-command-folded", 393, 852);
+    click(&win, 150., 368.);
+    step_frames(&win, 393, 852, 300);
+    assert_eq!(
+        ui.get_inspector_seen(),
+        "fixture-process",
+        "task did not expand"
+    );
+    save(&win, out, "background-command-expanded", 393, 852);
+    ui.set_mobile_layout(false);
+    step_frames(&win, 1180, 780, 300);
+    save(&win, out, "background-command-expanded-desktop", 1180, 780);
+    ui.set_mobile_layout(true);
+    step_frames(&win, 393, 852, 300);
+    click(&win, 150., 368.);
+    step_frames(&win, 393, 852, 300);
+    assert!(ui.get_inspector_seen().is_empty(), "task did not collapse");
+    back();
+
     ui.set_sidebar_collapsed(false);
     step_frames(&win, 393, 852, 300);
     save(&win, out, "error-list", 393, 852);
