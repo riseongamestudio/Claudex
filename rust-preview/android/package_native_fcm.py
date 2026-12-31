@@ -112,6 +112,21 @@ def verify_package_identity(manifest, preview):
             raise RuntimeError('Preview must not register push services')
 
 
+def dex_payload(archive):
+    """Android requires a primary DEX, even when other DEX entries contain every class."""
+    entries = [entry for entry in archive.infolist() if re.fullmatch(r'classes\d*\.dex', entry.filename)]
+    expected = ['classes.dex'] + [f'classes{i}.dex' for i in range(2, len(entries) + 1)]
+    if not entries or sorted(entry.filename for entry in entries) != sorted(expected):
+        raise RuntimeError('APK must have a unique primary classes.dex and contiguous secondary DEX files')
+    parts = []
+    for name in expected:
+        data = archive.read(name)
+        if len(data) < 112 or not re.match(rb'dex\n[0-9]{3}\x00', data) or int.from_bytes(data[32:36], 'little') != len(data):
+            raise RuntimeError(f'Invalid DEX header or size: {name}')
+        parts.append(data)
+    return b''.join(parts)
+
+
 def verify_apk_features(apk, manifest, libraries, require_fcm=True):
     """Verify actual manifest, DEX and both ABI payloads, not receipt flags alone."""
     verify_package_identity(manifest, preview=not require_fcm)
@@ -143,7 +158,7 @@ def verify_apk_features(apk, manifest, libraries, require_fcm=True):
     if any(name.endswith('.MainActivity') for name in names):
         raise RuntimeError('Legacy launcher unexpectedly present')
     with zipfile.ZipFile(apk) as archive:
-        dex = b''.join(archive.read(name) for name in archive.namelist() if re.fullmatch(r'classes\d*\.dex', name))
+        dex = dex_payload(archive)
         if not require_fcm and (b'Lcom/google/firebase/' in dex or b'Lcom/riseon/cockdex/NativePushService;' in dex):
             raise RuntimeError('Unexpected push library in offline preview')
         classes = [name for name in required if name.startswith('com.riseon.')]
@@ -321,9 +336,12 @@ def main(offline_preview=False):
             command.append('-PclaudexOfflinePreview=true')
         if not args.online:
             command.append('--offline')
-        # A replaced 23 MiB JNI entry can leave an equally large padding hole
-        # in AGP's incremental APK. Reset only this variant's packaging outputs.
-        command.extend([f':app:cleanPackage{kind.capitalize()}', f':app:assemble{kind.capitalize()}'])
+        # cleanPackage alone can preserve AGP's incremental DEX numbering and
+        # turn the only classes.dex into classes2.dex. Clean just this generated
+        # app module before assembling. The two variants use separate roots.
+        if (app / 'build').resolve() != app.resolve() / 'build' or app.resolve().parent != GENERATED.resolve():
+            raise RuntimeError('Unexpected Gradle staging directory')
+        command.extend(['--no-parallel', '--max-workers=1', ':app:clean', f':app:assemble{kind.capitalize()}'])
         if args.signing_config:
             env['CLAUDEX_SIGNING_PROPERTIES'] = str(args.signing_config.resolve(strict=True))
         log = artifacts / 'assemble.log'

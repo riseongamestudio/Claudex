@@ -5,6 +5,8 @@ mod addon_list;
 mod addons;
 #[cfg(test)]
 mod ahead;
+#[cfg(test)]
+mod android_send;
 mod apk_client;
 #[path = "avatar.rs"]
 mod avatar;
@@ -1860,7 +1862,7 @@ fn main() -> Result<(), slint::PlatformError> {
             .into(),
         );
     });
-    chat_window::conversation(&app);
+    chat_window::conversation(&app, &app);
     #[cfg(any(windows, target_os = "macos"))]
     desktop_media::bind(&app);
     slash::bind(&app);

@@ -1,5 +1,7 @@
 """No install, SDK or Firebase config needed. Exercise both manifest variants."""
 from pathlib import Path
+import io
+import zipfile
 import subprocess
 import sys
 import tempfile
@@ -8,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 ANDROID = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ANDROID))
-from package_native_fcm import (APPLICATION_ID, NS, PREVIEW_ID, merge_manifest,
+from package_native_fcm import (APPLICATION_ID, NS, PREVIEW_ID, dex_payload, merge_manifest,
                                 verify_package_identity)
 
 
@@ -26,6 +28,33 @@ def aapt(app, package):
     for field in ('authorities', 'taskAffinity', 'name'):
         rows.extend(f'    A: android:{field}(0x01010018)="{value}"' for value in attrs(app, field))
     return '\n'.join(rows)
+
+
+class DexLayoutTests(unittest.TestCase):
+    @staticmethod
+    def fixture(*names, size=112):
+        payload = bytearray(112)
+        payload[:8] = b'dex\n039\x00'
+        payload[32:36] = size.to_bytes(4, 'little')
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as archive:
+            for name in names:
+                archive.writestr(name, payload)
+        with zipfile.ZipFile(data) as archive:
+            return dex_payload(archive)
+
+    def test_rejects_missing_primary_and_gaps(self):
+        for names in [(), ('classes2.dex',), ('classes.dex', 'classes3.dex'), ('classes1.dex',)]:
+            with self.subTest(names=names), self.assertRaisesRegex(RuntimeError, 'primary'):
+                self.fixture(*names)
+
+    def test_rejects_bad_dex_size(self):
+        with self.assertRaisesRegex(RuntimeError, 'size'):
+            self.fixture('classes.dex', size=999)
+
+    def test_accepts_primary_and_contiguous_multidex(self):
+        self.assertEqual(len(self.fixture('classes.dex')), 112)
+        self.assertEqual(len(self.fixture('classes2.dex', 'classes.dex')), 224)
 
 
 class NativePreviewContractTests(unittest.TestCase):

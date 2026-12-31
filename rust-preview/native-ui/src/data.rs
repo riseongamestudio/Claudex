@@ -900,29 +900,9 @@ fn codex_catalog_limit(limit: usize) -> Vec<Session> {
                 line
             };
             let title = line.split_whitespace().collect::<Vec<_>>().join(" ");
-            // Only expose the public task name, never a source JSON object or a workspace path.
-            let task = if kind == "Agent" {
-                serde_json::from_str::<Value>(source)
-                    .ok()
-                    .and_then(|v| {
-                        v.pointer("/subagent/thread_spawn/agent_path")?
-                            .as_str()?
-                            .strip_prefix("/root/")?
-                            .rsplit('/')
-                            .next()
-                            .filter(|s| {
-                                !s.is_empty()
-                                    && s.chars()
-                                        .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-                            })
-                            .map(|s| s.chars().take(64).collect::<String>().replace('_', " "))
-                    })
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
             Some(Session {
-                task,
+                // The index has already resolved the single display name.
+                task: String::new(),
                 id,
                 title,
                 path,
@@ -2230,9 +2210,12 @@ pub fn request_page(request: &Value) -> Result<Value, String> {
         let chat=names.entry(thread.clone()).or_insert_with(||{
             if thread.is_empty(){return "Chưa xác định phiên".into();}
             let short=thread.get(thread.len().saturating_sub(8)..).unwrap_or(&thread);
-            state.as_ref().and_then(|db|db.query_row("SELECT CASE WHEN thread_source='subagent' THEN 'Agent' WHEN source IN ('exec','cli') THEN 'CLI' ELSE 'Phiên' END,coalesce(CASE WHEN thread_source='subagent' THEN nullif(agent_nickname,'') END,nullif(name,''),nullif(substr(title,1,90),''),'') FROM threads WHERE id=?",[&thread],|r|{
+            state.as_ref().and_then(|db|db.query_row("SELECT CASE WHEN thread_source='subagent' THEN 'Agent' WHEN source IN ('exec','cli') THEN 'CLI' ELSE 'Phiên' END,coalesce(CASE WHEN thread_source='subagent' THEN nullif(agent_nickname,'') END,nullif(name,''),nullif(substr(title,1,90),''),''),coalesce(name,''),coalesce(source,'') FROM threads WHERE id=?",[&thread],|r|{
                 let kind=r.get::<_,String>(0)?;
-                let name=r.get::<_,String>(1)?;
+                let mut name=r.get::<_,String>(1)?;
+                if kind=="Agent" {
+                    name=crate::session_index::agent_from_source(&r.get::<_,String>(2)?,&r.get::<_,String>(3)?,&name);
+                }
                 Ok(if name.is_empty()||name.starts_with("/root"){format!("{kind} {short}")}else if kind=="Phiên"{name}else{format!("{kind} · {name}")})
             }).ok()).unwrap_or_else(||format!("Phiên {short}"))
         });
@@ -2912,46 +2895,145 @@ mod handoff_tests {
     fn async_notice_is_one_real_message_in_live_history_and_backwards_pages() {
         // Compact field order as written by Desktop. AgentMessage used to be
         // discarded by the fast reader before the delivery tag could be read.
-        let call = r#"{"timestamp":"2026-12-31T04:27:04.514Z","type":"response_item","payload":{"type":"function_call","id":"fc_a","name":"send_message_to_user_async","arguments":"{\"message\":\"Bản gọi\"}","call_id":"call_a"}}"#;
+        let call = r#"{"timestamp":"2026-12-31T04:27:04.514Z","type":"response_item","payload":{"type":"function_call","status":"completed","id":"fc_a","name":"send_message_to_user_async","arguments":"{\"message\":\"Bản gọi\"}","call_id":"call_a"}}"#;
         let event = r#"{"timestamp":"2026-12-31T04:27:04.518Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"ab-01","turn_id":"cd-02","item":{"type":"AgentMessage","id":"call_a","content":[{"type":"Text","text":"Tin đã gửi\nDòng hai"}],"phase":"final_answer","delivery":"async"}}}"#;
         let receipt = r#"{"timestamp":"2026-12-31T04:27:04.681Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_a","output":"{\"accepted\":true}"}}"#;
-        let chunks = [call, event, receipt].map(|v| format!("{v}\n"));
-        let ends = [
-            0,
-            chunks[0].len(),
-            chunks[0].len() + chunks[1].len(),
-            chunks.concat().len(),
-        ];
-        let path =
-            std::env::temp_dir().join(format!("claudex-notice-{}.jsonl", uuid::Uuid::new_v4()));
-        std::fs::write(&path, chunks.concat()).unwrap();
-        assert!(!bookkeeping(event.as_bytes()));
-        for pages in [
-            vec![(0, 3)],
-            vec![(0, 1), (1, 2), (2, 3)],
-            vec![(1, 3), (0, 1)],
-            vec![(2, 3), (0, 2)],
-            vec![(2, 3), (1, 2), (0, 1)],
-            vec![(1, 2)],
-        ] {
-            let mut r = reader(File::open(&path).unwrap(), 0);
-            r.actions = actions::Actions::for_thread("ab-01");
-            let mut rows = vec![];
-            for &(start, end) in &pages {
-                r.offset = ends[start] as u64;
-                rows.extend(r.read_to((ends[end] - ends[start]) as u64));
+        let question_call = r#"{"timestamp":"2026-12-31T04:27:04.514Z","type":"response_item","payload":{"type":"function_call","status":"completed","id":"fc_a","name":"request_user_input_async","arguments":"{\"questions\":[{\"title\":\"Chọn cách nào?\",\"options\":[\"Một\",\"Hai\"]}]}","call_id":"call_a"}}"#;
+        let question_event = event.replace(
+            "\"delivery\":\"async\"",
+            "\"delivery\":\"async\",\"questions\":[{\"title\":\"Chọn cách nào?\",\"options\":[\"Một\",\"Hai\"]}]",
+        );
+        for (call, event) in [(call, event), (question_call, question_event.as_str())] {
+            let chunks = [call, event, receipt].map(|v| format!("{v}\n"));
+            let ends = [
+                0,
+                chunks[0].len(),
+                chunks[0].len() + chunks[1].len(),
+                chunks.concat().len(),
+            ];
+            let path =
+                std::env::temp_dir().join(format!("claudex-notice-{}.jsonl", uuid::Uuid::new_v4()));
+            std::fs::write(&path, chunks.concat()).unwrap();
+            assert!(!bookkeeping(event.as_bytes()));
+            for pages in [
+                vec![(0, 3)],
+                vec![(0, 1), (1, 2), (2, 3)],
+                vec![(1, 3), (0, 1)],
+                vec![(2, 3), (0, 2)],
+                vec![(2, 3), (1, 2), (0, 1)],
+                vec![(1, 2)],
+                vec![(0, 3), (0, 3)],
+            ] {
+                let mut r = reader(File::open(&path).unwrap(), 0);
+                r.actions = actions::Actions::for_thread("ab-01");
+                let mut rows = vec![];
+                for &(start, end) in &pages {
+                    r.offset = ends[start] as u64;
+                    rows.extend(r.read_to((ends[end] - ends[start]) as u64));
+                }
+                assert_eq!(rows.len(), 1, "{pages:?}");
+                let (who, text, kind, label) = &rows[0];
+                assert_eq!(who, "Codex");
+                assert_eq!(text, "Tin đã gửi\nDòng hai", "{pages:?}");
+                assert!(kind.is_empty());
+                let meta: Value = serde_json::from_str(label).unwrap();
+                assert_eq!(meta["message_id"], "call_a");
+                assert_eq!(meta["at"], "2026-12-31T04:27:04.518Z");
+                assert_eq!(meta["source_pos"], ends[1]);
             }
-            assert_eq!(rows.len(), 1, "{pages:?}");
-            let (who, text, kind, label) = &rows[0];
-            assert_eq!(who, "Codex");
-            assert_eq!(text, "Tin đã gửi\nDòng hai", "{pages:?}");
-            assert!(kind.is_empty());
-            let meta: Value = serde_json::from_str(label).unwrap();
-            assert_eq!(meta["message_id"], "call_a");
-            assert_eq!(meta["at"], "2026-12-31T04:27:04.518Z");
-            assert_eq!(meta["source_pos"], ends[1]);
+            // Exercise the public polling and paging entry points too: a file
+            // actually grows between polls, including an unfinished event.
+            let mut cold = reader(File::open(&path).unwrap(), 0);
+            cold.actions = actions::Actions::for_thread("ab-01");
+            let expected = cold.next_batch();
+            assert_eq!(expected.len(), 1);
+            assert!(cold.next_batch().is_empty());
+            drop(cold);
+            std::fs::write(&path, &chunks[0]).unwrap();
+            let mut live = reader(File::open(&path).unwrap(), 0);
+            live.actions = actions::Actions::for_thread("ab-01");
+            assert!(live.next_batch().is_empty());
+            let mut append = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            let split = chunks[1].len() / 2;
+            append.write_all(&chunks[1].as_bytes()[..split]).unwrap();
+            assert!(live.next_batch().is_empty());
+            assert_eq!(live.byte_offset(), ends[1] as u64);
+            append.write_all(&chunks[1].as_bytes()[split..]).unwrap();
+            assert_eq!(live.next_batch(), expected);
+            append.write_all(chunks[2].as_bytes()).unwrap();
+            assert!(live.next_batch().is_empty());
+            drop((live, append));
+
+            // Force earlier() to read distinct blocks, with the receipt before
+            // the delivery and its call, as a real cold history load does.
+            let padding = format!(
+                "{{\"timestamp\":\"2026-12-31T04:27:04.600Z\",\"type\":\"token_usage_record\",\"payload\":{{\"padding\":\"{}\"}}}}\n",
+                "x".repeat(160 * 1024)
+            );
+            std::fs::write(
+                &path,
+                format!("{}{padding}{}{padding}{}", chunks[0], chunks[1], chunks[2]),
+            )
+            .unwrap();
+            let mut backwards = reader(File::open(&path).unwrap(), 0);
+            backwards.actions = actions::Actions::for_thread("ab-01");
+            let mut before = backwards.tail_boundary().unwrap();
+            let rows = backwards.earlier(&mut before).unwrap();
+            assert_eq!(before, 0);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                (&rows[0].0, &rows[0].1, &rows[0].2),
+                (&expected[0].0, &expected[0].1, &expected[0].2)
+            );
+            let metadata: Value = serde_json::from_str(&rows[0].3).unwrap();
+            assert_eq!(metadata["message_id"], "call_a");
+            assert_eq!(metadata["source_pos"], chunks[0].len() + padding.len());
+            assert!(backwards.next_batch().is_empty());
+            drop(backwards);
+            std::fs::remove_file(path).unwrap();
         }
-        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn async_question_prose_does_not_keep_its_answer_card_open() {
+        let mut event = ask("t", "q");
+        event["payload"]["item"]["questions"] = json!([
+            {"title":"Chọn?","options":["Một","Hai"]},
+            {"title":"Ghi chú?"}
+        ]);
+        let mut cards = Questions::default();
+        let mut actions = actions::Actions::for_thread("chat");
+        let mut rows = vec![];
+        cards.observe(&event, "chat");
+        assert!(actions.process(&event, &mut rows));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (&*rows[0].0, &*rows[0].1, &*rows[0].2),
+            ("Codex", "Chọn?\n1. Một\n2. Hai\n\nGhi chú?", "")
+        );
+        assert_eq!(cards.open.len(), 2);
+        assert_eq!(cards.cards.len(), 1);
+        let replies: Vec<_> = cards.cards[0]["params"]["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|question| {
+                json!({"questionItemId":question["id"],
+                "question":question["question"],"answer":"đã trả lời"})
+            })
+            .collect();
+        let reply = json!({"type":"event_msg","payload":{"type":"user_message",
+            "message":format!("{REPLY_START}{}{REPLY_END}",json!(replies))}});
+        cards.observe(&reply, "chat");
+        assert!(cards.open.is_empty() && cards.cards.is_empty());
+        assert_eq!(rows.len(), 1);
+        let end = json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t"}});
+        cards.observe(&end, "chat");
+        actions.turn_edge(&end, &mut rows);
+        assert_eq!(rows.len(), 1);
     }
 
     #[test]

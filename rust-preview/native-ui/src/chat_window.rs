@@ -67,7 +67,7 @@ pub fn attachments(app: &App, dir: std::path::PathBuf) {
 }
 
 /// Opening a chat, reading back through it, and answering.
-pub fn conversation(app: &App) {
+pub fn conversation(app: &App, main: &App) {
     let reading = desktop_reading::Reading::bind(app);
     let paging = std::rc::Rc::new(std::cell::RefCell::new(
         None::<std::sync::mpsc::SyncSender<()>>,
@@ -412,6 +412,24 @@ pub fn conversation(app: &App) {
         });
     });
     let weak = app.as_weak();
+    let main_done = main.as_weak();
+    let restore_here = app.as_weak();
+    let restore_main = main.as_weak();
+    app.on_restore_send(move |id, operation| {
+        let (id, operation) = (id.to_string(), operation.to_string());
+        let here = restore_here.clone();
+        let main = restore_main.clone();
+        thread::spawn(move || {
+            // Never replay a draft on startup. The relay can recover an
+            // authenticated ACK even when the original UI lost the reply.
+            let status = transport::message_receipt(&id, &operation).ok().flatten();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = here.upgrade().or_else(|| main.upgrade()) {
+                    composer::restored(&ui, id, operation, status.as_deref());
+                }
+            });
+        });
+    });
     app.on_send_message(move |text| {
         let text = text.trim().to_owned();
         let Some(a) = weak.upgrade() else {
@@ -422,21 +440,18 @@ pub fn conversation(app: &App) {
             a.set_connection_status("Chưa chọn phiên".into());
             return;
         }
-        if let Some(session) = a
+        let Some(session) = a
             .get_sessions()
             .iter()
             .find(|session| session.id == thread.as_str())
-        {
-            if session.reconnecting && !session.control {
-                a.invoke_queue_message(text.into());
-                return;
-            }
-            if !session.control {
-                return;
-            }
-        } else {
+        else {
+            return;
+        };
+        if !session.control && !session.reconnecting {
             return;
         }
+        let kind = session.kind.to_string();
+        let main_done = main_done.clone();
         let text = composer::wire_text(&a, &text);
         if !a.invoke_begin_send(thread.clone().into(), text.clone().into()) {
             return;
@@ -447,21 +462,29 @@ pub fn conversation(app: &App) {
             .map(|f| std::path::PathBuf::from(f.path.as_str()))
             .collect::<Vec<_>>();
         let weak_done = a.as_weak();
+        let message = a.get_outgoing_operation().to_string();
+        let behind_deferred = a.invoke_has_deferred_send(thread.clone().into());
         thread::spawn(move || {
-            let result = if files.is_empty() {
-                transport::send_message(&thread, &text)
-            } else {
-                #[cfg(any(windows, target_os = "macos"))]
+            #[cfg(any(windows, target_os = "macos"))]
+            if !files.is_empty() {
                 desktop_media::remember(&thread, &files);
-                transport::send_message_with_files(&thread, &text, &files)
-            };
+            }
+            let result =
+                transport::send_composed(&thread, &message, &text, &files, &kind, behind_deferred);
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak_done.upgrade() {
-                    let (message, error) = match result {
-                        Ok(id) => (id, String::new()),
-                        Err(error) => (String::new(), error),
-                    };
-                    ui.invoke_finish_send(thread.into(), message.into(), error.into());
+                // The floating chat can close while a send is in flight. Its
+                // drafts and operation still belong to the main window.
+                if let Some(ui) = weak_done.upgrade().or_else(|| main_done.upgrade()) {
+                    match result {
+                        Ok(Some(seal)) => {
+                            ui.invoke_defer_unwritten(thread.into(), message.into(), seal.into())
+                        }
+                        other => ui.invoke_finish_send(
+                            thread.into(),
+                            message.into(),
+                            other.err().unwrap_or_default().into(),
+                        ),
+                    }
                 }
             });
         });
@@ -530,7 +553,7 @@ pub fn small(
     picker::bind(&app, |body| Ok(transport::answer(body)));
     chats::bind(&app, |body| Ok(transport::answer(body)));
     let context = context_window::bind(&app, |body| Ok(transport::answer(body)));
-    conversation(&app);
+    conversation(&app, main);
     #[cfg(any(windows, target_os = "macos"))]
     desktop_media::bind(&app);
     slash::bind(&app);

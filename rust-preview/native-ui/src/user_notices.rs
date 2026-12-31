@@ -1,6 +1,6 @@
 //! Codex Desktop writes a direct user notice as a call, an async AgentMessage
-//! and a receipt. Normal commentary has its own response_item message, and
-//! questions have their own card. Only the notice needs this projection.
+//! and a receipt. Questions also need readable history, independently of the
+//! pending answer card (which can be dismissed or retired by its own lifecycle).
 use super::Row;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -59,6 +59,24 @@ fn prose(record: &Value, id: &str, text: &str, source: Option<u64>) -> Option<Ro
     )
 }
 
+fn questions(value: &Value) -> Option<String> {
+    let questions = value.as_array().filter(|questions| !questions.is_empty())?;
+    let mut text = Vec::new();
+    for question in questions {
+        let title = question["title"]
+            .as_str()
+            .filter(|title| !title.trim().is_empty())?;
+        let mut lines = vec![title.to_owned()];
+        if !question["options"].is_null() {
+            for (index, option) in question["options"].as_array()?.iter().enumerate() {
+                lines.push(format!("{}. {}", index + 1, option.as_str()?));
+            }
+        }
+        text.push(lines.join("\n"));
+    }
+    Some(text.join("\n\n"))
+}
+
 pub(super) fn delivered<'a>(
     record: &'a Value,
     thread: &str,
@@ -74,8 +92,6 @@ pub(super) fn delivered<'a>(
         || item["delivery"] != "async"
         || item["channel"] == "analysis"
         || item["phase"] == "analysis"
-        || !item["questions"].is_null()
-            && item["questions"].as_array().is_none_or(|q| !q.is_empty())
         || !thread.is_empty() && p.get("thread_id").is_some_and(|v| v != thread)
     {
         return None;
@@ -83,14 +99,26 @@ pub(super) fn delivered<'a>(
     let id = item["id"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 256)?;
+    let question_text =
+        if item["questions"].is_null() || item["questions"].as_array().is_some_and(Vec::is_empty) {
+            None
+        } else {
+            Some(questions(&item["questions"])?)
+        };
     let body = item["content"]
-        .as_array()?
-        .iter()
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter(|part| part["type"] == "Text")
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    Some((id, prose(record, id, &body, source)?))
+    let body = if body.trim().is_empty() {
+        question_text.as_deref().unwrap_or("")
+    } else {
+        &body
+    };
+    Some((id, prose(record, id, body, source)?))
 }
 
 pub(super) fn pending(
@@ -108,6 +136,8 @@ pub(super) fn pending(
             | "functions.send_message_to_user_async"
             | "send_message_to_user"
             | "functions.send_message_to_user"
+            | "request_user_input_async"
+            | "functions.request_user_input_async"
     ) {
         return None;
     }
@@ -120,5 +150,12 @@ pub(super) fn pending(
     {
         return None;
     }
-    prose(record, id, args["message"].as_str()?, source)
+    let question_text;
+    let text = if name.ends_with("request_user_input_async") {
+        question_text = questions(&args["questions"])?;
+        &question_text
+    } else {
+        args["message"].as_str()?
+    };
+    prose(record, id, text, source)
 }

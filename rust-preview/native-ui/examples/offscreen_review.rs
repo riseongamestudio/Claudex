@@ -1735,6 +1735,160 @@ fn navigation_review(out: &Path) {
     ui.hide().unwrap();
 }
 
+/// Exercise the actual Slint composer while both orders of ACK/history are
+/// simulated. No app sessions, network or real messages are used.
+fn delivery_review(out: &Path) {
+    for (tag, w, h) in [("desk", 1080, 760), ("phone", 393, 852)] {
+        let ui = app();
+        let win = last_window();
+        ui.set_mobile_layout(w < 600);
+        ui.set_sidebar_collapsed(false);
+        let sessions = vec![Session {
+            id: "one-name".into(),
+            title: display::agent_wire_title("Agent", "Zeno the 2nd", "Đối chiếu chuyển giao")
+                .into(),
+            kind: "Agent".into(),
+            active: true,
+            since: 1699999995,
+            ..Default::default()
+        }];
+        ui.set_sessions(Rc::new(VecModel::from(sessions)).into());
+        ui.invoke_switch_view("sessions".into());
+        ui.invoke_set_view_option(1, 3);
+        ui.show().unwrap();
+        step_frames(&win, w, h, 500);
+        save(&win, out, &format!("agent-single-name-{tag}"), w, h);
+        ui.hide().unwrap();
+    }
+    for (tag, w, h) in [
+        ("desktop", 1180, 780),
+        ("mobile", 393, 852),
+        ("small", 320, 568),
+    ] {
+        let mobile = w < 600;
+        let dir = out.join(uuid::Uuid::new_v4().to_string());
+        let ui = app();
+        let win = last_window();
+        let _writer = composer::bind(&ui, dir);
+        let id = ui.get_selected_id();
+        ui.set_mobile_layout(mobile);
+        ui.set_sidebar_collapsed(mobile);
+        ui.set_turn_active(false);
+        ui.set_messages(ModelRc::new(VecModel::from(Vec::<Message>::new())));
+        ui.invoke_open_draft(id.clone());
+        let sessions = ui.get_sessions();
+        let n = sessions.iter().position(|item| item.id == id).unwrap();
+        let mut session = sessions.row_data(n).unwrap();
+        session.kind = "Claude".into();
+        session.control = false;
+        session.reconnecting = true;
+        sessions.set_row_data(n, session.clone());
+        ui.on_has_message(|text| !text.trim().is_empty());
+        let weak = ui.as_weak();
+        let count = Rc::new(Cell::new(0));
+        let calls = count.clone();
+        ui.on_send_message(move |text| {
+            let ui = weak.upgrade().unwrap();
+            assert!(ui.invoke_begin_send(ui.get_selected_id(), text));
+            calls.set(calls.get() + 1);
+        });
+        ui.show().unwrap();
+        win.dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let say = "Kiểm tra gửi đúng một lần";
+        let send = || {
+            ui.set_draft(say.into());
+            ui.invoke_edit_draft(id.clone(), say.into());
+            step_frames(&win, w, h, 300);
+            if mobile {
+                click(&win, w as f32 - 35., h as f32 - 34.);
+            } else {
+                click(&win, 120., h as f32 - 81.);
+                let key: slint::SharedString = slint::platform::Key::Return.into();
+                win.dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+                win.dispatch_event(WindowEvent::KeyReleased { text: key });
+            }
+            step_frames(&win, w, h, 280);
+            ui.get_outgoing_operation()
+        };
+        let incoming = |offset: u64| {
+            let mut row = display::sent(say);
+            let now = chrono::Utc::now();
+            row.time = now
+                .with_timezone(&chrono::Local)
+                .format("%H:%M · %d/%m")
+                .to_string()
+                .into();
+            row.media_label=serde_json::json!({"at":now.to_rfc3339(),"images":0,"files":[], "source_pos":offset}).to_string().into();
+            display::arrive(&ui.get_messages(), row);
+            composer::settle(&ui);
+        };
+        let shot = |step: &str| {
+            step_frames(&win, w, h, 400);
+            save(&win, out, &format!("delivery-{tag}-{step}"), w, h);
+        };
+        let first = send();
+        shot("sending");
+        assert!(
+            !first.is_empty(),
+            "{tag} did not accept Send while reconnecting"
+        );
+        assert_eq!(count.get(), 1);
+        assert!(ui.get_send_error().is_empty());
+        // Input may arrive while a previous write awaits confirmation.
+        // Neither an old edit, a different session, nor the late receipt may
+        // restore the previous text or consume the draft that follows it.
+        ui.invoke_native_edited(id.clone(), "Tin đang gõ tiếp".into(), 31);
+        ui.invoke_native_edited(id.clone(), "Bản cũ".into(), 30);
+        ui.invoke_native_edited("other".into(), "Khác phiên".into(), 32);
+        assert_eq!(
+            ui.get_draft(),
+            "Tin đang gõ tiếp",
+            "{tag} pending text loss"
+        );
+        assert_eq!(ui.get_outgoing_operation(), first);
+        assert_eq!(ui.get_outgoing(), say);
+        assert_eq!(count.get(), 1);
+        shot("next-draft");
+        session.control = true;
+        session.reconnecting = false;
+        sessions.set_row_data(n, session);
+        incoming(10);
+        ui.invoke_finish_send(id.clone(), first.clone(), "late transport error".into());
+        assert_eq!(ui.get_messages().row_count(), 1);
+        assert!(ui.get_outgoing().is_empty() && ui.get_send_error().is_empty());
+        assert_eq!(ui.get_draft(), "Tin đang gõ tiếp");
+        ui.invoke_open_draft(id.clone());
+        assert_eq!(
+            ui.get_draft(),
+            "Tin đang gõ tiếp",
+            "{tag} failed to keep next draft"
+        );
+        shot("confirmed");
+        let second = send();
+        assert_ne!(first, second);
+        ui.invoke_finish_send(id.clone(), first, "obsolete".into());
+        assert_eq!(ui.get_outgoing_operation(), second);
+        ui.invoke_finish_send(id.clone(), second, "claudex:unconfirmed:unverified".into());
+        assert!(ui.get_outgoing().is_empty() && ui.get_send_error().is_empty());
+        assert_eq!(ui.get_messages().row_count(), 2);
+        assert_eq!(ui.get_messages().row_data(1).unwrap().status, "confirming");
+        shot("checking");
+        incoming(100);
+        assert_eq!(ui.get_messages().row_count(), 2);
+        assert!(ui.get_messages().iter().all(|m| !m.local_echo));
+        let third = send();
+        ui.invoke_finish_send(id.clone(), third, "Bị từ chối".into());
+        assert!(!ui.get_send_error().is_empty());
+        incoming(200);
+        assert!(ui.get_send_error().is_empty() && ui.get_outgoing().is_empty());
+        assert_eq!(ui.get_messages().row_count(), 3);
+        assert_eq!(count.get(), 3);
+        shot("three");
+        ui.hide().unwrap();
+        println!("PASS {tag} one tap, late ACK, repeated messages, stale callback, late history");
+    }
+}
+
 fn reply_review(out: &Path) {
     let dir = out.join(uuid::Uuid::new_v4().to_string());
     let ui = app();
@@ -1825,7 +1979,7 @@ fn reply_review(out: &Path) {
     assert_eq!(ui.get_outgoing_message().replies.row_count(), 2);
     step_frames(&win, 360, 720, 320);
     save(&win, out, "reply-on-its-way", 360, 720);
-    ui.invoke_finish_send(id.clone(), "".into(), "Offline".into());
+    ui.invoke_finish_send(id.clone(), ui.get_outgoing_operation(), "Offline".into());
     ui.set_selected_id("other".into());
     ui.invoke_open_draft("other".into());
     assert_eq!(ui.get_draft_replies().row_count(), 0);
@@ -1843,7 +1997,7 @@ fn reply_review(out: &Path) {
     ui.set_mobile_layout(true);
     ui.set_sidebar_collapsed(true);
     assert!(ui.invoke_begin_send(id.clone(), encoded.into()));
-    ui.invoke_finish_send(id, uuid::Uuid::new_v4().to_string().into(), "".into());
+    ui.invoke_finish_send(id, ui.get_outgoing_operation(), "".into());
     assert_eq!(ui.get_draft_replies().row_count(), 0);
     assert_eq!(
         ui.get_messages().row_data(3).unwrap().replies.row_count(),
@@ -1876,7 +2030,7 @@ fn reply_review(out: &Path) {
     assert!(ui.invoke_begin_send(id.clone(), "".into()));
     let going = ui.get_outgoing_message();
     assert_eq!((going.body.as_str(), going.media.row_count()), ("", 1));
-    ui.invoke_finish_send(id, uuid::Uuid::new_v4().to_string().into(), "".into());
+    ui.invoke_finish_send(id, ui.get_outgoing_operation(), "".into());
     let rows = ui.get_messages();
     let echo = rows.row_data(rows.row_count() - 1).unwrap();
     assert!(echo.local_echo && echo.media == going.media);
@@ -1895,7 +2049,7 @@ fn reply_review(out: &Path) {
     ui.set_turn_active(true);
     let id = ui.get_selected_id();
     assert!(ui.invoke_begin_send(id.clone(), "Dừng lại, làm cách khác".into()));
-    let queued_id = uuid::Uuid::new_v4().to_string();
+    let queued_id = ui.get_outgoing_operation().to_string();
     composer::held(
         &ui,
         &id,
@@ -2884,6 +3038,7 @@ fn main() {
         "CLAUDEX_FIND_REVIEW",
         "CLAUDEX_STANDING_REVIEW",
         "CLAUDEX_REPLY_REVIEW",
+        "CLAUDEX_DELIVERY_REVIEW",
         "CLAUDEX_SCROLL_REVIEW",
         "CLAUDEX_COMPOSER_REVIEW",
         "CLAUDEX_NAVIGATION_REVIEW",
@@ -2918,6 +3073,9 @@ fn main() {
     }
     if std::env::var_os("CLAUDEX_FIND_REVIEW").is_some() {
         return find_review(&out);
+    }
+    if std::env::var_os("CLAUDEX_DELIVERY_REVIEW").is_some() {
+        return delivery_review(&out);
     }
     if std::env::var_os("CLAUDEX_REPLY_REVIEW").is_some() {
         return reply_review(&out);
@@ -3013,8 +3171,7 @@ fn main() {
     let mut agents: Vec<_> = sessions().iter().collect();
     agents.push(Session {
         id: "short".into(),
-        title: "Euler".into(),
-        task: "Kiểm tra thông báo".into(),
+        title: "Kiểm tra thông báo".into(),
         kind: "Agent".into(),
         active: true,
         since: 1699999995,

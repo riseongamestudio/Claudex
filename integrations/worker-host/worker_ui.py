@@ -75,6 +75,7 @@ def execute(value, ipc=bounded_ipc):
         settings = status.get('turn_settings') or worker
         return {'thread_id': thread, 'epoch': epoch, 'control': ready, 'model': settings['model'], 'effort': settings['effort'],
                 'status': {'type': status['status'] if ready else 'notLoaded'}, 'owner_status': status.get('status'),
+                'host_closed': status.get('host_closed') is True,
                 'goal': None, 'held_messages': None, 'access': None, 'send_only': True, 'managed_private': True}
     if value['action'] in ('models', 'configure'):
         latest, generation = registration(state, thread)
@@ -121,7 +122,14 @@ def execute(value, ipc=bounded_ipc):
         return {'thread_id': thread, 'operation_id': operation, 'state': 'accepted' if accepted else 'uncertain',
                 'accepted': accepted, 'may_have_sent': True}
     operation = value.get('operation_id'); uuid.UUID(operation)
-    if not ready: return {'thread_id': thread, 'operation_id': operation, 'state': 'rejected', 'may_have_sent': False, 'reason': 'Phiên làm việc chưa kết nối; tin chưa gửi.'}
+    if not ready:
+        reconnecting = (status.get('host_closed') is not True
+                        and status.get('status') in ('starting', 'disconnected', 'degraded'))
+        # Only the status probe ran. A timeout *after* send below has no such proof.
+        return {'thread_id': thread, 'operation_id': operation, 'state': 'rejected',
+                'accepted': False, 'may_have_sent': False, 'retry_before_dispatch': reconnecting,
+                'reason_code': 'worker_not_ready' if reconnecting else 'worker_closed',
+                'reason': 'Phiên làm việc chưa kết nối; tin chưa gửi.'}
     text = value.get('text')
     images = [] if value.get('images') is None else value['images']
     image_input(images)

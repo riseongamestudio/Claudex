@@ -13,6 +13,8 @@ use crate::data::claude;
 
 #[path = "claude_peer_wake.rs"]
 mod peer_wake;
+#[path = "claude_standby.rs"]
+mod standby;
 
 /// How long one request of the plugin's waits for something to do.
 const POLL: Duration = Duration::from_secs(20);
@@ -517,6 +519,11 @@ impl Host {
             session.calls
         };
         self.news.notify_all();
+        // Only a plugin polling this authenticated host can nominate its
+        // existing Desktop card. An inbox hint never grants permission to send.
+        if matches!(call, 1 | 2 | 5) || call % 90 == 0 {
+            standby::remember(&id);
+        }
         let command = self.wait(time, |state| {
             let session = state.sessions.get_mut(&id)?;
             // It has come again since: nobody reads the answer to this call,
@@ -539,7 +546,19 @@ impl Host {
         self.run_for(id, command, REPLY)
     }
 
-    fn run_for(&self, id: &str, mut command: Value, patience: Duration) -> Reply {
+    fn run_for(&self, id: &str, command: Value, patience: Duration) -> Reply {
+        self.submit_for(id, command, patience, &mut false)
+    }
+
+    /// May only clear the flag while withdrawing a command still in our own
+    /// queue. Error text from a plugin is never evidence of non-delivery.
+    fn submit_for(
+        &self,
+        id: &str,
+        mut command: Value,
+        patience: Duration,
+        handed: &mut bool,
+    ) -> Reply {
         let slot = {
             let mut state = self.lock();
             state.last += 1;
@@ -554,6 +573,7 @@ impl Host {
                 session.given = Some(now());
             }
             session.commands.push_back(command);
+            *handed = true;
             state.results.insert(slot, None);
             slot
         };
@@ -569,6 +589,7 @@ impl Host {
                 session.commands.retain(|c| c["n"] != slot);
                 if session.commands.len() < before {
                     session.given = None;
+                    *handed = false;
                     return Err(UNLINKED.into());
                 }
             }
@@ -623,7 +644,7 @@ impl Host {
 
     /// Has Claude Desktop start this session by itself, for when none is open to
     /// wake it. Nothing comes to the front; only the page inside turns to it.
-    fn rouse(&self, id: &str, name: &str) -> Result<(), String> {
+    fn rouse(&self, id: &str, name: &str, allow_standby: bool) -> Result<(), String> {
         static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         if linked(id) {
@@ -631,10 +652,13 @@ impl Host {
         }
         let comes = |time: Duration| {
             let end = Instant::now() + time;
-            while !linked(id) && Instant::now() < end {
+            while Instant::now() < end {
+                if linked(id) || self.helper(id).is_some() {
+                    return true;
+                }
                 std::thread::sleep(Duration::from_millis(200));
             }
-            linked(id)
+            linked(id) || self.helper(id).is_some()
         };
         crate::addons::show_in_claude(name)?;
         if comes(TURNING) {
@@ -645,7 +669,25 @@ impl Host {
         crate::addons::show_in_claude("")?;
         std::thread::sleep(Duration::from_secs(1));
         crate::addons::show_in_claude(name)?;
-        if comes(ROUSING) {
+        let grace = Duration::from_secs(4);
+        if comes(grace) {
+            return Ok(());
+        }
+        // The memory governor can leave a focused card suspended. Warm
+        // one previously attached Desktop plugin, then restore the target.
+        // No conversation text is sent through either deep link.
+        if allow_standby
+            && claude::asleep(id).as_deref() == Some(name)
+            && let Some(helper) = standby::alternate(id)
+            && crate::addons::show_in_claude(&helper).is_ok()
+        {
+            std::thread::sleep(Duration::from_secs(1));
+            if !standby::is_target(id, name) {
+                return Err(NO_CARD.into());
+            }
+            crate::addons::show_in_claude(name)?;
+        }
+        if comes(ROUSING.saturating_sub(grace + Duration::from_secs(1))) {
             return Ok(());
         }
         Err(ALONE.into())
@@ -658,19 +700,19 @@ impl Host {
             return open;
         }
         if let Some((own, name)) = claude::on_screen(id) {
-            let _ = self.rouse(&own, &name);
+            let _ = self.rouse(&own, &name, false);
         }
         self.others(id, folder)
     }
 
     /// Wakes a session with a message. Its plugin then takes the message as the
     /// person's own; that it asked for it is the proof that it arrived.
-    fn wake(&self, id: &str, message: String) -> Reply {
+    fn wake(&self, id: &str, message: String, handed: &mut bool) -> Reply {
         let (helper, name) = self.helper(id).ok_or(UNLINKED)?;
         let mark = (message.clone(), Instant::now());
         self.lock().woken.insert(id.into(), mark);
         let command = json!({"do":"wake","session":name,"text":message});
-        if let Err(error) = self.run(&helper, command) {
+        if let Err(error) = self.submit_for(&helper, command, REPLY, handed) {
             self.lock().woken.remove(id);
             return Err(error);
         }
@@ -898,22 +940,39 @@ impl Host {
         if !matches!(command["do"].as_str(), Some("stop" | "now" | "unsend")) {
             let home = self.bring_home(id);
             let ready = home.and_then(|()| match claude::asleep(id) {
-                Some(name) if self.helper(id).is_none() => self.rouse(id, &name),
+                Some(name) if self.helper(id).is_none() => {
+                    self.rouse(id, &name, path == "/v1/message")
+                }
                 _ => Ok(()),
             });
             if let Err(error) = ready {
                 let mut reply = settled("rejected");
+                if path == "/v1/message" && (error == ALONE || error == UNLINKED) {
+                    reply["retry_before_dispatch"] = json!(true);
+                }
                 reply["reason"] = json!(error);
                 return Ok(reply);
             }
         }
+        if path == "/v1/message" && !linked(id) && self.helper(id).is_none() {
+            let mut reply = settled("rejected");
+            reply["retry_before_dispatch"] = json!(true);
+            reply["reason"] = json!(UNLINKED);
+            return Ok(reply);
+        }
+        let mut handed = false;
         let done = if linked(id) {
             // A refusal comes at once; the change itself waits for the end of the turn.
             let later = busy && effort.is_string();
-            self.run_for(id, command, if later { SETTLING } else { REPLY })
+            self.submit_for(
+                id,
+                command,
+                if later { SETTLING } else { REPLY },
+                &mut handed,
+            )
         } else {
             match command["do"].as_str() {
-                Some("send") => self.wake(id, text(&command, "text")),
+                Some("send") => self.wake(id, text(&command, "text"), &mut handed),
                 Some("configure") => {
                     self.helper(id)
                         .ok_or(UNLINKED.into())
@@ -949,6 +1008,9 @@ impl Host {
             }
             Err(error) => {
                 let mut reply = settled("rejected");
+                if path == "/v1/message" && !handed && error == UNLINKED {
+                    reply["retry_before_dispatch"] = json!(true);
+                }
                 reply["reason"] = json!(plainly(&error));
                 reply
             }
@@ -1103,6 +1165,9 @@ fn in_words(error: &str) -> String {
     .chars()
     .take(300)
     .collect()
+}
+pub(crate) fn not_ready(error: &str) -> bool {
+    error == UNLINKED || error == ALONE
 }
 const UNLINKED: &str =
     "Phiên Claude này chưa nối với Claudex. Mở lại phiên trong Claude rồi thử lại.";

@@ -691,33 +691,56 @@ fn send(thread: &str, request: &Value) -> Result<Value, String> {
     perform(thread, &operation, epoch, "/v1/message", body, &payload)
 }
 
-/// Send paths selected by the local desktop picker. This API deliberately
-/// consumes `PathBuf`s only on the desktop side; the relay wire receives the
-/// legacy text/file-mention and image data-URL body, never a remote path.
-pub fn send_message_with_files(
-    thread: &str,
-    text: &str,
-    files: &[std::path::PathBuf],
-) -> Result<String, String> {
-    valid_thread(thread)?;
-    let state = Relay::of(thread)?.state(thread)?;
-    let local = host::local_files(files)?;
-    let body = host::local_body(text, &local)?;
-    let operation = uuid::Uuid::new_v4().to_string();
-    let payload = body.to_string();
-    let reply = perform(
-        thread,
-        &operation,
-        state["epoch"].as_str().ok_or("Cần tải lại phiên")?,
-        "/v1/message",
-        body,
-        &payload,
-    )?;
-    if reply["receipt"] == "accepted" {
-        Ok(operation)
-    } else {
-        Err(reply["error"].as_str().unwrap_or(UNKNOWN).to_owned())
+#[path = "composer_delivery.rs"]
+mod composer_delivery;
+pub use composer_delivery::send_composed;
+#[path = "send_receipts.rs"]
+mod send_receipts;
+pub use send_receipts::message_receipt;
+use send_receipts::reconcile_receipt;
+
+fn transient_before_write(error: &str) -> bool {
+    crate::claude_host::not_ready(error)
+        || matches!(
+            error,
+            OFF | CLAUDE_OFF
+                | managed_worker::UNAVAILABLE
+                | UNKNOWN
+                | "Relay vừa kết nối lại. Thao tác chưa gửi."
+                | "Kết nối đã thay đổi. Thao tác chưa gửi."
+                | "Thao tác trước đó còn đang chạy. Thử lại sau giây lát."
+        )
+}
+
+fn worker_reconnecting(state: &Value) -> bool {
+    state["managed_private"] == true
+        && state["control"] == false
+        && state["status"]["type"] == "notLoaded"
+        && state["host_closed"] != true
+        && matches!(
+            state["owner_status"].as_str(),
+            Some("starting" | "disconnected" | "degraded")
+        )
+}
+
+// A positive or ambiguous result always keeps the reservation. Older worker
+// hosts predate reason_code and have one exact refusal before IPC send.
+fn pre_dispatch_reconnect(reply: &Value, thread: &str, op: &str, worker: bool) -> bool {
+    if reply_state(reply, thread, op) != "rejected" || reply["may_have_sent"] != false {
+        return false;
     }
+    if reply["retry_before_dispatch"] == true && reply["accepted"] == false {
+        return !worker || reply["reason_code"] == "worker_not_ready";
+    }
+    worker
+        && reply.get("retry_before_dispatch").is_none()
+        && reply.get("reason_code").is_none()
+        && reply.get("accepted").is_none()
+        && reply["reason"] == "Phiên làm việc chưa kết nối; tin chưa gửi."
+}
+
+fn retry_reply(thread: &str, op: &str, error: &str) -> Value {
+    json!({"thread":thread,"operation":op,"retryable":true,"may_have_sent":false,"error":error})
 }
 
 fn goal(thread: &str, request: &Value) -> Result<Value, String> {
@@ -1098,6 +1121,9 @@ fn perform_inner(
         return Err("Kết nối đã thay đổi. Thao tác chưa gửi.".into());
     }
     let fresh = relay.state(thread)?;
+    if path == "/v1/message" && relay.worker.is_some() && worker_reconnecting(&fresh) {
+        return Err(managed_worker::UNAVAILABLE.into());
+    }
     if require_idle && fresh["status"]["type"] != "idle" {
         return Err("Đợi phiên rảnh".into());
     }
@@ -1138,11 +1164,10 @@ fn perform_inner(
         }
     };
     let state = reply_state(&reply, thread, operation);
-    if require_idle
-        && state == "rejected"
-        && reply["reason"] == "queued_thread_active"
-        && reply["may_have_sent"] == false
-    {
+    let busy_queue = require_idle && reply["reason"] == "queued_thread_active";
+    let reconnect = path == "/v1/message"
+        && pre_dispatch_reconnect(&reply, thread, operation, relay.worker.is_some());
+    if (busy_queue || reconnect) && state == "rejected" && reply["may_have_sent"] == false {
         // Preflight explicitly rejected before a native call. Preserve the
         // operation UUID, clearing only this proven pre-dispatch reservation.
         let tx = db.transaction().map_err(|_| UNKNOWN)?;
@@ -1154,6 +1179,19 @@ fn perform_inner(
         )
         .map_err(|_| UNKNOWN)?;
         tx.commit().map_err(|_| UNKNOWN)?;
+        if reconnect {
+            return Ok(retry_reply(
+                thread,
+                operation,
+                if relay.worker.is_some() {
+                    managed_worker::UNAVAILABLE
+                } else if relay.claude {
+                    CLAUDE_OFF
+                } else {
+                    OFF
+                },
+            ));
+        }
         return Err("Đợi phiên rảnh".into());
     }
     db.execute(
@@ -1176,31 +1214,6 @@ fn perform_inner(
         settled["asking"] = json!(true);
     }
     Ok(settled)
-}
-
-pub fn send_message(thread: &str, text: &str) -> Result<String, String> {
-    let state = Relay::of(thread)?.state(thread)?;
-    let db = ledger()?;
-    let random: String = db
-        .query_row("SELECT lower(hex(randomblob(16)))", [], |row| row.get(0))
-        .map_err(|e| e.to_string())?;
-    let operation = format!(
-        "{}-{}-4{}-8{}-{}",
-        &random[..8],
-        &random[8..12],
-        &random[13..16],
-        &random[17..20],
-        &random[20..]
-    );
-    let reply = send(
-        thread,
-        &json!({"operation":operation,"epoch":state["epoch"],"text":text}),
-    )?;
-    if reply["receipt"] == "accepted" {
-        Ok(operation)
-    } else {
-        Err(reply["error"].as_str().unwrap_or(UNKNOWN).to_owned())
-    }
 }
 
 /// Where in its file the record with the pictures or files of a row begins.
@@ -1264,6 +1277,16 @@ fn history_row(pos: usize, who: &str, text: &str, kind: &str, label: &str) -> Va
         if let Ok(metadata) = serde_json::from_str::<Value>(label) {
             if let Some(at) = metadata["at"].as_str() {
                 row["at"] = json!(crate::display::time_label(at));
+                if who == "Bạn" {
+                    row["history_at"] = json!(at);
+                    row["history_source"] = json!(metadata["source_pos"].as_u64());
+                    if let Some(id) = metadata["message_id"]
+                        .as_str()
+                        .filter(|s| uuid::Uuid::parse_str(s).is_ok())
+                    {
+                        row["history_id"] = json!(id);
+                    }
+                }
             }
             row["images"] = json!(metadata["images"].as_u64().unwrap_or(0));
             if metadata["files"].is_array() {
@@ -1382,13 +1405,28 @@ pub fn answer(request: &Value) -> Value {
                     "goal" => goal(id, request),
                     "receipt" => {
                         let operation = operation(request)?;
-                        let state = receipt(&ledger()?, id, &operation)?;
+                        let state = message_receipt(id, &operation)?;
                         Ok(receipt_reply(id, &operation, state.as_deref()))
                     }
                     _ => unreachable!(),
                 }
             })();
-            result.unwrap_or_else(|error| json!({"thread":request["thread"],"operation":request["operation"],"error":error}))
+            result.unwrap_or_else(|error| {
+                let mut reply = json!({"thread":request["thread"],"operation":request["operation"],"error":error});
+                if request["action"] == "state" && transient_before_write(&error) {
+                    reply["retryable"] = json!(true);
+                } else if request["action"] == "send"
+                    && let (Some(thread),Ok(op)) = (request["thread"].as_str(),operation(request))
+                    && let Ok(db) = ledger()
+                    && matches!(receipt(&db,thread,&op),Ok(None))
+                {
+                    // All writes require a durable reservation. Only absence
+                    // after this completed handler proves a pre-write failure.
+                    reply["may_have_sent"] = json!(false);
+                    reply["retryable"] = json!(transient_before_write(&error));
+                }
+                reply
+            })
         }
         Some("questions" | "answer" | "question_answer") => {
             question_host::dispatch(request).unwrap_or_else(|e| json!({"error":e}))
@@ -1809,6 +1847,46 @@ mod tests {
         let maybe_sent =
             json!({"thread_id":THREAD,"operation_id":OP,"state":"rejected","may_have_sent":true});
         assert_eq!(reply_state(&maybe_sent, THREAD, OP), "uncertain");
+    }
+
+    #[test]
+    fn private_worker_reconnect_is_not_a_terminal_refusal_or_an_ipc_replay() {
+        let mut state =
+            json!({"managed_private":true,"control":false,"status":{"type":"notLoaded"}});
+        for status in ["starting", "degraded", "disconnected", "closed", "unknown"] {
+            state["owner_status"] = json!(status);
+            assert_eq!(
+                worker_reconnecting(&state),
+                !matches!(status, "closed" | "unknown")
+            );
+        }
+        state["owner_status"] = json!("disconnected");
+        state["host_closed"] = json!(true);
+        assert!(!worker_reconnecting(&state));
+        let mut reply = json!({"thread_id":THREAD, "operation_id":OP, "state":"rejected",
+            "may_have_sent":false,"reason":"Phiên làm việc chưa kết nối; tin chưa gửi."});
+        assert!(pre_dispatch_reconnect(&reply, THREAD, OP, true));
+        assert!(!pre_dispatch_reconnect(&reply, THREAD, OP, false));
+        reply["reason"] = json!("Phiên đang dùng bản cũ chưa hỗ trợ ảnh. Tin chưa gửi.");
+        assert!(!pre_dispatch_reconnect(&reply, THREAD, OP, true));
+        reply["reason_code"] = json!("worker_not_ready");
+        reply["retry_before_dispatch"] = json!(true);
+        reply["accepted"] = json!(false);
+        assert!(pre_dispatch_reconnect(&reply, THREAD, OP, true));
+        assert!(!pre_dispatch_reconnect(&reply, THREAD, SECOND_OP, true));
+        assert!(!pre_dispatch_reconnect(&reply, OTHER_THREAD, OP, true));
+        for (key, value) in [
+            ("accepted", json!(true)),
+            ("may_have_sent", json!(true)),
+            ("may_have_sent", Value::Null),
+            ("reason_code", json!("worker_closed")),
+            ("retry_before_dispatch", json!(false)),
+            ("state", json!("uncertain")),
+        ] {
+            let mut bad = reply.clone();
+            bad[key] = value;
+            assert!(!pre_dispatch_reconnect(&bad, THREAD, OP, true), "{key}");
+        }
     }
 
     #[test]

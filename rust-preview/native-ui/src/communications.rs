@@ -29,7 +29,7 @@ impl EndpointNames {
             [current], |r| r.get(0),
         ).ok()?;
         let mut query = db.prepare(
-            "WITH RECURSIVE family(id) AS (SELECT ?1 UNION SELECT e.child_thread_id FROM thread_spawn_edges e JOIN family f ON e.parent_thread_id=f.id) SELECT t.id,coalesce(t.agent_path,''),coalesce(nullif(t.agent_nickname,''),nullif(t.name,''),nullif(substr(t.title,1,90),''),'Phiên') FROM threads t JOIN family f ON t.id=f.id",
+            "WITH RECURSIVE family(id) AS (SELECT ?1 UNION SELECT e.child_thread_id FROM thread_spawn_edges e JOIN family f ON e.parent_thread_id=f.id) SELECT t.id,coalesce(t.agent_path,''),coalesce(nullif(t.agent_nickname,''),nullif(t.name,''),nullif(substr(t.title,1,90),''),'Phiên'),coalesce(t.name,'') FROM threads t JOIN family f ON t.id=f.id",
         ).ok()?;
         let rows = query
             .query_map([&root], |r| {
@@ -37,11 +37,13 @@ impl EndpointNames {
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             })
             .ok()?;
         let mut names = Self::default();
-        for (id, mut path, label) in rows.flatten() {
+        for (id, mut path, label, own) in rows.flatten() {
+            let label = crate::session_index::agent_label(&own, &path, &label);
             if id == root {
                 path = "/root".into();
             }
@@ -91,6 +93,14 @@ fn related_thread(body: &str, current: &str) -> Option<String> {
     selected
 }
 
+fn read_label(r: &rusqlite::Row<'_>) -> rusqlite::Result<String> {
+    Ok(crate::session_index::agent_label(
+        &r.get::<_, String>(0)?,
+        &r.get::<_, String>(1)?,
+        &r.get::<_, String>(2)?,
+    ))
+}
+
 fn codex_title(id: &str) -> Option<String> {
     use rusqlite::{Connection, OpenFlags};
     let db = Connection::open_with_flags(
@@ -101,8 +111,8 @@ fn codex_title(id: &str) -> Option<String> {
     db.busy_timeout(std::time::Duration::from_millis(100))
         .ok()?;
     db.query_row(
-        "SELECT coalesce(nullif(agent_nickname,''),nullif(name,''),nullif(substr(title,1,90),'')) FROM threads WHERE id=?1 AND archived=0",
-        [id], |row| row.get::<_, String>(0),
+        "SELECT coalesce(name,''),coalesce(agent_path,''),coalesce(nullif(agent_nickname,''),nullif(substr(title,1,90),''),'Phiên') FROM threads WHERE id=?1 AND archived=0",
+        [id], read_label,
     ).ok()
 }
 
@@ -237,7 +247,7 @@ pub fn resolve_metadata(metadata: &mut Value, current: &str) {
             // Desktop-to-desktop messages can cross conversation families.
             if let Some(label) = rusqlite::Connection::open_with_flags(super::home().join("state_5.sqlite"),rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok().and_then(|db| {
                     db.busy_timeout(Duration::from_millis(100)).ok()?;
-                    db.query_row("SELECT coalesce(nullif(agent_nickname,''),nullif(name,''),nullif(substr(title,1,90),''),'Phiên') FROM threads WHERE id=?1",[endpoint],|r|r.get::<_,String>(0)).ok()
+                    db.query_row("SELECT coalesce(name,''),coalesce(agent_path,''),coalesce(nullif(agent_nickname,''),nullif(substr(title,1,90),''),'Phiên') FROM threads WHERE id=?1",[endpoint],read_label).ok()
                 })
             {
                 let id = endpoint.to_owned();

@@ -651,13 +651,44 @@ pub fn wire(row: &Value) -> Option<(String, String, String, String, String)> {
     {
         text = encoded;
     }
+    let label = if who == "Bạn"
+        && row["history_source"].is_u64()
+        && row["media_kind"].as_str().unwrap_or_default().is_empty()
+    {
+        serde_json::json!({"source_pos":row["history_source"],"at":row["history_at"],
+            "message_id":row["history_id"],"images":row["images"],"files":row["files"]})
+        .to_string()
+    } else {
+        row["media_label"].as_str().unwrap_or_default().to_owned()
+    };
     Some((
         who,
         text,
         row["media_kind"].as_str().unwrap_or_default().to_owned(),
-        row["media_label"].as_str().unwrap_or_default().to_owned(),
+        label,
         at,
     ))
+}
+
+/// Older paired desktops sent both a generated nickname and a task. New
+/// desktops already resolve explicit renames and send just the title.
+pub fn agent_wire_title<'a>(kind: &str, title: &'a str, task: &'a str) -> &'a str {
+    if kind == "Agent" && !task.trim().is_empty() {
+        task.trim()
+    } else {
+        title
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_paired_agent_has_one_name_even_with_an_old_desktop() {
+    assert_eq!(
+        agent_wire_title("Agent", "Zeno the 2nd", "Đối chiếu chuyển giao"),
+        "Đối chiếu chuyển giao"
+    );
+    assert_eq!(agent_wire_title("Agent", "Tên đã đổi", ""), "Tên đã đổi");
+    assert_eq!(agent_wire_title("CLI", "Tên phiên", "Việc"), "Tên phiên");
 }
 
 /// The model name to show, the one formatter for every surface that names one.
@@ -1469,8 +1500,28 @@ pub fn arrive(model: &ModelRc<Message>, row: Message) -> bool {
         return false;
     }
     let end = settled(model);
-    let echo = (end..model.row_count())
-        .find(|&i| model.row_data(i).is_some_and(|m| same_message(&m, &row)));
+    let mut echo = None;
+    if end < model.row_count()
+        && row.author == "Bạn"
+        && !row.communication
+        && !row.automatic
+        && !row.local_echo
+        && let Ok(meta) = serde_json::from_str::<Value>(&row.media_label)
+        && let Some(op) = meta["message_id"].as_str().filter(|op| !op.is_empty())
+    {
+        echo = (end..model.row_count()).find(|&i| {
+            model
+                .row_data(i)
+                .is_some_and(|m| m.local_echo && m.queue_id == op)
+        });
+    }
+    let echo = echo.or_else(|| {
+        (end..model.row_count()).find(|&i| {
+            model
+                .row_data(i)
+                .is_some_and(|m| crate::composer::matches_echo(&m, &row))
+        })
+    });
     match echo {
         Some(i) if i == end => model.set_row_data(i, row),
         _ => {

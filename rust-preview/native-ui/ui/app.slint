@@ -290,7 +290,7 @@ component TurnState inherits HorizontalLayout {
 component SessionHit inherits ControlHit {
     in property <Session> item;
     in property <bool> selected;
-    label: item.title + " · " + item.kind + (item.task != "" ? " · " + item.task : "")
+    label: item.title + " · " + item.kind + (item.kind != "Agent" && item.task != "" ? " · " + item.task : "")
         + (item.pending ? " · Cần phản hồi" : item.active && item.compacting ? " · Đang nén ngữ cảnh" : item.active ? " · Đang chạy" : item.failure!="" ? " · Gặp lỗi · "+item.failure+(item.unread ? " · Tin nhắn chưa đọc" : "") : item.unread ? " · Tin nhắn chưa đọc" : " · " + item.updated)
         + (item.behind && !item.active && !item.pending ? " · Còn việc chạy nền" : "")
         + (item.unread && !item.pending && !item.active && item.updated!="" ? " · " + item.updated : "")
@@ -848,6 +848,9 @@ component ProseBubble inherits Rectangle {
           accessible-label:"Nội dung tin nhắn";}
 
      }
+   }
+   if root.m.local-echo && root.m.status=="confirming" : Text {
+     text:"Chờ xác nhận"; color:Theme.text-secondary; font-size:11px; horizontal-alignment:right;
    }
    // Sent while a step runs, it is read once Claude gets to it. One quiet line
    // under the words, where the time stands later: how it is, and what can be done.
@@ -1516,7 +1519,7 @@ export component App inherits Window {
  // Routine reads belong to the chat pane. In the list they would insert a line
  // and push every row down each time a chat opens.
  property <bool> connection-notice:root.connection-status!="Đã kết nối" && root.connection-status!="Đã kết nối · đang cập nhật danh sách" && root.connection-status!="Đang đọc lịch sử…" && root.connection-status!="Đang đọc đầy đủ lịch sử…" && root.connection-status!="Đang cập nhật lịch sử…" && root.connection-status!="Đã tải toàn bộ lịch sử" && (root.mobile-layout || (!root.compact-sidebar && root.connection-status!="Chưa ghép nối"));
- private property <string> page-caption: root.offline ? "Mất kết nối · đang kết nối lại" : root.current-session.reconnecting && root.selected-id!="" && root.current-view=="sessions" ? "Đang nối lại" : root.session-readonly && root.selected-id!=""
+ private property <string> page-caption: root.offline ? "Mất kết nối · đang kết nối lại" : root.session-readonly && !root.current-session.reconnecting && root.selected-id!=""
      && (root.current-view=="sessions")
      ? (root.current-session.kind=="CLI" || root.current-session.kind=="Claude" || root.current-session.kind=="Claude CLI" ? root.current-session.kind + " · Chỉ đọc"
         : root.current-session.kind=="Agent" || root.current-session.kind=="Claude Agent" || root.current-session.kind=="agent" ? "Agent · Chỉ đọc" : "Chỉ đọc")
@@ -1574,7 +1577,8 @@ export component App inherits Window {
  animate screen-progress {duration:root.destination=="" ? Theme.motion-screen : 85ms;easing:Theme.ease;}
  // The mark says whose it is. Desktop is the usual place, and goes unsaid.
  pure function place(item:Session) -> string {
-    return (item.kind=="CLI" || item.kind=="Claude CLI" ? "CLI" : item.kind=="Agent" ? "Agent" : "") + (item.task!="" && (item.kind=="CLI" || item.kind=="Claude CLI" || item.kind=="Agent") ? " · " : "") + item.task;
+    if item.kind=="Agent" { return "Agent"; }
+    return (item.kind=="CLI" || item.kind=="Claude CLI" ? "CLI" + (item.task!="" ? " · " : "") : "") + item.task;
  }
  public function show-chat() {if !root.mobile-layout && root.current-view!="sessions" {root.navigate("sessions");}}
  function navigate(next:string) {
@@ -1684,7 +1688,9 @@ export component App inherits Window {
  public function native-edited(id:string,value:string,seq:int) {
     if seq<=root.edit-ack { return; }
     root.edit-ack=seq;
-    if root.selected-id==id && root.outgoing=="" && root.draft!=value {
+    // The in-flight message owns a snapshot. Its receipt can arrive after
+    // Android has already started editing the following draft.
+    if id!="" && root.selected-id==id && root.draft!=value {
       root.draft=value;root.slash-hidden=false;root.slash-index=0;root.edit-draft(id,value);
     }
  }
@@ -1832,8 +1838,9 @@ export component App inherits Window {
  in-out property <bool> history-ready:false;
  // Clearing is instant, so an old chat never lingers. Loading fades in with
  // the first rows: a phone shows the newest part long before it is all ready.
- private property <float> history-shown:root.messages.length>0 ? 1 : 0;
- animate history-shown {duration:root.messages.length>0 ? Theme.motion-screen : 0ms;easing:Theme.ease;}
+ private property <bool> has-chat-content:root.messages.length>0 || root.outgoing!="" || root.current-session.failure!="" || root.current-session.retry!="";
+ private property <float> history-shown:root.has-chat-content ? 1 : 0;
+ animate history-shown {duration:root.has-chat-content ? Theme.motion-screen : 0ms;easing:Theme.ease;}
  private property <bool> calm:root.mobile-layout;
  changed calm => {Motion.calm=root.calm;}
  init=>{Motion.calm=root.mobile-layout;}
@@ -1850,6 +1857,10 @@ export component App inherits Window {
  // Compact action groups can leave a page too short to scroll.
  Timer {interval:200ms;running:root.history-more && root.history-ready && root.chat-visible>0px && root.chat-height<=root.chat-visible && root.chat-exposed;triggered=>{root.chat-scrolled(0px);}}
  in-out property <string> outgoing:"";
+ in-out property <string> outgoing-operation:"";
+ callback reconcile-outgoing();
+ callback restore-send(string,string);
+ callback reconcile-queue-history();
  // The same as it will stand in the chat.
  in property <Message> outgoing-message;
  in-out property <string> send-error:"";
@@ -1916,6 +1927,9 @@ export component App inherits Window {
  callback edit-draft(string,string);
  callback begin-send(string,string) -> bool;
  callback finish-send(string,string,string);
+ callback has-deferred-send(string) -> bool;
+ callback defer-unwritten(string,string,string);
+ callback queue-unwritten(string,string,string,string,string) -> bool;
  callback recover-text();
  callback select-session(string); callback send-message(string); callback unsend(int); callback unsent(string,string,string); callback toggle-monitor; callback toggle-sidebar;
  in-out property <bool> goal-visible;
@@ -1995,10 +2009,7 @@ export component App inherits Window {
    else {root.slash-index=mod(root.slash-index + step + root.slash-rows.length,root.slash-rows.length);}
  }
  function submit-draft() {
-   if root.current-session.reconnecting && root.can-submit {
-     root.queue-draft();
-   }
-   else if root.slash-open {root.slash-key(0);}
+   if root.slash-open && !root.current-session.reconnecting {root.slash-key(0);}
    else if root.can-submit {root.send-message(root.draft);}
  }
  function queue-draft() {
@@ -2685,16 +2696,6 @@ export component App inherits Window {
      // End the history viewport exactly at this panel: a top inset here
      // paints an opaque empty band above the composer (6px became ~9px at140%).
      composer-stack := VerticalLayout {padding-left:12px;padding-right:12px;padding-top:0px;padding-bottom:root.cramped ? 2px : 8px;spacing:0px;
-       reconnect-note:=Rectangle {
-         // Pin both items to the first line, even while opening or wrapping.
-         private property <length> line-h: max(14px, reconnect-line.preferred-height);
-         height:root.current-session.reconnecting ? max(26px, reconnect-copy.preferred-height + 10px) : 0px;clip:true;
-         animate height {duration:Theme.motion-screen;easing:Theme.ease;}
-         reconnect-line:=Text {visible:false;text:"Đang nối lại";font-size:12px;wrap:no-wrap;}
-         if root.current-session.reconnecting : Spinner {x:6px;y:reconnect-copy.y + (parent.line-h - self.height) / 2;width:12px;height:12px;indeterminate:true;}
-         reconnect-copy:=Text {x:25px;y:max(5px,(26px - parent.line-h) / 2);width:max(1px,parent.width - self.x - 6px);height:self.preferred-height;
-           text:root.reconnect-pending ? "Đang nối lại · tin sẽ gửi khi sẵn sàng" : "Đang nối lại · bạn vẫn có thể soạn tin";color:Theme.text-secondary;font-size:12px;vertical-alignment:top;wrap:word-wrap;}
-       }
        reply-strip:=Rectangle {
          private property <string> selected:root.reply-index>=0 && root.reply-index<root.draft-replies.length ? root.draft-replies[root.reply-index].quote : "";
          private property <length> extra:root.cramped ? 0px : quote-measure.preferred-width>clamp(root.width * 0.53,170px,254px) - 63px || quote-measure.preferred-height>20px ? clamp(root.height * 0.085,34px,74px) : 0px;

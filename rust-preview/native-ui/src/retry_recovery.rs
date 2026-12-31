@@ -577,16 +577,37 @@ fn observe_budget(
             }
         }
         let item: Value = serde_json::from_slice(line).map_err(|_| "source_record_invalid")?;
-        // Desktop can reapply its current settings while a quota retry is
-        // waiting. This snapshot alone is neither user input nor a new turn.
-        // Require the same thread and both effective settings. A mismatch
-        // cancels this retry even if a subsequent snapshot changes back.
         let p = &item["payload"];
-        if state.status == "failed"
-            && item["type"] == "event_msg"
+        if item["type"] == "event_msg"
             && p["type"] == "thread_settings_applied"
+            && matches!(state.status.as_str(), "running" | "failed")
         {
             let settings = &p["thread_settings"];
+            if state.status == "running" {
+                // The in-flight request can still report Persistent in its
+                // context after Desktop has already applied a different effort
+                // for the next turn. Compare with that exact, pre-failure
+                // snapshot, never a guessed mapping between effort names.
+                if p["thread_id"] == id
+                    && p.get("turn_id")
+                        .is_none_or(|t| t.as_str() == state.id.as_deref())
+                    && state
+                        .model
+                        .as_deref()
+                        .is_some_and(|m| settings["model"] == m)
+                    && state.effort.is_some()
+                    && timestamp(&item["timestamp"]).is_some_and(|at| at >= state.last)
+                    && let Some(effort) = settings["reasoning_effort"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty() && s.len() <= 256)
+                {
+                    state.effort = Some(effort.to_owned());
+                }
+                state.feed(&item);
+                continue;
+            }
+            // After failure, an identical reapplication is metadata. A real
+            // change cancels this attempt even if later changed back.
             if p["thread_id"] != id
                 || state
                     .model
@@ -1076,6 +1097,90 @@ mod turn_retry_tests {
             }
             other => panic!("invalid REVIEW_EXPECT: {other}"),
         }
+    }
+    #[test]
+    fn applied_effort_before_the_504_is_the_baseline_for_retry_only() {
+        let path =
+            std::env::temp_dir().join(format!("claudex-applied-{}.jsonl", uuid::Uuid::new_v4()));
+        let rec = |kind: &str, payload: Value| {
+            format!(
+                "{}\n",
+                json!({
+                    "timestamp":"2026-12-31T12:29:00Z","type":kind,"payload":payload
+                })
+            )
+        };
+        let context = rec(
+            "turn_context",
+            json!({"turn_id":"work","model":"astra","effort":"persistent"}),
+        );
+        let start = [
+            rec("session_meta", json!({"id":"root","source":"vscode","originator":"Codex Desktop"})),
+            rec("event_msg", json!({"type":"task_started","turn_id":"work","started_at":1798704234})),
+            context.clone(),
+            rec("response_item",json!({"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]})),
+        ].concat();
+        let applied = |id: &str, model: &str, effort: &str| {
+            rec(
+                "event_msg",
+                json!({
+                    "thread_id":id,"type":"thread_settings_applied",
+                    "thread_settings":{"model":model,"reasoning_effort":effort}
+                }),
+            )
+        };
+        let failed = rec(
+            "event_msg",
+            json!({"type":"task_complete","turn_id":"work","error":{"message":"unexpected status 504 Gateway Timeout"}}),
+        );
+        let high = applied("root", "astra", "high");
+        let read = |before: &str, after: &str| {
+            std::fs::write(&path, format!("{start}{before}{failed}{after}")).unwrap();
+            observe(&path, "root", "epoch").unwrap().unwrap().row
+        };
+        let row = read(&format!("{high}{context}{high}"), &high);
+        assert_eq!(row["effort"], "high");
+        let candidate = Candidate::parse(&row).unwrap();
+        let mut fresh = Preflight {
+            owner_id: "epoch".into(),
+            thread_id: "root".into(),
+            failed_turn_id: "work".into(),
+            desktop: true,
+            is_subagent: false,
+            status: "systemError".into(),
+            pending_approval: false,
+            pending_tool_count: 0,
+            manual_paused: false,
+            guarded_retry: true,
+            goal: Some(json!({"threadId":"root","status":"paused","createdAt":1,"updatedAt":2})),
+            model: Some(json!("astra")),
+            effort: Some(json!("high")),
+        };
+        let op = uuid::Uuid::new_v4();
+        let request = watchdog::recovery_request(&candidate, &fresh, op).unwrap();
+        assert_eq!(request.body["resume_goal"], false);
+        assert!(request.body.get("model").is_none() && request.body.get("effort").is_none());
+        fresh.effort = Some(json!("low"));
+        assert_eq!(
+            watchdog::recovery_request(&candidate, &fresh, op).unwrap_err(),
+            "configuration_changed"
+        );
+        for before in [
+            "".to_owned(),
+            applied("other", "astra", "high"),
+            applied("root", "sol", "high"),
+            applied("root", "astra", ""),
+            format!("{high}{context}"),
+        ] {
+            assert_eq!(read(&before, "")["effort"], "persistent");
+        }
+        assert_eq!(read("", &high)["status"], "superseded");
+        let changed = applied("root", "astra", "low");
+        assert_eq!(
+            read(&high, &format!("{changed}{high}"))["status"],
+            "superseded"
+        );
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn desktop_retry_honours_reapplied_settings_and_cancels_on_a_real_change() {

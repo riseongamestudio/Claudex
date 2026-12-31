@@ -43,7 +43,8 @@ class UiTests(unittest.TestCase):
                 self.assertEqual(calls, [{'command': 'status'}])
 
     def test_disconnected_or_closed_owner_is_not_online_and_cannot_dispatch(self):
-        for changes in ({'status': 'disconnected'}, {'status': 'degraded'}, {'host_closed': True}):
+        for changes in ({'status': 'starting'}, {'status': 'disconnected'}, {'status': 'degraded'},
+                        {'host_closed': True}, {'status': 'closed'}, {'status': 'disconnected', 'host_closed': True}):
             with self.subTest(changes=changes), tempfile.TemporaryDirectory() as root:
                 _, base, status, _ = self.fixture(root)
                 status.update(changes)
@@ -55,7 +56,28 @@ class UiTests(unittest.TestCase):
                 sent = execute({**base, 'action': 'send', 'operation_id': str(uuid.uuid4()), 'text': 'đúng worker'}, ipc)
                 self.assertEqual(sent['state'], 'rejected')
                 self.assertFalse(sent['may_have_sent'])
+                self.assertFalse(sent['accepted'])
+                temporary = changes.get('status') != 'closed' and not changes.get('host_closed')
+                self.assertEqual(sent['retry_before_dispatch'], temporary)
+                self.assertEqual(sent['reason_code'], 'worker_not_ready' if temporary else 'worker_closed')
                 self.assertEqual(calls, [{'command': 'status'}, {'command': 'status'}])
+
+    def test_send_after_status_race_preserves_operation_and_writes_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            _, base, status, _ = self.fixture(root)
+            value = {**base, 'action': 'send', 'operation_id': str(uuid.uuid4()), 'text': 'một lần'}
+            writes = []
+            def ipc(state, body, timeout):
+                if body['command'] == 'status': return status
+                writes.append(body['operation_id'])
+                return {'status': 'accepted', 'thread_id': base['thread_id']}
+            self.assertTrue(execute({**base, 'action': 'state'}, ipc)['control'])
+            status['status'] = 'disconnected'
+            self.assertTrue(execute(value, ipc)['retry_before_dispatch'])
+            self.assertFalse(writes)
+            status['status'] = 'active'
+            self.assertTrue(execute(value, ipc)['accepted'])
+            self.assertEqual(writes, [value['operation_id']])
 
     def test_image_input_requires_capable_owner_and_never_drops_an_attachment(self):
         with tempfile.TemporaryDirectory() as root:

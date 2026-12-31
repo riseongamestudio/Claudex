@@ -28,6 +28,31 @@ pub(super) fn retryable_idle_preflight(body: &Value, reply: &Value) -> bool {
         )
 }
 
+/// Only a plain human send is eligible. Recovery, quota and goal writes have
+/// their own admission guards, and an uncertain native write stays reserved.
+pub(super) fn plain_send(body: &Value) -> bool {
+    body["resume_goal"] == false
+        && body.get("idle_only").is_none()
+        && body.get("expected_goal").is_none()
+        && body.get("failed_turn_id").is_none()
+        && body.get("quota_goal_after_delivery").is_none()
+        && body["text"].is_string()
+        && body["operation_id"]
+            .as_str()
+            .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+}
+
+pub(super) fn retryable_send_preflight(body: &Value, reply: &Value) -> bool {
+    plain_send(body)
+        && reply["state"] == "rejected"
+        && reply["accepted"] == false
+        && reply["may_have_sent"] == false
+        && matches!(
+            reply["reason"].as_str(),
+            Some("native_preflight_unavailable" | "thread_not_ready" | "active_turn_changed")
+        )
+}
+
 fn valid_id(value: &Value) -> bool {
     value
         .as_str()
@@ -450,7 +475,7 @@ pub fn handle(path: &str, body: &Value, call: Call<'_>) -> Result<Value, String>
                 return Ok(rejected("missing_native_turn_receipt", true));
             }
             let mut receipt = json!({"state":"accepted","accepted":true,"transport":"desktop-native",
-                "native_method":method,"turn_id":turn});
+                "thread_id":id,"operation_id":operation,"native_method":method,"turn_id":turn});
             if quota.is_some() {
                 // Never replay an accepted notice, even if the goal write is uncertain.
                 let outcome = if !quota_eligible
@@ -752,5 +777,44 @@ fn quota_notice_precedes_conditional_goal_recovery() {
         assert_eq!(activated.get(), resumed);
         assert_eq!(result["accepted"], scenario != "lost_notice");
         assert_eq!(result["quota_goal"] == "active", resumed);
+    }
+}
+
+#[test]
+fn only_unwritten_plain_messages_can_renew_their_admission() {
+    let body = json!({"thread_id":"test","operation_id":uuid::Uuid::new_v4().to_string(),
+                      "text":"test","resume_goal":false,"images":[]});
+    for why in [
+        "native_preflight_unavailable",
+        "thread_not_ready",
+        "active_turn_changed",
+    ] {
+        assert!(retryable_send_preflight(&body, &rejected(why, false)));
+        assert!(!retryable_send_preflight(&body, &rejected(why, true)));
+        let mut missing = rejected(why, false);
+        missing.as_object_mut().unwrap().remove("may_have_sent");
+        assert!(!retryable_send_preflight(&body, &missing));
+    }
+    for why in [
+        "native_rejected",
+        "missing_native_turn_receipt",
+        "goal_not_resumable",
+        "invalid_text",
+    ] {
+        assert!(!retryable_send_preflight(&body, &rejected(why, false)));
+    }
+    for key in [
+        "idle_only",
+        "failed_turn_id",
+        "expected_goal",
+        "resume_goal",
+        "quota_goal_after_delivery",
+    ] {
+        let mut guarded = body.clone();
+        guarded[key] = json!(true);
+        assert!(!retryable_send_preflight(
+            &guarded,
+            &rejected("thread_not_ready", false)
+        ));
     }
 }

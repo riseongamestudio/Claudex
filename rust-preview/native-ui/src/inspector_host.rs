@@ -8,7 +8,7 @@ mod claude_inspector;
 #[path = "claude_tasks.rs"]
 mod claude_tasks;
 
-const WORKERS: &str = "SELECT t.id,coalesce(nullif(t.agent_nickname,''),nullif(t.name,''),nullif(substr(t.title,1,160),''),'Worker'),t.rollout_path,t.updated_at,coalesce(t.thread_source,''),coalesce(t.source,''),coalesce((SELECT e.status FROM thread_spawn_edges e WHERE e.parent_thread_id=?1 AND e.child_thread_id=t.id LIMIT 1),'') FROM threads t WHERE t.archived=0 AND t.id<>?1 AND coalesce(t.thread_source,'') NOT IN ('guardian_review','realtime_voice','voice_chat') AND (t.thread_source IN ('subagent','exec','cli') OR t.source IN ('exec','cli')) AND (t.attached_thread_parent_id=?1 OR EXISTS(SELECT 1 FROM thread_spawn_edges e WHERE e.parent_thread_id=?1 AND e.child_thread_id=t.id)) AND (?2=0 OR (t.updated_at,t.id)<(?3,?4)) ORDER BY t.updated_at DESC,t.id DESC LIMIT ?5";
+const WORKERS: &str = "SELECT t.id,coalesce(nullif(t.agent_nickname,''),nullif(t.name,''),nullif(substr(t.title,1,160),''),'Worker'),t.rollout_path,t.updated_at,coalesce(t.thread_source,''),coalesce(t.source,''),coalesce((SELECT e.status FROM thread_spawn_edges e WHERE e.parent_thread_id=?1 AND e.child_thread_id=t.id LIMIT 1),''),coalesce(t.name,'') FROM threads t WHERE t.archived=0 AND t.id<>?1 AND coalesce(t.thread_source,'') NOT IN ('guardian_review','realtime_voice','voice_chat') AND (t.thread_source IN ('subagent','exec','cli') OR t.source IN ('exec','cli')) AND (t.attached_thread_parent_id=?1 OR EXISTS(SELECT 1 FROM thread_spawn_edges e WHERE e.parent_thread_id=?1 AND e.child_thread_id=t.id)) AND (?2=0 OR (t.updated_at,t.id)<(?3,?4)) ORDER BY t.updated_at DESC,t.id DESC LIMIT ?5";
 const SCHEDULES: &str = "SELECT id,name,status,next_run_at,last_run_at FROM automations WHERE target_thread_id=?1 AND (?2=0 OR (coalesce(next_run_at,9223372036854775807),id)>(?3,?4)) ORDER BY coalesce(next_run_at,9223372036854775807),id LIMIT ?5";
 const REQUESTS: &str = "SELECT d.timestamp,r.id,coalesce(nullif(r.model_id,''),nullif(r.requested_model,''),'Model chưa rõ'),coalesce(r.http_status,0),r.success,coalesce(r.error_category,''),r.latency_ms,coalesce(nullif(r.email,''),CASE WHEN json_valid(d.data_json) THEN coalesce(nullif(json_extract(d.data_json,'$.accountEmail'),''),nullif(json_extract(d.data_json,'$.accountDisplayName'),'')) END,''),coalesce(r.account_id,'') FROM request_display_summaries d JOIN request_logs r ON r.id=d.log_id WHERE d.client_thread_id=?1 AND (?2=0 OR (d.timestamp,r.id)<(?3,?4)) ORDER BY d.timestamp DESC,r.id DESC LIMIT ?5";
 
@@ -141,27 +141,6 @@ fn finish(args: &Args<'_>, mut rows: Vec<Value>, next: Option<(i64, String)>, mo
     json!({"thread":args.thread,"section":args.section,"rows":rows,"more":more,"next_cursor":if more { next.map(|(stamp,id)|json!({"stamp":stamp,"id":id})) } else { None }})
 }
 
-fn task(source: &str) -> String {
-    serde_json::from_str::<Value>(source)
-        .ok()
-        .and_then(|value| {
-            value
-                .pointer("/subagent/thread_spawn/agent_path")?
-                .as_str()?
-                .strip_prefix("/root/")?
-                .rsplit('/')
-                .next()
-                .filter(|name| {
-                    !name.is_empty()
-                        && name
-                            .chars()
-                            .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
-                })
-                .map(|name| name.chars().take(64).collect::<String>().replace('_', " "))
-        })
-        .unwrap_or_default()
-}
-
 fn workers(db: &Connection, root: &Path, args: &Args<'_>) -> Result<Value, &'static str> {
     let mut query = db
         .prepare(&shaped(WORKERS, "1", args))
@@ -184,6 +163,7 @@ fn workers(db: &Connection, root: &Path, args: &Args<'_>) -> Result<Value, &'sta
                     row.get::<_, String>(4)?,
                     row.get::<_, String>(5)?,
                     row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
                 ))
             },
         )
@@ -195,7 +175,7 @@ fn workers(db: &Connection, root: &Path, args: &Args<'_>) -> Result<Value, &'sta
     let failures = failure::Snapshot::open(&home());
     let mut rows = Vec::new();
     let mut next = None;
-    for (id, name, path, updated, origin, source, edge) in raw.into_iter().take(args.limit) {
+    for (id, name, path, updated, origin, source, edge, own) in raw.into_iter().take(args.limit) {
         if !uuid(&id) {
             return Err("Không xác minh được mã worker");
         }
@@ -214,18 +194,20 @@ fn workers(db: &Connection, root: &Path, args: &Args<'_>) -> Result<Value, &'sta
         } else {
             "Agent"
         };
-        let task = task(&source);
+        let name = if kind == "Agent" {
+            crate::session_index::agent_from_source(&own, &source, &name)
+        } else if !own.trim().is_empty() {
+            own
+        } else {
+            name
+        };
         let title = text(&name, 160);
         let title = if title.is_empty() {
             kind.to_owned()
         } else {
             title
         };
-        let subtitle = if task.is_empty() {
-            kind.to_owned()
-        } else {
-            format!("{kind} · {task}")
-        };
+        let subtitle = kind;
         let failed = !active
             && (!failure.is_empty() || matches!(edge.as_str(), "errored" | "failed" | "error"));
         let status = if compacting {
@@ -240,7 +222,7 @@ fn workers(db: &Connection, root: &Path, args: &Args<'_>) -> Result<Value, &'sta
             "Chưa rõ trạng thái"
         };
         let meta = format!("{status} · {}", date(Some(updated)));
-        rows.push(json!({"chat":true,"id":id,"parent":args.thread,"title":title,"subtitle":subtitle,"meta":meta,"name":title,"kind":kind,"task":task,"updated":millis(updated),"since":since.map(millis),"active":active,"running":running,"failed":failed,"note":meta,"status_source":"rollout_lifecycle"}));
+        rows.push(json!({"chat":true,"id":id,"parent":args.thread,"title":title,"subtitle":subtitle,"meta":meta,"name":title,"kind":kind,"task":"","updated":millis(updated),"since":since.map(millis),"active":active,"running":running,"failed":failed,"note":meta,"status_source":"rollout_lifecycle"}));
     }
     Ok(finish(args, rows, next, more))
 }
@@ -563,6 +545,9 @@ mod tests {
         let first = workers(&db, &root, &args(&body).unwrap()).unwrap();
         assert_eq!(first["rows"][0]["id"], AGENT);
         assert_eq!(first["rows"][0]["kind"], "Agent");
+        assert_eq!(first["rows"][0]["title"], "name");
+        assert_eq!(first["rows"][0]["subtitle"], "Agent");
+        assert_eq!(first["rows"][0]["task"], "");
         assert_eq!(first["more"], true);
         let mut next = body;
         next["cursor"] = first["next_cursor"].clone();

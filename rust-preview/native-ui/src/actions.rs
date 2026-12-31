@@ -44,7 +44,7 @@ struct Action {
     /// Records an opened row is read from: the call, then its results.
     call: Option<u64>,
     outs: Vec<u64>,
-    /// A direct Codex notice waiting for the delivery event or an explicit receipt.
+    /// A direct notice/question waiting for delivery or an explicit receipt.
     notice: Option<Box<Row>>,
     /// The turn is over, so a missing result will not come (24 of 46,709 real
     /// calls: Codex was closed or stopped, and none was ever answered later).
@@ -2658,7 +2658,7 @@ mod tests {
             "thread_id":"local","item":{"type":"AgentMessage","id":"a","delivery":"async",
             "content":[{"type":"Text","text":"Tin giống nhau"}]}}});
         for (path, value) in [
-            ("/payload/item/questions", json!([{"title":"Chọn"}])),
+            ("/payload/item/questions", json!([{"options":["Chọn"]}])),
             ("/payload/thread_id", json!("other")),
             ("/payload/item/delivery", Value::Null),
             ("/payload/item/phase", json!("analysis")),
@@ -2681,6 +2681,110 @@ mod tests {
                 .all(|r| r.1 == "Tin giống nhau" && r.2.is_empty())
         );
     }
+    #[test]
+    fn async_questions_are_readable_once_in_every_call_event_receipt_order() {
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            for name in [
+                "request_user_input_async",
+                "functions.request_user_input_async",
+            ] {
+                let mut ask = call(
+                    "q",
+                    name,
+                    json!({"questions":[
+                        {"title":"Chọn cách kiểm tra?","options":["Một","Hai"]},
+                        {"title":"Ghi chú thêm?"}
+                    ]}),
+                );
+                ask["type"] = json!("response_item");
+                let delivered = json!({"type":"event_msg","timestamp":"2026-12-19T01:00:01Z",
+                    "payload":{"type":"item_completed","thread_id":"local","turn_id":"t",
+                    "item":{"type":"AgentMessage","id":"q","delivery":"async",
+                    "content":[{"type":"Text","text":"Câu hỏi đã gửi\n1. Một\n2. Hai"}],
+                    "questions":[{"title":"Chọn cách kiểm tra?","options":["Một","Hai"]}]}}});
+                let receipt = output("q", json!("{\"accepted\":true}"));
+                let records = [ask, delivered, receipt];
+                let mut state = Actions::for_thread("local");
+                let mut rows = vec![];
+                for index in order.into_iter().chain(order) {
+                    state.process(&records[index], &mut rows);
+                }
+                assert_eq!(rows.len(), 1, "{order:?}, {name}");
+                assert_eq!(
+                    (&*rows[0].0, &*rows[0].1, &*rows[0].2),
+                    ("Codex", "Câu hỏi đã gửi\n1. Một\n2. Hai", "")
+                );
+                assert_eq!(
+                    serde_json::from_str::<Value>(&rows[0].3).unwrap()["message_id"],
+                    "q"
+                );
+                assert!(state.calls.is_empty() && state.results.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn async_question_receipts_require_acceptance_and_valid_direct_questions() {
+        for reverse in [false, true] {
+            for (name, result, expected) in [
+                ("request_user_input_async", json!({"accepted":true}), true),
+                (
+                    "functions.request_user_input_async",
+                    json!({"accepted":true}),
+                    true,
+                ),
+                ("request_user_input_async", json!({"accepted":false}), false),
+                (
+                    "request_user_input_async",
+                    json!({"accepted":true,"isError":true}),
+                    false,
+                ),
+                ("request_user_input_async", json!({"success":true}), false),
+                (
+                    "mcp__other__request_user_input_async",
+                    json!({"accepted":true}),
+                    false,
+                ),
+            ] {
+                let mut ask = call(
+                    "q",
+                    name,
+                    json!({"questions":[
+                        {"title":"Chọn?","options":["Một","Hai"]},
+                        {"title":"Ghi chú?"}
+                    ]}),
+                );
+                ask["type"] = json!("response_item");
+                let receipt = output("q", result);
+                let mut state = Actions::default();
+                let mut rows = vec![];
+                for record in if reverse {
+                    [&receipt, &ask]
+                } else {
+                    [&ask, &receipt]
+                } {
+                    state.process(record, &mut rows);
+                }
+                assert_eq!(rows.len(), 1);
+                if expected {
+                    assert_eq!(
+                        (&*rows[0].0, &*rows[0].1, &*rows[0].2),
+                        ("Codex", "Chọn?\n1. Một\n2. Hai\n\nGhi chú?", "")
+                    );
+                } else {
+                    assert_eq!(rows[0].2, "action");
+                }
+            }
+        }
+    }
+
     fn web_search(id: &str, status: &str, at: &str) -> Value {
         json!({"type":"response_item","timestamp":at,"payload":{"type":"web_search_call","id":id,"status":status,"action":{"type":"search","query":"private query must not become a title"}}})
     }

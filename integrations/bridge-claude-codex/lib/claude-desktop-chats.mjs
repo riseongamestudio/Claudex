@@ -1,11 +1,11 @@
 import { readFileSync, readdirSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join, resolve as absolute } from 'node:path';
+import { basename, dirname, join, resolve as absolute } from 'node:path';
 import { request } from 'node:http';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { failure } from './outcome.mjs';
-import { beforeWrite, remainingMs, throwIfStopped, WRITE_RESERVE_MS } from './call-time.mjs';
+import { beforeWrite, remainingMs, stopError, throwIfStopped, WRITE_RESERVE_MS } from './call-time.mjs';
 import { defaultStatePath } from './state-directory.mjs';
 
 // A chat of Claude Desktop can go on in a background process (`claude --bg --resume`).
@@ -31,6 +31,8 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 // Desktop may mirror a card across profiles. Title/archive changes do not
 // necessarily move lastActivityAt. Never resurrect a superseded session ID.
 const cachedCards = new Map();
+// Keep profile membership private. Do not expose a local directory on discovery.
+const profile = Symbol('desktop profile');
 function cardFields(file, local) {
   const meta = lstatSync(file, { bigint: true });
   if (!meta.isFile() || meta.size > 16n * 1024n * 1024n) return null;
@@ -65,7 +67,9 @@ export function desktopCards(directories = cardDirectories()) {
     const prior = cards.get(local);
     if (prior && prior.at > card.at) continue;
     const conflict = prior?.at === card.at && (prior.conflict || prior.id !== card.id || prior.archived !== card.archived);
-    cards.set(local, { ...card, conflict: !!conflict });
+    const chosen = { ...card, conflict: !!conflict };
+    Object.defineProperty(chosen, profile, { value: dirname(file) });
+    cards.set(local, chosen);
   }
   const byId = new Map();
   for (const card of cards.values()) {
@@ -118,8 +122,35 @@ async function openCard(local, env) {
 // This phase never carries a message. The caller reserves and writes only
 // after verifying its own endpoint.
 const opening = new Map();
+const wakeUnavailable = () => failure('Claude Desktop did not register its inbox or a ready helper after waking. No message was sent. Verify the session before retrying.', 'target_unavailable');
+
+// The open and readiness hooks are read-only with respect to delivery. Bound
+// every wait, including a hook which does not itself honor cancellation.
+async function wakeWait(step, left, signal) {
+  throwIfStopped(signal);
+  const ms = left();
+  if (!(ms > 0)) throw wakeUnavailable();
+  let timer, onAbort;
+  const stopped = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(wakeUnavailable()), ms);
+    onAbort = () => reject(stopError(signal));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+  });
+  try {
+    const result = await Promise.race([Promise.resolve().then(step), stopped]);
+    throwIfStopped(signal);
+    if (!(left() > 0)) throw wakeUnavailable();
+    return result;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
 export async function resolveOrWake(id, resolve, { env = process.env, signal, directories, open = openCard,
-  turnMs = 6000, settleMs = 1000, pollMs = 250, wakeMs = 32000, peerRelay } = {}) {
+  turnMs = 6000, settleMs = 1000, pollMs = 250, relayPollMs = 1000, wakeMs = 32000, peerRelay,
+  preparePeer, rescueMs = 3500 } = {}) {
   try { return await resolve(); }
   catch (error) {
     if (error.reason !== 'target_unavailable') throw error;
@@ -128,52 +159,95 @@ export async function resolveOrWake(id, resolve, { env = process.env, signal, di
     if (!card || card.conflict || card.archived !== false) throw error;
     throwIfStopped(signal);
     if (remainingMs(signal) < WRITE_RESERVE_MS + 1000) throw failure('Not enough time to wake Claude Desktop. No message was sent.', 'target_unverified');
+    const start = performance.now();
+    const left = () => Math.min(wakeMs - (performance.now() - start), remainingMs(signal) - WRITE_RESERVE_MS);
     const checkCard = () => {
       const current = lookup();
-      if (!current || current.conflict || current.archived !== false || current.local !== card.local)
+      if (!current || current.conflict || current.archived !== false || current.local !== card.local ||
+          current[profile] !== card[profile])
         throw failure('Claude Desktop conversation changed while waking. No message was sent.', 'target_changed');
     };
     let launch = opening.get(id);
-    if (launch && launch.local !== card.local)
+    if (launch && (launch.local !== card.local || launch.profile !== card[profile]))
       throw failure('Claude Desktop conversation changed while waking. No message was sent.', 'target_changed');
+    const forget = () => {
+      if (launch.users === 0 && launch.pending === 0 && opening.get(id) === launch) opening.delete(id);
+    };
+    const track = step => {
+      launch.pending++;
+      const work = Promise.resolve().then(step);
+      const done = () => { launch.pending--; forget(); };
+      work.then(done, done);
+      return work;
+    };
     if (!launch) {
-      launch = { local: card.local, first: open(card.local, env), users: 0 };
+      launch = { local: card.local, profile: card[profile], users: 0, pending: 0 };
       opening.set(id, launch);
+      launch.first = track(() => open(card.local, env));
     }
     launch.users++;
     try {
-      await launch.first;
-      const start = performance.now();
-      const left = () => Math.min(wakeMs - (performance.now() - start), remainingMs(signal) - WRITE_RESERVE_MS);
+      await wakeWait(() => launch.first, left, signal);
+      let nextRelayAt = start + turnMs;
       while (left() > 0) {
-        await delay(Math.min(pollMs, left()), undefined, { signal });
+        await wakeWait(() => delay(Math.min(pollMs, left())), left, signal);
         throwIfStopped(signal);
+        checkCard();
         let endpoint;
-        try { endpoint = await resolve(); }
+        try { endpoint = await wakeWait(resolve, left, signal); }
         catch (e) {
           if (e.reason !== 'target_unavailable') throw e;
-          if (peerRelay && performance.now() - start >= turnMs) {
-            const relay = await peerRelay(card, signal);
-            peerRelay = undefined;
+          if (!(left() > 0)) throw wakeUnavailable();
+          checkCard();
+          if (peerRelay && performance.now() >= nextRelayAt) {
+            const relay = await wakeWait(() => peerRelay(card, signal), left, signal);
+            nextRelayAt = performance.now() + Math.max(pollMs, relayPollMs);
+            checkCard();
             if (relay) {
-              checkCard();
               throwIfStopped(signal);
-              return { sessionId: id, peerRelay: relay };
+              return { sessionId: id, peerRelay: attempt => {
+                checkCard();
+                beforeWrite(signal);
+                return relay(attempt, checkCard);
+              } };
             }
           }
           if (!launch.reselect && performance.now() - start >= turnMs && left() > settleMs + pollMs) {
             checkCard();
             throwIfStopped(signal);
-            launch.reselect = (async () => {
+            launch.reselect = track(async () => {
               await open('', env);
               // Restore the selected card even if a caller cancels while the
               // list is opening. Never restore a deleted or reassigned card.
               await delay(settleMs);
               checkCard();
               await open(card.local, env);
-            })();
+            });
           }
-          await launch.reselect;
+          if (launch.reselect) await wakeWait(() => launch.reselect, left, signal);
+          // After a pressure eviction Desktop can focus a card without starting
+          // its session. Only warm a previously linked plugin. No body, prompt
+          // or reservation exists here. The original card remains the target.
+          if (launch.reselect && peerRelay && preparePeer && !launch.rescue &&
+              performance.now() - start >= turnMs + settleMs + rescueMs && left() > settleMs + pollMs) {
+            checkCard();
+            launch.rescue = track(async () => {
+              const candidate = await preparePeer(card);
+              if (!candidate) return;
+              checkCard();
+              const helper = desktopCards(directories ?? cardDirectories(env)).get(candidate.id);
+              if (!helper || helper.id === id || helper.local !== candidate.local ||
+                  helper[profile] !== card[profile] || helper.conflict || helper.archived !== false) return;
+              try {
+                await open(helper.local, env);
+                await delay(settleMs);
+              } finally {
+                checkCard();
+                await open(card.local, env);
+              }
+            });
+          }
+          if (launch.rescue) await wakeWait(() => launch.rescue, left, signal);
           continue;
         }
         if (endpoint.sessionId !== id || !DESKTOP.has(endpoint.entrypoint))
@@ -182,8 +256,8 @@ export async function resolveOrWake(id, resolve, { env = process.env, signal, di
         throwIfStopped(signal);
         return endpoint;
       }
-      throw failure('Claude Desktop did not register its inbox after waking. No message was sent. Verify the session before retrying.', 'target_unavailable');
-    } finally { if (--launch.users === 0) opening.delete(id); }
+      throw wakeUnavailable();
+    } finally { launch.users--; forget(); }
   }
 }
 
@@ -254,14 +328,78 @@ export async function reconcileClaudeReceipt(record, signal, stateDir, home = ho
   } catch { return record; }
 }
 
+// The native relay records only desktop identities that actually registered
+// its local plugin. A matching title, a directory, or an arbitrary other chat
+// is never sufficient. These hints can open a card but cannot route a message.
+function activeDesktopProfile(directories) {
+  let latest, newest = -1, tie = false;
+  for (const root of directories) {
+    const file = join(dirname(root), 'config.json');
+    let meta;
+    try { meta = lstatSync(file); } catch { continue; }
+    if (meta.mtimeMs < newest) continue;
+    if (meta.mtimeMs === newest) { tie = true; continue; }
+    newest = meta.mtimeMs;
+    latest = { meta, file, root };
+    tie = false;
+  }
+  if (!latest || tie || !latest.meta.isFile() || latest.meta.size > 1024 * 1024) return;
+  try {
+    const { lastKnownAccountUuid: account, lastActiveOrgUuid: org } = JSON.parse(readFileSync(latest.file, 'utf8'));
+    if (uuid.test(account) && uuid.test(org)) return join(latest.root, account, org);
+  } catch { /* A missing sign-in cannot authorize a standby. */ }
+}
+
+export async function standbyPeer(card, signal, stateDir, home = homedir(), directories = cardDirectories()) {
+  const place = localRelay(stateDir, home);
+  if (!place) return;
+  try {
+    const reply = await localRequest(place, '/claude/peer-ready', { target: card.id, local: card.local }, signal, 1500);
+    if (reply.ready !== false) return;
+    const file = join(home, '.claudex', 'claude-relay', 'wake-peers.json');
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.size > 8192) return;
+    const pins = JSON.parse(readFileSync(file, 'utf8'));
+    if (pins.schemaVersion !== 1 || !Array.isArray(pins.peers)) return;
+    if (!card[profile] || activeDesktopProfile(directories) !== card[profile]) return;
+    const members = desktopCards(directories);
+    const current = members.get(card.id);
+    if (!current || current.local !== card.local || current[profile] !== card[profile] ||
+        current.archived !== false || current.conflict) return;
+    for (const pin of pins.peers) {
+      if (!uuid.test(pin?.id) || pin.id === card.id || pin.local === card.local) continue;
+      const row = members.get(pin.id);
+      if (row && row[profile] === card[profile] && row.local === pin.local && row.archived === false && !row.conflict)
+        return { id: pin.id, local: pin.local };
+    }
+  } catch { throwIfStopped(signal); }
+}
+
 export async function desktopPeerRelay(card, signal, stateDir, home = homedir()) {
   const place = localRelay(stateDir, home);
   if (!place) return;
   try {
     const ready = await localRequest(place, '/claude/peer-ready', { target: card.id, local: card.local }, signal, 1500);
     if (ready.ready !== true) return;
-  } catch { return; }
-  return async ({ sender, messageId, attemptId }) => {
+  } catch { throwIfStopped(signal); return; }
+  return async ({ sender, messageId, attemptId }, checkTarget = () => {}) => {
+    beforeWrite(signal);
+    const checkRelay = () => {
+      const current = localRelay(stateDir, home);
+      if (!current || current.epoch !== place.epoch || current.port !== place.port || current.token !== place.token)
+        throw failure('Claude Desktop helper changed before sending. No message was sent.', 'target_changed');
+    };
+    checkRelay();
+    let ready;
+    try {
+      ready = await localRequest(place, '/claude/peer-ready', { target: card.id, local: card.local }, signal, 1500);
+    } catch { throwIfStopped(signal); }
+    if (ready?.ready !== true)
+      throw failure('Claude Desktop helper is no longer ready for this conversation. No message was sent.', 'target_unavailable');
+    // The card or helper can change while the read-only readiness request is
+    // in flight. Recheck both immediately before the first delivery request.
+    checkTarget();
+    checkRelay();
     beforeWrite(signal);
     let reply;
     try {

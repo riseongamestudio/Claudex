@@ -1,4 +1,4 @@
-import { asChats, desktopPeerRelay, reconcileClaudeReceipt, resolveOrWake, sleepingChats } from './claude-desktop-chats.mjs';
+import { asChats, desktopPeerRelay, reconcileClaudeReceipt, resolveOrWake, sleepingChats, standbyPeer } from './claude-desktop-chats.mjs';
 import { listReceived } from './received-messages.mjs';
 import crypto from 'node:crypto';
 import { publicDelivery, nativeClaudeWriteUnconfirmed, NATIVE_WRITE_WARNING } from './delivery.mjs';
@@ -881,6 +881,7 @@ async function deliver(name, args, context, config, who, held) {
       { registryDir: config.registryDir, stateDir: config.stateDir, signal, probe: context.processProbe }), {
         env: config.env, signal,
         peerRelay: context.manual === true ? undefined : card => desktopPeerRelay(card, signal, config.stateDir),
+        preparePeer: context.manual === true ? undefined : card => standbyPeer(card, signal, config.stateDir),
       }) : null;
   // Framework-owned worker routing may insert an exact live owner proof here,
   // before ordinary daemon/Desktop discovery. Discovery `source` is not proof.

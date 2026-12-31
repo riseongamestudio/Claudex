@@ -108,7 +108,13 @@ fn at_work(reply: &Value) -> Option<(i32, String)> {
         .then(|| reply["rows"].as_array())??;
     let mut busy = rows.iter().filter(|row| row["active"] == true);
     let first = busy.next();
-    let name = first.map_or("", |row| row["title"].as_str().unwrap_or_default());
+    let name = first.map_or("", |row| {
+        crate::display::agent_wire_title(
+            row["kind"].as_str().unwrap_or_default(),
+            row["title"].as_str().unwrap_or_default(),
+            row["task"].as_str().unwrap_or_default(),
+        )
+    });
     Some((first.map_or(0, |_| 1 + busy.count() as i32), name.into()))
 }
 
@@ -225,8 +231,17 @@ fn ask(ui: &App, fetch: Fetch, again: bool) {
                             |k: &str| slint::SharedString::from(r[k].as_str().unwrap_or_default());
                         rows.push(InspectorRow {
                             id: field("id"),
-                            title: field("title"),
-                            subtitle: field("subtitle"),
+                            title: crate::display::agent_wire_title(
+                                r["kind"].as_str().unwrap_or_default(),
+                                r["title"].as_str().unwrap_or_default(),
+                                r["task"].as_str().unwrap_or_default(),
+                            )
+                            .into(),
+                            subtitle: if r["kind"] == "Agent" && r["chat"] == true {
+                                "Agent".into()
+                            } else {
+                                field("subtitle")
+                            },
                             meta: field("meta"),
                             began: r["began"].as_i64().unwrap_or(0).div_euclid(1000) as i32,
                             when: field("when"),

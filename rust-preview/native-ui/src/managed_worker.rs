@@ -9,7 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const UNAVAILABLE: &str = "Chưa kết nối được phiên làm việc. Tin chưa gửi qua tuyến khác.";
+pub(super) const UNAVAILABLE: &str =
+    "Chưa kết nối được phiên làm việc. Tin chưa gửi qua tuyến khác.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Owner {
@@ -695,9 +696,22 @@ impl Cache {
     }
 }
 
+use std::sync::{Arc, Mutex, OnceLock};
+static CACHE: OnceLock<Arc<Mutex<Cache>>> = OnceLock::new();
+
+/// The UI's origin label (Desktop/CLI) deliberately survives worker takeover.
+/// A previously observed private owner is never a reason to fall back to Desktop.
+pub(super) fn listed(thread: &str) -> bool {
+    CACHE.get().is_some_and(|cache| {
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .owners
+            .contains_key(thread)
+    })
+}
+
 pub(super) fn apply(rows: &mut [crate::Session]) -> std::collections::HashSet<String> {
-    use std::sync::{Arc, Mutex, OnceLock};
-    static CACHE: OnceLock<Arc<Mutex<Cache>>> = OnceLock::new();
     let shared = CACHE.get_or_init(|| {
         let shared = Arc::new(Mutex::new(Cache::default()));
         let background = shared.clone();

@@ -21,6 +21,13 @@ struct Entry {
     files: Vec<PathBuf>,
     files_only: bool,
     pending: String,
+    operation: String,
+    started_ms: i64,
+    last_source: Option<u64>,
+    /// Older, identical echoes must be consumed before this send can match.
+    earlier_echoes: usize,
+    // Read-only receipt lookup on the first opening after a process restart.
+    restore_probe: bool,
     sent_at_row: usize,
     sent_at: i64,
     /// Sent while Claude was at work, which reads it only after its present step.
@@ -40,6 +47,19 @@ struct ReconnectDraft {
     files: Vec<PathBuf>,
 }
 impl Entry {
+    fn clear_pending(&mut self) {
+        self.pending.clear();
+        self.error.clear();
+        self.operation.clear();
+        self.started_ms = 0;
+        self.last_source = None;
+        self.earlier_echoes = 0;
+        self.restore_probe = false;
+        self.replies.clear();
+        self.pending_body = None;
+        self.files.clear();
+        self.files_only = false;
+    }
     fn draft_snapshot(&self) -> ReconnectDraft {
         ReconnectDraft {
             draft: self.draft.clone(),
@@ -65,6 +85,160 @@ impl Entry {
         self.draft == other.draft && self.replies == other.replies && self.files == other.files
     }
 }
+// A transport reply and the transcript travel independently. Only the sender's
+// own new row, after the saved read head, can supersede a missing receipt.
+fn person_meta(row: &crate::Message) -> Option<serde_json::Value> {
+    if row.author != "Bạn" || row.local_echo || row.communication || row.automatic {
+        return None;
+    }
+    serde_json::from_str(&row.media_label).ok()
+}
+fn last_person_source(rows: &slint::ModelRc<crate::Message>) -> Option<u64> {
+    (0..rows.row_count()).rev().find_map(|i| {
+        let row = rows.row_data(i)?;
+        person_meta(&row)?["source_pos"].as_u64()
+    })
+}
+fn same_input(e: &Entry, row: &crate::Message, meta: &serde_json::Value) -> bool {
+    let expected = if e.files_only { "" } else { e.pending.trim() };
+    if row.author != "Bạn"
+        || expected.replace("\r\n", "\n") != row.wire_body.trim().replace("\r\n", "\n")
+    {
+        return false;
+    }
+    same_attachments(&e.files, meta)
+}
+
+// Rank only taps that can compete for the same history row. Local echoes
+// carry basenames under "names", while transcript rows use "files".
+fn earlier_echoes(e: &Entry, rows: &slint::ModelRc<crate::Message>) -> usize {
+    rows.iter()
+        .skip(e.sent_at_row)
+        .filter(|row| {
+            if !row.local_echo {
+                return false;
+            }
+            let Ok(saved) = serde_json::from_str::<serde_json::Value>(&row.media_label) else {
+                return false;
+            };
+            saved["names"].is_array()
+                && same_input(e, row, &serde_json::json!({"files": saved["names"]}))
+        })
+        .count()
+}
+
+fn same_attachments(files: &[PathBuf], meta: &serde_json::Value) -> bool {
+    let mut images = meta["images"].as_u64().unwrap_or_default();
+    let mut names: Vec<_> = meta["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str())
+        .collect();
+    for path in files {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        if let Some(at) = names.iter().position(|n| *n == name) {
+            names.remove(at);
+        } else if images > 0
+            && matches!(
+                path.extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp"
+            )
+        {
+            images -= 1;
+        } else {
+            return false;
+        }
+    }
+    images == 0 && names.is_empty()
+}
+/// Match the exact same way on live append and on a reloaded page. Names
+/// only stay with the local echo, never local paths or attachment bytes.
+pub(crate) fn matches_echo(sent: &crate::Message, row: &crate::Message) -> bool {
+    if row.local_echo || row.communication || row.automatic || row.author != "Bạn" {
+        return false;
+    }
+    let Some(meta) = person_meta(row) else {
+        // Compatibility with a paired desktop predating history metadata.
+        return crate::display::same_message(sent, row);
+    };
+    if !sent.queue_id.is_empty() && meta["message_id"].as_str() == Some(sent.queue_id.as_str()) {
+        return true;
+    }
+    let Ok(saved) = serde_json::from_str::<serde_json::Value>(&sent.media_label) else {
+        return crate::display::same_message(sent, row);
+    };
+    if let (Some(head), Some(pos)) = (saved["after"].as_u64(), meta["source_pos"].as_u64())
+        && pos <= head
+    {
+        return false;
+    }
+    let files: Vec<PathBuf> = saved["names"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().map(PathBuf::from))
+        .collect();
+    if !same_attachments(&files, &meta) {
+        return false;
+    }
+    if sent.wire_body.trim().replace("\r\n", "\n") == row.wire_body.trim().replace("\r\n", "\n") {
+        return true;
+    }
+    // The provider can rewrite quoted blocks or resolve Markdown links.
+    // Plain text should keep meaningful spaces and punctuation.
+    (sent.wire_body.contains("](") || sent.wire_body.contains("<response-annotations>"))
+        && crate::display::same_message(sent, row)
+}
+
+fn seen_in_history(e: &Entry, rows: &slint::ModelRc<crate::Message>) -> bool {
+    if e.started_ms <= 0 || e.operation.is_empty() || e.pending.is_empty() {
+        return false;
+    }
+    let mut matches = 0;
+    for i in (0..rows.row_count()).rev() {
+        let Some(row) = rows.row_data(i) else {
+            continue;
+        };
+        let Some(meta) = person_meta(&row) else {
+            continue;
+        };
+        if meta["message_id"].as_str() == Some(e.operation.as_str()) {
+            return true;
+        }
+        let Some(source) = meta["source_pos"].as_u64() else {
+            continue;
+        };
+        if e.last_source.is_some_and(|head| source <= head) {
+            break;
+        }
+        let Some(at) = meta["at"]
+            .as_str()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        else {
+            continue;
+        };
+        let skew = if e.scoped { 120_000 } else { 1_000 };
+        if at.timestamp_millis() < e.started_ms - skew
+            || at.timestamp_millis() > e.started_ms + 600_000 + skew
+        {
+            continue;
+        }
+        if same_input(e, &row, &meta) {
+            matches += 1;
+            if matches > e.earlier_echoes {
+                return true;
+            }
+        }
+    }
+    false
+}
 /// Handed over, but not in the history yet: Claude reads what is sent while it
 /// works only after its present step. It belongs to its chat, not to the screen
 /// that shows it: it is kept here to stand below the history each time that is
@@ -84,6 +258,12 @@ struct Waiting {
     /// What was typed for it and what it answers, to be written in again.
     draft: String,
     replies: Vec<(String, String)>,
+    // An interrupted acknowledgement can be resolved by the transcript.
+    // Never represent it as a refusal or use this record to resubmit.
+    awaiting_receipt: bool,
+    after_source: Option<u64>,
+    earlier_echoes: usize,
+    started_ms: i64,
 }
 impl Waiting {
     fn new(said: String, files_only: bool, files: Vec<PathBuf>, queued: bool, at: i64) -> Self {
@@ -100,6 +280,10 @@ impl Waiting {
             handed: None,
             draft: String::new(),
             replies: Vec::new(),
+            awaiting_receipt: false,
+            after_source: None,
+            earlier_echoes: 0,
+            started_ms: 0,
         };
         this.tell();
         this
@@ -107,8 +291,17 @@ impl Waiting {
     /// Says in the row how it stands.
     fn tell(&mut self) {
         self.row.queue_id = self.id.as_str().into();
+        let names: Vec<_> = self
+            .files
+            .iter()
+            .filter_map(|p| p.file_name()?.to_str())
+            .collect();
+        self.row.media_label = serde_json::json!({"after":self.after_source,"names":names})
+            .to_string()
+            .into();
         let asked = |at: i64| chrono::Utc::now().timestamp() - at < HANDING.as_secs() as i64;
         self.row.status = match (self.queued, self.handed) {
+            (false, _) if self.awaiting_receipt => "confirming",
             (false, _) => "",
             (true, Some(at)) if asked(at) => "handed",
             (true, _) => "queued",
@@ -124,6 +317,10 @@ impl Waiting {
             v["at"].as_i64()?,
         );
         this.handed = v["handed"].as_i64();
+        this.awaiting_receipt = v["awaiting_receipt"] == true;
+        this.after_source = v["after_source"].as_u64();
+        this.earlier_echoes = v["earlier_echoes"].as_u64().unwrap_or_default() as usize;
+        this.started_ms = v["started_ms"].as_i64().unwrap_or_default();
         this.id = v["message_id"].as_str().unwrap_or_default().to_owned();
         this.draft = v["draft"].as_str().unwrap_or_default().to_owned();
         this.replies = serde_json::from_value(v["replies"].clone()).unwrap_or_default();
@@ -133,7 +330,8 @@ impl Waiting {
     fn written(&self) -> serde_json::Value {
         serde_json::json!({"message_id":self.id,"said":self.said,"files_only":self.files_only,"files":self.files,
             "queued":self.queued,"at":self.at,"handed":self.handed,
-            "draft":self.draft,"replies":self.replies})
+            "draft":self.draft,"replies":self.replies,"awaiting_receipt":self.awaiting_receipt,
+            "after_source":self.after_source,"earlier_echoes":self.earlier_echoes,"started_ms":self.started_ms})
     }
 }
 /// How long Claude may take to read what it was told to read at once.
@@ -301,13 +499,46 @@ fn unseen(waiting: Vec<Waiting>, rows: &[crate::Message], now: i64, at_work: boo
     const APART: i64 = 2;
     let told: Vec<_> = rows.iter().map(|row| minute(row, now)).collect();
     let since = told.iter().flatten().min().copied();
+    // Reserve exact receipts before the text fallback, including when two
+    // equal messages were acknowledged in the opposite order. A tap's rank
+    // still matters once its predecessor has already left the waiting file.
+    let exact: HashMap<String, usize> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| {
+            let meta = person_meta(row)?;
+            let id = meta["message_id"].as_str().filter(|s| !s.is_empty())?;
+            Some((id.to_owned(), i))
+        })
+        .collect();
     let mut taken = vec![false; rows.len()];
+    for sent in &waiting {
+        if let Some(&i) = exact.get(&sent.id) {
+            taken[i] = true;
+        }
+    }
     let mut left = waiting;
     left.retain(|sent| {
+        if exact.contains_key(&sent.id) {
+            return false;
+        }
+        let mut prior = sent.earlier_echoes;
         let row = (0..rows.len()).find(|&i| {
+            if rows[i].local_echo || rows[i].communication || rows[i].automatic {
+                return false;
+            }
+            if !told[i].is_some_and(|at| at + APART >= sent.at)
+                || !matches_echo(&sent.row, &rows[i])
+            {
+                return false;
+            }
+            // Count matching rows even if another item already took them.
+            // Excluding those first would require a third echo for two taps.
+            if prior > 0 {
+                prior -= 1;
+                return false;
+            }
             !taken[i]
-                && told[i].is_some_and(|at| at + APART >= sent.at)
-                && crate::display::same_message(&sent.row, &rows[i])
         });
         if let Some(i) = row {
             taken[i] = true;
@@ -315,12 +546,17 @@ fn unseen(waiting: Vec<Waiting>, rows: &[crate::Message], now: i64, at_work: boo
         // Where the rows begin later, it may well stand before them; but not while the
         // work goes on that it waits for, which can fill all these rows by itself.
         let waits = at_work && sent.queued;
-        row.is_none() && (waits || since.is_none_or(|since| since <= sent.at + APART))
+        row.is_none()
+            && (sent.awaiting_receipt
+                || waits
+                || since.is_none_or(|since| since <= sent.at + APART))
     });
     left
 }
 /// The history of a chat was just read: puts what still waits below it.
 pub fn stand_again(ui: &App) {
+    ui.invoke_reconcile_queue_history();
+    ui.invoke_reconcile_outgoing();
     let id = ui.get_selected_id();
     let mut waiting = kept(&id);
     if waiting.is_empty() {
@@ -342,9 +578,13 @@ pub fn stand_again(ui: &App) {
     let left = unseen(waiting, &rows, this_minute(), at_work);
     for sent in &left {
         let shown = (crate::display::settled(&model)..model.row_count()).any(|i| {
-            model
-                .row_data(i)
-                .is_some_and(|row| crate::display::same_message(&sent.row, &row))
+            model.row_data(i).is_some_and(|row| {
+                if sent.id.is_empty() {
+                    crate::display::same_message(&sent.row, &row)
+                } else {
+                    row.queue_id.as_str() == sent.id
+                }
+            })
         });
         if !shown {
             let _ = model.push_row(sent.row.clone());
@@ -408,6 +648,8 @@ pub fn leaving(ui: &App, index: i32) -> Option<String> {
 }
 /// New rows came to the open chat: what they took the place of waits no more.
 pub fn settle(ui: &App) {
+    ui.invoke_reconcile_queue_history();
+    ui.invoke_reconcile_outgoing();
     let id = ui.get_selected_id();
     let Some(mut waiting) = WAITING.with_borrow_mut(|all| all.remove(id.as_str())) else {
         return;
@@ -417,9 +659,13 @@ pub fn settle(ui: &App) {
     let echoes: Vec<_> = echoes.filter_map(|i| model.row_data(i)).collect();
     let before = waiting.len();
     waiting.retain(|sent| {
-        echoes
-            .iter()
-            .any(|row| crate::display::same_message(&sent.row, row))
+        echoes.iter().any(|row| {
+            if sent.id.is_empty() {
+                crate::display::same_message(&sent.row, row)
+            } else {
+                row.queue_id.as_str() == sent.id
+            }
+        })
     });
     if waiting.len() == before {
         WAITING.with_borrow_mut(|all| all.insert(id.to_string(), waiting));
@@ -447,7 +693,8 @@ fn save(path: &PathBuf, entry: &Entry) -> std::io::Result<()> {
             r => r,
         };
     }
-    let entry = serde_json::json!({"draft":entry.draft,"replies":entry.replies,"pending_body":entry.pending_body,"unconfirmed":entry.pending,"files":entry.files,"files_only":entry.files_only});
+    let entry = serde_json::json!({"draft":entry.draft,"replies":entry.replies,"pending_body":entry.pending_body,"unconfirmed":entry.pending,"files":entry.files,"files_only":entry.files_only,
+        "operation":entry.operation,"started_ms":entry.started_ms,"last_source":entry.last_source,"earlier_echoes":entry.earlier_echoes,"sent_at":entry.sent_at});
     write_private(path, entry.to_string().as_bytes())
 }
 /// Replaced in one step, and readable by its owner alone.
@@ -500,9 +747,19 @@ impl Store {
                     ..Default::default()
                 };
             };
+            let restore_probe = v["unconfirmed"].as_str().is_some_and(|s| !s.is_empty())
+                && v["operation"]
+                    .as_str()
+                    .and_then(|op| uuid::Uuid::parse_str(op).ok())
+                    .is_some_and(|op| op.get_version_num() == 4);
             Entry {
+                restore_probe,
                 sent_at_row: 0,
-                sent_at: 0,
+                sent_at: v["sent_at"].as_i64().unwrap_or_default(),
+                operation: v["operation"].as_str().unwrap_or_default().into(),
+                started_ms: v["started_ms"].as_i64().unwrap_or_default(),
+                last_source: v["last_source"].as_u64(),
+                earlier_echoes: v["earlier_echoes"].as_u64().unwrap_or_default() as usize,
                 queued: false,
                 replies: serde_json::from_value(v["replies"].clone()).unwrap_or_default(),
                 pending_body: v["pending_body"].as_str().map(str::to_owned),
@@ -510,7 +767,15 @@ impl Store {
                 files_only: v["files_only"] == true,
                 draft: v["draft"].as_str().unwrap_or_default().to_owned(),
                 pending: v["unconfirmed"].as_str().unwrap_or_default().to_owned(),
-                error: "Chưa rõ tin đã gửi chưa. Kiểm tra lịch sử trước khi gửi lại.".into(),
+                error: if !restore_probe
+                    && v["unconfirmed"]
+                        .as_str()
+                        .is_some_and(|text| !text.is_empty())
+                {
+                    "Chưa rõ tin đã gửi chưa. Kiểm tra lịch sử trước khi gửi lại.".into()
+                } else {
+                    String::new()
+                },
                 scoped,
                 reconnect: None,
             }
@@ -522,6 +787,17 @@ impl Store {
         }
     }
 }
+/// The reply must follow the normal operation guard, including when a
+/// different chat was opened while the receipt reader was in flight.
+pub fn restored(ui: &App, id: String, operation: String, receipt: Option<&str>) {
+    let result = match receipt {
+        Some("accepted") => "",
+        Some("rejected") => "Tin nhắn bị từ chối.",
+        _ => "claudex:unconfirmed:Chưa xác nhận được tin nhắn.",
+    };
+    ui.invoke_finish_send(id.into(), operation.into(), result.into());
+}
+
 pub fn wire_text(ui: &App, body: &str) -> String {
     let pairs = ui
         .get_draft_replies()
@@ -616,6 +892,7 @@ fn render(ui: &App, e: &Entry) {
         ui.invoke_preview_draft(i as i32);
     }
     ui.set_outgoing_message(on_its_way(ui, e));
+    ui.set_outgoing_operation(e.operation.as_str().into());
     ui.set_outgoing(crate::display::preview_text(&e.pending).into());
     if !e.pending.is_empty() {
         ui.invoke_refresh_tiles(true);
@@ -673,12 +950,9 @@ fn control_ready(ui: &App, id: &str) -> bool {
         .any(|chat| chat.id == id && chat.control && !chat.reconnecting)
 }
 fn reconnecting(ui: &App, id: &str) -> bool {
-    ui.get_sessions().iter().any(|chat| {
-        chat.id == id
-            && chat.reconnecting
-            && !chat.control
-            && matches!(chat.kind.as_str(), "Claude" | "Claude CLI")
-    })
+    ui.get_sessions()
+        .iter()
+        .any(|chat| chat.id == id && chat.reconnecting && !chat.control)
 }
 pub fn bind(ui: &App, root: PathBuf) -> Writer {
     #[cfg(not(target_os = "android"))]
@@ -851,6 +1125,7 @@ fn attach(
             ui.set_draft_replies(Default::default());
             ui.set_draft_files(Default::default());
             ui.set_outgoing("".into());
+            ui.set_outgoing_operation("".into());
             ui.set_send_error("".into());
             ui.set_reconnect_pending(false);
         }
@@ -865,6 +1140,11 @@ fn attach(
         ui.set_reply_index(-1);
         ui.set_draft(e.draft.clone().into());
         render(&ui, e);
+        if std::mem::take(&mut e.restore_probe) {
+            let op = e.operation.clone();
+            drop(s);
+            ui.invoke_restore_send(id, op.into());
+        }
     });
     let store = shared.clone();
     let weak = ui.as_weak();
@@ -1026,7 +1306,7 @@ fn attach(
         };
         if id.is_empty()
             || ui.get_selected_id() != id
-            || !control_ready(&ui, &id)
+            || !(control_ready(&ui, &id) || reconnecting(&ui, &id))
             || (text.trim().is_empty() && ui.get_draft_files().row_count() == 0)
             || !ui.get_history_ready()
         {
@@ -1039,6 +1319,9 @@ fn attach(
         }
         e.sent_at_row = crate::display::settled(&ui.get_messages());
         e.sent_at = this_minute();
+        e.operation = uuid::Uuid::new_v4().to_string();
+        e.started_ms = chrono::Utc::now().timestamp_millis();
+        e.last_source = last_person_source(&ui.get_messages());
         e.queued = ui.get_turn_active() && chat_is_claude(&ui, &id);
         e.files_only = text.trim().is_empty();
         e.pending = if e.files_only {
@@ -1053,6 +1336,7 @@ fn attach(
         e.error.clear();
         ui.set_attachment_notice("".into());
         e.pending_body = (!e.replies.is_empty()).then(|| ui.get_draft().to_string());
+        e.earlier_echoes = earlier_echoes(e, &ui.get_messages());
         ui.set_reply_index(-1);
         e.draft.clear();
         ui.set_draft("".into());
@@ -1063,15 +1347,42 @@ fn attach(
     });
     let weak = ui.as_weak();
     let store = shared.clone();
+    ui.on_defer_unwritten(move |id, op, seal| {
+        let Some(ui) = weak.upgrade() else { return };
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        if e.operation != op.as_str() || op.is_empty() || e.pending.is_empty() {
+            return;
+        }
+        let current = ui.get_selected_id() == id;
+        let body = if e.files_only { "" } else { e.pending.as_str() };
+        let saved = serde_json::to_string(&e.files).is_ok_and(|paths| {
+            ui.invoke_queue_unwritten(id.clone(), op, body.into(), paths.into(), seal)
+        });
+        if saved {
+            e.clear_pending();
+        } else {
+            e.error = "Không lưu được tin chờ gửi trên máy.".into();
+        }
+        if current {
+            render(&ui, e);
+        }
+        s.persist(&id);
+    });
+    let weak = ui.as_weak();
+    let store = shared.clone();
     ui.on_finish_send(move |id, message_id, error| {
         let Some(ui) = weak.upgrade() else { return };
         let mut s = store.borrow_mut();
         let e = s.get(&id);
-        if e.pending.is_empty() {
+        if e.pending.is_empty() || (!message_id.is_empty() && e.operation != message_id.as_str()) {
             return;
         }
         let current = ui.get_selected_id() == id;
-        if error.is_empty() {
+        let observed = current && seen_in_history(e, &ui.get_messages());
+        if observed {
+            e.clear_pending();
+        } else if error.is_empty() || error.starts_with("claudex:unconfirmed:") {
             let mut waiting = Waiting::new(
                 e.pending.clone(),
                 e.files_only,
@@ -1079,7 +1390,11 @@ fn attach(
                 e.queued,
                 e.sent_at,
             );
-            waiting.id = message_id.to_string();
+            waiting.id = e.operation.clone();
+            waiting.awaiting_receipt = !error.is_empty();
+            waiting.after_source = e.last_source;
+            waiting.earlier_echoes = e.earlier_echoes;
+            waiting.started_ms = e.started_ms;
             waiting.queued = still_held(&id, &waiting.id);
             waiting.tell();
             waiting.replies = e.replies.clone();
@@ -1091,24 +1406,21 @@ fn attach(
                 waiting.row.media = ui.get_outgoing_message().media;
             }
             let msg = waiting.row.clone();
-            e.pending.clear();
-            e.replies.clear();
-            e.pending_body = None;
-            e.files.clear();
-            e.files_only = false;
+            e.clear_pending();
             let model = ui.get_messages();
-            let already_visible = current
-                && (e.sent_at_row..model.row_count()).rev().any(|i| {
-                    model
-                        .row_data(i)
-                        .is_some_and(|m| !m.local_echo && crate::display::same_message(&msg, &m))
-                });
-            if !already_visible {
-                let mut all = kept(&id);
-                all.push(waiting);
-                keep(&id, all);
-            }
-            if current && ui.get_history_ready() && !already_visible {
+            let mut all = kept(&id);
+            // The echo file is committed before the draft is cleared. A
+            // restart between those two writes must not create a second row.
+            all.retain(|old| old.id != waiting.id);
+            all.push(waiting);
+            keep(&id, all);
+            if current
+                && ui.get_history_ready()
+                && !model
+                    .iter()
+                    .skip(crate::display::settled(&model))
+                    .any(|old| old.local_echo && old.queue_id == msg.queue_id)
+            {
                 let _ = model.push_row(msg);
                 ui.invoke_refresh_tiles(true);
             }
@@ -1119,8 +1431,24 @@ fn attach(
             render(&ui, e);
         }
         s.persist(&id);
-        if error.is_empty() && current {
+        if (observed || error.is_empty()) && current {
             ui.invoke_refresh_goal();
+        }
+    });
+    let weak = ui.as_weak();
+    let store = shared.clone();
+    ui.on_reconcile_outgoing(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let id = ui.get_selected_id();
+        if id.is_empty() || ui.get_outgoing().is_empty() {
+            return;
+        }
+        let mut s = store.borrow_mut();
+        let e = s.get(&id);
+        if !e.pending.is_empty() && seen_in_history(e, &ui.get_messages()) {
+            e.clear_pending();
+            render(&ui, e);
+            s.persist(&id);
         }
     });
     let weak = ui.as_weak();
@@ -1238,6 +1566,7 @@ fn attach(
             e.draft.push_str(&original);
         }
         e.pending.clear();
+        e.operation.clear();
         e.files_only = false;
         e.error.clear();
         ui.set_reply_index(-1);
@@ -1303,6 +1632,257 @@ mod reconnect_tests {
         assert!(written.get("reconnect").is_none());
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use serde_json::json;
+
+    const T: i64 = 1_798_260_000_000;
+
+    fn entry() -> Entry {
+        Entry {
+            operation: uuid::Uuid::new_v4().to_string(),
+            pending: "tiếp tục".into(),
+            last_source: Some(30),
+            started_ms: T,
+            ..Default::default()
+        }
+    }
+    fn row(text: &str, source: u64, at: i64) -> crate::Message {
+        let mut row = crate::display::sent(text);
+        row.media_label = json!({"source_pos":source, "at":chrono::DateTime::from_timestamp_millis(at).unwrap().to_rfc3339(),
+            "files":[], "images":0}).to_string().into();
+        row
+    }
+    fn seen(entry: &Entry, rows: Vec<crate::Message>) -> bool {
+        seen_in_history(entry, &slint::ModelRc::new(slint::VecModel::from(rows)))
+    }
+    #[test]
+    fn late_history_retires_a_failed_copy_without_erasing_the_next_draft() {
+        let mut pending = entry();
+        pending.error = "late transport error".into();
+        pending.draft = "mới".into();
+        assert!(!seen(&pending, vec![row("tiếp tục", 30, T)]));
+        assert!(seen(&pending, vec![row("tiếp tục", 31, T + 500)]));
+        pending.clear_pending();
+        assert!(
+            pending.error.is_empty() && pending.operation.is_empty() && pending.pending.is_empty()
+        );
+        assert_eq!(pending.draft, "mới");
+    }
+    #[test]
+    fn same_word_two_intentional_sends_require_two_new_echoes() {
+        let mut pending = entry();
+        pending.earlier_echoes = 1;
+        let first = row("tiếp tục", 31, T);
+        assert!(!seen(&pending, vec![first.clone()]));
+        assert!(seen(&pending, vec![first, row("tiếp tục", 32, T + 5)]));
+        pending.earlier_echoes = 0;
+        pending.last_source = Some(32);
+        assert!(!seen(&pending, vec![row("tiếp tục", 32, T)]));
+    }
+    #[test]
+    fn only_a_new_personal_message_counts() {
+        let pending = entry();
+        let matching = row("tiếp tục", 31, T);
+        for test in 0..4 {
+            let mut wrong = matching.clone();
+            match test {
+                0 => wrong.local_echo = true,
+                1 => wrong.automatic = true,
+                2 => wrong.communication = true,
+                _ => wrong.author = "Codex".into(),
+            };
+            assert!(!seen(&pending, vec![wrong]));
+        }
+        assert!(!seen(&pending, vec![row("tiếp tục", 35, T - 120_000)]));
+        assert!(!seen(&pending, vec![row("tiếp tục", 36, T + 901_000)]));
+        assert!(!seen(&pending, vec![row("tiếp  tục", 40, T)]));
+        let mut exact = matching;
+        exact.media_label = json!({"message_id":pending.operation}).to_string().into();
+        assert!(seen(&pending, vec![exact]));
+    }
+    #[test]
+    fn inline_images_and_file_mentions_cannot_match_plain_text() {
+        let mut pending = entry();
+        pending.files = vec!["hình.png".into(), "bài.txt".into()];
+        let mut r = row("tiếp tục", 31, T);
+        assert!(!seen(&pending, vec![r.clone()]));
+        let mut info = person_meta(&r).unwrap();
+        info["images"] = json!(1);
+        info["files"] = json!(["khác.txt"]);
+        r.media_label = info.to_string().into();
+        assert!(!seen(&pending, vec![r.clone()]));
+        info["files"] = json!(["bài.txt"]);
+        r.media_label = info.to_string().into();
+        assert!(seen(&pending, vec![r]));
+    }
+    #[test]
+    fn rank_ignores_a_different_attachment_on_history_first_ack_first_and_reload() {
+        for (first, second, rank) in [
+            (Some("one.png"), None, 0),
+            (None, Some("one.png"), 0),
+            (Some("one.pdf"), Some("two.pdf"), 0),
+            (Some("one.pdf"), Some("one.pdf"), 1),
+            (None, None, 1),
+        ] {
+            let a = Waiting::new(
+                "tiếp tục".into(),
+                false,
+                first.into_iter().map(PathBuf::from).collect(),
+                false,
+                T / 60_000,
+            );
+            let mut b = entry();
+            b.files = second.into_iter().map(PathBuf::from).collect();
+            b.earlier_echoes =
+                earlier_echoes(&b, &slint::ModelRc::new(slint::VecModel::from(vec![a.row])));
+            assert_eq!(b.earlier_echoes, rank, "{first:?} -> {second:?}");
+            let mut echo = row("tiếp tục", 31, T + 1);
+            echo.media_label =
+                json!({"source_pos":31, "files":second.into_iter().collect::<Vec<_>>(),
+                "images":0,"at":chrono::DateTime::from_timestamp_millis(T+1).unwrap().to_rfc3339()})
+                .to_string()
+                .into();
+            echo.time = chrono::DateTime::from_timestamp_millis(T)
+                .unwrap()
+                .format("%H:%M · %d/%m")
+                .to_string()
+                .into();
+            assert_eq!(seen(&b, vec![echo.clone()]), rank == 0);
+            let mut sent = Waiting::new(b.pending, false, b.files, false, T / 60_000);
+            sent.id = b.operation;
+            sent.earlier_echoes = b.earlier_echoes;
+            sent.after_source = b.last_source;
+            sent.tell();
+            for uncertain in [false, true] {
+                sent.awaiting_receipt = uncertain;
+                let restored = Waiting::read(&sent.written()).unwrap();
+                let left = unseen(
+                    vec![restored],
+                    std::slice::from_ref(&echo),
+                    T / 60_000,
+                    false,
+                );
+                assert_eq!(left.len(), rank);
+            }
+        }
+    }
+
+    #[test]
+    fn a_different_attachment_cannot_consume_an_echo_on_append_or_reload() {
+        let mut w = Waiting::new(
+            "one.pdf".into(),
+            true,
+            vec!["one.pdf".into()],
+            false,
+            T / 60_000,
+        );
+        w.after_source = Some(30);
+        w.id = "mine".into();
+        w.awaiting_receipt = true;
+        w.tell();
+        let mut received = row("", 31, T);
+        received.time = chrono::DateTime::from_timestamp_millis(T)
+            .unwrap()
+            .format("%H:%M · %d/%m")
+            .to_string()
+            .into();
+        received.media_label = json!({"source_pos":31,"files":["other.pdf"]})
+            .to_string()
+            .into();
+        assert!(!matches_echo(&w.row, &received));
+        let held = unseen(vec![w], &[received.clone()], T / 60_000, false);
+        assert_eq!(held.len(), 1);
+        received.media_label = json!({"source_pos":32,"files":["one.pdf"]})
+            .to_string()
+            .into();
+        assert!(matches_echo(&held[0].row, &received));
+        assert!(unseen(held, &[received], T / 60_000, false).is_empty());
+    }
+    #[test]
+    fn matching_live_text_respects_the_actual_sender_and_word_boundaries() {
+        let sent = Waiting::new("a b".into(), false, vec![], false, T / 60_000);
+        assert!(!matches_echo(&sent.row, &row("ab", 31, T)));
+        let mut incoming = row("a b", 31, T);
+        assert!(matches_echo(&sent.row, &incoming));
+        incoming.communication = true;
+        assert!(!matches_echo(&sent.row, &incoming));
+    }
+    #[test]
+    fn reload_after_an_earlier_echo_arrives_must_keep_the_second_tap() {
+        let mut second = entry();
+        second.earlier_echoes = 1;
+        let mut first_echo = row("tiếp tục", 31, T + 1);
+        first_echo.time = chrono::DateTime::from_timestamp_millis(T)
+            .unwrap()
+            .format("%H:%M · %d/%m")
+            .to_string()
+            .into();
+        assert!(!seen(&second, vec![first_echo.clone()]));
+        let sent = |id: &str, prior: usize| {
+            let mut w = Waiting::new("tiếp tục".into(), false, vec![], false, T / 60_000);
+            w.id = id.into();
+            w.earlier_echoes = prior;
+            w.after_source = Some(30);
+            w.awaiting_receipt = true;
+            Waiting::read(&w.written()).unwrap()
+        };
+        let mut second_echo = row("tiếp tục", 32, T + 2);
+        second_echo.time = first_echo.time.clone();
+        let now = T / 60_000;
+        let left = unseen(
+            vec![sent("a", 0), sent("b", 1)],
+            &[first_echo.clone()],
+            now,
+            false,
+        );
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, "b");
+        let reloaded = Waiting::read(&left[0].written()).unwrap();
+        let left = unseen(vec![reloaded], &[first_echo.clone()], now, false);
+        assert_eq!(left.len(), 1);
+        assert!(unseen(left, &[first_echo.clone(), second_echo.clone()], now, false).is_empty());
+        assert!(
+            unseen(
+                vec![sent("a", 0), sent("b", 1)],
+                &[first_echo.clone(), second_echo],
+                now,
+                false
+            )
+            .is_empty()
+        );
+        let mut meta = person_meta(&first_echo).unwrap();
+        meta["message_id"] = json!("b");
+        first_echo.media_label = meta.to_string().into();
+        let left = unseen(vec![sent("a", 0), sent("b", 1)], &[first_echo], now, false);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, "a");
+    }
+
+    #[test]
+    fn uncertain_receipt_is_one_neutral_echo_until_the_matching_history_arrives() {
+        let mut w = Waiting::new("tiếp tục".into(), false, vec![], false, T / 60_000);
+        w.id = "op".into();
+        w.awaiting_receipt = true;
+        w.after_source = Some(30);
+        w.started_ms = T;
+        let kept = Waiting::read(&w.written()).unwrap();
+        assert_eq!(kept.row.status, "confirming");
+        let mut earlier = row("tiếp tục", 30, T);
+        earlier.time = chrono::DateTime::from_timestamp_millis(T)
+            .unwrap()
+            .format("%H:%M · %d/%m")
+            .to_string()
+            .into();
+        let waiting = unseen(vec![kept], &[earlier.clone()], T / 60_000, false);
+        assert_eq!(waiting.len(), 1);
+        let mut ack = row("tiếp tục", 31, T + 50);
+        ack.time = earlier.time.clone();
+        assert!(unseen(waiting, &[earlier, ack], T / 60_000, false).is_empty());
     }
 }
 
@@ -1440,6 +2020,40 @@ mod pairing_tests {
             Some("host-a")
         );
         std::fs::remove_file(root.join("legacy-owner")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn restart_probes_a_real_operation_once_and_never_turns_it_into_a_new_send() {
+        let root = std::env::temp_dir().join(format!("claudex-draft-{}", uuid::Uuid::new_v4()));
+        let (tx, _rx) = mpsc::channel();
+        let mut state = Store {
+            root: root.clone(),
+            legacy_root: None,
+            scoped: false,
+            entries: HashMap::new(),
+            writer: tx,
+        };
+        let path = state.path("thread");
+        let op = uuid::Uuid::new_v4().to_string();
+        save(
+            &path,
+            &Entry {
+                pending: "one".into(),
+                operation: op.clone(),
+                earlier_echoes: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let loaded = state.get("thread");
+        assert!(loaded.error.is_empty());
+        assert_eq!(loaded.operation, op);
+        assert_eq!(loaded.earlier_echoes, 1);
+        assert!(std::mem::take(&mut loaded.restore_probe));
+        assert!(!state.get("thread").restore_probe);
+        assert!(state.get("thread").take_reconnect().is_none());
+        std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
 

@@ -6,6 +6,7 @@ mod http;
 mod mac;
 mod messages;
 mod questions;
+mod receipts;
 mod registry;
 #[cfg(windows)]
 mod setup;
@@ -93,6 +94,63 @@ fn a_compaction_shows_from_its_start_until_it_or_its_turn_ends() {
     assert_eq!(tell("item/completed", "contextCompaction"), json!([]));
     tell("item/started", "contextCompaction");
     assert_eq!(tell("turn/completed", ""), json!([]));
+}
+
+#[test]
+fn a_durable_message_receipt_is_readable_after_restart_without_a_native_write() {
+    let path = std::env::temp_dir().join(format!("relay-host-receipt-{}.sqlite", Uuid::new_v4()));
+    let body = json!({"epoch":"original-epoch","thread_id":Uuid::new_v4().to_string(),
+        "operation_id":Uuid::new_v4().to_string()});
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE submitted(id TEXT PRIMARY KEY);")
+            .unwrap();
+        db.execute(
+            "INSERT INTO submitted VALUES(?)",
+            [body["operation_id"].as_str().unwrap()],
+        )
+        .unwrap();
+    }
+    receipts::record(
+        &path,
+        &body,
+        &json!({"state":"accepted","accepted":true,
+        "transport":"desktop-native","native_method":"turn/steer","turn_id":"native-turn",
+        "thread_id":body["thread_id"],"operation_id":body["operation_id"]}),
+    )
+    .unwrap();
+    let host = Host {
+        epoch: "current-epoch".into(),
+        prefix: "fixture-".into(),
+        input: Mutex::new(None),
+        usage: Mutex::default(),
+        access: Mutex::default(),
+        pending: Mutex::default(),
+        questions: Mutex::default(),
+        compacting: Mutex::default(),
+        initialize_id: Mutex::new(None),
+        ready: AtomicBool::new(false),
+        operations: path.clone(),
+        writes: Mutex::new(()),
+    };
+    // A receipt read must not wait for a write permit or initialize/wake the
+    // native child. Both would make recovery itself a mutation.
+    let permit = host.writes.lock().unwrap();
+    let mut request = json!({"epoch":"current-epoch","thread_id":body["thread_id"],
+        "operation_id":body["operation_id"],"operation_epoch":"original-epoch"});
+    let reply = host
+        .api("/v1/message/receipt", Some(request.clone()))
+        .unwrap();
+    assert_eq!(reply["receipt"], "accepted");
+    assert_eq!(reply["epoch"], "current-epoch");
+    assert!(!host.ready.load(Ordering::Acquire));
+    assert!(host.input.lock().unwrap().is_none());
+    assert!(host.pending.lock().unwrap().is_empty());
+    request["epoch"] = json!("stale-current-epoch");
+    assert!(host.api("/v1/message/receipt", Some(request)).is_err());
+    drop(permit);
+    drop(host);
+    std::fs::remove_file(path).unwrap();
 }
 
 impl Host {
@@ -220,7 +278,7 @@ impl Host {
         let Some(b) = body else {
             return match path {
                 "/v1/status" => Ok(
-                    json!({"epoch":self.epoch,"alive":alive,"transport":"desktop-relay","rust_host":true,"guarded_retry":alive,"paused_goal_turn_retry":alive,"quota_goal_after_delivery":alive,"quota_goal_usage_limited":alive,"human_messages":alive,"image_input":alive,"native_interrupt":alive,"native_chat_controls":alive,"chat_control":alive,"async_questions":alive,"supports_lossless_async_questions":alive,"idle_preflight_messages":alive,"idle_preflight_atomic":false}),
+                    json!({"epoch":self.epoch,"alive":alive,"transport":"desktop-relay","rust_host":true,"guarded_retry":alive,"paused_goal_turn_retry":alive,"quota_goal_after_delivery":alive,"quota_goal_usage_limited":alive,"human_messages":alive,"image_input":alive,"native_interrupt":alive,"native_chat_controls":alive,"chat_control":alive,"async_questions":alive,"supports_lossless_async_questions":alive,"idle_preflight_messages":alive,"idle_preflight_atomic":false,"durable_message_receipts":true}),
                 ),
                 "/v1/pending" => {
                     let mut v = self.questions.lock().unwrap().snapshot(None);
@@ -240,7 +298,18 @@ impl Host {
                 _ => Err("unknown_path".into()),
             };
         };
-        if !alive || b["epoch"] != self.epoch {
+        if b["epoch"] != self.epoch {
+            return Err("owner_changed".into());
+        }
+        if path == "/v1/message/receipt" {
+            // HTTP already authenticated the current relay token and CSRF.
+            // A read of a previous epoch's positive receipt does not need a
+            // ready native child, take the write lock or reserve an operation.
+            let mut reply = receipts::read(&self.operations, &b)?;
+            reply["epoch"] = json!(self.epoch);
+            return Ok(reply);
+        }
+        if !alive {
             return Err("owner_changed".into());
         }
         let id = if path == "/v1/question/respond" {
@@ -257,7 +326,19 @@ impl Host {
         let _serial = if read {
             None
         } else {
-            Some(self.writes.try_lock().map_err(|_| "busy")?)
+            match self.writes.try_lock() {
+                Ok(permit) => Some(permit),
+                Err(std::sync::TryLockError::WouldBlock)
+                    if path == "/v1/message" && messages::plain_send(&b) =>
+                {
+                    // No slot acquired and no operation reserved. A concurrent
+                    // thread must not make the user's message look rejected.
+                    return Ok(json!({"state":"rejected","reason":"relay_busy",
+                        "retry_before_dispatch":true,"may_have_sent":false,"accepted":false,
+                        "epoch":self.epoch,"thread_id":id,"operation_id":b["operation_id"]}));
+                }
+                Err(_) => return Err("busy".into()),
+            }
         };
         if matches!(
             path,
@@ -334,19 +415,29 @@ impl Host {
         if !r.is_object() {
             return Err("uncertain".into());
         }
-        if path == "/v1/message" && messages::retryable_idle_preflight(&b, &r) {
-            // Only read-only idle preflight rejections may retry this operation.
+        if path == "/v1/message" {
+            // Commit positive native evidence before the HTTP ACK can be lost.
+            // Reservations and ambiguous results never become accepted here.
+            receipts::record(&self.operations, &b, &r)?;
+        }
+        let retry_send = path == "/v1/message" && messages::retryable_send_preflight(&b, &r);
+        if retry_send || (path == "/v1/message" && messages::retryable_idle_preflight(&b, &r)) {
+            // Before acknowledging a retry, release exactly the preflight reservation.
             // A dispatched or uncertain native send remains durably reserved.
             let db = rusqlite::Connection::open(&self.operations).map_err(|_| "ledger")?;
-            db.execute(
-                "DELETE FROM submitted WHERE id=?1",
-                [
-                    Uuid::parse_str(b["operation_id"].as_str().ok_or("invalid_id")?)
-                        .map_err(|_| "invalid_id")?
-                        .to_string(),
-                ],
-            )
-            .map_err(|_| "ledger")?;
+            let removed = db
+                .execute(
+                    "DELETE FROM submitted WHERE id=?1",
+                    [
+                        Uuid::parse_str(b["operation_id"].as_str().ok_or("invalid_id")?)
+                            .map_err(|_| "invalid_id")?
+                            .to_string(),
+                    ],
+                )
+                .map_err(|_| "ledger")?;
+            if retry_send && removed == 1 {
+                r["retry_before_dispatch"] = json!(true);
+            }
         }
         r["epoch"] = json!(self.epoch);
         r["thread_id"] = id.clone();

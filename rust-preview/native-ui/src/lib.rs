@@ -9,6 +9,7 @@ mod android_gallery;
 mod android_media;
 mod android_notifications;
 mod android_qr;
+mod android_send;
 mod android_update;
 mod android_upgrade;
 mod apk_client;
@@ -421,8 +422,17 @@ fn sessions_from_reply(reply: &Value) -> Vec<Session> {
                     &row["read_revision"],
                 ),
                 id: row["id"].as_str()?.to_owned().into(),
-                title: row["name"].as_str().unwrap_or("Phiên").to_owned().into(),
-                task: row["task"].as_str().unwrap_or_default().into(),
+                title: display::agent_wire_title(
+                    row["kind"].as_str().unwrap_or_default(),
+                    row["name"].as_str().unwrap_or("Phiên"),
+                    row["task"].as_str().unwrap_or_default(),
+                )
+                .into(),
+                task: if row["kind"] == "Agent" {
+                    "".into()
+                } else {
+                    row["task"].as_str().unwrap_or_default().into()
+                },
                 // Legacy list replies contain Desktop chats without a kind field.
                 kind: row["kind"].as_str().unwrap_or("Desktop").to_owned().into(),
                 updated: {
@@ -1494,7 +1504,9 @@ pub fn android_main(app: slint::android::AndroidApp) {
         },
     );
     let switching_host = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let sending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // A send belongs to a thread. A pending ACK in a different chat
+    // must not swallow the next tap. Count only for the host-switch guard.
+    let sending = Arc::new(Mutex::new(0usize));
     let picker_transition = switching_host.clone();
     let picker_key = pairing_key.clone();
     let question_key = pairing_key.clone();
@@ -1726,9 +1738,13 @@ pub fn android_main(app: slint::android::AndroidApp) {
                 .upgrade()
                 .is_some_and(|ui| ui.get_pairing_code().trim() == code && ui.get_pairing_open());
         let explicit = manual || verify_saved;
+        // Keep the count locked through the transition flag update. A parked
+        // sender may wake at exactly the same time as a manual host switch.
+        let active_sends =
+            manual.then(|| connect_sending.lock().unwrap_or_else(|e| e.into_inner()));
         if manual && let Some(ui) = weak.upgrade() {
             // Never retarget an in-flight mutation, or replay it on a new host.
-            if connect_sending.load(Ordering::Acquire)
+            if active_sends.as_deref().is_some_and(|count| *count != 0)
                 || ui.get_picker_busy()
                 || ui.get_choosing_file()
             {
@@ -1779,6 +1795,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
             ui.set_picker_generation(ui.get_picker_generation().wrapping_add(1));
             ui.set_picker_visible(false);
         }
+        drop(active_sends);
         let list_started = std::time::Instant::now();
         thread::spawn(move || {
             let request = held_list().request(&code);
@@ -2179,11 +2196,9 @@ pub fn android_main(app: slint::android::AndroidApp) {
         Rc::new(move || {
             let Some(ui) = tail_ui.upgrade() else { return };
             mobile_reading::expire();
-            if !ui.get_history_ready()
-                || !ui.get_chat_exposed()
-                || !activity_focused(&tail_app)
-                || (!ui.get_outgoing().is_empty() && ui.get_send_error().is_empty())
-            {
+            // History can be the first acknowledgement. Keep observing the
+            // selected chat while a request is still awaiting its reply.
+            if !ui.get_history_ready() || !ui.get_chat_exposed() || !activity_focused(&tail_app) {
                 return;
             }
             let (generation, _, loading, after) = *tail_page.lock().unwrap();
@@ -2227,10 +2242,7 @@ pub fn android_main(app: slint::android::AndroidApp) {
                     }
                     live::chat_read();
                     let Some(ui) = weak.upgrade() else { return };
-                    if ui.get_selected_id() != id
-                        || !ui.get_chat_exposed()
-                        || (!ui.get_outgoing().is_empty() && ui.get_send_error().is_empty())
-                    {
+                    if ui.get_selected_id() != id || !ui.get_chat_exposed() {
                         return;
                     }
                     let Ok(reply) = reply else { return };
@@ -2603,9 +2615,41 @@ pub fn android_main(app: slint::android::AndroidApp) {
         },
     );
     let weak = ui.as_weak();
+    let probe_ui = ui.as_weak();
+    let probe_key = pairing_key.clone();
+    let probe_switching = switching_host.clone();
+    ui.on_restore_send(move |id, operation| {
+        let (id, operation) = (id.to_string(), operation.to_string());
+        let key = probe_key.lock().ok().map(|k| k.clone()).unwrap_or_default();
+        let still_paired = probe_key.clone();
+        let switching = probe_switching.clone();
+        let target = probe_ui.clone();
+        thread::spawn(move || {
+            let status = if key.is_empty() || switching.load(Ordering::Acquire) {
+                None
+            } else {
+                peer_request(
+                    &key,
+                    &json!({"action":"receipt","thread":id,"operation":operation}),
+                )
+                .ok()
+                .filter(|v| v["thread"] == id && v["operation"] == operation)
+                .and_then(|v| v["receipt"].as_str().map(str::to_owned))
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if !switching.load(Ordering::Acquire)
+                    && still_paired.lock().is_ok_and(|now| *now == key)
+                    && let Some(ui) = target.upgrade()
+                {
+                    composer::restored(&ui, id, operation, status.as_deref());
+                }
+            });
+        });
+    });
     let pairing_key_for_send = pairing_key.clone();
     let selected_id_for_send = selected_id.clone();
     let send_transition = switching_host.clone();
+    let send_owner = pairing_key.clone();
     ui.on_send_message(move |text| {
         let text = text.trim().to_owned();
         let code = pairing_key_for_send
@@ -2625,99 +2669,50 @@ pub fn android_main(app: slint::android::AndroidApp) {
             return;
         }
         let Some(ui) = weak.upgrade() else { return };
-        if !ui.get_history_ready()
-            || send_transition.load(Ordering::Acquire)
-            || sending.swap(true, Ordering::AcqRel)
-        {
+        if !ui.get_history_ready() || send_transition.load(Ordering::Acquire) {
             return;
         }
         let text = composer::wire_text(&ui, &text);
         if !ui.invoke_begin_send(thread.clone().into(), text.clone().into()) {
-            sending.store(false, Ordering::Release);
             return;
         }
+        *sending.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        let operation = ui.get_outgoing_operation().to_string();
         let weak = weak.clone();
         let sending = sending.clone();
+        let current_owner = send_owner.clone();
+        let current_transition = send_transition.clone();
         let paths = ui
             .get_draft_files()
             .iter()
             .map(|f| std::path::PathBuf::from(f.path.as_str()))
             .collect::<Vec<_>>();
         thread::spawn(move || {
-            let result = (|| -> Result<String, String> {
-                let state = peer_request(&code, &json!({"action":"state","thread":thread}))?;
-                if let Some(error) = state["error"].as_str() {
-                    return Err(error.to_owned());
-                }
-                let epoch = state["epoch"]
-                    .as_str()
-                    .ok_or("Phiên đã thay đổi, hãy tải lại")?;
-                let files = upload::upload(&code, &thread, &paths)?;
-                let operation = uuid::Uuid::new_v4().to_string();
-                let reply = peer_request(
-                    &code,
-                    &json!({
-                        "action":"send", "thread":thread, "epoch":epoch,
-                        "goal":state["goal"], "operation":operation, "text":text,"files":files
-                    }),
-                );
-                // A dropped transport response does not imply that the message was lost.
-                // Ask for the original operation only, never submit the text a second time.
-                let result = |v: &serde_json::Value| {
-                    if v["thread"] != thread || v["operation"] != operation {
-                        return None;
+            let result = android_send::run(
+                &thread,
+                &operation,
+                &text,
+                |body| peer_request(&code, body),
+                || upload::upload(&code, &thread, &paths),
+                || {
+                    !current_transition.load(Ordering::Acquire)
+                        && current_owner.lock().is_ok_and(|owner| *owner == code)
+                },
+                |delay, parked| {
+                    if parked {
+                        *sending.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
                     }
-                    match v["receipt"].as_str() {
-                        Some("accepted") => Some(Ok(operation.clone())),
-                        Some("rejected") => Some(Err(v["error"]
-                            .as_str()
-                            .unwrap_or("Máy tính từ chối gửi tin.")
-                            .to_string())),
-                        _ => None,
+                    thread::sleep(delay);
+                    if parked {
+                        *sending.lock().unwrap_or_else(|e| e.into_inner()) += 1;
                     }
-                };
-                if let Some(r) = reply.as_ref().ok().and_then(result) {
-                    return r;
-                }
-                for ms in [250, 1250] {
-                    thread::sleep(std::time::Duration::from_millis(ms));
-                    if let Ok(receipt) = peer_request(
-                        &code,
-                        &json!({"action":"receipt","thread":thread,"operation":operation}),
-                    ) {
-                        if let Some(r) = result(&receipt) {
-                            return r;
-                        }
-                        // The computer answered with why, and knows of no such
-                        // message: it was never given to anybody.
-                        if receipt["operation"] == operation
-                            && receipt["receipt"].is_null()
-                            && let Ok(reply) = &reply
-                            && let Some(why) = reply["error"].as_str()
-                        {
-                            return Err(why.to_owned());
-                        }
-                    }
-                }
-                let detail = reply
-                    .as_ref()
-                    .ok()
-                    .and_then(|v| v["error"].as_str())
-                    .unwrap_or("Chưa xác nhận được tin nhắn.");
-                Err(if detail.contains("Kiểm tra") {
-                    detail.to_owned()
-                } else {
-                    format!("{detail} Kiểm tra lịch sử trước khi gửi lại.")
-                })
-            })();
+                },
+            );
             let _ = slint::invoke_from_event_loop(move || {
-                sending.store(false, Ordering::Release);
+                *sending.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
                 if let Some(ui) = weak.upgrade() {
-                    let (message, error) = match result {
-                        Ok(id) => (id, String::new()),
-                        Err(error) => (String::new(), error),
-                    };
-                    ui.invoke_finish_send(thread.into(), message.into(), error.into());
+                    let error = result.err().unwrap_or_default();
+                    ui.invoke_finish_send(thread.into(), operation.into(), error.into());
                 }
             });
         });

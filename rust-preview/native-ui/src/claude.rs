@@ -819,6 +819,30 @@ fn desktop_scope(roots: &[PathBuf]) -> Option<(PathBuf, String, String)> {
     (super::uuid(account) && super::uuid(org)).then(|| (root, account.to_owned(), org.to_owned()))
 }
 
+/// A fallback may only open an exact saved Desktop card from the current
+/// sign-in. The regular history list can also contain older profile mirrors.
+pub(crate) fn current_desktop_card(local: &str, history: &str) -> bool {
+    let Some(id) = local.strip_prefix("local_").filter(|id| super::uuid(id)) else {
+        return false;
+    };
+    if !super::uuid(history) {
+        return false;
+    }
+    let Some((root, account, org)) = desktop_scope(&desktop_dirs()) else {
+        return false;
+    };
+    let dir = root.join(account).join(org);
+    if dir.join(format!("deleted_{id}")).exists() {
+        return false;
+    }
+    read(&dir.join(format!("{local}.json"))).is_some_and(|v| {
+        v["sessionId"] == local
+            && v["cliSessionId"] == history
+            && v["recordKind"] == "ccd"
+            && v["isArchived"] == false
+    })
+}
+
 fn desktop_cards(roots: &[PathBuf]) -> Vec<Value> {
     let scope = desktop_scope(roots);
     let mut cards: Vec<_> = roots
