@@ -391,7 +391,7 @@ fn preview_messages(rows: &[Row], limit: usize) -> Vec<serde_json::Value> {
         {
             break;
         }
-        for field in ["pos", "images", "files", "shots", "media_at"] {
+        for field in ["pos", "images", "files", "shots", "media_at", "inspect"] {
             row.as_object_mut().unwrap().remove(field);
         }
         bytes += row.to_string().len();
@@ -418,7 +418,12 @@ fn preview_tail_messages(
 ) -> Option<Vec<serde_json::Value>> {
     let mut messages = Vec::new();
     for budget in [1, 8] {
-        messages = preview_messages(&tail(budget * 1024 * 1024)?, limit);
+        // A large last record can consume the entire 1 MiB window. Still
+        // try the bounded second window even if the first had no full row.
+        let Some(rows) = tail(budget * 1024 * 1024) else {
+            continue;
+        };
+        messages = preview_messages(&rows, limit);
         if spoken(&messages) >= limit.min(3) {
             break;
         }
@@ -617,6 +622,68 @@ mod tests {
     }
 
     #[test]
+    fn preview_finds_spoken_content_before_a_single_large_result() {
+        let mut reads = Vec::new();
+        let messages = preview_tail_messages(32, |budget| {
+            reads.push(budget >> 20);
+            // The first window begins inside the last, multi-MiB record.
+            if budget <= 1024 * 1024 {
+                return None;
+            }
+            Some(vec![(
+                "Codex".into(),
+                "earlier".into(),
+                "".into(),
+                "{}".into(),
+            )])
+        })
+        .unwrap();
+        assert_eq!(reads, [1, 8]);
+        assert_eq!(messages[0]["text"], "earlier");
+        assert!(preview_tail_messages(32, |_| None).is_none());
+    }
+
+    #[test]
+    fn indexed_tail_keeps_folded_actions_and_new_input_on_both_networks() {
+        use crate::ahead::indexed_tail_limit;
+        let mut rows = Vec::new();
+        for i in 0..6 {
+            rows.push((
+                "Codex".into(),
+                format!("paragraph-{i}"),
+                "".into(),
+                "{}".into(),
+            ));
+            for j in 0..32 {
+                let label = serde_json::json!({"id":format!("action-{i}-{j}"), "kind":"shell","call_pos":123}).to_string();
+                rows.push(("Codex".into(), "run".into(), "action".into(), label));
+            }
+        }
+        for weak in [false, true] {
+            let old = if weak { 32 } else { 96 };
+            let shown = preview_messages(&rows, if weak { 12 } else { 32 });
+            assert!(shown.len() > old);
+            assert_eq!(spoken(&shown), 6);
+            assert!(
+                shown
+                    .iter()
+                    .all(|r| r.get("inspect").is_none() && r.get("pos").is_none())
+            );
+            let n = indexed_tail_limit(shown.len(), weak);
+            assert!(n >= shown.len() + 32 && n <= 500);
+            let mut newer = rows.clone();
+            newer.extend(
+                (0..32).map(|i| ("Codex".into(), format!("new-{i}"), "".into(), "{}".into())),
+            );
+            let page = &newer[newer.len().saturating_sub(n)..];
+            assert_eq!(&page[..rows.len()], rows.as_slice());
+        }
+        assert_eq!(indexed_tail_limit(0, true), 32);
+        assert_eq!(indexed_tail_limit(10, false), 96);
+        assert_eq!(indexed_tail_limit(usize::MAX, false), 500);
+    }
+
+    #[test]
     fn preview_looks_further_back_when_the_tail_is_only_tool_output() {
         let msg = |n: &str| ("Codex".into(), n.into(), String::new(), "{}".into());
         let act = || {
@@ -735,7 +802,8 @@ mod tests {
                         .all(|k| m.get(k).is_none()))
         );
         let start = Instant::now();
-        let full = super::super::answer(&json!({"action":"history","thread":id,"limit":96}));
+        let limit = crate::ahead::indexed_tail_limit(msgs.len(), false);
+        let full = super::super::answer(&json!({"action":"history","thread":id,"limit":limit}));
         let exact = start.elapsed();
         let items = full["messages"].as_array().unwrap();
         assert!(items.iter().all(|r| r["pos"].is_u64()));
@@ -749,6 +817,15 @@ mod tests {
                 }
             })
         });
+        eprintln!(
+            "PREVIEW_COVERAGE shown={} spoken={} request={} indexed={} preview_ms={} indexed_ms={} overlap={overlaps}",
+            msgs.len(),
+            spoken(msgs),
+            limit,
+            items.len(),
+            early.as_millis(),
+            exact.as_millis()
+        );
         assert!(overlaps, "preview content missing from exact history");
         assert!(
             quick_tail(&id, &request).is_none(),

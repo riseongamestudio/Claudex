@@ -959,6 +959,8 @@ public class SlintAndroidJavaHelper {
     private boolean mReopenAfterHide;
     private int mComposerFocus;
     private int mComposerX, mComposerY, mComposerWidth, mComposerHeight;
+    private final int[] mDecorPosition = new int[2];
+    private int mSurfaceX, mSurfaceY;
 
     /** A real Android editor: Android alone owns its caret, composing spans, handles and toolbar. */
     private final class NativeComposer extends android.widget.EditText {
@@ -1021,6 +1023,7 @@ public class SlintAndroidJavaHelper {
 
         private void touched() {
             if (!mComposerSync.session().isEmpty()) {
+                mSlintKeyboardPending = false;
                 mKeyboardWanted = true;
                 mInputView.removeCallbacks(mPutAway);
                 mInputView.hideCursor();
@@ -1076,6 +1079,7 @@ public class SlintAndroidJavaHelper {
         }
 
         void keyboardClosed() {
+            mComposerImeVisible = false;
             waitingForWindow = false;
             mReopenAfterHide = false;
             removeCallbacks(showIme);
@@ -1163,9 +1167,20 @@ public class SlintAndroidJavaHelper {
         // invisible. Give Android a real, token-bound editor surface.
         mInputView.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
             public void onViewAttachedToWindow(View v) { placeComposer(); }
-            public void onViewDetachedFromWindow(View v) { removeComposer(); }
+            public void onViewDetachedFromWindow(View v) {
+                mSlintKeyboardPending = false;
+                removeComposer();
+            }
         });
-        mInputView.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, oright, ob) -> placeComposer());
+        mInputView.getViewTreeObserver().addOnWindowFocusChangeListener(focused -> {
+            // Returning from our own EditText panel is asynchronous. Wait until the
+            // Activity has an input connection again, then recheck the current owner.
+            if (focused && mSlintKeyboardPending) mInputView.post(this::showSlintKeyboard);
+        });
+        mInputView.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, oright, ob) -> {
+            locateComposerSurface(get_view_rect());
+            placeComposer();
+        });
         View rootView = rootView();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             // Android delivers the destination insets before the first animation
@@ -1238,7 +1253,11 @@ public class SlintAndroidJavaHelper {
         // keyboard show/hide animates.
         WindowMetrics metrics = mActivity.getWindowManager().getCurrentWindowMetrics();
         Insets keyboard = insets.getInsets(WindowInsets.Type.ime());
-        if (settled) composerKeyboardInsets(insets.isVisible(WindowInsets.Type.ime()));
+        if (settled) {
+            composerKeyboardInsets(insets.isVisible(WindowInsets.Type.ime()));
+            // A reverse rotation can change the origin without changing the size.
+            if (locateComposerSurface(metrics.getBounds())) placeComposer();
+        }
         if (keyboard.bottom > 0 && !mKeyboardWanted) {
             mInputView.removeCallbacks(mPutAway);
             mInputView.postDelayed(mPutAway, 400);
@@ -1278,6 +1297,12 @@ public class SlintAndroidJavaHelper {
     }
 
     private void composerKeyboardInsets(boolean visible) {
+        // The Activity and chat panel share system insets. The last hide from a
+        // Slint field is not a Back press in the newly activated chat editor.
+        if (!mEditing) {
+            mComposerImeVisible = false;
+            return;
+        }
         if (mReopenAfterHide && !mImeAnimating) {
             mReopenAfterHide = false;
             if (!visible && mKeyboardWanted && composerShown()) {
@@ -1315,6 +1340,31 @@ public class SlintAndroidJavaHelper {
         placeComposer();
     }
 
+    // Slint supplies pixels relative to the Activity surface. The editor is a
+    // separate application window placed relative to the task. Android may
+    // inset the surface around a cutout, even when the editor fits on screen.
+    private boolean locateComposerSurface(Rect task) {
+        if (Build.VERSION.SDK_INT < 28) return false;
+        View decor = rootView();
+        if (!decor.isAttachedToWindow()) return false;
+        decor.getLocationOnScreen(mDecorPosition);
+        int x = mDecorPosition[0] - task.left;
+        int y = mDecorPosition[1] - task.top;
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Insets may arrive before the decor moves to a new task origin.
+            // A full-width or full-height surface cannot have an inset on that axis.
+            if (x < 0 || x > task.width() - decor.getWidth()) x = 0;
+            if (y < 0 || y > task.height() - decor.getHeight()) y = 0;
+        } else if (mActivity.isInMultiWindowMode()) {
+            // On Android 9 and 10 get_view_rect() is local to the window.
+            x = y = 0;
+        }
+        if (x == mSurfaceX && y == mSurfaceY) return false;
+        mSurfaceX = x;
+        mSurfaceY = y;
+        return true;
+    }
+
     private void placeComposer() {
         if (!composerShown() || !mInputView.isAttachedToWindow() || mActivity.isFinishing()
                 || mActivity.isDestroyed() || mComposerWidth <= 0 || mComposerHeight <= 0) return;
@@ -1322,18 +1372,24 @@ public class SlintAndroidJavaHelper {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH;
         if (!mEditing) flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-        if (mPanel != null && mPanel.x == mComposerX && mPanel.y == mComposerY
+        int x = mComposerX + mSurfaceX;
+        int y = mComposerY + mSurfaceY;
+        if (mPanel != null && mPanel.x == x && mPanel.y == y
                 && mPanel.width == mComposerWidth && mPanel.height == mComposerHeight
                 && mPanel.flags == flags) return;
         WindowManager.LayoutParams next = new WindowManager.LayoutParams(
-                mComposerWidth, mComposerHeight, mComposerX, mComposerY,
+                mComposerWidth, mComposerHeight, x, y,
                 WindowManager.LayoutParams.TYPE_APPLICATION, flags,
                 android.graphics.PixelFormat.TRANSLUCENT);
         next.gravity = Gravity.TOP | Gravity.LEFT;
         // Use this Activity's WindowManager, which supplies its application token.
         // Android Editor disables insertion and selection controllers in subwindows.
         // A token from getWindowToken() would instead bind a panel subwindow.
-        next.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+        // Focus can come straight from a Slint answer. With STATE_UNSPECIFIED,
+        // Android hides its IME during the switch, and the late hide looks like
+        // Back in the newly focused editor. Transfer the current visibility.
+        next.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED;
         next.setTitle("Claudex composer");
         if (Build.VERSION.SDK_INT >= 30) next.setFitInsetsTypes(0);
         if (mPanel == null) {
@@ -1386,7 +1442,7 @@ public class SlintAndroidJavaHelper {
                             changed ? size : Math.max(0, Math.min(end, size)));
                     if (changed) mActivity.getSystemService(InputMethodManager.class).restartInput(mComposer);
                 }
-                mInputView.hideCursor();
+                if (mEditing) mInputView.hideCursor();
                 placeComposer();
                 if (mComposerFocus != focus) {
                     mComposerFocus = focus;
@@ -1410,19 +1466,31 @@ public class SlintAndroidJavaHelper {
         }
     };
 
+    private boolean mSlintKeyboardPending;
+
+    private void showSlintKeyboard() {
+        if (!mSlintKeyboardPending || mEditing || !mKeyboardWanted
+                || !mInputView.isAttachedToWindow() || !mActivity.hasWindowFocus()) return;
+        mSlintKeyboardPending = false;
+        if (!mInputView.requestFocus()) return;
+        InputMethodManager imm = mActivity.getSystemService(InputMethodManager.class);
+        if (!imm.showSoftInput(mInputView, 0) && Build.VERSION.SDK_INT >= 30
+                && mInputView.getWindowInsetsController() != null) {
+            mInputView.getWindowInsetsController().show(WindowInsets.Type.ime());
+        }
+    }
+
     public void show_keyboard() {
         mActivity.runOnUiThread(() -> {
-            // Slint has no ownership of the native composer. Only a touch/focus counter opens it.
-            if (composerShown()) return;
+            // A visible chat editor can share the screen with an editable question.
+            // Only a focused window may initiate a transfer. Never raise a keyboard
+            // underneath a different activity or bubble.
+            if (!mActivity.hasWindowFocus() && !(mEditing && mComposer.hasWindowFocus())) return;
+            mInputView.removeCallbacks(mPutAway);
             mKeyboardWanted = true;
-            // Claudex: a window being left, such as a bubble while another is opened,
-            // would bring the keyboard up under the one in front. It asks again once
-            // it is back.
-            if (!mActivity.hasWindowFocus()) {
-                return;
-            }
-            mInputView.requestFocus();
-            mActivity.getSystemService(InputMethodManager.class).showSoftInput(mInputView, 0);
+            mSlintKeyboardPending = true;
+            if (mEditing) mComposer.keyboardClosed();
+            showSlintKeyboard();
         });
     }
 
@@ -1443,7 +1511,8 @@ public class SlintAndroidJavaHelper {
 
     public void hide_keyboard() {
         mActivity.runOnUiThread(() -> {
-            if (composerShown() && mComposer.hasFocus()) {
+            mSlintKeyboardPending = false;
+            if (mEditing || composerFocused()) {
                 mInputView.clearFocus();
                 mInputView.hideCursor();
                 return;
@@ -1498,10 +1567,8 @@ public class SlintAndroidJavaHelper {
             int curX, int curY, int anchorX, int anchorY, int cursorHeight, int inputType,
             boolean showCursorHandles) {
         mActivity.runOnUiThread(() -> {
-            if (composerShown()) {
-                mInputView.hideCursor();
-                return;
-            }
+            // Enable sends the Slint field data before show_keyboard transfers
+            // window focus. Keep it in this view, separate from the chat draft.
             int selStart = Math.min(cursorPosition, anchorPosition);
             int selEnd = Math.max(cursorPosition, anchorPosition);
             mInputView.setText(text, selStart, selEnd, preeditStart, preeditEnd, inputType);

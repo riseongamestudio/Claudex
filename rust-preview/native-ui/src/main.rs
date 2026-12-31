@@ -540,6 +540,42 @@ fn list_wait(limit: std::time::Duration, before: u64) {
 }
 /// Counts the scans of the list, for who waits for the next one.
 static SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(not(target_os = "android"))]
+type SessionSnapshot =
+    std::sync::Mutex<Option<(std::time::Instant, std::time::Duration, Vec<Session>)>>;
+#[cfg(not(target_os = "android"))]
+static SNAPSHOT: std::sync::LazyLock<SessionSnapshot> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(not(target_os = "android"))]
+fn history_turn(id: &str) -> (Option<bool>, i32) {
+    history_activity(&SNAPSHOT, id, wake_list)
+}
+
+/// Reading a page of one conversation must not scan every conversation, or
+/// wait behind a scan in progress. A missing active flag tells the phone to
+/// keep the list's status. The regular list reader owns authoritative updates.
+#[cfg(not(target_os = "android"))]
+fn history_activity(
+    snapshot: &SessionSnapshot,
+    id: &str,
+    refresh: impl FnOnce(),
+) -> (Option<bool>, i32) {
+    let Ok(guard) = snapshot.try_lock() else {
+        return (None, 0);
+    };
+    if let Some((at, _, rows)) = guard.as_ref()
+        && at.elapsed() < std::time::Duration::from_secs(2)
+    {
+        return rows
+            .iter()
+            .find(|row| row.id.as_str() == id)
+            .map_or((None, 0), |row| (Some(row.active), row.since));
+    }
+    drop(guard);
+    refresh();
+    (None, 0)
+}
+
 /// Reuse the last scan for ten times what it cost, so readers can never keep
 /// more than a tenth of one core busy, but never longer than `limit`.
 #[cfg(not(target_os = "android"))]
@@ -549,9 +585,6 @@ fn sessions_within(limit: std::time::Duration) -> Vec<Session> {
     if cfg!(test) || is_fixture() || std::env::var_os("CLAUDEX_NATIVE_FIXTURE").is_some() {
         return actual_sessions_uncached();
     }
-    static SNAPSHOT: std::sync::LazyLock<
-        std::sync::Mutex<Option<(std::time::Instant, std::time::Duration, Vec<Session>)>>,
-    > = std::sync::LazyLock::new(Default::default);
     let mut snapshot = SNAPSHOT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, cost, rows)) = snapshot.as_ref()
         && at.elapsed()
@@ -694,6 +727,67 @@ impl WidgetParts {
 #[cfg(test)]
 mod tests {
     use super::{Session, sort_sessions};
+
+    #[test]
+    fn history_never_waits_for_inventory_or_claims_that_an_unknown_turn_is_idle() {
+        use super::{SessionSnapshot, history_activity};
+        use std::time::{Duration, Instant};
+        let snapshot = SessionSnapshot::default();
+        let refreshing = || panic!("an inventory scan already owns the snapshot");
+        let mut guard = snapshot.lock().unwrap();
+        assert_eq!(history_activity(&snapshot, "open", refreshing), (None, 0));
+        *guard = Some((
+            Instant::now(),
+            Duration::from_secs(1),
+            vec![
+                Session {
+                    id: "open".into(),
+                    active: true,
+                    since: 123,
+                    ..Default::default()
+                },
+                Session {
+                    id: "idle".into(),
+                    ..Default::default()
+                },
+            ],
+        ));
+        drop(guard);
+        assert_eq!(
+            history_activity(&snapshot, "open", refreshing),
+            (Some(true), 123)
+        );
+        assert_eq!(
+            history_activity(&snapshot, "idle", refreshing),
+            (Some(false), 0)
+        );
+        assert_eq!(history_activity(&snapshot, "other", refreshing), (None, 0));
+    }
+
+    #[test]
+    fn old_or_missing_activity_requests_an_unlocked_refresh() {
+        use super::{SessionSnapshot, history_activity};
+        use std::time::{Duration, Instant};
+        let snapshot = SessionSnapshot::default();
+        let mut count = 0;
+        let mut wake = || {
+            assert!(snapshot.try_lock().is_ok());
+            count += 1;
+        };
+        assert_eq!(history_activity(&snapshot, "old", &mut wake), (None, 0));
+        *snapshot.lock().unwrap() = Some((
+            Instant::now() - Duration::from_secs(3),
+            Duration::from_secs(5),
+            vec![Session {
+                id: "old".into(),
+                active: true,
+                since: 12,
+                ..Default::default()
+            }],
+        ));
+        assert_eq!(history_activity(&snapshot, "old", &mut wake), (None, 0));
+        assert_eq!(count, 2);
+    }
 
     #[test]
     fn independent_widget_readers_join_the_latest_values_in_either_order() {

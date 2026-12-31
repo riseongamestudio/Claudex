@@ -7,5 +7,6 @@ dependencyResolutionManagement {
 }
 rootProject.name = 'ClaudexNativeFcm'
 include ':app'
-project(':app').projectDir = file('.generated/app')
+def preview = gradle.startParameter.projectProperties['claudexOfflinePreview'] == 'true'
+project(':app').projectDir = file(preview ? '.generated/preview' : '.generated/app')
 project(':app').buildFileName = '../../app.gradle'

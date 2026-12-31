@@ -1419,12 +1419,6 @@ pub fn answer(request: &Value) -> Value {
             if let Some(preview) = remote_history::quick_tail(id, request) {
                 return preview;
             }
-            let compacting = crate::data::session_compacting(id);
-            // The open chat learns of its own turn with its own messages.
-            let (active, since) = crate::actual_sessions()
-                .iter()
-                .find(|row| row.id.as_str() == id)
-                .map_or((None, 0), |row| (Some(row.active), row.since));
             // The revision and the rows are of one file: positions mean nothing in another.
             let read = remote_history::source(id).and_then(|path| {
                 let revision = crate::read_state::evidence_of(id, &path);
@@ -1434,6 +1428,8 @@ pub fn answer(request: &Value) -> Value {
                 // A transient read error must not become an empty final page.
                 return json!({"thread":id,"error":"Không đọc được lịch sử phiên"});
             };
+            let compacting = crate::data::session_compacting(id);
+            let (active, since) = crate::history_turn(id);
             let session = json!({"id":id,"compacting":compacting,"read_revision":revision});
             if let Some(after) = request["after"].as_u64() {
                 let watch = match request.get("watch") {
@@ -1590,6 +1586,22 @@ mod tests {
     const OTHER_THREAD: &str = "00000000-0000-7000-8000-000000000002";
     const OP: &str = "00000000-0000-4000-8000-000000000003";
     const SECOND_OP: &str = "00000000-0000-4000-8000-000000000004";
+
+    #[test]
+    fn async_notice_reaches_mobile_as_chat_text_not_an_action() {
+        let row = history_row(
+            2,
+            "Codex",
+            "Tệp đã lưu\nĐã kiểm tra",
+            "",
+            r#"{"at":"2026-12-31T04:27:04.518Z","message_id":"call_notice","source_pos":58}"#,
+        );
+        assert!(row.get("tool").is_none() && row.get("call_id").is_none());
+        let msg = crate::display::message(crate::display::wire(&row).unwrap());
+        assert_eq!(msg.author.as_str(), "Codex");
+        assert_eq!(msg.body.as_str(), "Tệp đã lưu\nĐã kiểm tra");
+        assert!(msg.media_kind.is_empty());
+    }
 
     #[test]
     fn a_compaction_is_known_only_from_a_living_relay_that_tells() {

@@ -1615,6 +1615,8 @@ fn handoff_matches(compacted: &str, previous: &str) -> bool {
 // alternate field orders and all MCP events take the ordinary decoding path.
 // SubAgentActivity.started binds the spawn call to its real child thread. Its
 // id is not present in the function result, which only contains a task path.
+// AgentMessage can be an async delivery with no response_item message.
+// Its delivery discriminator can follow an arbitrarily long body.
 // Never search inside a message for a discriminator.
 fn bookkeeping(header: &[u8]) -> bool {
     static SKIP: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
@@ -1623,7 +1625,7 @@ fn bookkeeping(header: &[u8]) -> bool {
             r#"token_usage_record"|world_state"|response_item","payload":\{"type":"reasoning"|"#,
             r#"event_msg","payload":\{"type":"(?:token_count"|item_completed","#,
             r#"(?:"thread_id":"[a-f0-9-]+",)?(?:"turn_id":"[a-f0-9-]+",)?"#,
-            r#""item":\{"type":"(?:Reasoning|CommandExecution|AgentMessage|FileChange|UserMessage|Extension)"))"#,
+            r#""item":\{"type":"(?:Reasoning|CommandExecution|FileChange|UserMessage|Extension)"))"#,
         )).unwrap()
     });
     SKIP.is_match(header)
@@ -2823,6 +2825,107 @@ mod handoff_tests {
             last_prose: None,
             claude: false,
             follows: None,
+        }
+    }
+
+    #[test]
+    fn async_notice_is_one_real_message_in_live_history_and_backwards_pages() {
+        // Compact field order as written by Desktop. AgentMessage used to be
+        // discarded by the fast reader before the delivery tag could be read.
+        let call = r#"{"timestamp":"2026-12-31T04:27:04.514Z","type":"response_item","payload":{"type":"function_call","id":"fc_a","name":"send_message_to_user_async","arguments":"{\"message\":\"Bản gọi\"}","call_id":"call_a"}}"#;
+        let event = r#"{"timestamp":"2026-12-31T04:27:04.518Z","type":"event_msg","payload":{"type":"item_completed","thread_id":"ab-01","turn_id":"cd-02","item":{"type":"AgentMessage","id":"call_a","content":[{"type":"Text","text":"Tin đã gửi\nDòng hai"}],"phase":"final_answer","delivery":"async"}}}"#;
+        let receipt = r#"{"timestamp":"2026-12-31T04:27:04.681Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_a","output":"{\"accepted\":true}"}}"#;
+        let chunks = [call, event, receipt].map(|v| format!("{v}\n"));
+        let ends = [
+            0,
+            chunks[0].len(),
+            chunks[0].len() + chunks[1].len(),
+            chunks.concat().len(),
+        ];
+        let path =
+            std::env::temp_dir().join(format!("claudex-notice-{}.jsonl", uuid::Uuid::new_v4()));
+        std::fs::write(&path, chunks.concat()).unwrap();
+        assert!(!bookkeeping(event.as_bytes()));
+        for pages in [
+            vec![(0, 3)],
+            vec![(0, 1), (1, 2), (2, 3)],
+            vec![(1, 3), (0, 1)],
+            vec![(2, 3), (0, 2)],
+            vec![(2, 3), (1, 2), (0, 1)],
+            vec![(1, 2)],
+        ] {
+            let mut r = reader(File::open(&path).unwrap(), 0);
+            r.actions = actions::Actions::for_thread("ab-01");
+            let mut rows = vec![];
+            for &(start, end) in &pages {
+                r.offset = ends[start] as u64;
+                rows.extend(r.read_to((ends[end] - ends[start]) as u64));
+            }
+            assert_eq!(rows.len(), 1, "{pages:?}");
+            let (who, text, kind, label) = &rows[0];
+            assert_eq!(who, "Codex");
+            assert_eq!(text, "Tin đã gửi\nDòng hai", "{pages:?}");
+            assert!(kind.is_empty());
+            let meta: Value = serde_json::from_str(label).unwrap();
+            assert_eq!(meta["message_id"], "call_a");
+            assert_eq!(meta["at"], "2026-12-31T04:27:04.518Z");
+            assert_eq!(meta["source_pos"], ends[1]);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[ignore = "replay an extracted Desktop delivery without dispatching any requests"]
+    fn replay_actual_async_notice() {
+        let path = std::env::var("CLAUDEX_TRACE_FILE").unwrap();
+        let thread = std::env::var("CLAUDEX_TRACE_THREAD").unwrap();
+        let source = std::fs::read_to_string(&path).unwrap();
+        let events: Vec<Value> = source
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let item = &events
+            .iter()
+            .find(|r| r["payload"]["item"]["delivery"] == "async")
+            .unwrap()["payload"]["item"];
+        let mut r = reader(File::open(&path).unwrap(), 0);
+        r.actions = actions::Actions::for_thread(&thread);
+        let rows = r.next_batch();
+        assert_eq!(rows.len(), 1);
+        let (who, text, kind, label) = &rows[0];
+        assert_eq!(who, "Codex");
+        assert!(kind.is_empty());
+        assert_eq!(text, item["content"][0]["text"].as_str().unwrap());
+        let meta: Value = serde_json::from_str(label).unwrap();
+        assert_eq!(meta["message_id"], item["id"]);
+        assert!(r.next_batch().is_empty());
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(out) = std::env::var_os("CLAUDEX_REVIEW_DIR") {
+            use slint::Model;
+            let step = |id: &str| {
+                crate::display::message((
+                    "Codex".into(),
+                    "Đọc tệp".into(),
+                    "action".into(),
+                    json!({"id":id,"kind":"read","status":"ok"}).to_string(),
+                    String::new(),
+                ))
+            };
+            let notice = crate::display::message((
+                who.clone(),
+                text.clone(),
+                kind.clone(),
+                label.clone(),
+                String::new(),
+            ));
+            let history =
+                crate::display::grouped([step("a"), step("b"), notice, step("c"), step("d")]);
+            assert_eq!(history.len(), 3);
+            assert_eq!(history[0].actions.row_count(), 2);
+            assert_eq!(history[1].actions.row_count(), 0);
+            assert_eq!(history[1].body.as_str(), text);
+            assert_eq!(history[2].actions.row_count(), 2);
+            crate::desktop_media::render_test_history(std::path::Path::new(&out), history);
         }
     }
 

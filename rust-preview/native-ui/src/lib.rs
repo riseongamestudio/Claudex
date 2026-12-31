@@ -836,6 +836,7 @@ fn load_page(
             });
         if preview {
             let reply = result.as_ref().unwrap().clone();
+            let preview_rows = reply["messages"].as_array().map_or(0, Vec::len);
             let preview_ui = weak.clone();
             let preview_id = id.clone();
             let preview_page = paging.clone();
@@ -860,7 +861,7 @@ fn load_page(
                 ui.set_connection_status("Đang đọc đầy đủ lịch sử…".into());
             });
             req.as_object_mut().unwrap().remove("quick_tail");
-            req["limit"] = json!(if remote::weak() { 32 } else { 96 });
+            req["limit"] = json!(ahead::indexed_tail_limit(preview_rows, remote::weak()));
             // The same worker immediately starts the canonical read; no UI
             // callback, timer or acknowledgement is needed to make progress.
             result = peer_request_bounded(&code, &req, std::time::Duration::from_secs(25));
@@ -1498,16 +1499,23 @@ pub fn android_main(app: slint::android::AndroidApp) {
     let picker_key = pairing_key.clone();
     let question_key = pairing_key.clone();
     let question_transition = switching_host.clone();
-    questions::bind(&ui, move |body| {
-        if question_transition.load(Ordering::Acquire) {
-            return Err("Đang xác minh máy tính".into());
-        }
+    questions::bind_with_route(&ui, move || {
         let key = question_key.lock().unwrap().clone();
-        let result = peer_request(&key, &body)?;
-        if *question_key.lock().unwrap() != key {
-            return Err("Máy tính đã thay đổi".into());
-        }
-        Ok(result)
+        let current = question_key.clone();
+        let transition = question_transition.clone();
+        Arc::new(move |body| {
+            if transition.load(Ordering::Acquire) {
+                return Err("Đang xác minh máy tính".into());
+            }
+            if *current.lock().unwrap() != key {
+                return Err("Máy tính đã thay đổi".into());
+            }
+            let result = peer_request(&key, &body)?;
+            if *current.lock().unwrap() != key {
+                return Err("Máy tính đã thay đổi".into());
+            }
+            Ok(result)
+        })
     });
     let (chat_transition, chat_key) = (picker_transition.clone(), picker_key.clone());
     chats::bind(&ui, move |body| {
@@ -1806,7 +1814,15 @@ pub fn android_main(app: slint::android::AndroidApp) {
                                 .lock()
                                 .unwrap()
                                 .reset_host(cache_owner(&commit_code));
-                            *commit_key.lock().unwrap() = commit_code.clone();
+                            let peer_changed = {
+                                let mut current = commit_key.lock().unwrap();
+                                let changed = *current != commit_code;
+                                *current = commit_code.clone();
+                                changed
+                            };
+                            if peer_changed {
+                                ui.invoke_reset_questions();
+                            }
                             mobile_reading::clear();
                             commit_reading.reset(&ui);
                             *commit_selected.lock().unwrap() = String::new();

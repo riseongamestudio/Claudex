@@ -70,9 +70,22 @@ Install from the downloaded package rather than a build-stage path. Runtime
 stdout/stderr belongs in a stable application log directory, never in the
 temporary source/build stage.
 
-Under the exclusive candidate lock, generated debug output for
-`claudex-native-ui` is pruned once it exceeds 4 GiB. The newest eight output
-directories and every directory with an open file are retained. Dependencies
-and other packages are untouched. The build requires 20 GiB free before starting
-a compiler, after the pre-build prune. Failed builds also run the bounded
-package-output prune on exit.
+The 4 GiB limit applies to the **entire** shared Cargo target, including
+debug, release, Apple Silicon, Intel, examples and relay outputs. The runner
+measures allocated disk space once per inode under its exclusive lock. It
+checks before compilation, after packaging and on build failure. The target
+may grow while Cargo is running. The build requires 20 GiB free after the
+initial cleanup.
+
+When over budget, the runner first removes unused older generations of the
+Claudex package. It drops example builds and incremental data before
+evicting other generated outputs from the oldest inactive Cargo profiles.
+A later build may recompile dependencies. Open files, unknown top-level
+content, symbolic links and the Cargo home are protected. If a Cargo lock is
+in use, cleanup is deferred. A protected cache can stay over budget. The next
+isolated build checks it again.
+
+Inspect `compiler_cache.before` and `compiler_cache.final` in the dispatch
+receipt for the measured bytes, number of removed entries and status.
+`deferred` or `error` also emits a warning in the build log. An incomplete
+cleanup does not cancel delivery of a verified application package.

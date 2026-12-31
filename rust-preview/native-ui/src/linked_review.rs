@@ -86,6 +86,32 @@ fn image(out: &Path, name: &str, window: &MinimalSoftwareWindow) {
     .unwrap();
 }
 
+/// Isolated software surface for tests that exercise the real history parser.
+pub(crate) fn render_test_history(out: &Path, messages: Vec<crate::Message>) {
+    slint::platform::set_platform(Box::new(Offscreen)).unwrap();
+    let ui = App::new().unwrap();
+    ui.set_mobile_layout(false);
+    ui.set_sidebar_collapsed(true);
+    ui.set_paired(true);
+    ui.set_current_view("sessions".into());
+    ui.set_selected_id("notice-test".into());
+    ui.set_selected_title("Claudex".into());
+    ui.set_history_ready(true);
+    ui.set_sessions(ModelRc::new(VecModel::from(vec![Session {
+        id: "notice-test".into(),
+        title: "Claudex".into(),
+        kind: "Desktop".into(),
+        control: true,
+        ..Default::default()
+    }])));
+    ui.set_messages(crate::history_model::new(messages));
+    ui.show().unwrap();
+    let window = WINDOW.with(|s| s.borrow().clone().unwrap());
+    window.set_size(PhysicalSize::new(WIDTH, HEIGHT));
+    image(out, "notice-desktop", &window);
+    ui.hide().unwrap();
+}
+
 #[test]
 #[ignore = "requires an explicitly supplied local chat and two image links"]
 fn local_linked_image_render() {

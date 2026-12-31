@@ -1,7 +1,11 @@
 plugins {
     id 'com.android.application'
-    id 'com.google.gms.google-services'
+    id 'com.google.gms.google-services' apply false
 }
+
+// Keep the application namespace unchanged for JNI and resource references.
+def preview = projectDir.name == 'preview'
+if (!preview) apply plugin: 'com.google.gms.google-services'
 
 // Android's animation rule keeps even uncalled setters on every View. Media3's
 // SubtitleView.setViewType alone pulls in the optional HTML subtitle renderer.
@@ -30,11 +34,11 @@ android {
     compileSdk 36
     buildToolsVersion '36.1.0'
     defaultConfig {
-        applicationId 'com.riseon.cockdex'
+        applicationId (preview ? 'com.riseon.cockdex.nativepreview' : 'com.riseon.cockdex')
         minSdk 26
         targetSdk 35
-        versionCode 500
-        versionName '0.3.43'
+        versionCode 501
+        versionName '0.3.44'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
     signingConfigs {
@@ -46,7 +50,7 @@ android {
         }
         // Only for what is given to others. Its key stays outside the project.
         def signing = System.getenv('CLAUDEX_SIGNING_PROPERTIES')
-        if (signing) {
+        if (!preview && signing) {
             def values = new Properties()
             file(signing).withInputStream { values.load(it) }
             release {
@@ -84,5 +88,5 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer:1.4.1'
     implementation 'androidx.media3:media3-ui:1.4.1'
     implementation files('libs/zxing-core-3.5.4.jar')
-    implementation 'com.google.firebase:firebase-messaging:26.0.1'
+    if (!preview) implementation 'com.google.firebase:firebase-messaging:26.0.1'
 }

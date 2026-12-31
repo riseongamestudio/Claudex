@@ -151,7 +151,7 @@ def prepare(output: Path, candidate: str) -> None:
     collected.update((name, path.read_bytes()) for name, path in top.items())
     required = {"native-ui/spikes/stats-blur/Cargo.toml",
                 "native-ui/spikes/stats-blur/src/lib.rs", "native-ui/src/lib.rs",
-                "native-ui/tools/mac_candidate.sh"}
+                "native-ui/tools/mac_candidate.sh", "native-ui/tools/mac_cache.py"}
     assert required <= collected.keys(), required - collected.keys()
     assert PIN in collected["native-ui/Cargo.toml"].decode("utf-8")
     if PIN.encode() not in collected["native-ui/tools/mac_candidate.sh"]:
@@ -196,6 +196,25 @@ def prepare(output: Path, candidate: str) -> None:
                "remote_build_started": False}
     write_json(output / "preparation-receipt.json", receipt)
     print(json.dumps(receipt, indent=2))
+
+
+def cache_reports(log: bytes) -> dict:
+    """Keep both measurements even for a failed build with no result archive."""
+    reports = {}
+    for line in log.splitlines():
+        for phase in ("before", "final"):
+            prefix = f"CLAUDEX_MAC_CACHE_{phase.upper()}=".encode()
+            if not line.startswith(prefix):
+                continue
+            try:
+                data = json.loads(line[len(prefix):])
+                if not isinstance(data, dict) or data.get("status") not in (
+                        "error", "deferred", "pruned", "below_limit", "absent"):
+                    raise ValueError("invalid cache receipt")
+                reports[phase] = data
+            except (ValueError, UnicodeError):
+                reports[phase] = {"status": "error", "reason": "invalid_cache_receipt"}
+    return reports
 
 
 def execute(output: Path, confirmed: bool, retain_stage: bool = False) -> None:
@@ -270,6 +289,8 @@ def execute(output: Path, confirmed: bool, retain_stage: bool = False) -> None:
     write_json(journal, state)
     fetch(f"{base}.out", output / "mac-build.stdout.log")
     fetch(f"{base}.err", output / "mac-build.stderr.log")
+    state["compiler_cache"] = cache_reports((output / "mac-build.stdout.log").read_bytes())
+    write_json(journal, state)
     if code == 0:
         fetch(f"{base}-result.tgz", output / "mac-result.tgz")
         state["result_archive_sha256"] = digest((output / "mac-result.tgz").read_bytes())

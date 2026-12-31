@@ -798,7 +798,7 @@ impl Turn {
                     self.started_at = p["started_at"]
                         .as_i64()
                         .filter(|start| *start > 0 && *start <= at.ceil() as i64);
-                    self.request_observed = false;
+                    self.request_observed = watchdog::peer_request_started(p);
                     self.error = Value::Null;
                     self.ended = 0.0;
                     self.pending.clear();

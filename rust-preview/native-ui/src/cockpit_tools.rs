@@ -45,6 +45,28 @@ fn ps(script: &str) -> Result<String> {
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
     output(Command::new(bin).args(["-NoProfile", "-NonInteractive", "-Command", script]))
 }
+#[cfg(any(windows, test))]
+fn desktop_catalog_version(table: &str, current: &str) -> Result<String> {
+    // WinGet's Desktop MSIX uses OpenAI.ChatGPT. OpenAI.Codex is the CLI.
+    // A current package has an installed-version column and no upgrade
+    // column. Never infer that an empty, failed or unrelated query is current.
+    let installed = version(current).ok_or(UNKNOWN)?;
+    for line in table.lines() {
+        let mut fields = line.split_whitespace();
+        if !fields.any(|field| field == "OpenAI.ChatGPT") {
+            continue;
+        }
+        if fields.next().and_then(version) != Some(installed) {
+            continue;
+        }
+        return match fields.next() {
+            None | Some("winget") => Ok(current.to_owned()),
+            Some(next) if version(next).is_some() => Ok(next.to_owned()),
+            _ => Err(UNKNOWN.into()),
+        };
+    }
+    Err(UNKNOWN.into())
+}
 fn installed(i: usize) -> Result<String> {
     #[cfg(windows)]
     let current = ps(match i {
@@ -202,19 +224,7 @@ fn latest(i: usize, current: &str) -> Result<String> {
             "winget",
             "--disable-interactivity",
         ]))?;
-        for line in text.lines() {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            let Some(j) = fields.iter().position(|x| *x == "OpenAI.ChatGPT") else {
-                continue;
-            };
-            if fields.get(j + 1).copied() != Some(current) {
-                continue;
-            }
-            if let Some(v) = fields.get(j + 2).filter(|v| version(v).is_some()) {
-                return Ok(v.to_string());
-            }
-        }
-        Err(UNKNOWN.into())
+        desktop_catalog_version(&text, current)
     }
     #[cfg(not(windows))]
     {
@@ -430,6 +440,30 @@ pub fn bind(ui: &App, folder: PathBuf) -> slint::Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_catalog_recognizes_current_msix_without_treating_the_cli_as_desktop() {
+        let parse = |s| desktop_catalog_version(s, "26.1218.6710.0");
+        assert_eq!(
+            parse("ChatGPT OpenAI.ChatGPT 26.1218.6710.0").unwrap(),
+            "26.1218.6710.0"
+        );
+        assert_eq!(
+            parse("ChatGPT OpenAI.ChatGPT 26.1218.6710 winget").unwrap(),
+            "26.1218.6710.0"
+        );
+        assert_eq!(
+            parse("ChatGPT OpenAI.ChatGPT 26.1218.6710.0 26.1218.14179.0").unwrap(),
+            "26.1218.14179.0"
+        );
+        for bad in [
+            "",
+            "Codex CLI OpenAI.Codex 26.1218.6710.0",
+            "ChatGPT OpenAI.ChatGPT 26.1218.6710.0 Unknown",
+            "ChatGPT OpenAI.ChatGPT 26.1221.400.0 26.1221.555.0",
+        ] {
+            assert!(parse(bad).is_err());
+        }
+    }
     #[test]
     fn compare_versions() {
         assert!(version("20.10192.0") > version("20.3155.1.0"));

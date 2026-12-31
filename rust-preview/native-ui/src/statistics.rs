@@ -64,6 +64,16 @@ struct Board {
     alarm: String,
 }
 
+// A new peer owns every series and selection. Keep the user's choice
+// of metric, taking only one borrow for the entire replacement.
+fn reset_for_peer(board: &RefCell<Board>) {
+    let mut current = board.borrow_mut();
+    *current = Board {
+        metric: current.metric,
+        ..Board::default()
+    };
+}
+
 fn cells(value: &Value) -> Option<(Vec<String>, Vec<Cell>)> {
     let text = |v: &Value| v.as_str().map(str::to_owned);
     let axis = value["axis"].as_array()?.iter().filter_map(text).collect();
@@ -406,10 +416,7 @@ pub fn bind(
             st.1.clear();
             cache.lock().unwrap().clear();
             screen.set_ready(false);
-            *board.borrow_mut() = Board {
-                metric: board.borrow().metric,
-                ..Board::default()
-            };
+            reset_for_peer(&board);
         }
         if let Some((at, v)) = cache.lock().unwrap().get(&days) {
             if !screen.get_ready() {
@@ -483,6 +490,25 @@ mod tests {
             ["2026-12-22","codex","gpt-5.6-sol",100,1,2_500_000],
             ["2026-12-23","codex","gpt-5.6-sol",300,3,10],
             ["2026-12-23","claude","claude-opus-5-6",50,25,900]]})
+    }
+    #[test]
+    fn pairing_clears_the_old_board_and_keeps_only_the_selected_metric() {
+        let (axis, cells) = cells(&value()).unwrap();
+        let board = RefCell::new(Board {
+            axis,
+            cells,
+            metric: 2,
+            bar: "2026-12-23".into(),
+            model: "codex:gpt-5.6-sol".into(),
+            alarm: "claude:claude-opus-5-6".into(),
+        });
+        for _ in 0..2 {
+            reset_for_peer(&board);
+            let current = board.borrow();
+            assert_eq!(current.metric, 2);
+            assert!(current.axis.is_empty() && current.cells.is_empty());
+            assert!(current.bar.is_empty() && current.model.is_empty() && current.alarm.is_empty());
+        }
     }
     #[test]
     fn numbers_stay_short() {

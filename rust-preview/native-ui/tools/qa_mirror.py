@@ -5,12 +5,13 @@ import json
 import os
 from pathlib import Path
 import socket
+import re
 import subprocess
 import sys
 import time
 
 BASE = Path(__file__).resolve().parents[1]
-BUILD = BASE.parent / "android" / "out" / "native"
+BUILD = BASE.parent / "android/native-gradle/.generated"
 ADB = Path(os.environ["LOCALAPPDATA"]) / "Android/Sdk/platform-tools/adb.exe"
 HOST = "127.0.0.1"
 TARGET = Path(os.environ["LOCALAPPDATA"]) / "Claudex" / "qa-device.json"
@@ -32,9 +33,8 @@ def assigned_device():
         raise RuntimeError("Invalid QA device identity")
     return port, serial, model, transport
 
-PACKAGE = "com.riseon.cockdex"
 sys.path.insert(0, str(BASE.parent / "android"))
-from package_native_fcm import verify_apk_features, verify_native_libraries
+from package_native_fcm import APPLICATION_ID, PREVIEW_ID, verify_apk_features, verify_native_libraries
 
 
 def adb(target, *args, timeout=12):
@@ -73,24 +73,32 @@ def parse_args(argv=None):
 
 
 def verify_artifact(fcm=True):
-    build = BASE.parent / "android/native-gradle/.generated/artifacts" if fcm else BUILD
+    build = BUILD / ("artifacts" if fcm else "preview-artifacts")
+    package = APPLICATION_ID if fcm else PREVIEW_ID
     meta = json.loads((build / "receipt.json").read_text(encoding="utf8"))
-    apk = build / (f"Claudex-native-fcm-{int(meta['version_code'])}-debug.apk" if fcm else "Claudex.apk")
+    apk = build / (f"Claudex-native-fcm-{int(meta['version_code'])}-debug.apk" if fcm else "Claudex-preview.apk")
     sha = hashlib.sha256(apk.read_bytes()).hexdigest()
-    if fcm:
-        verified = (meta["status"] == "PASS" and meta["fcm_manifest_verified"]
-            and meta["fcm_bytecode_verified"] and not meta["webview_bytecode_present"]
-            and meta["signing_certificate_sha256"] == "1013c9bc258bb9e660f2059241f0411904c491054d4d9d886a9582900ea4761f")
-    else:
-        verified = meta["signing"]["mode"] == "debug" and meta["activity"] == "android.app.NativeActivity"
-    if sha != meta["sha256"] or not verified:
+    verified = (meta["status"] == "PASS" and meta["signing_mode"] == "existing_debug"
+                and meta["package"] == package and meta["cargo_freshness_verified"]
+                and not meta["webview_bytecode_present"]
+                and meta.get("side_by_side", False) == (not fcm)
+                and meta["fcm_manifest_verified"] == fcm and meta["fcm_bytecode_verified"] == fcm)
+    expected = "1013c9bc258bb9e660f2059241f0411904c491054d4d9d886a9582900ea4761f"
+    if sha != meta["sha256"] or meta["signing_certificate_sha256"] != expected or not verified:
         raise RuntimeError("Expected a verified native debug build")
-    aapt = ADB.parents[1] / "build-tools/36.1.0/aapt2.exe"
+    bt = ADB.parents[1] / "build-tools/36.1.0"
+    aapt = bt / "aapt2.exe"
+    jdk = Path(os.environ.get("JAVA_HOME") or Path(os.environ["ProgramFiles"]) / "Android/Android Studio/jbr")
+    signatures = subprocess.check_output([str(jdk / "bin/java.exe"), "-jar", str(bt / "lib/apksigner.jar"),
+        "verify", "--print-certs", str(apk)], timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).decode("utf8", errors="replace")
+    if re.findall(r"Signer #\d+ certificate SHA-256 digest: ([a-f0-9]+)", signatures) != [expected]:
+        raise RuntimeError("APK is not signed by the assigned QA certificate")
     badging = subprocess.check_output([str(aapt), "dump", "badging", str(apk)],
         timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if not badging.startswith(("package: name='" + PACKAGE + "' ").encode()):
+    if not badging.startswith(("package: name='" + package + "' ").encode()):
         raise RuntimeError("Unexpected Android application ID")
-    if fcm and f"versionCode='{int(meta['version_code'])}'".encode() not in badging.splitlines()[0]:
+    if f"versionCode='{int(meta['version_code'])}'".encode() not in badging.splitlines()[0]:
         raise RuntimeError("APK version differs from packaging receipt")
     manifest = subprocess.check_output([str(aapt), "dump", "xmltree", str(apk), "--file", "AndroidManifest.xml"],
         timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).decode("utf8")
@@ -116,17 +124,18 @@ def main():
     apk, sha = verify_artifact(cfg.fcm)
     out = BASE / "target" / "mirror-install" / (time.strftime("%Y%m%d-%H%M%S") + "-" + sha[:10])
     out.mkdir(parents=True, exist_ok=False)
-    check = dict(serial=serial, model=model, port=port, package=PACKAGE, sha256=sha,
+    package = APPLICATION_ID if cfg.fcm else PREVIEW_ID
+    check = dict(serial=serial, model=model, port=port, package=package, sha256=sha,
                  full_fcm=cfg.fcm, cargo_freshness_verified=True,
-                 production_features_verified=True, status="FAIL")
+                 production_features_verified=cfg.fcm, status="FAIL")
     try:
         verify_device(target)
         response = adb(target, "install", "--no-streaming", "-r", str(apk), timeout=100)
         if "Success" not in response.splitlines():
             raise RuntimeError("Android did not confirm installation")
         verify_device(target)
-        path = adb(target, "shell", "pm", "path", PACKAGE).splitlines()[0].removeprefix("package:")
-        if not path.startswith("/data/app/") or not path.endswith("/base.apk") or PACKAGE not in path:
+        path = adb(target, "shell", "pm", "path", package).splitlines()[0].removeprefix("package:")
+        if not path.startswith("/data/app/") or not path.endswith("/base.apk") or package not in path:
             raise RuntimeError("Package Manager returned an unexpected path")
         check["installed_sha256"] = adb(target, "shell", "sha256sum", path, timeout=25).split()[0]
         if sha != check["installed_sha256"]:

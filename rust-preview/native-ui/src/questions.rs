@@ -55,6 +55,76 @@ struct State {
     other_pending: HashMap<String, bool>,
 }
 
+impl State {
+    fn invalidate_reads(&mut self) -> u64 {
+        self.reading = false;
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn finish_read(&mut self, generation: u64) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.reading = false;
+        true
+    }
+
+    fn reset_for_peer(&mut self) {
+        *self = Self {
+            generation: self.generation.wrapping_add(1),
+            ..Self::default()
+        };
+    }
+}
+
+#[test]
+fn pairing_forgets_accepted_answers_and_private_drafts_even_for_identical_ids() {
+    let mut state = State::default();
+    let same = "same-signature".to_owned();
+    state
+        .requests
+        .insert(same.clone(), json!({"thread_id":"same-chat"}));
+    state.accepted.insert(same.clone());
+    state.other_pending.insert("same-chat".into(), true);
+    state
+        .drafts
+        .entry(("same-chat".into(), same.clone()))
+        .or_default()
+        .entry("field".into())
+        .or_default()
+        .other = "previous computer".into();
+    assert!(has_draft(&state, "same-chat", &same));
+    let old_submission = state.invalidate_reads();
+    state.reset_for_peer();
+    assert_ne!(state.generation, old_submission);
+    assert!(!state.accepted.contains(&same));
+    assert!(!has_draft(&state, "same-chat", &same));
+    assert!(state.other_pending.is_empty() && state.requests.is_empty());
+    assert!(!state.reading);
+}
+
+#[test]
+fn old_reads_cannot_unlock_a_new_peers_query_or_overwrite_an_answer() {
+    let mut state = State {
+        reading: true,
+        ..State::default()
+    };
+    let first = state.generation;
+    state.reset_for_peer();
+    state.reading = true;
+    let second = state.generation;
+    assert!(!state.finish_read(first));
+    assert!(state.reading);
+    let submission = state.invalidate_reads();
+    assert!(!state.reading);
+    state.reading = true;
+    assert!(!state.finish_read(second));
+    assert!(state.reading);
+    assert!(state.finish_read(submission));
+    assert!(!state.reading);
+}
+
 pub fn question_schema(request: &Value) -> Result<Vec<QuestionSpec>, String> {
     if request["method"] != METHOD {
         return Err("Cần trả lời trên máy tính".into());
@@ -339,19 +409,78 @@ fn publish(ui: &App, state: &State) {
     ui.set_question_cards(ModelRc::from(Rc::new(VecModel::from(cards))));
 }
 
-// Updating only the card's validity keeps the item model and focused LineEdit
-// alive while typing. Rebuilding all cards here would reset the caret/IME.
-fn publish_validity(ui: &App, sig: &str, valid: bool) {
-    let cards = ui.get_question_cards();
-    if let Some((index, mut card)) = cards
+// Keep the exact field in the existing model up to date. When navigation
+// recreates the editor it reads this value, even if the server snapshot has
+// not changed. Replacing the entire item list on a keystroke loses the IME.
+fn publish_edit(
+    cards: &ModelRc<QuestionCard>,
+    sig: &str,
+    id: &str,
+    value: slint::SharedString,
+    valid: bool,
+) {
+    let Some((index, mut card)) = cards
         .iter()
         .enumerate()
         .find(|(_, card)| card.signature.as_str() == sig)
-    {
-        if card.answer_valid != valid {
-            card.answer_valid = valid;
-            cards.set_row_data(index, card);
+    else {
+        return;
+    };
+    let Some((row, mut item)) = card
+        .items
+        .iter()
+        .enumerate()
+        .find(|(_, item)| item.id.as_str() == id)
+    else {
+        return;
+    };
+    if item.answer != value || !item.other_selected {
+        item.answer = value;
+        item.other_selected = true;
+        card.items.set_row_data(row, item);
+    }
+    if card.answer_valid != valid {
+        card.answer_valid = valid;
+        cards.set_row_data(index, card);
+    }
+}
+
+#[test]
+fn reloaded_question_fields_match_the_current_answer_even_when_validity_does_not_change() {
+    fn card(sig: &str) -> QuestionCard {
+        let items = ["choice", "note"]
+            .map(|id| QuestionItem {
+                id: id.into(),
+                ..Default::default()
+            })
+            .to_vec();
+        QuestionCard {
+            signature: sig.into(),
+            items: ModelRc::from(Rc::new(VecModel::from(items))),
+            ..Default::default()
         }
+    }
+    let cards = ModelRc::from(Rc::new(VecModel::from(vec![card("one"), card("two")])));
+    let items = cards.row_data(1).unwrap().items;
+    for answer in ["X", "Hẹn gặp\nở dòng cuối ✅", ""] {
+        publish_edit(&cards, "two", "note", answer.into(), !answer.is_empty());
+        let rebuilt = cards.row_data(1).unwrap();
+        assert_eq!(rebuilt.answer_valid, !answer.is_empty());
+        assert_eq!(rebuilt.items.row_data(1).unwrap().answer, answer);
+        // The editor must keep the original model and IME while typing.
+        assert_eq!(items.row_data(1).unwrap().answer, answer);
+        assert!(items.row_data(1).unwrap().other_selected);
+        assert!(items.row_data(0).unwrap().answer.is_empty());
+        assert!(
+            cards
+                .row_data(0)
+                .unwrap()
+                .items
+                .row_data(1)
+                .unwrap()
+                .answer
+                .is_empty()
+        );
     }
 }
 
@@ -499,7 +628,7 @@ fn projected(reply: &Value, id: &str) -> Result<Vec<Value>, String> {
     Ok(rows)
 }
 
-fn refresh(ui: &App, rpc: &Rpc, state: &Arc<Mutex<State>>) {
+fn refresh(ui: &App, rpc: &dyn Fn() -> Rpc, state: &Arc<Mutex<State>>) {
     let thread_id = ui.get_question_thread_id().to_string();
     if thread_id.is_empty() || ui.get_question_busy() {
         return;
@@ -513,7 +642,7 @@ fn refresh(ui: &App, rpc: &Rpc, state: &Arc<Mutex<State>>) {
         s.generation
     };
 
-    let rpc = rpc.clone();
+    let rpc = rpc();
     let state = state.clone();
     let weak = ui.as_weak();
     thread::spawn(move || {
@@ -532,8 +661,7 @@ fn refresh(ui: &App, rpc: &Rpc, state: &Arc<Mutex<State>>) {
             };
             {
                 let mut s = state.lock().unwrap();
-                s.reading = false;
-                if s.generation != generation {
+                if !s.finish_read(generation) {
                     return;
                 }
             }
@@ -601,13 +729,31 @@ fn refresh(ui: &App, rpc: &Rpc, state: &Arc<Mutex<State>>) {
 
 pub fn bind(ui: &App, call: impl Fn(Value) -> Result<Value, String> + Send + Sync + 'static) {
     let rpc: Rpc = Arc::new(call);
+    bind_with_route(ui, move || rpc.clone());
+}
+
+// Capture the destination on the UI thread, before dispatching any work.
+// A background task must never look up a replacement computer for an old answer.
+pub fn bind_with_route(ui: &App, route: impl Fn() -> Rpc + 'static) {
+    let rpc = Rc::new(route);
     let state = Arc::new(Mutex::new(State::default()));
+    let reset = state.clone();
+    let weak = ui.as_weak();
+    ui.on_reset_questions(move || {
+        reset.lock().unwrap().reset_for_peer();
+        if let Some(ui) = weak.upgrade() {
+            ui.set_question_cards(ModelRc::default());
+            ui.set_question_status("".into());
+            ui.set_question_error("".into());
+            ui.set_question_busy(false);
+        }
+    });
     let weak = ui.as_weak();
     let rpc_refresh = rpc.clone();
     let state_refresh = state.clone();
     ui.on_question_refresh(move || {
         if let Some(ui) = weak.upgrade() {
-            refresh(&ui, &rpc_refresh, &state_refresh);
+            refresh(&ui, rpc_refresh.as_ref(), &state_refresh);
         }
     });
     let weak = ui.as_weak();
@@ -665,8 +811,16 @@ pub fn bind(ui: &App, call: impl Fn(Value) -> Result<Value, String> + Send + Syn
         let draft = drafts.entry(id.to_string()).or_default();
         draft.other = value.to_string();
         draft.use_other = true;
+        let valid = response_for(&request, drafts).is_ok();
+        drop(guard);
         ui.set_question_error("".into());
-        publish_validity(&ui, sig.as_str(), response_for(&request, drafts).is_ok());
+        publish_edit(
+            &ui.get_question_cards(),
+            sig.as_str(),
+            id.as_str(),
+            value,
+            valid,
+        );
     });
     let weak = ui.as_weak();
     let state_other = state.clone();
@@ -705,17 +859,18 @@ pub fn bind(ui: &App, call: impl Fn(Value) -> Result<Value, String> + Send + Syn
         };
         let response=match response_for(&request,&drafts){Ok(v)=>v,Err(e)=>{ui.set_question_error(e.into());return}};
         let partial=request["params"]["questions"].as_array().is_some_and(|qs|qs.len()>response["answers"].as_object().map_or(0,|a|a.len()));
-        state_submit.lock().unwrap().generation+=1;
+        let generation=state_submit.lock().unwrap().invalidate_reads();
         ui.set_question_busy(true);
         ui.set_question_error("".into());
         ui.set_question_status("Đang gửi…".into());
-        let rpc=rpc_submit.clone();
+        let rpc=rpc_submit();
         let state=state_submit.clone();
         let weak=weak.clone();
         thread::spawn(move||{
             let result=(rpc)(json!({"action":"answer","thread":thread_id,"signature":card_key(&request),"response":response}));
             let _=slint::invoke_from_event_loop(move||{
                 if let Some(ui)=weak.upgrade(){
+                    if state.lock().unwrap().generation!=generation {return}
                     ui.set_question_busy(false);
                     if result.as_ref().is_ok_and(|v|v["state"]=="accepted"){
                         let mut guard=state.lock().unwrap();

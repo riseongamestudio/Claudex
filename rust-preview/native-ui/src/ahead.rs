@@ -12,6 +12,14 @@ const MAX_AGE: Duration = Duration::from_secs(600);
 const REST: Duration = Duration::from_secs(20);
 const REST_AT_WORK: Duration = Duration::from_secs(120);
 
+/// The preview counts conversation turns and can contain many folded tool
+/// calls. The indexed page counts raw rows. Preserve those already displayed
+/// and leave room for a further batch while the server indexes the file.
+pub(crate) fn indexed_tail_limit(preview_rows: usize, weak: bool) -> usize {
+    let initial = if weak { 32 } else { 96 };
+    initial.max(preview_rows.saturating_add(32)).min(500)
+}
+
 struct Page {
     id: String,
     reply: Value,

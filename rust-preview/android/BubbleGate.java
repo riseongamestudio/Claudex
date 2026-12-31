@@ -19,7 +19,9 @@ import java.nio.charset.StandardCharsets;
  * computer, so its requests go through the app's. Private to this package. */
 public final class BubbleGate extends android.content.ContentProvider {
     private static final int LARGEST = 64 << 20;
-    private static final Uri HERE = Uri.parse("content://com.riseon.cockdex.bubble");
+    private static Uri here(android.content.Context context) {
+        return Uri.parse("content://" + context.getPackageName() + ".bubble");
+    }
 
     /** One request; the reply starts with 0, an error with 1. */
     static String ask(android.content.Context context, String body) {
@@ -35,7 +37,7 @@ public final class BubbleGate extends android.content.ContentProvider {
                 } catch (IOException gone) { /* The empty reply tells. */ }
             }, "ClaudexBubbleAsk").start();
             new Thread(() -> {
-                try { context.getContentResolver().call(HERE, "ask", null, ends); }
+                try { context.getContentResolver().call(here(context), "ask", null, ends); }
                 catch (RuntimeException gone) { /* The empty reply tells. */ }
                 finally { close(question[0]); close(answer[1]); }
             }, "ClaudexBubbleCall").start();
@@ -58,7 +60,7 @@ public final class BubbleGate extends android.content.ContentProvider {
         try {
             Bundle more = new Bundle();
             more.putString("title", title);
-            Bundle answer = context.getContentResolver().call(HERE, "bubble", session, more);
+            Bundle answer = context.getContentResolver().call(here(context), "bubble", session, more);
             return answer != null && answer.getBoolean("open");
         } catch (RuntimeException unavailable) { return false; }
     }
@@ -66,7 +68,7 @@ public final class BubbleGate extends android.content.ContentProvider {
     static void tell(android.content.Context context, String what, String session, IBinder life) {
         Bundle more = new Bundle();
         more.putBinder("life", life);
-        try { context.getContentResolver().call(HERE, what, session, more); }
+        try { context.getContentResolver().call(here(context), what, session, more); }
         catch (RuntimeException unavailable) { android.util.Log.w("ClaudexBubble", "App unavailable"); }
     }
 

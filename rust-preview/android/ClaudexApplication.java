@@ -45,7 +45,6 @@ public final class ClaudexApplication extends Application {
     private static final String COMPLETED_CHANNEL = "cockdex.completed.v2";
     private static final String QUESTION_CHANNEL = "cockdex.question.v2";
     private static final String SILENT_CHANNEL = "cockdex.silent.v2";
-    private static final String SOUND_AUTHORITY = "com.riseon.cockdex.sounds";
     private static final int REQUEST_NOTIFICATIONS = 0x434E;
     private static final String BUBBLE_PREFS = "native-cockdex-bubbles-v1";
     private final Object noticeLock = new Object();
@@ -1692,7 +1691,7 @@ public final class ClaudexApplication extends Application {
         if (manager.getNotificationChannel(QUESTION_CHANNEL) == null) {
             NotificationChannel channel = new NotificationChannel(QUESTION_CHANNEL, "Câu hỏi cần trả lời", NotificationManager.IMPORTANCE_HIGH);
             if (Build.VERSION.SDK_INT >= 29) channel.setAllowBubbles(true);
-            channel.setSound(android.net.Uri.parse("content://" + SOUND_AUTHORITY + "/question.wav"), audio);
+            channel.setSound(android.net.Uri.parse("content://" + getPackageName() + ".sounds/question.wav"), audio);
             manager.createNotificationChannel(channel);
         }
         if (manager.getNotificationChannel(WORKER_CHANNEL) == null) {
@@ -1701,7 +1700,7 @@ public final class ClaudexApplication extends Application {
         }
         if (manager.getNotificationChannel(COMPLETED_CHANNEL) == null) {
             NotificationChannel channel = new NotificationChannel(COMPLETED_CHANNEL, "Hoàn thành tác vụ", NotificationManager.IMPORTANCE_DEFAULT);
-            channel.setSound(android.net.Uri.parse("content://" + SOUND_AUTHORITY + "/completed.wav"), audio);
+            channel.setSound(android.net.Uri.parse("content://" + getPackageName() + ".sounds/completed.wav"), audio);
             manager.createNotificationChannel(channel);
         }
         if (manager.getNotificationChannel(SILENT_CHANNEL) == null) {

@@ -4,10 +4,14 @@ use super::Row;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+#[path = "user_notices.rs"]
+mod user_notices;
+
 #[derive(Default)]
 pub(super) struct Actions {
     pub(super) receipts: super::delivery_ack::Pending,
     communications: super::communications::Parser,
+    notices: user_notices::Delivered,
     calls: HashMap<String, Action>,
     results: HashMap<String, Outcome>,
     jobs: HashMap<String, Vec<Action>>,
@@ -40,6 +44,8 @@ struct Action {
     /// Records an opened row is read from: the call, then its results.
     call: Option<u64>,
     outs: Vec<u64>,
+    /// A direct Codex notice waiting for the delivery event or an explicit receipt.
+    notice: Option<Box<Row>>,
     /// The turn is over, so a missing result will not come (24 of 46,709 real
     /// calls: Codex was closed or stopped, and none was ever answered later).
     ended: bool,
@@ -48,6 +54,7 @@ struct Action {
 #[derive(Clone)]
 struct Outcome {
     status: &'static str,
+    accepted: bool,
     /// A bounded, masked refusal, visible even while the tool is folded.
     failure: String,
     exit_code: Option<i64>,
@@ -525,6 +532,7 @@ fn outcome(data: &Value, at: Option<i64>) -> Outcome {
     Outcome {
         place: None,
         status,
+        accepted: value["accepted"] == true && status == "ok",
         failure,
         exit_code: exit,
         output_size: output.map(|body| (body.lines().count(), body.len())),
@@ -1905,6 +1913,7 @@ impl Actions {
     pub(super) fn cache_bytes(&self) -> usize {
         self.communications.cache_bytes()
             + self.receipts.bytes()
+            + self.notices.bytes()
             + self
                 .helpers
                 .capacity()
@@ -1951,6 +1960,13 @@ impl Actions {
                         + row.method.capacity()
                         + row.title.capacity()
                         + row.detail.capacity()
+                        + row.notice.as_ref().map_or(0, |r| {
+                            std::mem::size_of::<Row>()
+                                + r.0.capacity()
+                                + r.1.capacity()
+                                + r.2.capacity()
+                                + r.3.capacity()
+                        })
                 })
                 .sum::<usize>()
             + self.results.keys().map(String::capacity).sum::<usize>()
@@ -2055,16 +2071,31 @@ impl Actions {
         left.sort_by_key(|action| action.at);
         for action in left {
             action.ended = true;
-            Self::show(action, None, rows);
+            if action.notice.take().is_some() {
+                // No delivery was confirmed. The pending call had no visible row.
+                rows.push(action.row(None, false));
+            } else {
+                Self::show(action, None, rows);
+            }
         }
     }
 
     pub(super) fn end_page(&mut self) {
         self.finished.retain(|_, (_, origin_seen)| !*origin_seen);
+        self.notices.end_page();
     }
 
     fn resolve(&mut self, mut action: Action, result: Outcome, rows: &mut Vec<Row>) {
         action.answered(&result);
+        if let Some(notice) = action.notice.take() {
+            if result.accepted {
+                self.notices.show(&action.id, *notice, rows, true);
+            } else {
+                // Rejected and indeterminate calls remain inspectable as tools.
+                rows.push(action.row(Some(&result), false));
+            }
+            return;
+        }
         let Some(job) = result.job.clone().or_else(|| action.job.clone()) else {
             Self::update(&action, &result, rows);
             return;
@@ -2127,6 +2158,16 @@ impl Actions {
     pub(super) fn process(&mut self, record: &Value, rows: &mut Vec<Row>) -> bool {
         // Another app's messages went to its own chats, not to one shown here.
         let imported = record["payload"]["imported"] == true;
+        if !imported
+            && let Some((id, row)) =
+                user_notices::delivered(record, &self.communications.current, self.source)
+        {
+            // A reverse page can expose the event or its receipt before the call.
+            self.calls.remove(id);
+            self.results.remove(id);
+            self.notices.show(id, row, rows, false);
+            return true;
+        }
         let (handled, messages) = if imported {
             (false, vec![])
         } else {
@@ -2256,6 +2297,7 @@ impl Actions {
                 };
                 let result = Outcome {
                     status,
+                    accepted: false,
                     failure: String::new(),
                     exit_code: None,
                     output_size: None,
@@ -2297,6 +2339,7 @@ impl Actions {
                         detail: query,
                         call: None,
                         outs: Vec::new(),
+                        notice: None,
                         at: result.at,
                         job: None,
                         ended: self.ended(result.at),
@@ -2321,6 +2364,10 @@ impl Actions {
                 let parsed = serde_json::from_str::<Value>(raw).ok();
                 let args = parsed.as_ref().unwrap_or(&p["arguments"]);
                 let name = p["name"].as_str().unwrap_or("web_search_call");
+                let notice = user_notices::pending(record, name, id, args, self.source);
+                if notice.is_some() && self.notices.contains(id) {
+                    return true;
+                }
                 let loaded = (classification(name).0 == "code")
                     .then(|| loaded_call(args["code"].as_str().unwrap_or(raw)))
                     .flatten();
@@ -2455,6 +2502,7 @@ impl Actions {
                     brief: brief(&steps(p)),
                     call: self.source,
                     outs: Vec::new(),
+                    notice: notice.map(Box::new),
                     at: timestamp(record),
                     job: if class.0 == "wait" {
                         wait_target(args)
@@ -2463,7 +2511,9 @@ impl Actions {
                     },
                     ended: imported || self.ended(timestamp(record)),
                 };
-                rows.push(action.row(None, false));
+                if action.notice.is_none() {
+                    rows.push(action.row(None, false));
+                }
                 if let Some(result) = self.results.remove(id) {
                     self.resolve(action, result, rows);
                 } else {
@@ -2478,6 +2528,9 @@ impl Actions {
                 else {
                     return true;
                 };
+                if self.notices.contains(id) {
+                    return true;
+                }
                 let mut result = outcome(&p["output"], timestamp(record));
                 let pictures = crate::transport::media_host::pictures(record).map_or(0, |blocks| {
                     blocks
@@ -2536,6 +2589,97 @@ mod tests {
     }
     fn output(id: &str, value: Value) -> Value {
         json!({"timestamp":"2026-12-19T01:00:02Z","payload":{"type":"function_call_output","call_id":id,"output":value}})
+    }
+
+    #[test]
+    fn async_notice_falls_back_to_direct_accepted_receipts_only() {
+        for reverse in [false, true] {
+            for (name, result, delivered) in [
+                ("send_message_to_user_async", json!({"accepted":true}), true),
+                (
+                    "functions.send_message_to_user_async",
+                    json!("{\"accepted\":true}"),
+                    true,
+                ),
+                (
+                    "send_message_to_user_async",
+                    json!({"accepted":false}),
+                    false,
+                ),
+                ("send_message_to_user_async", json!({"success":true}), false),
+                (
+                    "send_message_to_user_async",
+                    json!({"accepted":true,"isError":true}),
+                    false,
+                ),
+                (
+                    "send_message_to_user_async",
+                    json!({"output":{"accepted":true}}),
+                    false,
+                ),
+                (
+                    "other.send_message_to_user_async",
+                    json!({"accepted":true}),
+                    false,
+                ),
+                ("request_user_input_async", json!({"accepted":true}), false),
+            ] {
+                let mut state = Actions::default();
+                let mut rows = vec![];
+                let mut send = call("a", name, json!({"message":"Chào bạn"}));
+                send["type"] = json!("response_item");
+                let receipt = output("a", result);
+                for record in if reverse {
+                    [&receipt, &send]
+                } else {
+                    [&send, &receipt]
+                } {
+                    assert!(state.process(record, &mut rows));
+                }
+                assert_eq!(rows.len(), 1, "{name}, reverse={reverse}");
+                if delivered {
+                    assert_eq!(
+                        (&*rows[0].0, &*rows[0].1, &*rows[0].2),
+                        ("Codex", "Chào bạn", "")
+                    );
+                } else {
+                    assert_eq!(rows[0].2, "action");
+                }
+                assert!(state.calls.is_empty() && state.results.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn async_notices_deduplicate_by_id_and_do_not_republish_other_agent_messages() {
+        let mut state = Actions::for_thread("local");
+        let mut rows = vec![];
+        let mut record = json!({"type":"event_msg","payload":{"type":"item_completed",
+            "thread_id":"local","item":{"type":"AgentMessage","id":"a","delivery":"async",
+            "content":[{"type":"Text","text":"Tin giống nhau"}]}}});
+        for (path, value) in [
+            ("/payload/item/questions", json!([{"title":"Chọn"}])),
+            ("/payload/thread_id", json!("other")),
+            ("/payload/item/delivery", Value::Null),
+            ("/payload/item/phase", json!("analysis")),
+            ("/payload/imported", json!(true)),
+        ] {
+            let mut other = record.clone();
+            if let Some((parent, field)) = path.rsplit_once('/') {
+                other.pointer_mut(parent).unwrap()[field] = value;
+            }
+            state.process(&other, &mut rows);
+        }
+        assert!(rows.is_empty());
+        for id in ["a", "a", "b", "b"] {
+            record["payload"]["item"]["id"] = json!(id);
+            state.process(&record, &mut rows);
+        }
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|r| r.1 == "Tin giống nhau" && r.2.is_empty())
+        );
     }
     fn web_search(id: &str, status: &str, at: &str) -> Value {
         json!({"type":"response_item","timestamp":at,"payload":{"type":"web_search_call","id":id,"status":status,"action":{"type":"search","query":"private query must not become a title"}}})

@@ -461,3 +461,5 @@ fn hydrate(ui: &App, model: &ModelRc<MediaTile>, local_echo: bool) {
 #[cfg(test)]
 #[path = "linked_review.rs"]
 mod linked_review;
+#[cfg(test)]
+pub(crate) use linked_review::render_test_history;

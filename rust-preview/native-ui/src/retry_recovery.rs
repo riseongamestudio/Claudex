@@ -833,7 +833,7 @@ impl Turn {
                     self.started_at = p["started_at"]
                         .as_i64()
                         .filter(|start| *start > 0 && *start <= at.ceil() as i64);
-                    self.request_observed = false;
+                    self.request_observed = watchdog::peer_request_started(p);
                     self.error = Value::Null;
                     self.ended = 0.0;
                     self.pending.clear();
@@ -1065,7 +1065,114 @@ mod turn_retry_tests {
             row["effort"],
             Candidate::parse(&row).is_some()
         );
-        assert!(Candidate::parse(&row).is_some());
+        match std::env::var("REVIEW_EXPECT").as_deref().unwrap_or("retry") {
+            "retry" => {
+                assert_eq!(row["status"], "failed");
+                assert!(Candidate::parse(&row).is_some());
+            }
+            "superseded" => {
+                assert_eq!(row["status"], "superseded");
+                assert!(Candidate::parse(&row).is_none());
+            }
+            other => panic!("invalid REVIEW_EXPECT: {other}"),
+        }
+    }
+    #[test]
+    fn desktop_retry_honours_reapplied_settings_and_cancels_on_a_real_change() {
+        let path =
+            std::env::temp_dir().join(format!("claudex-settings-{}.jsonl", uuid::Uuid::new_v4()));
+        let record = |kind: &str, payload: Value| {
+            format!(
+                "{}\n",
+                json!({"timestamp":"2026-12-30T11:04:53.081Z","type":kind,"payload":payload})
+            )
+        };
+        let initial = [
+            record("session_meta", json!({"id":"root","source":"vscode","originator":"Codex Desktop"})),
+            record("event_msg", json!({"type":"task_started","turn_id":"work","started_at":1798610967})),
+            record("turn_context", json!({"turn_id":"work","model":"astra","effort":"high"})),
+            record("response_item", json!({"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]})),
+            record("event_msg", json!({"type":"task_complete","turn_id":"work","error":{"message":"unexpected status 504 Gateway Timeout"}})),
+        ].concat();
+        let settings = |id: &str, model: &str, effort: &str| {
+            record(
+                "event_msg",
+                json!({"type":"thread_settings_applied","thread_id":id,
+                "thread_settings":{"model":model,"reasoning_effort":effort}}),
+            )
+        };
+        let same = settings("root", "astra", "high");
+        let observe_tail = |tail: &str| {
+            std::fs::write(&path, format!("{initial}{tail}")).unwrap();
+            observe(&path, "root", "epoch").unwrap().unwrap().row
+        };
+        let unchanged = observe_tail(&same);
+        assert_eq!(unchanged["status"], "failed");
+        assert!(Candidate::parse(&unchanged).is_some());
+        for change in [
+            settings("root", "sol", "high"),
+            settings("root", "astra", "xhigh"),
+            settings("other", "astra", "high"),
+            record(
+                "event_msg",
+                json!({"type":"thread_settings_applied","thread_id":"root","thread_settings":{"model":"astra"}}),
+            ),
+            record("event_msg", json!({"type":"user_message"})),
+        ] {
+            // A later matching snapshot must not resurrect the failed turn.
+            let row = observe_tail(&format!("{same}{change}{same}"));
+            assert_eq!(row["status"], "superseded");
+            assert!(Candidate::parse(&row).is_none());
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn native_peer_turn_after_a_pause_is_independent_even_without_a_user_item() {
+        let id = "01234567-89ab-7abc-8def-111111111111";
+        let parent = "01234567-89ab-7abc-8def-222222222222";
+        let event = |p: Value| json!({"timestamp":"2026-12-31T06:40:15.711Z","type":"event_msg","payload":p});
+        let start = |trigger: &str, attributed: &str, parent: &str| {
+            json!({"type":"task_started","turn_id":id,"started_at":500,
+                "turn_attribution":{"turn_id":attributed,"turn_trigger":trigger,"parent_turn_id":parent}})
+        };
+        let paused =
+            |at: i64| json!({"threadId":"chat","status":"paused","createdAt":100,"updatedAt":at});
+        let eligible = |p, goal: Value, later: Option<Value>| {
+            let mut turn = Turn::default();
+            turn.feed(&event(p));
+            turn.feed(&json!({"timestamp":"2026-12-31T06:40:15.711Z","type":"response_item","payload":{
+                "type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>local</environment_context>"}]}}));
+            if let Some(stop) = later {
+                turn.feed(&event(stop));
+            }
+            turn.feed(&event(json!({"type":"task_complete","turn_id":id,"started_at":500,
+                "error":{"message":"unexpected status 504 Gateway Timeout","codex_error_info":{"http_connection_failed":{"http_status_code":504}}}})));
+            turn.row("chat", "desktop").as_ref().is_some_and(|r| {
+                Candidate::parse(r).is_some() && watchdog::independent_turn(r, &goal)
+            })
+        };
+        let trigger = "app_tool_send_message";
+        for p in [parent.to_string(), format!("bridge-turn-{parent}")] {
+            let sent = start(trigger, id, &p);
+            assert!(eligible(sent.clone(), paused(499), None));
+            assert!(!eligible(sent.clone(), paused(500), None));
+            assert!(!eligible(sent.clone(), paused(501), None));
+            for stop in [
+                json!({"type":"turn_aborted","turn_id":id}),
+                json!({"type":"thread_goal_updated","goal":{"status":"paused"}}),
+            ] {
+                assert!(!eligible(sent.clone(), paused(499), Some(stop)));
+            }
+        }
+        for unknown in [
+            start("goal_continuation", id, parent),
+            start(trigger, parent, parent),
+            start(trigger, id, "bridge-turn-untrusted"),
+            start(trigger, id, id),
+            json!({"type":"task_started","turn_id":id,"started_at":500}),
+        ] {
+            assert!(!eligible(unknown, paused(499), None));
+        }
     }
     #[test]
     fn old_pause_does_not_block_an_independent_request_but_a_new_stop_does() {

@@ -15,8 +15,9 @@ ANDROID = Path(__file__).resolve().parent
 REPO = ANDROID.parent.parent
 PROJECT = ANDROID / 'native-gradle'
 GENERATED = PROJECT / '.generated'
-APP = GENERATED / 'app'
-ARTIFACTS = GENERATED / 'artifacts'
+APPLICATION_ID = 'com.riseon.cockdex'
+PREVIEW_ID = APPLICATION_ID + '.nativepreview'
+PROVIDER_SUFFIXES = {'capture', 'bubble', 'updates', 'sounds'}
 NS = '{http://schemas.android.com/apk/res/android}'
 NDK = '30.0.16248370'
 ZXING_SHA = '71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13'
@@ -91,8 +92,29 @@ def verify_native_libraries(sdk, native=None):
     return libraries, sorted(inputs)
 
 
+def verify_package_identity(manifest, preview):
+    """Validate compiled IDs, including components created by manifest merging."""
+    package = PREVIEW_ID if preview else APPLICATION_ID
+    if not re.search(r'(?m)^\s*A: package="' + re.escape(package) + '"', manifest):
+        raise RuntimeError('Unexpected APK application ID')
+    authorities = set(re.findall(r':authorities\([^)]*\)="([^"]+)"', manifest))
+    if not {package + '.' + tail for tail in PROVIDER_SUFFIXES}.issubset(authorities):
+        raise RuntimeError('APK does not own all four Claudex content providers')
+    tasks = set(re.findall(r':taskAffinity\([^)]*\)="([^"]+)"', manifest))
+    if package + '.bubbles' not in tasks:
+        raise RuntimeError('Unexpected APK bubble task affinity')
+    if preview:
+        if 'android.permission.REQUEST_INSTALL_PACKAGES' in manifest:
+            raise RuntimeError('Preview must not request an installer permission')
+        if any(not name.startswith(package + '.') for name in authorities | tasks):
+            raise RuntimeError('Preview declares a shared authority or task')
+        if any(name in manifest for name in ('NativePushService', 'com.google.firebase.', 'com.google.android.c2dm')):
+            raise RuntimeError('Preview must not register push services')
+
+
 def verify_apk_features(apk, manifest, libraries, require_fcm=True):
     """Verify actual manifest, DEX and both ABI payloads, not receipt flags alone."""
+    verify_package_identity(manifest, preview=not require_fcm)
     required = [
         'android.app.NativeActivity', 'com.riseon.cockdex.ClaudexApplication',
         'com.riseon.cockdex.NoticeService', 'com.riseon.cockdex.NoticeService$Restore',
@@ -122,6 +144,8 @@ def verify_apk_features(apk, manifest, libraries, require_fcm=True):
         raise RuntimeError('Legacy launcher unexpectedly present')
     with zipfile.ZipFile(apk) as archive:
         dex = b''.join(archive.read(name) for name in archive.namelist() if re.fullmatch(r'classes\d*\.dex', name))
+        if not require_fcm and (b'Lcom/google/firebase/' in dex or b'Lcom/riseon/cockdex/NativePushService;' in dex):
+            raise RuntimeError('Unexpected push library in offline preview')
         classes = [name for name in required if name.startswith('com.riseon.')]
         classes.append('com.riseon.cockdex.rust.NativeQrBridge')
         classes.append('com.riseon.cockdex.NativeBubbleBridge')
@@ -157,16 +181,31 @@ def verify_apk_features(apk, manifest, libraries, require_fcm=True):
                     raise RuntimeError(f'Packaged JNI differs from current native bytes: {entry}')
 
 
-def merge_manifest():
+def merge_manifest(app, offline_preview=False):
     ET.register_namespace('android', NS[1:-1])
     tree = ET.parse(ANDROID / 'native-production-manifest.xml')
     manifest = tree.getroot()
     manifest.attrib.pop('package', None)  # AGP namespace owns resource R.
     application = manifest.find('application')
-    for overlay in (ANDROID / 'native-push-manifest.xml',):
-        if not overlay.is_file():
-            continue
-        extra = ET.parse(overlay).getroot()
+    if offline_preview:
+        for item in manifest.findall('uses-permission'):
+            if item.get(NS + 'name') == 'android.permission.REQUEST_INSTALL_PACKAGES':
+                manifest.remove(item)
+        application.set(NS + 'label', 'Claudex Preview')
+        for node in application:
+            name = node.get(NS + 'name', '')
+            if name.startswith('.'):
+                node.set(NS + 'name', APPLICATION_ID + name)
+            if name == 'android.app.NativeActivity':
+                node.set(NS + 'label', 'Claudex Preview')
+            for key in ('authorities', 'taskAffinity'):
+                value = node.get(NS + key)
+                if value:
+                    if not value.startswith(APPLICATION_ID + '.'):
+                        raise RuntimeError(f'Unexpected {key} on {name}')
+                    node.set(NS + key, PREVIEW_ID + value[len(APPLICATION_ID):])
+    else:
+        extra = ET.parse(ANDROID / 'native-push-manifest.xml').getroot()
         for child in extra:
             if child.tag == 'application':
                 application.attrib.update(child.attrib)
@@ -179,12 +218,13 @@ def merge_manifest():
             elif child.tag != 'uses-sdk':
                 if not any(c.tag == child.tag and c.get(NS + 'name') == child.get(NS + 'name') for c in manifest):
                     manifest.append(child)
-    services = [c for c in application.findall('service') if c.get(NS + 'name', '').endswith('NativePushService')]
-    if len(services) != 1 or not any(a.get(NS + 'name') == 'com.google.firebase.MESSAGING_EVENT' for a in services[0].findall('./intent-filter/action')):
-        raise RuntimeError('FCM NativePushService manifest overlay is missing or invalid')
-    if services[0].get(NS + 'exported') != 'false':
-        raise RuntimeError('FCM receiver must not be exported')
-    target = APP / 'src/main/AndroidManifest.xml'
+    if not offline_preview:
+        services = [c for c in application.findall('service') if c.get(NS + 'name', '').endswith('NativePushService')]
+        if len(services) != 1 or not any(a.get(NS + 'name') == 'com.google.firebase.MESSAGING_EVENT' for a in services[0].findall('./intent-filter/action')):
+            raise RuntimeError('FCM NativePushService manifest overlay is missing or invalid')
+        if services[0].get(NS + 'exported') != 'false':
+            raise RuntimeError('FCM receiver must not be exported')
+    target = app / 'src/main/AndroidManifest.xml'
     target.parent.mkdir(parents=True, exist_ok=True)
     tree.write(target, encoding='utf-8', xml_declaration=True)
 
@@ -193,28 +233,33 @@ def merge_manifest():
 RELEASE_CERT_SHA256 = '7da537215de5e2af1bfbaa0f91708fd3baa464dc832af17fba90368e5ff2d2a5'
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(offline_preview=False):
+    parser = argparse.ArgumentParser(description='Build an isolated no-push preview' if offline_preview else __doc__)
     parser.add_argument('--online', action='store_true')
-    parser.add_argument('--signing-config', type=Path,
-                        help='private signing.properties: builds the APK that is given to others')
-    parser.add_argument('--client-config', type=Path, default=REPO / 'android/app/google-services.json')
+    if offline_preview:
+        parser.set_defaults(signing_config=None)
+    else:
+        parser.add_argument('--signing-config', type=Path,
+                            help='private signing.properties: builds the APK that is given to others')
+        parser.add_argument('--client-config', type=Path, default=REPO / 'android/app/google-services.json')
     parser.add_argument('--timeout', type=int, default=600)
     args = parser.parse_args()
     kind = 'release' if args.signing_config else 'debug'
-    ARTIFACTS.mkdir(parents=True, exist_ok=True)
-    previous = [ARTIFACTS / name for name in ('receipt.json', 'assemble.log', 'merged-manifest.txt')]
+    app = GENERATED / ('preview' if offline_preview else 'app')
+    artifacts = GENERATED / ('preview-artifacts' if offline_preview else 'artifacts')
+    artifacts.mkdir(parents=True, exist_ok=True)
+    previous = [artifacts / name for name in ('receipt.json', 'assemble.log', 'merged-manifest.txt')]
     if any(path.is_file() for path in previous):
-        history = ARTIFACTS / 'history' / str(time.time_ns())
+        history = artifacts / 'history' / str(time.time_ns())
         history.mkdir(parents=True)
         for path in previous:
             if path.is_file():
                 shutil.copy2(path, history / path.name)
     version = int(re.search(r'(?m)^\s*versionCode\s+(\d+)$', (PROJECT / 'app.gradle').read_text('utf-8')).group(1))
     receipt = {'status': 'FAIL', 'version_code': version, 'renderer': 'Slint native', 'webview': False,
-               'package': 'com.riseon.cockdex', 'token_requested': False, 'installed': False,
+               'package': PREVIEW_ID if offline_preview else APPLICATION_ID, 'token_requested': False, 'installed': False,
                'signing_mode': 'production' if args.signing_config else 'existing_debug', 'inputs': [], 'started_at': time.time()}
-    receipt_path = ARTIFACTS / 'receipt.json'
+    receipt_path = artifacts / 'receipt.json'
     try:
         sdk = Path(os.environ.get('ANDROID_HOME') or Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk')
         jdk = Path(os.environ.get('JAVA_HOME') or Path(os.environ['ProgramFiles']) / 'Android/Android Studio/jbr')
@@ -225,47 +270,63 @@ def main():
         libraries, native_inputs = verify_native_libraries(sdk)
         receipt['inputs'].extend({'path': str(path), 'sha256': sha(path), 'bytes': path.stat().st_size}
                                  for path in native_inputs)
-        # Reject service-account documents; only public Android client config is accepted.
-        config = json.loads(args.client_config.read_text('utf-8-sig'))
-        clients = [c for c in config.get('client', []) if c.get('client_info', {}).get('android_client_info', {}).get('package_name') == 'com.riseon.cockdex']
-        if config.get('type') == 'service_account' or 'private_key' in config or config.get('project_info', {}).get('project_id') != 'cockdex-riseon' or len(clients) != 1:
-            raise RuntimeError('Expected canonical Firebase Android client config')
-        copy(args.client_config, APP / 'google-services.json', receipt['inputs'])
-        for stale in (APP / 'src/main/java', APP / 'src/main/jniLibs', APP / 'src/main/res'):
+        for path in [Path(__file__), PROJECT / 'app.gradle', PROJECT / 'build.gradle',
+                     PROJECT / 'settings.gradle', PROJECT / 'native-rules.pro']:
+            receipt['inputs'].append({'path': str(path), 'sha256': sha(path), 'bytes': path.stat().st_size})
+        if offline_preview:
+            # The wrapper can run without a Firebase file or release credentials.
+            env.pop('CLAUDEX_SIGNING_PROPERTIES', None)
+            if (app / 'google-services.json').exists():
+                raise RuntimeError('Preview staging contains an unexpected Firebase client config')
+        else:
+            # Reject service-account documents; only public Android client config is accepted.
+            config = json.loads(args.client_config.read_text('utf-8-sig'))
+            clients = [c for c in config.get('client', []) if c.get('client_info', {}).get('android_client_info', {}).get('package_name') == 'com.riseon.cockdex']
+            if config.get('type') == 'service_account' or 'private_key' in config or config.get('project_info', {}).get('project_id') != 'cockdex-riseon' or len(clients) != 1:
+                raise RuntimeError('Expected canonical Firebase Android client config')
+            copy(args.client_config, app / 'google-services.json', receipt['inputs'])
+        for stale in (app / 'src/main/java', app / 'src/main/jniLibs', app / 'src/main/res'):
             # Only this packager's explicit ignored staging children may be reset.
             if stale.exists():
                 if GENERATED.resolve() not in stale.resolve().parents:
                     raise RuntimeError('Staging path escaped isolated project')
                 shutil.rmtree(stale)
-        sources = JAVA_SOURCES + ['NativePushService.java']
+        sources = JAVA_SOURCES if offline_preview else JAVA_SOURCES + ['NativePushService.java']
         for name in sources:
             source = ANDROID / name
             # Keep a flat source staging tree; javac uses each declared package.
-            copy(source, APP / 'src/main/java' / source.name, receipt['inputs'])
+            copy(source, app / 'src/main/java' / source.name, receipt['inputs'])
         resources = ANDROID / 'app/src/main/res'
         for resource in sorted(resources.rglob('*')):
             if resource.is_file():
-                copy(resource, APP / 'src/main/res' / resource.relative_to(resources), receipt['inputs'])
+                copy(resource, app / 'src/main/res' / resource.relative_to(resources), receipt['inputs'])
         zxing = ANDROID / 'deps/zxing-core-3.5.4.jar'
         if sha(zxing) != ZXING_SHA:
             raise RuntimeError('Pinned ZXing dependency mismatch')
-        copy(zxing, APP / 'libs' / zxing.name, receipt['inputs'])
+        copy(zxing, app / 'libs' / zxing.name, receipt['inputs'])
         for abi, files in libraries.items():
             for lib in files:
-                copy(lib, APP / 'src/main/jniLibs' / abi / lib.name, receipt['inputs'])
-        merge_manifest()
-        for manifest_input in ('native-production-manifest.xml', 'native-push-manifest.xml'):
+                copy(lib, app / 'src/main/jniLibs' / abi / lib.name, receipt['inputs'])
+        merge_manifest(app, offline_preview)
+        manifests = ['native-production-manifest.xml']
+        if not offline_preview:
+            manifests.append('native-push-manifest.xml')
+        for manifest_input in manifests:
             source = ANDROID / manifest_input
             receipt['inputs'].append({'path': str(source), 'sha256': sha(source), 'bytes': source.stat().st_size})
         wrapper_jar = REPO / 'android/gradle/wrapper/gradle-wrapper.jar'
         command = [str(jdk / 'bin/java.exe'), '-classpath', str(wrapper_jar), 'org.gradle.wrapper.GradleWrapperMain',
                    '--no-daemon', '--console=plain', '--stacktrace', '-p', str(PROJECT)]
+        if offline_preview:
+            command.append('-PclaudexOfflinePreview=true')
         if not args.online:
             command.append('--offline')
-        command.append(f':app:assemble{kind.capitalize()}')
+        # A replaced 23 MiB JNI entry can leave an equally large padding hole
+        # in AGP's incremental APK. Reset only this variant's packaging outputs.
+        command.extend([f':app:cleanPackage{kind.capitalize()}', f':app:assemble{kind.capitalize()}'])
         if args.signing_config:
             env['CLAUDEX_SIGNING_PROPERTIES'] = str(args.signing_config.resolve(strict=True))
-        log = ARTIFACTS / 'assemble.log'
+        log = artifacts / 'assemble.log'
         with log.open('w', encoding='utf-8') as stream:
             result = subprocess.run(command, cwd=REPO, env=env, stdout=stream, stderr=subprocess.STDOUT,
                                     timeout=args.timeout, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -273,7 +334,7 @@ def main():
         receipt['build_log'] = str(log)
         if result.returncode:
             raise RuntimeError(f'Gradle failed; inspect {log}')
-        apk = APP / f'build/outputs/apk/{kind}/app-{kind}.apk'
+        apk = app / f'build/outputs/apk/{kind}/app-{kind}.apk'
         bt = sdk / 'build-tools/36.1.0'
         verified = subprocess.run([str(jdk / 'bin/java.exe'), '-jar', str(bt / 'lib/apksigner.jar'), 'verify', '--verbose', '--print-certs', str(apk)],
                                   env=env, capture_output=True, text=True, timeout=60, check=True)
@@ -287,18 +348,22 @@ def main():
             raise RuntimeError('APK certificate differs from the one it has to have')
         manifest = subprocess.run([str(bt / 'aapt2.exe'), 'dump', 'xmltree', str(apk), '--file', 'AndroidManifest.xml'],
                                   capture_output=True, text=True, timeout=30, check=True).stdout
-        (ARTIFACTS / 'merged-manifest.txt').write_text(manifest, 'utf-8')
+        (artifacts / 'merged-manifest.txt').write_text(manifest, 'utf-8')
         verify_native_libraries(sdk)
-        verify_apk_features(apk, manifest, libraries)
+        verify_apk_features(apk, manifest, libraries, require_fcm=not offline_preview)
         for source in receipt['inputs']:
             if sha(Path(source['path'])) != source['sha256']:
                 raise RuntimeError(f"Input changed during packaging: {source['path']}")
-        output = ARTIFACTS / ('Claudex-android.apk' if args.signing_config else f'Claudex-native-fcm-{version}-debug.apk')
+        if offline_preview:
+            output = artifacts / 'Claudex-preview.apk'
+        else:
+            output = artifacts / ('Claudex-android.apk' if args.signing_config else f'Claudex-native-fcm-{version}-debug.apk')
         shutil.copy2(apk, output)
         receipt.update(status='PASS', artifact=str(output), sha256=sha(output), bytes=output.stat().st_size,
-                       signing_certificate_sha256=cert.group(1).lower(), fcm_manifest_verified=True,
-                       fcm_bytecode_verified=True, webview_bytecode_present=False,
-                       production_features_verified=True, cargo_freshness_verified=True,
+                       signing_certificate_sha256=cert.group(1).lower(),
+                       side_by_side=offline_preview, fcm_manifest_verified=not offline_preview,
+                       fcm_bytecode_verified=not offline_preview, webview_bytecode_present=False,
+                       production_features_verified=not offline_preview, cargo_freshness_verified=True,
                        runtime_delivery_verified=False)
         print(json.dumps({k: receipt[k] for k in ['status', 'artifact', 'sha256', 'bytes']}, indent=2))
     except Exception as error:

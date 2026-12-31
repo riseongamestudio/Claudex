@@ -21,3 +21,26 @@ This is an architecture slice, not a claim that the full Android app is
 native. The next migration slices should replace one screen at a time and
 reuse the existing JNI/PeerLink state boundary. The production launcher and
 all existing WebView behavior remain unchanged in this step.
+
+## Separate native preview
+
+Use this build when the phone already has a signed Claudex install. Run from
+`rust-preview` after compiling both Rust ABIs with cargo-ndk.
+
+```sh
+python android/package_native_preview.py
+python native-ui/tools/qa_mirror.py --offline-only --verify-artifact-only
+```
+
+The APK is `android/native-gradle/.generated/preview-artifacts/Claudex-preview.apk`.
+Its launcher reads **Claudex Preview**. Its application ID is
+`com.riseon.cockdex.nativepreview`. It has its own data, pairing, notifications,
+providers and bubble tasks. The Java namespace and JNI symbols stay unchanged.
+The preview includes the native video player and omits Firebase messaging, the
+Firebase client file and the package installer permission. It can connect over
+PeerLink after independent pairing. Neither command contacts the phone.
+
+The full build continues to use `python android/package_native.py` with a
+Firebase client file. Only that entry point accepts production signing options.
+Its normal debug APK uses the production package ID, so it cannot coexist with
+the signed install. Keep it separate from the side-by-side QA build.

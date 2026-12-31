@@ -11,14 +11,29 @@ case "$candidate" in *[!A-Za-z0-9_-]*|'') exit 2;; esac
 lock=/tmp/claudex-native-candidate-build.lock
 mkdir "$lock" || { echo 'Another isolated build owns the shared compiler cache' >&2; exit 3; }
 export CLAUDEX_CACHE_LOCK_HELD=1
-stage=$(mktemp -d "/tmp/claudex-native-$candidate.XXXXXXXX")
-printf '%s\n' "$stage" > "/tmp/claudex-native-$candidate-stage.txt"
+stage=
+cache_ready=0
+cache_finished=0
+prune_cache() {
+  label=$1
+  log="$stage/$2"
+  if ! python3 "$stage/native-ui/tools/mac_cache.py" prune > "$log.json" 2> "$log.err"; then
+    printf '%s\n' '{"status":"error","reason":"cache_check_failed"}' > "$log.json"
+  fi
+  printf 'CLAUDEX_MAC_CACHE_%s=%s\n' "$label" "$(cat "$log.json")"
+  if grep -Eq '"status" *: *"(deferred|error)"' "$log.json"; then
+    printf 'Claudex cache maintenance incomplete at %s. See %s.json and .err\n' "$label" "$log" >&2
+  fi
+}
 finish() {
   code=$?
   trap - EXIT
-  if [ -f "$stage/native-ui/tools/mac_cache.py" ] && [ ! -f "$stage/cache-prune.json" ]; then
-    python3 "$stage/native-ui/tools/mac_cache.py" prune > "$stage/cache-prune.json" 2> "$stage/cache-prune.err" || true
+  set +e
+  if [ "$cache_ready" = 1 ] && [ "$cache_finished" = 0 ]; then
+    prune_cache FINAL cache-prune
   fi
+  rmdir "$lock"
+  [ -n "$stage" ] || exit "$code"
   printf '%s\n' "$code" > "$stage/build-exit-code.txt"
   if [ ! -f "$stage/receipt.json" ]; then
     python3 - "$stage" "$code" <<'PY'
@@ -27,11 +42,12 @@ p=pathlib.Path(sys.argv[1])
 (p/'receipt.json').write_text(json.dumps({'status':'FAIL','exit_code':int(sys.argv[2]),'created_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'scope':'isolated candidate package','stage':str(p),'logs':[x.name for x in p.glob('*.log')],'live_apps_touched':False},indent=2))
 PY
   fi
-  rmdir "$lock"
   printf 'CLAUDEX_MAC_STAGE=%s\nCLAUDEX_MAC_EXIT=%s\n' "$stage" "$code"
   exit "$code"
 }
 trap finish EXIT
+stage=$(mktemp -d "/tmp/claudex-native-$candidate.XXXXXXXX")
+printf '%s\n' "$stage" > "/tmp/claudex-native-$candidate-stage.txt"
 tar -xzf "$archive" -C "$stage"
 cd "$stage"
 python3 - <<'PY'
@@ -87,7 +103,8 @@ export CARGO_TARGET_DIR=/tmp/claudex-native-latest-312/native-ui/target
 # Every candidate has a new source path: incremental data is never reused and grew to 23 GB.
 export CARGO_INCREMENTAL=0
 export CARGO_NET_OFFLINE=true
-python3 native-ui/tools/mac_cache.py prune > cache-prune-before.json 2> cache-prune-before.err || true
+cache_ready=1
+prune_cache BEFORE cache-prune-before
 python3 - <<'PY'
 import shutil
 free = shutil.disk_usage('/private/tmp').free
@@ -140,6 +157,7 @@ receipt={'status':'PASS','candidate':m['candidate'],'created_utc':datetime.datet
 receipt['peerlink_resolution']=json.loads((r/'peerlink-resolution.json').read_text())
 (r/'receipt.json').write_text(json.dumps(receipt,indent=2));print(json.dumps(receipt))
 PY
-python3 native-ui/tools/mac_cache.py prune > cache-prune.json 2> cache-prune.err || true
-tar -czf "/tmp/claudex-native-$candidate-result.tgz" receipt.json source-manifest.json staging-substitutions.json peerlink-resolution.json cache-prune.json cache-prune.err package.log offscreen.log scroll-review.log find-review.log codesign-verify.log linked-libraries.log binary-format.log host.log review-output
+prune_cache FINAL cache-prune
+cache_finished=1
+tar -czf "/tmp/claudex-native-$candidate-result.tgz" receipt.json source-manifest.json staging-substitutions.json peerlink-resolution.json cache-prune-before.json cache-prune-before.err cache-prune.json cache-prune.err package.log offscreen.log scroll-review.log find-review.log codesign-verify.log linked-libraries.log binary-format.log host.log review-output
 printf 'CLAUDEX_MAC_RESULT=/tmp/claudex-native-%s-result.tgz\n' "$candidate"

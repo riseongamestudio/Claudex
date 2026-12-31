@@ -1,0 +1,176 @@
+// Filled from SlintAndroidJavaHelper.java by test_native_composer_contract.py.
+// A deterministic event queue and IME doubles exercise production editor logic.
+// This harness intentionally has no Android SDK or device dependency.
+final class KeyboardTest {
+    static class Build {
+        static class VERSION { static int SDK_INT = 35; }
+        static class VERSION_CODES { static final int R = 30; }
+    }
+    static class MotionEvent {
+        static final int ACTION_DOWN = 0, ACTION_UP = 1, ACTION_CANCEL = 3;
+        final int action;
+        MotionEvent(int action) { this.action = action; }
+        int getActionMasked() { return action; }
+    }
+    static class WindowInsets {
+        static class Type { static int ime() { return 1; } }
+        boolean visible;
+        boolean isVisible(int type) { return visible; }
+    }
+    static class View {
+        static final int VISIBLE = 0;
+        boolean onTouchEvent(MotionEvent e) { return e.action != MotionEvent.ACTION_CANCEL; }
+        void onWindowFocusChanged(boolean focused) {}
+    }
+    static class InputMethodManager {
+        int requests, fallbacks;
+        boolean accepts = true;
+        View last;
+        boolean showSoftInput(View editor, int flags) { requests++; last = editor; return accepts; }
+        void hideSoftInputFromWindow(Object token, int flags) {}
+        void hide(int type) {}
+        void show(int type) { fallbacks++; }
+    }
+    boolean mEditing, mKeyboardWanted, mReopenAfterHide, mImeAnimating, mComposerImeVisible;
+    boolean window, focus, attached = true, shown = true;
+    final WindowInsets insets = new WindowInsets();
+    final InputMethodManager ime = new InputMethodManager();
+    final Editor mComposer = new Editor();
+    boolean mSlintKeyboardPending, activityWindow, fieldFocus;
+    final KeyboardTest mComposerSync = this, mActivity = this;
+    final Field mInputView = new Field();
+    class Field extends View {
+        void removeCallbacks(Runnable task) { KeyboardTest.this.removeCallbacks(task); }
+        void hideCursor() {}
+        void finishActionMenu() {}
+        boolean isAttachedToWindow() { return attached; }
+        boolean requestFocus() { return fieldFocus = true; }
+        void clearFocus() { fieldFocus = false; }
+        Object getWindowToken() { return this; }
+        InputMethodManager getWindowInsetsController() { return ime; }
+    }
+    boolean hasWindowFocus() { return activityWindow; }
+    void runOnUiThread(Runnable task) { task.run(); }
+    InputMethodManager getSystemService(Class<?> type) { return ime; }
+    boolean composerFocused() { /*@composerFocused*/ }
+    void showSlintKeyboard() { /*@showSlintKeyboard*/ }
+    void show_keyboard() { /*@show_keyboard*/ }
+    void hide_keyboard() { /*@hide_keyboard*/ }
+    final Runnable mPutAway = () -> {};
+    Runnable posted;
+    String session() { return "fixture"; }
+    void composerTouched() {}
+    void placeComposer() {}
+    void removeCallbacks(Runnable task) { if (posted == task) posted = null; }
+    void post(Runnable task) { check(posted == null, "duplicate keyboard post"); posted = task; }
+    void dispatch() { Runnable task = posted; posted = null; if (task != null) task.run(); }
+    boolean composerShown() { /*@composerShown*/ }
+    void activateComposer() { /*@activateComposer*/ }
+    void composerKeyboardInsets(boolean visible) { /*@composerKeyboardInsets*/ }
+    void insets(boolean visible) { insets.visible = visible; composerKeyboardInsets(visible); }
+    class Editor extends View {
+        boolean touching, waitingForWindow;
+        int getVisibility() { return shown ? VISIBLE : 8; }
+        boolean isAttachedToWindow() { return attached; }
+        boolean isShown() { return shown; }
+        boolean hasWindowFocus() { return window; }
+        boolean hasFocus() { return focus; }
+        boolean requestFocus() { return focus = true; }
+        void clearFocus() { focus = false; }
+        void finishSelection() {}
+        void setShowSoftInputOnFocus(boolean show) {}
+        void setCursorVisible(boolean show) {}
+        Editor getContext() { return this; }
+        InputMethodManager getSystemService(Class<?> type) { return ime; }
+        InputMethodManager getWindowInsetsController() { return ime; }
+        WindowInsets getRootWindowInsets() { return insets; }
+        final Runnable showIme = () -> { /*@showIme*/ };
+        void touched() { /*@touched*/ }
+        void requestKeyboard() { /*@requestKeyboard*/ }
+        void keyboardClosed() { /*@keyboardClosed*/ }
+        void onWindowFocusChanged(boolean focused) { /*@onWindowFocusChanged*/ }
+        boolean onTouchEvent(MotionEvent event) { /*@onTouchEvent*/ }
+    }
+    void tap() {
+        mComposer.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN));
+        mComposer.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP));
+    }
+    static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
+    void run() {
+        tap(); dispatch();
+        check(ime.requests == 0, "wait for the panel to get window focus");
+        window = true;
+        mComposer.onWindowFocusChanged(true); dispatch(); insets(true);
+        check(ime.requests == 1 && focus, "open after focus");
+        for (int i = 0; i < 8; i++) {
+            insets(false); dispatch();
+            check(!mEditing && !mKeyboardWanted && !focus && ime.requests == i + 1,
+                  "Back must not immediately reopen");
+            tap(); dispatch(); insets(true);
+            check(focus && ime.requests == i + 2, "tap after Back");
+        }
+        insets.visible = false;
+        tap(); dispatch();
+        check(ime.requests == 10, "tap while the editor still owns focus");
+        insets(true); mImeAnimating = true; tap();
+        mImeAnimating = false; insets(false); dispatch();
+        check(ime.requests == 11 && focus, "tap while hiding must survive the last inset");
+        insets(true); insets(false);
+        ime.accepts = false; tap(); dispatch();
+        check(ime.requests == 12 && ime.fallbacks == 1, "insets fallback");
+        insets(true); insets(false); tap(); mComposer.keyboardClosed(); dispatch();
+        check(ime.requests == 12, "closed panel cannot revive a pending request");
+        tap(); attached = false; dispatch();
+        check(ime.requests == 12, "detached editor cannot reopen");
+    }
+    void questionBesideChat() {
+        show_keyboard();
+        check(!mSlintKeyboardPending && ime.requests == 0, "inactive bubble cannot open an IME");
+        activityWindow = true;
+        show_keyboard();
+        check(fieldFocus && ime.last == mInputView && ime.requests == 1,
+              "visible chat must not block an answer");
+        tap(); hide_keyboard();
+        activityWindow = false; window = true; dispatch(); insets(true);
+        check(ime.last == mComposer && focus && !fieldFocus && mKeyboardWanted,
+              "old Slint blur cannot cancel a chat tap");
+        show_keyboard();
+        check(mSlintKeyboardPending && !focus && !mEditing && ime.requests == 2,
+              "release the panel before serving the answer");
+        window = false; activityWindow = true;
+        showSlintKeyboard(); showSlintKeyboard();
+        check(ime.last == mInputView && fieldFocus && ime.requests == 3,
+              "one show when Activity focus returns");
+        tap(); window = true; activityWindow = false; dispatch();
+        show_keyboard(); hide_keyboard(); activityWindow = true; showSlintKeyboard();
+        check(!mSlintKeyboardPending && !mKeyboardWanted && !fieldFocus && ime.requests == 4,
+              "closed answer cannot reopen on a stale focus callback");
+        tap(); activityWindow = false; dispatch();
+        show_keyboard(); tap(); dispatch();
+        activityWindow = true; showSlintKeyboard();
+        check(!mSlintKeyboardPending && ime.last == mComposer && mEditing,
+              "a later chat tap supersedes pending Slint input");
+    }
+    void answerToChatAcrossFrames() {
+        activityWindow = true;
+        show_keyboard();
+        insets(true);
+        tap();
+        hide_keyboard();
+        activityWindow = false;
+        window = true;
+        mComposer.onWindowFocusChanged(true);
+        dispatch();
+        // Redmi sends the answer's trailing hide after the chat panel got focus.
+        insets(false);
+        check(focus && mEditing && mKeyboardWanted, "a previous answer hide is not Back in chat");
+        insets(true);
+        insets(false);
+        check(!focus && !mEditing && !mKeyboardWanted, "real Back must close the chat keyboard");
+    }
+    public static void main(String[] args) {
+        new KeyboardTest().run();
+        new KeyboardTest().questionBesideChat();
+        new KeyboardTest().answerToChatAcrossFrames();
+    }
+}

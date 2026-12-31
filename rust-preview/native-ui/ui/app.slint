@@ -1295,6 +1295,7 @@ export component App inherits Window {
     in-out property <string> question-error;
     in-out property <string> question-status;
     callback question-refresh();
+    callback reset-questions();
     callback questions-resolved(string);
     callback question-select(string,string,int);
     callback question-edit(string,string,string);
@@ -2834,7 +2835,7 @@ export component App inherits Window {
            focus-request:root.android-editor ? 0 : root.focus-request;
            put-back:root.put-back;choosing:root.slash-open;choose(step)=>{root.slash-key(step);}
            placeholder-text:root.choosing-file ? "Đang chọn tệp…" : "Nhắn tin…";
-           enter-sends:!root.mobile-layout || root.panel;focus-session:root.mobile-layout && !root.panel ? "" : root.selected-id;
+           enter-sends:!root.mobile-layout || root.panel;focus-session:root.android-editor || (root.mobile-layout && !root.panel) ? "" : root.selected-id;
            paste-image()=>{return root.paste-image();}
            limit:root.mobile-layout ? clamp((root.height - root.safe-top - root.bottom-inset)*0.28,40px,132px) : clamp(root.height * 0.25,64px,176px);
            submit=>{root.submit-draft();}

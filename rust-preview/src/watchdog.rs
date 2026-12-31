@@ -32,6 +32,29 @@ pub fn independent_turn(row: &Value, goal: &Value) -> bool {
             if created>0 && created<=paused && paused<started && started as f64<=ended)
 }
 
+/// Desktop can start a turn from a peer message without recording a user
+/// chat item. Only the native task_started attribution can prove that case.
+/// Never infer a new request from markup in message text or in tool output.
+pub fn peer_request_started(start: &Value) -> bool {
+    let source = &start["turn_attribution"];
+    let Some(id) = start["turn_id"].as_str() else {
+        return false;
+    };
+    let Some(parent) = source["parent_turn_id"].as_str() else {
+        return false;
+    };
+    let parent = parent.strip_prefix("bridge-turn-").unwrap_or(parent);
+    let valid = |value: &str| {
+        Uuid::parse_str(value).is_ok_and(|v| !v.is_nil() && v.hyphenated().to_string() == value)
+    };
+    start["type"] == "task_started"
+        && source["turn_trigger"] == "app_tool_send_message"
+        && source["turn_id"] == id
+        && parent != id
+        && valid(id)
+        && valid(parent)
+}
+
 pub fn requested_work(item: &Value) -> bool {
     let p = &item["payload"];
     if item["type"] != "response_item" || p["type"] != "message" || p["role"] != "user" {
