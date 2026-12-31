@@ -197,6 +197,7 @@ fn row(account: &Value, quota: &Value, current: bool) -> Option<Value> {
     let (short, week) = (part("fiveHour"), part("sevenDay"));
     Some(
         json!({"id":account["id"],"name":name,"workspace":account["plan"].as_str().unwrap_or("Claude"),
+        "quota_units":crate::pools::quota_units(account,true),
         "quota":[short.0,week.0],"reset":[short.1,week.1],"current":current,
         "at":quota["quota"]["updatedAt"].as_i64().or(quota["updatedAt"].as_i64()).map(|ms| ms / 1000)}),
     )

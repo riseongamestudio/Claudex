@@ -102,7 +102,7 @@ fn account_reply_from_inputs(ids: &[String], data: &Value, now: i64) -> Value {
         let auth_until=a["auth_checked_at"].as_i64().filter(|at|*at<=now).map(|at|at+1200);
         let auth=a["auth_error"].as_bool().filter(|bad|*bad || a["auth_http_status"].as_i64().is_none_or(|v|v==200));
         Some(serde_json::json!({"id":id,"name":name,"workspace":a["workspace"].as_str().unwrap_or("Chưa rõ workspace"),
-         "auth":auth,"auth_until":auth_until,
+         "auth":auth,"auth_until":auth_until,"quota_units":crate::pools::quota_units(a,false),
          "quota":[fresh.then(||quota_window(a,"hourly",now)).flatten(),fresh.then(||quota_window(a,"weekly",now)).flatten()],
          "reset":[a["hourly_reset_time"],a["weekly_reset_time"]]}))
     }).collect();
@@ -173,6 +173,7 @@ fn quota_values_from_inputs(
     let (mut hours_partial, mut week_partial, mut auth_partial) = (false, false, false);
     for id in ids {
         let row = &data[id];
+        let units = f64::from(crate::pools::quota_units(row, false));
         let error = row["auth_error"].as_bool().filter(|error| {
             row["auth_checked_at"]
                 .as_i64()
@@ -201,20 +202,20 @@ fn quota_values_from_inputs(
             quota_window(row, "hourly", now)
         };
         if let Some(value) = weekly {
-            *week.get_or_insert(0.) += value;
+            *week.get_or_insert(0.) += value * units;
         } else if row["weekly_window_present"] != false {
             week_partial = true;
         }
         if let Some(value) = short {
             if row["hourly_window_present"] != false {
-                *reported.get_or_insert(0.) += weekly.map_or(value, |w| value.min(w * 7.));
+                *reported.get_or_insert(0.) += weekly.map_or(value, |w| value.min(w * 7.)) * units;
             }
             if error == Some(true) || weekly == Some(0.) {
                 hours.get_or_insert(0.);
             } else if error == Some(false)
                 && (weekly.is_some() || row["weekly_window_present"] == false)
             {
-                *hours.get_or_insert(0.) += weekly.map_or(value, |w| value.min(w * 7.));
+                *hours.get_or_insert(0.) += weekly.map_or(value, |w| value.min(w * 7.)) * units;
             } else {
                 hours_partial = true;
             }
@@ -246,12 +247,18 @@ pub fn claude_quota() -> Option<crate::pools::Balance> {
         .ok()?
         .as_secs() as i64;
     let (ids, data) = claude_inputs(&rows);
+    let profile = home().parent()?.to_owned();
+    Some(claude_balance(&profile, &ids, &data, now))
+}
+
+fn claude_balance(profile: &Path, ids: &[String], data: &Value, now: i64) -> crate::pools::Balance {
     let mut left = crate::pools::Balance {
         claude: true,
         ..Default::default()
     };
-    for id in &ids {
+    for id in ids {
         let row = &data[id];
+        let units = f64::from(crate::pools::quota_units(row, true));
         let fresh = row["usage_updated_at"]
             .as_f64()
             .is_none_or(|at| (-5.0..=1200.0).contains(&(now as f64 - at)));
@@ -260,15 +267,14 @@ pub fn claude_quota() -> Option<crate::pools::Balance> {
         }
         let week = quota_window(row, "weekly", now);
         if let Some(short) = quota_window(row, "hourly", now) {
-            *left.hours.get_or_insert(0.) += week.map_or(short, |w| short.min(w * 7.));
+            *left.hours.get_or_insert(0.) += week.map_or(short, |w| short.min(w * 7.)) * units;
         }
         if let Some(week) = week {
-            *left.week.get_or_insert(0.) += week;
+            *left.week.get_or_insert(0.) += week * units;
         }
     }
-    let profile = home().parent()?.to_owned();
-    left.speed = quota_rate(&profile, &ids, &data, now).map(|(speed, _)| speed);
-    Some(left)
+    left.speed = quota_rate(profile, ids, data, now).map(|(speed, _)| speed);
+    left
 }
 
 /// Claude works on one account at a time; what the others have left is of no
@@ -282,6 +288,7 @@ fn claude_inputs(rows: &[Value]) -> (Vec<String>, Value) {
         data.insert(
             format!("claude:{id}"),
             serde_json::json!({"usage_updated_at":row["at"],
+                "quota_units":crate::pools::quota_units(row,true),
                 "hourly_percentage":row["quota"][0],"hourly_reset_time":row["reset"][0],
                 "weekly_percentage":row["quota"][1],"weekly_reset_time":row["reset"][1]}),
         );
@@ -392,10 +399,13 @@ fn quota_inputs(profile: &Path, now: i64) -> Option<(Vec<String>, Value)> {
     let tools = profile.join(".cockpit_tools");
     let registry = quota_ro(&tools.join("codex_accounts.sqlite"))?;
     let mut query = registry
-        .prepare("SELECT DISTINCT account_id FROM summaries")
+        .prepare("SELECT account_id, max(plan_type) FROM summaries GROUP BY account_id")
+        .or_else(|_| registry.prepare("SELECT DISTINCT account_id, NULL FROM summaries"))
         .ok()?;
-    let ids = query
-        .query_map([], |row| row.get::<_, String>(0))
+    let registered = query
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })
         .ok()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .ok()?;
@@ -414,6 +424,23 @@ fn quota_inputs(profile: &Path, now: i64) -> Option<(Vec<String>, Value)> {
         &mut root
     };
     let accounts = data.as_object_mut()?;
+    let mut ids = Vec::with_capacity(registered.len());
+    for (id, plan) in registered {
+        if let Some(plan) = plan.filter(|s| !s.trim().is_empty()) {
+            let row = accounts
+                .entry(id.clone())
+                .or_insert_with(|| serde_json::json!({}));
+            if row.is_object()
+                && (row["plan"].as_str().is_none_or(|v| v.trim().is_empty())
+                    || (crate::pools::quota_units(row, false) == 1
+                        && crate::pools::plan_units(&plan, false) > 1))
+            {
+                row["plan_type"] = plan.clone().into();
+                row["quota_units"] = crate::pools::plan_units(&plan, false).into();
+            }
+        }
+        ids.push(id);
+    }
     // The source DB uses Unix milliseconds. Overlay only newer valid samples;
     // preserve auth/window semantics and never resurrect a removed account.
     if let Some(history) = quota_ro(&tools.join("codex-quota-history-v1.sqlite")) {
@@ -2454,6 +2481,59 @@ mod quota_snapshot_tests {
         assert_eq!(values.reported_hours, Some(12.));
         assert_eq!(values.hours, Some(12.));
         assert_eq!(values.week, Some(20.));
+    }
+
+    #[test]
+    fn plan_amounts_apply_once_after_window_caps_and_only_to_active_claude() {
+        let profile = Profile::new();
+        let now = 1_700_000_000;
+        let ids = vec!["base".into(), "five".into(), "twenty".into()];
+        let row = |plan: &str, h: i64, w: i64| serde_json::json!({"email":"fixture@example.test","plan":plan,"hourly_percentage":h,"weekly_percentage":w,"auth_error":false,"auth_checked_at":now,"usage_updated_at":now});
+        let data = serde_json::json!({"base":row("Pro",100,100),"five":row("5x",100,100),"twenty":row("20x",50,60)});
+        let values = quota_values_from_inputs(&profile.0, &ids, &data, now);
+        assert_eq!(values.reported_hours, Some(1600.));
+        assert_eq!(values.hours, Some(1600.));
+        assert_eq!(values.week, Some(1800.));
+        let reply = account_reply_from_inputs(&ids, &data, now);
+        let big = reply["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == "twenty")
+            .unwrap();
+        assert_eq!(big["quota_units"], 20);
+        assert_eq!(big["quota"][0].as_f64(), Some(50.));
+        let capped = serde_json::json!({"five":row("5x",100,2)});
+        assert_eq!(
+            quota_values_from_inputs(&profile.0, &["five".into()], &capped, now).hours,
+            Some(70.)
+        );
+        for (plan, units) in [("Max", 5.), ("Ultra", 10.)] {
+            let rows = [
+                serde_json::json!({"id":"primary","plan":plan,"current":true,"at":now,"quota":[50,100]}),
+                serde_json::json!({"id":"other","plan":"Ultra","current":false,"at":now,"quota":[100,100]}),
+            ];
+            let (ids, obs) = claude_inputs(&rows);
+            let balance = claude_balance(&profile.0, &ids, &obs, now);
+            assert_eq!(balance.hours, Some(50. * units));
+            assert_eq!(balance.week, Some(100. * units));
+        }
+    }
+
+    #[test]
+    fn registry_tier_is_used_when_the_reset_cache_lacks_a_specific_plan() {
+        let profile = Profile::new();
+        let db = Connection::open(profile.0.join(".cockpit_tools/codex_accounts.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE summaries(account_id TEXT,plan_type TEXT); INSERT INTO summaries VALUES('a','pro-lite'),('b','pro'),('c','pro-20x')").unwrap();
+        std::fs::write(
+            profile.0.join(".cockpit-smart-reset/accounts_meta.json"),
+            r#"{"a":{"plan":"pro"},"b":{"plan":"pro-20x"},"c":{}}"#,
+        )
+        .unwrap();
+        let (_, data) = quota_inputs(&profile.0, 100).unwrap();
+        for (id, units) in [("a", 5), ("b", 20), ("c", 20)] {
+            assert_eq!(crate::pools::quota_units(&data[id], false), units);
+        }
     }
 
     #[test]

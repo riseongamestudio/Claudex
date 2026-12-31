@@ -43,7 +43,7 @@ fn record_quota(path: &Path, ids: &[String], data: &Value, now: i64) -> rusqlite
             {
                 continue;
             }
-            let account = account_key(id);
+            let (account, _) = observation_key(id, row);
             insert.execute(rusqlite::params![
                 account,
                 at,
@@ -64,6 +64,18 @@ fn account_key(id: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+// Keep observations raw. A plan change starts a new series so it cannot
+// masquerade as usage. Existing base-plan history keeps its original key.
+fn observation_key(id: &str, row: &Value) -> (String, u8) {
+    let units = crate::pools::quota_units(row, id.starts_with("claude:"));
+    let key = if units == 1 {
+        account_key(id)
+    } else {
+        account_key(&format!("{id}\0units={units}"))
+    };
+    (key, units)
 }
 
 pub(crate) fn quota_rate(
@@ -87,8 +99,8 @@ pub(crate) fn quota_rate(
     let accounts = ids
         .iter()
         .filter(|id| data[*id]["hourly_window_present"] != false)
-        .map(|id| account_key(id))
-        .collect::<HashSet<_>>();
+        .map(|id| observation_key(id, &data[id]))
+        .collect::<HashMap<_, _>>();
     let mut query = db.prepare("SELECT account_key,observed_at,remaining,reset_at FROM quota_points WHERE observed_at BETWEEN ? AND ? ORDER BY observed_at,account_key").ok()?;
     let rows = query
         .query_map([now - 5400, now], |row| {
@@ -109,11 +121,10 @@ pub(crate) fn quota_rate(
     let (mut used, mut first, mut last) = (0., now as f64, 0_f64);
     let mut partial = false;
     for (id, at, remaining, reset) in rows {
-        if !accounts.contains(&id)
-            || at > now as f64
-            || !at.is_finite()
-            || !(0. ..=100.).contains(&remaining)
-        {
+        let Some(&units) = accounts.get(&id) else {
+            continue;
+        };
+        if !at.is_finite() || at > now as f64 || !(0. ..=100.).contains(&remaining) {
             continue;
         }
         first = first.min(at.max(cutoff));
@@ -137,7 +148,7 @@ pub(crate) fn quota_rate(
             partial = true;
             continue;
         }
-        used += (old - remaining).max(0.) * overlap / (at - old_at);
+        used += (old - remaining).max(0.) * f64::from(units) * overlap / (at - old_at);
         *covered.entry(id.clone()).or_default() += overlap;
         valid.insert(id);
     }
@@ -147,7 +158,7 @@ pub(crate) fn quota_rate(
     partial |= valid.len() < accounts.len()
         || first > cutoff
         || accounts
-            .iter()
+            .keys()
             .any(|id| covered.get(id).copied().unwrap_or(0.) < 3600.);
     Some((used, partial))
 }
@@ -205,6 +216,30 @@ mod tests {
                     .get::<_, i64>(0))
                 .unwrap(),
             2
+        );
+    }
+
+    #[test]
+    fn boosts_weight_observed_deltas_but_do_not_turn_plan_changes_into_spending() {
+        let p = Profile::new();
+        let ids = vec!["base".into(), "boosted".into(), "claude:fixture".into()];
+        let rows = |at: i64, left: i64, plan: &str| {
+            let q =
+                |name: &str| json!({"plan":name,"hourly_percentage":left,"usage_updated_at":at});
+            json!({"base":q("Pro"),"boosted":q(plan),"claude:fixture":q("Ultra")})
+        };
+        assert_eq!(quota_rate(&p.0, &ids, &rows(1000, 90, "20x"), 1001), None);
+        assert_eq!(
+            quota_rate(&p.0, &ids, &rows(1300, 80, "20x"), 1301),
+            Some((310., true))
+        );
+        assert_eq!(
+            quota_rate(&p.0, &ids[1..2], &rows(1600, 20, "5x"), 1601),
+            None
+        );
+        assert_eq!(
+            quota_rate(&p.0, &ids[1..2], &rows(1900, 10, "5x"), 1901),
+            Some((50., true))
         );
     }
 

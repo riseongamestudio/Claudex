@@ -16,6 +16,7 @@ struct Entry {
     name: String,
     space: String,
     claude: bool,
+    units: u8,
     short: Option<f64>,
     week: Option<f64>,
     resets: [Option<i64>; 2],
@@ -45,6 +46,7 @@ impl Entry {
             name: text("name"),
             space: space.unwrap_or_else(|| "Chưa rõ workspace".into()),
             claude,
+            units: crate::pools::quota_units(a, claude),
             short: quota(0),
             week: quota(1),
             resets: [reset(0), reset(1)],
@@ -62,6 +64,9 @@ impl Entry {
             (Some(short), Some(limit)) => Some(short.min(limit)),
             (short, limit) => short.or(limit.filter(|_| !self.claude)),
         }
+    }
+    fn amount(&self, value: Option<f64>) -> Option<f64> {
+        value.map(|v| v * f64::from(self.units.max(1)))
     }
     fn state(&self) -> i32 {
         let Some(usable) = self.usable().filter(|_| !self.auth) else {
@@ -124,7 +129,7 @@ fn facts(e: &Entry, now: i64) -> String {
             .filter(|_| left != Some(100.))
             .map(|at| format!(", đầy lại {}", crate::when::brief(at, now)))
             .unwrap_or_default();
-        format!("{name} còn {}{when}", percent(left))
+        format!("{name} còn {}{when}", percent(e.amount(left)))
     };
     format!(
         "{}\n{}",
@@ -150,11 +155,11 @@ fn compare(a: &Entry, b: &Entry, order: usize, reversed: bool) -> std::cmp::Orde
         _ => e.back().map(|at| at as f64),
     };
     match order {
-        1 => by(a.week, b.week, true),
+        1 => by(a.amount(a.week), b.amount(b.week), true),
         2 => by(back(a), back(b), false),
         3 => Ordering::Equal,
         4 => words(&a.space, &b.space),
-        _ => by(a.usable(), b.usable(), true),
+        _ => by(a.amount(a.usable()), b.amount(b.usable()), true),
     }
     .then_with(|| words(&a.name, &b.name))
     .then_with(|| a.key().cmp(&b.key()))
@@ -204,9 +209,9 @@ impl Layout {
             kind: 1,
             key: e.key().into(),
             title: e.name.as_str().into(),
-            detail: format!("{} · tuần {}", e.space, percent(e.week)).into(),
+            detail: format!("{} · tuần {}", e.space, percent(e.amount(e.week))).into(),
             note: note.into(),
-            value: format!("{:.0}%", e.usable().unwrap_or(0.)).into(),
+            value: percent(e.amount(e.usable())).into(),
             level: (e.usable().unwrap_or(0.) / 100.) as f32,
             week: (e.week.unwrap_or(0.) / 100.) as f32,
             week_known: e.week.is_some(),
@@ -977,6 +982,25 @@ mod tests {
             .map(|l| l.title.to_string())
             .collect()
     }
+    #[test]
+    fn weighted_amounts_sort_and_render_without_overfilling_bars() {
+        let entry = |plan: &str, h: u32| {
+            Entry::read(
+                &json!({"id":"x","name":"x","plan":plan,"quota":[h,100]}),
+                false,
+                NOW,
+            )
+        };
+        let pro = entry("Pro", 100);
+        let big = entry("Pro 20x", 50);
+        assert!(compare(&big, &pro, 0, false).is_lt());
+        assert!(compare(&big, &pro, 1, false).is_lt());
+        let detail = facts(&big, NOW);
+        assert!(detail.contains("1000%") && detail.contains("2000%") && !detail.contains("Pro"));
+        assert_eq!(big.usable(), Some(50.));
+        assert_eq!(entry("Pro 5x", 0).state(), SOON);
+    }
+
     #[test]
     fn accounts_stand_by_what_they_can_do_now() {
         let mut state = state();

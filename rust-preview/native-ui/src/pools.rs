@@ -4,6 +4,43 @@ use serde_json::Value;
 use slint::{ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
+// The provider reports a fraction of its own plan. Keep that fraction for
+// progress bars, reset boundaries and routing. Only comparable amounts scale.
+pub(crate) fn plan_units(plan: &str, claude: bool) -> u8 {
+    let text = plan.trim().to_ascii_lowercase().replace(['×', '✕'], "x");
+    let compact: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let name = compact.strip_prefix("default").unwrap_or(&compact);
+    let name = if claude {
+        name.strip_prefix("claude").unwrap_or(name)
+    } else {
+        name.strip_prefix("codex")
+            .or_else(|| name.strip_prefix("chatgpt"))
+            .unwrap_or(name)
+    };
+    match (claude, name) {
+        (false, "5x" | "pro5x" | "prolite" | "pro100" | "pro1005x") => 5,
+        (false, "20x" | "pro20x" | "pro200" | "pro20020x") => 20,
+        (true, "5x" | "max" | "max5x" | "5xmax") => 5,
+        // Older Cockpit records call the Ultra badge "Max 20x".
+        (true, "10x" | "ultra" | "ultra10x" | "10xultra" | "max10x" | "max20x") => 10,
+        _ => 1,
+    }
+}
+
+pub(crate) fn quota_units(row: &Value, claude: bool) -> u8 {
+    if let Some(n) = row["quota_units"].as_u64() {
+        if matches!((claude, n), (_, 1 | 5) | (false, 20) | (true, 10)) {
+            return n as u8;
+        }
+    }
+    let plan = row["plan"]
+        .as_str()
+        .filter(|p| !p.trim().is_empty())
+        .or_else(|| row["plan_type"].as_str())
+        .unwrap_or_default();
+    plan_units(plan, claude)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Balance {
     pub claude: bool,
@@ -106,6 +143,36 @@ pub fn show(screen: crate::Pools, balances: &[Balance]) {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn plans_use_their_own_capacity_and_never_use_the_workspace_name() {
+        for (name, claude, units) in [
+            ("Pro", false, 1),
+            ("Pro", true, 1),
+            ("codex-pro-5x", false, 5),
+            ("ChatGPTProLite", false, 5),
+            ("Pro 20×", false, 20),
+            ("Pro 200", false, 20),
+            ("Max", true, 5),
+            ("default_claude_max_5x", true, 5),
+            ("Ultra (10x)", true, 10),
+            ("Claude Ultra", true, 10),
+            ("10x", true, 10),
+            ("20x", true, 1),
+            ("Enterprise", false, 1),
+            ("Ultra", false, 1),
+            ("Pro 500", false, 1),
+        ] {
+            assert_eq!(plan_units(name, claude), units, "{name}");
+        }
+        assert_eq!(
+            quota_units(&json!({"workspace":"Ultra","quota_units":20}), true),
+            1
+        );
+        assert_eq!(
+            quota_units(&json!({"workspace":"Pro 20x","quota_units":500}), false),
+            1
+        );
+    }
     #[test]
     fn both_are_read_alike_and_the_tighter_one_is_named() {
         let told = told(
